@@ -1,6 +1,8 @@
 # Temporal
 
-Lane: Temporal. Status: in progress (stages at the end).
+Lane: Temporal. Status: implemented; every `built-ins/Temporal` directory
+passes except two files that fail on the runtime's `Number(string)` (see
+"Results").
 
 Ferroscript implements the `Temporal` built-ins as the pinned Test262
 (`d53ebc8`) expects them, with the ISO 8601 calendar only (this suite has no
@@ -16,7 +18,7 @@ program compiles to the same bytes as before.
 | Piece | Where | In which programs |
 | --- | --- | --- |
 | Engine: temporal_rs 0.2.6 behind a call interface | `crates/temporal`, built by `scripts/build-temporal.sh` into `src/temporal.wasm` | linked by `regex_engine::link` under `fs-temporal:` |
-| JavaScript layer: constructors, prototypes, conversions, property bags, options | `src/temporal.js` | lowered as a prelude right after `prepend.js` (and the async driver) |
+| JavaScript layer: constructors, prototypes, conversions, property bags, options | `src/temporal.js` | lowered as a prelude after the other preludes (it extends `Date.prototype`) and before the program |
 | Natives on `__es`, record type, placeholder memory, engine stubs, host imports | `src/temporal.rs` (`install`) | installed from `ecmascript::install` |
 | Host time zones and clock (`ferroscript:temporal` imports) | `src/temporal.rs` (`link_host`), registered in `host::linker` | every host built on `host::linker`: `run`, the Test262 executor, the REPL |
 
@@ -93,7 +95,8 @@ The natives (on the private `__es` object, captured by the prelude):
 | `temporal_init(target, op, ...operands)` | the same, storing a Temporal result into `target` (a constructor's `this`) |
 | `temporal_kind(value)`, `temporal_field(object, i)` | brand checks and slot reads |
 | `temporal_register(kind, prototype)` | the prototype for engine results of `kind` |
-| `temporal_builtin(function, name)` | a built-in method: no [[Construct]], no `prototype`, lazy `name` (so `get year` costs no property map) |
+| `temporal_define(target, [name, function, ...], getters)` | built-in methods (no [[Construct]], no `prototype`, lazy `name`) or getters named `get name`, defined without descriptor objects |
+| `temporal_date_value(value)` | a Date's time value (`Date.prototype.toTemporalInstant`) |
 | `temporal_install(namespace)` | the global `Temporal` (writable, configurable, not enumerable) |
 
 The JavaScript layer performs every step the specification lets a program
@@ -178,6 +181,119 @@ byte-identical. The cost of the exception is that such an assembled key sees
 computed keys as triggers would restore full soundness at the price
 measured below; that is the integrator's decision.
 
+## Results
+
+Test262 at the pin, shipping configuration (the agent loop's unoptimized
+configuration gives the same statuses):
+
+| Directory | Variants | Before | After |
+| --- | ---: | ---: | ---: |
+| `built-ins/Temporal/Duration` | 1,080 | 0 | 1,076 |
+| `built-ins/Temporal/Instant` | 934 | 0 | 934 |
+| `built-ins/Temporal/Now` | 132 | 0 | 132 |
+| `built-ins/Temporal/PlainDate` | 1,296 | 0 | 1,296 |
+| `built-ins/Temporal/PlainDateTime` | 1,540 | 0 | 1,540 |
+| `built-ins/Temporal/PlainMonthDay` | 398 | 0 | 398 |
+| `built-ins/Temporal/PlainTime` | 986 | 0 | 986 |
+| `built-ins/Temporal/PlainYearMonth` | 1,018 | 0 | 1,018 |
+| `built-ins/Temporal/ZonedDateTime` | 1,796 | 0 | 1,796 |
+| `built-ins/Temporal/*.js`, `toStringTag` | 10 | 0 | 10 |
+| `built-ins/Date/prototype/toTemporalInstant` | 16 | 0 | 16 |
+| Total | 9,206 | 0 | 9,202 |
+
+The four failing variants are
+`Duration/prototype/total/precision-exact-mathematical-values-{6,7}.js`.
+Their expected values come from `Number("2251799813685248.750")` evaluated by
+the compiled test, and the runtime's string-to-number conversion does not
+round correctly: it returns `2251799813685248.5`, where the correctly rounded
+(ties-to-even) value, and our `total`, is `2251799813685249`;
+`Number("816.569218749350000")` gives `816.5692187505225` against
+`816.56921874935`. Numeric literals are converted correctly at compile time.
+That is a bug in the shared ToNumber, outside this lane.
+
+`Duration.prototype.total` without `relativeTo` divides the duration's exact
+nanoseconds by the unit in integer arithmetic and rounds once
+(`ops::quotient`); temporal_rs 0.2.6 divides in floating point and is off in
+the last bits for large values. Everything else is temporal_rs's own
+arithmetic.
+
+## Cost
+
+### Programs that do not use Temporal
+
+They compile to the same bytes: `print(1)` and the six Zoo workloads were
+compared with the trunk CLI byte for byte (the WAT gains only a
+`;; Temporal: omitted` comment).
+
+### Programs that use Temporal (whole modules)
+
+| | Bytes | Compile instructions |
+| --- | ---: | ---: |
+| `print(1);` | 890,545 | 8.38 G |
+| `print(typeof Temporal);` | 1,363,206 (+472,661) | 10.55 G (+26%) |
+
+Of the 472,661 bytes, 295,335 are the engine and the rest the prelude and
+natives. The engine is 281,456 bytes of code and 12,355 bytes of data
+(ICU4X calendar data that ISO-only use still references, temporal_rs and
+ixdtf tables, messages): temporal_rs 98 KB, the operation dispatch 96 KB
+(temporal_rs inlined into it), icu_calendar's multi-calendar dispatch 51 KB,
+the ixdtf parser 17 KB, dlmalloc 5 KB. Its memory starts at 3 pages (128 KiB
+shadow stack, data, heap); instantiation copies the data. The engine keeps
+the operand area, four text slots and the output buffer between calls,
+each bounded by the longest string passed (they shrink again after a
+smaller use once above 4 Ki units).
+
+### The separately compiled runtime
+
+The runtime that units link against always carries Temporal:
+
+| Script runtime, shipping configuration | Before | After |
+| --- | ---: | ---: |
+| Wasm | 1,428,483 B | 1,911,752 B (+33.8%) |
+| Manifest | 974,534 B | 1,099,969 B |
+| Native code (Wasmtime) | 9.39 MB | 11.81 MB |
+| Building it (once per executable, cache miss) | 61.0 G instructions | 71.2 G |
+| `compile --link runtime print(1)` unit | 11,093 B | 11,216 B |
+| `run --link runtime print(1)`, warm cache | 250.5 M instructions | 268.2 M (+7.1%) |
+| `test262 batch` of 32 `Array.prototype.map` cases, warm cache | 20.55 G | 20.74 G (+0.9%) |
+
+The per-run cost is mostly loading the larger runtime (manifest, name tables,
+baseline, native code); the prelude's setup in each new store (creating
+about 300 built-in functions) costs about 1.2 M instructions after
+`temporal_define` replaced descriptor-object `defineProperty` calls (it was
+about 5 M). Units carry no Temporal code. Measurements through
+`scripts/test262.py` with the persistent shared cache were inflated by
+runtime-cache evictions from other agents and are not used here.
+
+## Decisions for the integrator
+
+1. **Computed keys** ("Linking only where reachable"): Temporal's analysis
+   does not treat computed keys and key-reading reflection as triggers, so
+   the Zoo workloads stay byte-identical; a key assembled at run time cannot
+   reach `Temporal` in a whole module that never names it. Making them
+   triggers would add 472 KB and 2.2 G compile instructions to the five Zoo
+   workloads that already link the RegExp engine for that reason.
+2. **The runtime always carries Temporal**, as specified; that costs every
+   linked `run` about 18 M instructions (+7%) and every runtime build 17%
+   more. A runtime variant without Temporal for units whose analysis cannot
+   reach it would remove that, at the price of a second cached runtime.
+3. **The ToNumber rounding bug** above, for the numbers lane.
+
+## Known limits
+
+- ISO 8601 only. `withCalendar`, `[u-ca=]` annotations and calendar
+  arguments accept only `iso8601`; other calendars are RangeErrors.
+- Named time zones need host data. Without it (`tz_get` answering -1) every
+  named zone except UTC and its aliases is a RangeError.
+- The host's identifier table and primary identifiers come from the system
+  database's `tzdata.zi` links; a database without that file treats every
+  name as primary.
+- `toLocaleString` returns the same string as `toString()` (no ECMA-402).
+
 ## Stages
 
 1. Infrastructure, `Temporal.Instant`, `Temporal.Duration`.
+2. `PlainDate`, `PlainTime`, `PlainDateTime`; property bags and calendars.
+3. `PlainYearMonth`, `PlainMonthDay`, `ZonedDateTime` with host time zones,
+   `Temporal.Now`, `Date.prototype.toTemporalInstant`, exact `total`, the bulk
+   built-in installer.

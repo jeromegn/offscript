@@ -386,8 +386,54 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
 /// The natives on `__es`, and `fs_temporal_setup`, which installs them.
 fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     let (temporal, _) = m.add_data(utf16("Temporal"));
-    let (name, _) = m.add_data(utf16("name"));
-    let natives: [(&str, &str); 7] = [
+    let (get_prefix, _) = m.add_data(utf16("get "));
+    let define = format!(
+        r#"local.get $arguments i32.const 0 call $get_arguments_element local.set $value
+        local.get $arguments i32.const 1 call $get_arguments_element ref.cast (ref $Array) local.set $list
+        local.get $arguments i32.const 2 call $get_arguments_element call $ToNumber struct.get $Number $value f64.const 0 f64.ne local.set $getter
+        block $done loop $next
+          local.get $i local.get $list struct.get $Array $length i32.ge_s br_if $done
+          local.get $list struct.get $Array $array local.get $i array.get $AnyrefArray local.set $name
+          local.get $list struct.get $Array $array local.get $i i32.const 1 i32.add array.get $AnyrefArray ref.cast (ref $Function) local.set $function
+          local.get $name ref.test (ref $StaticString)
+          if (result i32) local.get $name ref.cast (ref $StaticString) struct.get $StaticString $offset
+          else local.get $name ref.cast (ref $String) call $get_data_offset_str end
+          local.set $key
+          local.get $function local.get $function struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin
+          local.get $getter
+          if
+            local.get $function i32.const {get_prefix} i32.const 4 call $new_static_string local.get $name call $fs_string_concat struct.set $Function $properties
+            local.get $value local.get $key local.get $function ref.null $Function struct.new $AccessorMethod i32.const 12 i32.const 0 struct.new $Property call $set_property
+          else
+            local.get $function local.get $name struct.set $Function $properties
+            local.get $value local.get $key local.get $function i32.const 5 i32.const 0 struct.new $Property call $set_property
+          end
+          local.get $i i32.const 2 i32.add local.set $i
+          br $next
+        end end
+        ref.null any"#
+    );
+    let natives: [(&str, &str); 8] = [
+        // temporal_define(target, [name, function, ...], getters): built-in
+        // methods (writable, configurable), or getters named "get name",
+        // without descriptor objects. Functions are fresh, so their names
+        // are still lazy.
+        ("temporal_define", &define),
+        // temporal_date_value(value): a Date's time value, else undefined
+        // (Date.prototype.toTemporalInstant; the Date prelude's own natives
+        // are gone from __es by then).
+        (
+            "temporal_date_value",
+            r#"local.get $arguments i32.const 0 call $get_arguments_element local.set $value
+            local.get $value ref.test (ref $Object)
+            if
+              local.get $value ref.cast (ref $Object) struct.get $Object $value ref.test (ref $DateRecord)
+              if
+                local.get $value ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $DateRecord) struct.get $DateRecord $time_value return
+              end
+            end
+            ref.null any"#,
+        ),
         // temporal_call(op, ...operands)
         (
             "temporal_call",
@@ -433,26 +479,6 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
                 "global.get $global_this i32.const {temporal} local.get $arguments i32.const 0 call $get_arguments_element i32.const 5 i32.const 0 struct.new $Property call $set_property ref.null any"
             ),
         ),
-        // temporal_builtin(function, name): a built-in method, without
-        // [[Construct]] or a prototype, named `name` unless that is undefined.
-        (
-            "temporal_builtin",
-            &format!(
-                r#"local.get $arguments i32.const 0 call $get_arguments_element ref.cast (ref $Function) local.set $function
-            local.get $function local.get $function struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin
-            local.get $arguments i32.const 1 call $get_arguments_element local.set $value
-            local.get $value ref.is_null i32.eqz
-            if
-              local.get $function struct.get $Function $properties ref.test (ref $PropertyMap)
-              if
-                local.get $function i32.const {name} local.get $value i32.const 4 i32.const 0 struct.new $Property call $set_property
-              else
-                local.get $function local.get $value struct.set $Function $properties
-              end
-            end
-            local.get $function"#
-            ),
-        ),
     ];
     let scope = T::r#ref("$Scope");
     let mut setup = WatFunction::new("fs_temporal_setup");
@@ -478,6 +504,11 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
         function.add_result(T::Anyref);
         function.add_local_exact("$value", T::Anyref);
         function.add_local_exact("$function", T::ref_null("$Function"));
+        function.add_local_exact("$list", T::ref_null("$Array"));
+        function.add_local_exact("$name", T::Anyref);
+        function.add_local_exact("$key", T::I32);
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$getter", T::I32);
         function.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
         m.add_function(function);
         let (key, _) = m.add_data(utf16(native));

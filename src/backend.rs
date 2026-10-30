@@ -342,8 +342,9 @@ fn start_scripts_hinted(
         "FERROSCRIPT_NORMALIZER_REASONS",
         "normalizer",
     );
-    // Temporal's JavaScript layer is lowered right after the async driver,
-    // before any caller script, only into programs that can reach it.
+    // Temporal's JavaScript layer is lowered after the other preludes (it
+    // extends Date.prototype) and before the program, only into programs that
+    // can reach it.
     let may_use_temporal = temporal.unwrap_or_else(|| {
         decide(crate::feature_use::Feature::Temporal, "FERROSCRIPT_TEMPORAL_REASONS", "Temporal")
     });
@@ -382,7 +383,22 @@ fn start_scripts_hinted(
     let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied())
         .collect();
+    // Before the first script that is not a runtime prelude, or at the end.
+    let temporal_index = texts
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, text)| !is_runtime_source(text))
+        .map_or(texts.len(), |(index, _)| index);
+    let script_count = scripts.len();
     for (index, script) in scripts.into_iter().enumerate() {
+        if index == temporal_index {
+            if let Some(prelude) = &temporal_prelude {
+                translator
+                    .translate_script(prelude)
+                    .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+            }
+        }
         if Some(index) == program_start {
             if let Some(init) = translator.function_stack.last_mut() {
                 init.add_instructions(crate::realms::program_start());
@@ -397,11 +413,18 @@ fn start_scripts_hinted(
         translate_script(&mut translator, &script, texts[index], retained[index])?;
         translator.function_hints.clear();
         if index == 0 {
-            for prelude in async_iteration.iter().chain(&temporal_prelude) {
+            if let Some(prelude) = &async_iteration {
                 translator
                     .translate_script(prelude)
                     .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
             }
+        }
+    }
+    if temporal_index == script_count {
+        if let Some(prelude) = &temporal_prelude {
+            translator
+                .translate_script(prelude)
+                .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
         }
     }
     Ok(translator)

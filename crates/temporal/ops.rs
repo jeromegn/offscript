@@ -5,17 +5,20 @@ use crate::{Args, Kind, Result, Value, range, type_error};
 use alloc::string::String;
 use alloc::vec;
 use core::cmp::Ordering;
-use temporal_rs::fields::{CalendarFields, DateTimeFields};
+use temporal_rs::fields::{CalendarFields, DateTimeFields, YearMonthCalendarFields, ZonedDateTimeFields};
 use temporal_rs::options::{
-    DifferenceSettings, Disambiguation, DisplayCalendar, Overflow, RelativeTo, RoundingIncrement,
-    RoundingMode, RoundingOptions, ToStringRoundingOptions, Unit,
+    DifferenceSettings, Disambiguation, DisplayCalendar, DisplayOffset, DisplayTimeZone,
+    OffsetDisambiguation, Overflow, RelativeTo, RoundingIncrement, RoundingMode, RoundingOptions,
+    ToStringRoundingOptions, Unit,
 };
-use temporal_rs::partial::{PartialDate, PartialDateTime, PartialTime};
+use temporal_rs::parsed_intermediates::ParsedZonedDateTime;
+use temporal_rs::partial::{PartialDate, PartialDateTime, PartialTime, PartialYearMonth, PartialZonedDateTime};
+use timezone_provider::provider::TransitionDirection;
 use temporal_rs::parsers::Precision;
 use timezone_provider::provider::{NormalizedId, ResolvedId, TimeZoneId};
 use temporal_rs::{
-    Calendar, Duration, Instant, MonthCode, PlainDate, PlainDateTime, PlainTime, TimeZone,
-    UtcOffset, ZonedDateTime,
+    Calendar, Duration, Instant, MonthCode, PlainDate, PlainDateTime, PlainMonthDay, PlainTime,
+    PlainYearMonth, TimeZone, UtcOffset, ZonedDateTime,
 };
 
 /// A copy of a Temporal object (CreateTemporalX from another's slots).
@@ -52,6 +55,8 @@ pub const DATE_DIFFERENCE: u32 = 305;
 pub const DATE_COMPARE: u32 = 306;
 pub const DATE_TO_STRING: u32 = 307;
 pub const DATE_TO_DATE_TIME: u32 = 308;
+pub const DATE_TO_YEAR_MONTH: u32 = 309;
+pub const DATE_TO_MONTH_DAY: u32 = 310;
 pub const DATE_TO_ZONED: u32 = 311;
 /// A calendar field of any Temporal object with a date (`CalendarField`).
 pub const CALENDAR_FIELD: u32 = 312;
@@ -84,9 +89,49 @@ pub const DATE_TIME_TO_ZONED: u32 = 510;
 /// The date-time of any Temporal object with a date (midnight for dates).
 pub const DATE_TIME_OF: u32 = 511;
 
-pub const CALENDAR_FROM_STRING: u32 = 800;
+pub const YEAR_MONTH_NEW: u32 = 600;
+pub const YEAR_MONTH_FROM_STRING: u32 = 601;
+pub const YEAR_MONTH_FROM_FIELDS: u32 = 602;
+pub const YEAR_MONTH_WITH: u32 = 603;
+pub const YEAR_MONTH_ADD: u32 = 604;
+pub const YEAR_MONTH_DIFFERENCE: u32 = 605;
+pub const YEAR_MONTH_COMPARE: u32 = 606;
+pub const YEAR_MONTH_TO_STRING: u32 = 607;
+pub const YEAR_MONTH_TO_DATE: u32 = 608;
+
+pub const MONTH_DAY_NEW: u32 = 700;
+pub const MONTH_DAY_FROM_STRING: u32 = 701;
+pub const MONTH_DAY_FROM_FIELDS: u32 = 702;
+pub const MONTH_DAY_WITH: u32 = 703;
+pub const MONTH_DAY_TO_STRING: u32 = 704;
+pub const MONTH_DAY_TO_DATE: u32 = 705;
+
+pub const ZONED_NEW: u32 = 800;
+pub const ZONED_PARSE: u32 = 801;
+pub const ZONED_FROM_STRING: u32 = 802;
+pub const ZONED_FROM_FIELDS: u32 = 803;
+pub const ZONED_WITH: u32 = 804;
+pub const ZONED_ADD: u32 = 805;
+pub const ZONED_DIFFERENCE: u32 = 806;
+pub const ZONED_ROUND: u32 = 807;
+pub const ZONED_EQUALS: u32 = 808;
+pub const ZONED_COMPARE: u32 = 809;
+pub const ZONED_TO_STRING: u32 = 810;
+/// A time or zone field of a ZonedDateTime (`zoned_field`).
+pub const ZONED_FIELD: u32 = 811;
+pub const ZONED_WITH_TIME: u32 = 812;
+pub const ZONED_WITH_ZONE: u32 = 813;
+pub const ZONED_START_OF_DAY: u32 = 814;
+pub const ZONED_TRANSITION: u32 = 815;
 
 pub const ZONE_FROM_STRING: u32 = 900;
+/// A time zone constructor argument: an identifier only.
+pub const ZONE_FROM_IDENTIFIER: u32 = 906;
+pub const CALENDAR_FROM_STRING: u32 = 907;
+/// The current time as a ZonedDateTime (0), PlainDateTime (1), PlainDate
+/// (2) or PlainTime (3) in a time zone.
+pub const NOW_PLAIN: u32 = 908;
+pub const NOW_ZONE_ID: u32 = 909;
 pub const ZONE_IDENTIFIER: u32 = 901;
 pub const ZONE_EQUALS: u32 = 902;
 pub const NOW_INSTANT: u32 = 903;
@@ -189,6 +234,11 @@ pub fn run(op: u32, args: &mut Args) -> Result<Value> {
                 return range("unit is required");
             };
             let relative_to = relative_to(args)?;
+            if relative_to.is_none() {
+                if let Some(total) = exact_total(&this, unit) {
+                    return Ok(Value::Number(total));
+                }
+            }
             Ok(Value::Number(this.total_with_provider(unit, relative_to, &HostZones)?.as_inner()))
         }
         DURATION_TO_STRING => {
@@ -256,10 +306,17 @@ pub fn run(op: u32, args: &mut Args) -> Result<Value> {
             zoned(&this.to_zoned_date_time_with_provider(zone, time, &HostZones)?)
         }
         CALENDAR_FIELD => {
+            if args.peek_kind() == Some(Kind::PlainYearMonth) {
+                let this = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+                let which = args.number() as i32;
+                return year_month_field(&this, which);
+            }
             let this = date_of(args)?;
             let which = args.number() as i32;
             calendar_field(&this, which)
         }
+        DATE_TO_YEAR_MONTH => year_month(&to_date(&args.record(Kind::PlainDate)?)?.to_plain_year_month()?),
+        DATE_TO_MONTH_DAY => month_day(&to_date(&args.record(Kind::PlainDate)?)?.to_plain_month_day()?),
         DATE_OF => date(&date_of(args)?),
 
         TIME_NEW => {
@@ -379,6 +436,234 @@ pub fn run(op: u32, args: &mut Args) -> Result<Value> {
         }
         DATE_TIME_OF => date_time(&date_time_of(args)?),
 
+        YEAR_MONTH_NEW => {
+            let fields = args.fields(Kind::PlainYearMonth);
+            year_month(&to_year_month(&fields)?)
+        }
+        YEAR_MONTH_FROM_STRING => year_month(&PlainYearMonth::from_utf8(args.text()?.as_bytes())?),
+        YEAR_MONTH_FROM_FIELDS => {
+            let calendar_fields = year_month_fields(args)?;
+            let overflow = overflow(args);
+            year_month(&PlainYearMonth::from_partial(PartialYearMonth { calendar_fields, calendar: Calendar::ISO }, overflow)?)
+        }
+        YEAR_MONTH_WITH => {
+            let this = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            let fields = year_month_fields(args)?;
+            let overflow = overflow(args);
+            year_month(&this.with(fields, overflow)?)
+        }
+        YEAR_MONTH_ADD => {
+            let this = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            let duration = to_duration(&args.record(Kind::Duration)?)?;
+            let negative = args.number() < 0.0;
+            let overflow = overflow(args).unwrap_or(Overflow::Constrain);
+            let result = if negative { this.subtract(&duration, overflow)? } else { this.add(&duration, overflow)? };
+            year_month(&result)
+        }
+        YEAR_MONTH_DIFFERENCE => {
+            let this = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            let other = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            let since = args.number() != 0.0;
+            let settings = difference_settings(args)?;
+            let result = if since { this.since(&other, settings)? } else { this.until(&other, settings)? };
+            duration(&result)
+        }
+        YEAR_MONTH_COMPARE => {
+            let one = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            let two = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            Ok(ordering(one.compare_iso(&two)))
+        }
+        YEAR_MONTH_TO_STRING => {
+            let this = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            Ok(Value::Text(this.to_ixdtf_string(display_calendar(args)?)))
+        }
+        YEAR_MONTH_TO_DATE => {
+            let this = to_year_month(&args.record(Kind::PlainYearMonth)?)?;
+            let day = args.optional().map(saturate_u8);
+            let fields = CalendarFields { day, ..CalendarFields::new() };
+            date(&this.to_plain_date(Some(fields))?)
+        }
+
+        MONTH_DAY_NEW => {
+            let fields = args.fields(Kind::PlainMonthDay);
+            month_day(&to_month_day(&fields)?)
+        }
+        MONTH_DAY_FROM_STRING => month_day(&PlainMonthDay::from_utf8(args.text()?.as_bytes())?),
+        MONTH_DAY_FROM_FIELDS => {
+            let calendar_fields = calendar_fields(args)?;
+            let overflow = overflow(args);
+            month_day(&PlainMonthDay::from_partial(PartialDate { calendar_fields, calendar: Calendar::ISO }, overflow)?)
+        }
+        MONTH_DAY_WITH => {
+            let this = to_month_day(&args.record(Kind::PlainMonthDay)?)?;
+            let fields = calendar_fields(args)?;
+            let overflow = overflow(args);
+            month_day(&this.with(fields, overflow)?)
+        }
+        MONTH_DAY_TO_STRING => {
+            let this = to_month_day(&args.record(Kind::PlainMonthDay)?)?;
+            Ok(Value::Text(this.to_ixdtf_string(display_calendar(args)?)))
+        }
+        MONTH_DAY_TO_DATE => {
+            let this = to_month_day(&args.record(Kind::PlainMonthDay)?)?;
+            let year = args.optional().map(saturate_i32);
+            let fields = CalendarFields { year, ..CalendarFields::new() };
+            date(&this.to_plain_date(Some(fields))?)
+        }
+
+        ZONED_NEW => {
+            let fields = args.fields(Kind::ZonedDateTime);
+            zoned(&to_zoned(&fields)?)
+        }
+        ZONED_PARSE => {
+            ParsedZonedDateTime::from_utf8_with_provider(args.text()?.as_bytes(), &HostZones)?;
+            Ok(Value::Undefined)
+        }
+        ZONED_FROM_STRING => {
+            let text = args.text()?;
+            let disambiguation = disambiguation(args)?;
+            let offset_option = offset_option(args)?.unwrap_or(OffsetDisambiguation::Reject);
+            zoned(&ZonedDateTime::from_utf8_with_provider(text.as_bytes(), disambiguation, offset_option, &HostZones)?)
+        }
+        ZONED_FROM_FIELDS => {
+            let calendar_fields = calendar_fields(args)?;
+            let overflow_code = args.optional();
+            let time = partial_time(args, overflow_code)?;
+            let offset = optional_offset(args)?;
+            let timezone = Some(zone(args)?);
+            let disambiguation = disambiguation(args)?;
+            let offset_option = offset_option(args)?;
+            let partial = PartialZonedDateTime {
+                fields: ZonedDateTimeFields { calendar_fields, time, offset },
+                timezone,
+                calendar: Calendar::ISO,
+            };
+            zoned(&ZonedDateTime::from_partial_with_provider(
+                partial,
+                overflow_of(overflow_code),
+                Some(disambiguation),
+                offset_option,
+                &HostZones,
+            )?)
+        }
+        ZONED_WITH => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let calendar_fields = calendar_fields(args)?;
+            let overflow_code = args.optional();
+            let time = partial_time(args, overflow_code)?;
+            let offset = optional_offset(args)?;
+            let disambiguation = disambiguation(args)?;
+            let offset_option = offset_option(args)?;
+            let fields = ZonedDateTimeFields { calendar_fields, time, offset };
+            zoned(&this.with_with_provider(fields, Some(disambiguation), offset_option, overflow_of(overflow_code), &HostZones)?)
+        }
+        ZONED_ADD => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let duration = to_duration(&args.record(Kind::Duration)?)?;
+            let negative = args.number() < 0.0;
+            let overflow = overflow(args);
+            let result = if negative {
+                this.subtract_with_provider(&duration, overflow, &HostZones)?
+            } else {
+                this.add_with_provider(&duration, overflow, &HostZones)?
+            };
+            zoned(&result)
+        }
+        ZONED_DIFFERENCE => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let other = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let since = args.number() != 0.0;
+            let settings = difference_settings(args)?;
+            let result = if since {
+                this.since_with_provider(&other, settings, &HostZones)?
+            } else {
+                this.until_with_provider(&other, settings, &HostZones)?
+            };
+            duration(&result)
+        }
+        ZONED_ROUND => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let mut options = RoundingOptions::default();
+            options.smallest_unit = unit(args)?;
+            options.rounding_mode = rounding_mode(args)?;
+            options.increment = increment(args)?;
+            zoned(&this.round_with_provider(options, &HostZones)?)
+        }
+        ZONED_EQUALS => {
+            let one = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let two = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            Ok(Value::Boolean(one.equals_with_provider(&two, &HostZones)?))
+        }
+        ZONED_COMPARE => {
+            let one = to_instant(&args.record(Kind::ZonedDateTime)?)?;
+            let two = to_instant(&args.record(Kind::ZonedDateTime)?)?;
+            Ok(ordering(one.as_i128().cmp(&two.as_i128())))
+        }
+        ZONED_TO_STRING => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let options = to_string_options(args)?;
+            let display_calendar = display_calendar(args)?;
+            let display_offset = if args.code() == Some(1) { DisplayOffset::Never } else { DisplayOffset::Auto };
+            let display_time_zone = match args.code() {
+                Some(1) => DisplayTimeZone::Never,
+                Some(2) => DisplayTimeZone::Critical,
+                _ => DisplayTimeZone::Auto,
+            };
+            Ok(Value::Text(this.to_ixdtf_string_with_provider(
+                display_offset,
+                display_time_zone,
+                display_calendar,
+                options,
+                &HostZones,
+            )?))
+        }
+        ZONED_FIELD => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let which = args.number() as i32;
+            zoned_field(&this, which)
+        }
+        ZONED_WITH_TIME => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let time = optional_time(args)?;
+            zoned(&this.with_plain_time_and_provider(time, &HostZones)?)
+        }
+        ZONED_WITH_ZONE => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let zone = zone(args)?;
+            zoned(&this.with_time_zone_with_provider(zone, &HostZones)?)
+        }
+        ZONED_START_OF_DAY => zoned(&to_zoned(&args.record(Kind::ZonedDateTime)?)?.start_of_day_with_provider(&HostZones)?),
+        ZONED_TRANSITION => {
+            let this = to_zoned(&args.record(Kind::ZonedDateTime)?)?;
+            let direction = if args.number() == 0.0 { TransitionDirection::Next } else { TransitionDirection::Previous };
+            match this.get_time_zone_transition_with_provider(direction, &HostZones)? {
+                Some(result) => zoned(&result),
+                None => Ok(Value::Null),
+            }
+        }
+
+        ZONE_FROM_IDENTIFIER => {
+            let zone = TimeZone::try_from_identifier_str_with_provider(&args.text()?, &HostZones)?;
+            let (kind, a, b) = zone_fields(&zone);
+            Ok(Value::Numbers(vec![kind, a, b]))
+        }
+        NOW_PLAIN => {
+            let which = args.number();
+            let zone = match optional_zone(args)? {
+                Some(zone) => zone,
+                None => system_zone(),
+            };
+            let now = Instant::try_new(crate::zones::now_ns())?;
+            let zoned_now = now.to_zoned_date_time_iso_with_provider(zone, &HostZones)?;
+            match which as i32 {
+                0 => zoned(&zoned_now),
+                1 => date_time(&zoned_now.to_plain_date_time()),
+                2 => date(&zoned_now.to_plain_date()),
+                _ => time(&zoned_now.to_plain_time()),
+            }
+        }
+        NOW_ZONE_ID => Ok(Value::Text(system_zone().identifier_with_provider(&HostZones)?)),
+
         CALENDAR_FROM_STRING => {
             // ToTemporalCalendarIdentifier for a string: a calendar identifier
             // or the calendar of an ISO string.
@@ -427,14 +712,7 @@ pub fn run(op: u32, args: &mut Args) -> Result<Value> {
         }
         NOW_INSTANT => instant(&Instant::try_new(crate::zones::now_ns())?),
         NOW_ZONE => {
-            let name = crate::zones::system_time_zone();
-            let zone = if name.is_empty() {
-                TimeZone::utc_with_provider(&HostZones)
-            } else {
-                TimeZone::try_from_identifier_str_with_provider(&name, &HostZones)
-                    .unwrap_or_else(|_| TimeZone::utc_with_provider(&HostZones))
-            };
-            let (kind, a, b) = zone_fields(&zone);
+            let (kind, a, b) = zone_fields(&system_zone());
             Ok(Value::Numbers(vec![kind, a, b]))
         }
         _ => type_error("Unknown Temporal operation"),
@@ -693,9 +971,7 @@ pub fn date_time_of(args: &mut Args) -> Result<PlainDateTime> {
     match kind {
         Kind::PlainDateTime => to_date_time(&fields),
         Kind::ZonedDateTime => Ok(to_zoned(&fields)?.to_plain_date_time()),
-        Kind::PlainDate | Kind::PlainYearMonth | Kind::PlainMonthDay => {
-            Ok(to_date(&fields)?.to_plain_date_time(None)?)
-        }
+        Kind::PlainDate => Ok(to_date(&fields)?.to_plain_date_time(None)?),
         _ => type_error("Not a Temporal object with a date"),
     }
 }
@@ -707,8 +983,7 @@ pub fn date_of(args: &mut Args) -> Result<PlainDate> {
     };
     let fields = args.fields(kind);
     match kind {
-        Kind::PlainDate | Kind::PlainYearMonth | Kind::PlainMonthDay => to_date(&fields),
-        Kind::PlainDateTime => to_date(&fields),
+        Kind::PlainDate | Kind::PlainMonthDay | Kind::PlainDateTime => to_date(&fields),
         Kind::ZonedDateTime => Ok(to_zoned(&fields)?.to_plain_date()),
         _ => type_error("Not a Temporal object with a date"),
     }
@@ -823,6 +1098,187 @@ fn calendar_field(date: &PlainDate, which: i32) -> Result<Value> {
         13 => date.era().map_or(Value::Undefined, |era| Value::Text(String::from(era.as_str()))),
         14 => date.era_year().map_or(Value::Undefined, |year| number(year.into())),
         _ => return type_error("Unknown calendar field"),
+    })
+}
+
+/// Duration.prototype.total of a duration without calendar units in a unit
+/// of at most a day, without relativeTo: the exact quotient of its
+/// nanoseconds, correctly rounded to a Number as the specification requires
+/// (temporal_rs divides in floating point). None where that does not apply.
+fn exact_total(duration: &Duration, unit: Unit) -> Option<f64> {
+    if duration.years() != 0 || duration.months() != 0 || duration.weeks() != 0 {
+        return None;
+    }
+    let divisor: i128 = match unit {
+        Unit::Nanosecond => 1,
+        Unit::Microsecond => 1_000,
+        Unit::Millisecond => 1_000_000,
+        Unit::Second => 1_000_000_000,
+        Unit::Minute => 60_000_000_000,
+        Unit::Hour => 3_600_000_000_000,
+        Unit::Day => 86_400_000_000_000,
+        _ => return None,
+    };
+    let total = i128::from(duration.days()) * 86_400_000_000_000
+        + i128::from(duration.hours()) * 3_600_000_000_000
+        + i128::from(duration.minutes()) * 60_000_000_000
+        + i128::from(duration.seconds()) * 1_000_000_000
+        + i128::from(duration.milliseconds()) * 1_000_000
+        + duration.microseconds().checked_mul(1_000)?
+        + duration.nanoseconds();
+    Some(quotient(total, divisor))
+}
+
+/// `numerator / divisor` correctly rounded (to nearest, ties to even), in
+/// integer arithmetic: the quotient scaled to at least 54 significant bits,
+/// then rounded to 53 using the discarded bits and the remainder.
+fn quotient(numerator: i128, divisor: i128) -> f64 {
+    let negative = numerator < 0;
+    let n = numerator.unsigned_abs();
+    let d = divisor.unsigned_abs();
+    if n == 0 || d == 0 {
+        return 0.0;
+    }
+    let bits = |x: u128| 128 - x.leading_zeros() as i32;
+    // n < 2^84 and d < 2^47 here, so the shifted numerator stays below 2^102.
+    let k = (54 + bits(d) - bits(n)).max(0);
+    let scaled = n << k;
+    let q = scaled / d;
+    let r = scaled % d;
+    let s = (bits(q) - 53).max(0);
+    let mut m = q >> s;
+    let round_up = if s == 0 {
+        2 * r > d || (2 * r == d && m & 1 == 1)
+    } else {
+        let low = q & ((1u128 << s) - 1);
+        let half = 1u128 << (s - 1);
+        low > half || (low == half && (r != 0 || m & 1 == 1))
+    };
+    if round_up {
+        m += 1;
+    }
+    // A power of two in the normal range: exact scaling.
+    let scale = f64::from_bits(((1023 + i64::from(s - k)) as u64) << 52);
+    let value = (m as f64) * scale;
+    if negative { -value } else { value }
+}
+
+/// SystemTimeZoneIdentifier: the host's zone, or UTC.
+fn system_zone() -> TimeZone {
+    let name = crate::zones::system_time_zone();
+    if name.is_empty() {
+        return TimeZone::utc_with_provider(&HostZones);
+    }
+    TimeZone::try_from_identifier_str_with_provider(&name, &HostZones)
+        .unwrap_or_else(|_| TimeZone::utc_with_provider(&HostZones))
+}
+
+/// offset: 0 use, 1 prefer, 2 ignore, 3 reject; undefined for the default.
+fn offset_option(args: &mut Args) -> Result<Option<OffsetDisambiguation>> {
+    Ok(match args.code() {
+        None => None,
+        Some(0) => Some(OffsetDisambiguation::Use),
+        Some(1) => Some(OffsetDisambiguation::Prefer),
+        Some(2) => Some(OffsetDisambiguation::Ignore),
+        Some(3) => Some(OffsetDisambiguation::Reject),
+        Some(_) => return range("Invalid offset option"),
+    })
+}
+
+/// An offset string (a text slot), or undefined.
+fn optional_offset(args: &mut Args) -> Result<Option<UtcOffset>> {
+    if args.peek_present() {
+        Ok(Some(UtcOffset::from_utf8(args.text()?.as_bytes())?))
+    } else {
+        args.number();
+        Ok(None)
+    }
+}
+
+/// year, month and monthCode of a year-month; NaN where absent.
+fn year_month_fields(args: &mut Args) -> Result<YearMonthCalendarFields> {
+    let mut fields = YearMonthCalendarFields::new();
+    fields.year = args.optional().map(saturate_i32);
+    fields.month = args.optional().map(saturate_u8);
+    if args.peek_present() {
+        fields.month_code = Some(MonthCode::try_from_utf8(args.text()?.as_bytes())?);
+    } else {
+        args.number();
+    }
+    Ok(fields)
+}
+
+pub fn to_year_month(fields: &[f64; 10]) -> Result<PlainYearMonth> {
+    Ok(PlainYearMonth::try_new_iso(saturate_i32(fields[0]), saturate_u8(fields[1]), Some(saturate_u8(fields[2])))?)
+}
+
+pub fn year_month(value: &PlainYearMonth) -> Result<Value> {
+    require_iso(value.calendar())?;
+    let mut fields = [0.0; 10];
+    fields[..4].copy_from_slice(&[
+        f64::from(value.year()),
+        f64::from(value.month()),
+        f64::from(value.reference_day()),
+        0.0,
+    ]);
+    Ok(Value::Object(Kind::PlainYearMonth, fields))
+}
+
+pub fn to_month_day(fields: &[f64; 10]) -> Result<PlainMonthDay> {
+    Ok(PlainMonthDay::new_with_overflow(
+        saturate_u8(fields[1]),
+        saturate_u8(fields[2]),
+        Calendar::ISO,
+        Overflow::Reject,
+        Some(saturate_i32(fields[0])),
+    )?)
+}
+
+pub fn month_day(value: &PlainMonthDay) -> Result<Value> {
+    require_iso(value.calendar())?;
+    let mut fields = [0.0; 10];
+    fields[..4].copy_from_slice(&[
+        f64::from(value.reference_year()),
+        f64::from(value.month_code().to_month_integer()),
+        f64::from(value.day()),
+        0.0,
+    ]);
+    Ok(Value::Object(Kind::PlainMonthDay, fields))
+}
+
+/// The calendar fields of a year-month (CALENDAR_FIELD's selectors).
+fn year_month_field(value: &PlainYearMonth, which: i32) -> Result<Value> {
+    let number = |value: i64| Value::Number(value as f64);
+    Ok(match which {
+        0 => number(value.year().into()),
+        1 => number(value.month().into()),
+        2 => Value::Text(String::from(value.month_code().as_str())),
+        9 => number(value.days_in_month().into()),
+        10 => number(value.days_in_year().into()),
+        11 => number(value.months_in_year().into()),
+        12 => Value::Boolean(value.in_leap_year()),
+        13 => value.era().map_or(Value::Undefined, |era| Value::Text(String::from(era.as_str()))),
+        14 => value.era_year().map_or(Value::Undefined, |year| number(year.into())),
+        _ => return type_error("Unknown year-month field"),
+    })
+}
+
+/// The time and zone fields of a ZonedDateTime: hour (0) to nanosecond
+/// (5), offsetNanoseconds (6), offset (7), hoursInDay (8), timeZoneId (9).
+fn zoned_field(value: &ZonedDateTime, which: i32) -> Result<Value> {
+    let number = |value: i64| Value::Number(value as f64);
+    Ok(match which {
+        0 => number(value.hour().into()),
+        1 => number(value.minute().into()),
+        2 => number(value.second().into()),
+        3 => number(value.millisecond().into()),
+        4 => number(value.microsecond().into()),
+        5 => number(value.nanosecond().into()),
+        6 => number(value.offset_nanoseconds()),
+        7 => Value::Text(value.offset()),
+        8 => Value::Number(value.hours_in_day_with_provider(&HostZones)?),
+        9 => Value::Text(value.time_zone().identifier_with_provider(&HostZones)?),
+        _ => return type_error("Unknown ZonedDateTime field"),
     })
 }
 

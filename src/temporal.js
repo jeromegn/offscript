@@ -14,14 +14,15 @@
 // and lib.rs. Intrinsics are captured once, so later changes to globals or
 // prototypes cannot alter Temporal's behavior.
 (function (es, ObjectCtor, SymbolCtor, BigIntCtor, MathObject, FunctionPrototype,
-  TypeErrorCtor, RangeErrorCtor, StringPrototype, ArrayPrototype) {
+  TypeErrorCtor, RangeErrorCtor, StringPrototype, DateCtor) {
   'use strict';
   var call = es.temporal_call;
   var init = es.temporal_init;
   var kindOf = es.temporal_kind;
   var field = es.temporal_field;
-  var builtin = es.temporal_builtin;
   var register = es.temporal_register;
+  var dateValue = es.temporal_date_value;
+  var defineBuiltins = es.temporal_define;
   var defineProperty = ObjectCtor.defineProperty;
   var create = ObjectCtor.create;
   var toStringTag = SymbolCtor.toStringTag;
@@ -48,7 +49,8 @@
     OP_RELATIVE_TO_FROM_STRING = 210;
   var OP_DATE_NEW = 300, OP_DATE_FROM_STRING = 301, OP_DATE_FROM_FIELDS = 302, OP_DATE_WITH = 303,
     OP_DATE_ADD = 304, OP_DATE_DIFFERENCE = 305, OP_DATE_COMPARE = 306, OP_DATE_TO_STRING = 307,
-    OP_DATE_TO_DATE_TIME = 308, OP_DATE_TO_ZONED = 311, OP_CALENDAR_FIELD = 312, OP_DATE_OF = 313;
+    OP_DATE_TO_DATE_TIME = 308, OP_DATE_TO_YEAR_MONTH = 309, OP_DATE_TO_MONTH_DAY = 310,
+    OP_DATE_TO_ZONED = 311, OP_CALENDAR_FIELD = 312, OP_DATE_OF = 313;
   var OP_TIME_NEW = 400, OP_TIME_FROM_STRING = 401, OP_TIME_FROM_FIELDS = 402, OP_TIME_WITH = 403,
     OP_TIME_ADD = 404, OP_TIME_DIFFERENCE = 405, OP_TIME_ROUND = 406, OP_TIME_COMPARE = 407,
     OP_TIME_TO_STRING = 408, OP_TIME_OF = 409;
@@ -56,8 +58,18 @@
     OP_DATE_TIME_WITH = 503, OP_DATE_TIME_ADD = 504, OP_DATE_TIME_DIFFERENCE = 505,
     OP_DATE_TIME_ROUND = 506, OP_DATE_TIME_COMPARE = 507, OP_DATE_TIME_TO_STRING = 508,
     OP_DATE_TIME_WITH_TIME = 509, OP_DATE_TIME_TO_ZONED = 510, OP_DATE_TIME_OF = 511;
-  var OP_CALENDAR_FROM_STRING = 800;
-  var OP_ZONE_FROM_STRING = 900, OP_OFFSET_PARSE = 905;
+  var OP_YEAR_MONTH_NEW = 600, OP_YEAR_MONTH_FROM_STRING = 601, OP_YEAR_MONTH_FROM_FIELDS = 602,
+    OP_YEAR_MONTH_WITH = 603, OP_YEAR_MONTH_ADD = 604, OP_YEAR_MONTH_DIFFERENCE = 605,
+    OP_YEAR_MONTH_COMPARE = 606, OP_YEAR_MONTH_TO_STRING = 607, OP_YEAR_MONTH_TO_DATE = 608;
+  var OP_MONTH_DAY_NEW = 700, OP_MONTH_DAY_FROM_STRING = 701, OP_MONTH_DAY_FROM_FIELDS = 702,
+    OP_MONTH_DAY_WITH = 703, OP_MONTH_DAY_TO_STRING = 704, OP_MONTH_DAY_TO_DATE = 705;
+  var OP_ZONED_NEW = 800, OP_ZONED_PARSE = 801, OP_ZONED_FROM_STRING = 802, OP_ZONED_FROM_FIELDS = 803,
+    OP_ZONED_WITH = 804, OP_ZONED_ADD = 805, OP_ZONED_DIFFERENCE = 806, OP_ZONED_ROUND = 807,
+    OP_ZONED_EQUALS = 808, OP_ZONED_COMPARE = 809, OP_ZONED_TO_STRING = 810, OP_ZONED_FIELD = 811,
+    OP_ZONED_WITH_TIME = 812, OP_ZONED_WITH_ZONE = 813, OP_ZONED_START_OF_DAY = 814,
+    OP_ZONED_TRANSITION = 815;
+  var OP_ZONE_FROM_STRING = 900, OP_NOW_INSTANT = 903, OP_OFFSET_PARSE = 905,
+    OP_ZONE_FROM_IDENTIFIER = 906, OP_CALENDAR_FROM_STRING = 907, OP_NOW_PLAIN = 908, OP_NOW_ZONE_ID = 909;
 
   // ==== Abstract operations of ECMA-262 ====
 
@@ -143,8 +155,9 @@
   function getChoice(options, property, names, fallback) {
     var value = options[property];
     if (value === undefined) return fallback;
-    var index = indexOfName(names, ToString(value));
-    if (index < 0) throw new RangeErrorCtor(`Invalid ${property}: ${ToString(value)}`);
+    var text = ToString(value);
+    var index = indexOfName(names, text);
+    if (index < 0) throw new RangeErrorCtor(`Invalid ${property}: ${text}`);
     return index;
   }
 
@@ -270,20 +283,10 @@
     defineProperty(target, name, { value: value, writable: true, enumerable: false, configurable: true });
   }
 
-  // [name, function, ...]: built-in methods without [[Construct]].
-  function methods(target, list) {
-    for (var i = 0; i < list.length; i += 2) {
-      builtin(list[i + 1], list[i]);
-      define(target, list[i], list[i + 1]);
-    }
-  }
-
-  function getters(target, list) {
-    for (var i = 0; i < list.length; i += 2) {
-      builtin(list[i + 1], `get ${list[i]}`);
-      defineProperty(target, list[i], { get: list[i + 1], set: undefined, enumerable: false, configurable: true });
-    }
-  }
+  // [name, function, ...]: built-in methods without [[Construct]], and
+  // getters (temporal_define, which needs no descriptor objects).
+  function methods(target, list) { defineBuiltins(target, list, 0); }
+  function getters(target, list) { defineBuiltins(target, list, 1); }
 
   function setupClass(constructor, kind, proto, statics) {
     defineProperty(constructor, 'prototype', { writable: false });
@@ -753,11 +756,12 @@
     return code;
   }
 
-  // ToOffsetString, kept as offset nanoseconds.
+  // ToOffsetString
   function ToOffset(value) {
     var offset = ToPrimitive(value, 'string');
     if (typeof offset !== 'string') throw new TypeErrorCtor('offset must be a string');
-    return call(OP_OFFSET_PARSE, offset);
+    call(OP_OFFSET_PARSE, offset);
+    return offset;
   }
 
   function convertField(index, value) {
@@ -1336,15 +1340,560 @@
     if (f[F_TIME_ZONE] === undefined) {
       return call(OP_DATE_FROM_FIELDS, f[0], f[1], f[2], f[3], 0);
     }
-    return zonedFromFields(f, 0, f[F_OFFSET] === undefined ? OFFSET_WALL : OFFSET_OPTION, 0, OFFSET_REJECT, true);
+    return zonedFromFields(f, 0, 0, OFFSET_REJECT);
   }
 
-  // ==== Placeholders for the types that follow ====
+  // ==== Temporal.PlainYearMonth ====
 
-  var OFFSET_WALL = 0, OFFSET_OPTION = 1, OFFSET_REJECT = 3;
-  function zonedFromFields() {
-    throw new TypeErrorCtor('Temporal.ZonedDateTime is not supported yet');
+  var YEAR_MONTH_MASK = (1 << F_YEAR) | (1 << F_MONTH) | (1 << F_MONTH_CODE);
+
+  function PlainYearMonth(isoYear, isoMonth, calendar = undefined, referenceISODay = undefined) {
+    if (new.target === undefined) throw new TypeErrorCtor('Constructor Temporal.PlainYearMonth requires new');
+    var y = ToIntegerWithTruncation(isoYear);
+    var m = ToIntegerWithTruncation(isoMonth);
+    var c = constructorCalendar(calendar);
+    var ref = referenceISODay === undefined ? 1 : ToIntegerWithTruncation(referenceISODay);
+    init(this, OP_YEAR_MONTH_NEW, y, m, ref, c);
   }
+  var PlainYearMonthPrototype = PlainYearMonth.prototype;
+
+  // ToTemporalYearMonth; a PlainYearMonth is returned itself.
+  function ToTemporalYearMonth(item, options) {
+    if (isObject(item)) {
+      if (kindOf(item) === PLAIN_YEAR_MONTH) {
+        getOverflow(GetOptionsObject(options));
+        return item;
+      }
+      bagCalendar(item);
+      var f = prepareFields(item, YEAR_MONTH_MASK, LIST, 0);
+      var overflow = getOverflow(GetOptionsObject(options));
+      return call(OP_YEAR_MONTH_FROM_FIELDS, f[0], f[1], f[2], overflow);
+    }
+    if (typeof item !== 'string') throw new TypeErrorCtor('Year-month must be a string or object');
+    var result = call(OP_YEAR_MONTH_FROM_STRING, item);
+    getOverflow(GetOptionsObject(options));
+    return result;
+  }
+
+  function yearMonthFrom(item, options = undefined) {
+    return copyIfSame(ToTemporalYearMonth(item, options), item);
+  }
+
+  function yearMonthCompare(one, two) {
+    return call(OP_YEAR_MONTH_COMPARE, ToTemporalYearMonth(one, undefined), ToTemporalYearMonth(two, undefined));
+  }
+
+  function yearMonthWith(temporalYearMonthLike, options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    requirePartial(temporalYearMonthLike);
+    var f = prepareFields(temporalYearMonthLike, YEAR_MONTH_MASK, PARTIAL, 0);
+    var overflow = getOverflow(GetOptionsObject(options));
+    return call(OP_YEAR_MONTH_WITH, this, f[0], f[1], f[2], overflow);
+  }
+
+  function yearMonthAddition(yearMonth, sign, temporalDurationLike, options) {
+    var duration = ToTemporalDuration(temporalDurationLike);
+    var overflow = getOverflow(GetOptionsObject(options));
+    return call(OP_YEAR_MONTH_ADD, yearMonth, duration, sign, overflow);
+  }
+
+  function yearMonthAdd(temporalDurationLike, options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return yearMonthAddition(this, 1, temporalDurationLike, options);
+  }
+
+  function yearMonthSubtract(temporalDurationLike, options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return yearMonthAddition(this, -1, temporalDurationLike, options);
+  }
+
+  function yearMonthDifference(yearMonth, since, other, options) {
+    other = ToTemporalYearMonth(other, undefined);
+    var settings = differenceSettings(GetOptionsObject(options), DATE, [WEEK, DAY]);
+    return call(OP_YEAR_MONTH_DIFFERENCE, yearMonth, other, since, settings[0], settings[1], settings[2], settings[3]);
+  }
+
+  function yearMonthUntil(other, options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return yearMonthDifference(this, 0, other, options);
+  }
+
+  function yearMonthSince(other, options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return yearMonthDifference(this, 1, other, options);
+  }
+
+  function yearMonthEquals(other) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    other = ToTemporalYearMonth(other, undefined);
+    return field(this, 0) === field(other, 0) && field(this, 1) === field(other, 1) &&
+      field(this, 2) === field(other, 2) && field(this, 3) === field(other, 3);
+  }
+
+  function yearMonthToPlainDate(item) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    if (!isObject(item)) throw new TypeErrorCtor('Argument must be an object');
+    var f = prepareFields(item, 1 << F_DAY, LIST, 0);
+    return call(OP_YEAR_MONTH_TO_DATE, this, f[F_DAY]);
+  }
+
+  function yearMonthToString(options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return call(OP_YEAR_MONTH_TO_STRING, this, getCalendarName(GetOptionsObject(options)));
+  }
+
+  function yearMonthToJSON() {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return call(OP_YEAR_MONTH_TO_STRING, this, 0);
+  }
+
+  function yearMonthToLocaleString(locales = undefined, options = undefined) {
+    requireKind(this, PLAIN_YEAR_MONTH);
+    return call(OP_YEAR_MONTH_TO_STRING, this, 0);
+  }
+
+  setupClass(PlainYearMonth, PLAIN_YEAR_MONTH, PlainYearMonthPrototype, [
+    'from', yearMonthFrom,
+    'compare', yearMonthCompare,
+  ]);
+  getters(PlainYearMonthPrototype, calendarGetters(PLAIN_YEAR_MONTH, [CF_ERA, CF_ERA_YEAR, CF_YEAR, CF_MONTH,
+    CF_MONTH_CODE, CF_DAYS_IN_YEAR, CF_DAYS_IN_MONTH, CF_MONTHS_IN_YEAR, CF_IN_LEAP_YEAR]));
+  methods(PlainYearMonthPrototype, [
+    'with', yearMonthWith,
+    'add', yearMonthAdd,
+    'subtract', yearMonthSubtract,
+    'until', yearMonthUntil,
+    'since', yearMonthSince,
+    'equals', yearMonthEquals,
+    'toString', yearMonthToString,
+    'toLocaleString', yearMonthToLocaleString,
+    'toJSON', yearMonthToJSON,
+    'valueOf', valueOf,
+    'toPlainDate', yearMonthToPlainDate,
+  ]);
+
+  // ==== Temporal.PlainMonthDay ====
+
+  function PlainMonthDay(isoMonth, isoDay, calendar = undefined, referenceISOYear = undefined) {
+    if (new.target === undefined) throw new TypeErrorCtor('Constructor Temporal.PlainMonthDay requires new');
+    var m = ToIntegerWithTruncation(isoMonth);
+    var d = ToIntegerWithTruncation(isoDay);
+    var c = constructorCalendar(calendar);
+    var y = referenceISOYear === undefined ? 1972 : ToIntegerWithTruncation(referenceISOYear);
+    init(this, OP_MONTH_DAY_NEW, y, m, d, c);
+  }
+  var PlainMonthDayPrototype = PlainMonthDay.prototype;
+
+  // ToTemporalMonthDay; a PlainMonthDay is returned itself.
+  function ToTemporalMonthDay(item, options) {
+    if (isObject(item)) {
+      if (kindOf(item) === PLAIN_MONTH_DAY) {
+        getOverflow(GetOptionsObject(options));
+        return item;
+      }
+      bagCalendar(item);
+      var f = prepareFields(item, DATE_MASK, LIST, 0);
+      var overflow = getOverflow(GetOptionsObject(options));
+      return call(OP_MONTH_DAY_FROM_FIELDS, f[0], f[1], f[2], f[3], overflow);
+    }
+    if (typeof item !== 'string') throw new TypeErrorCtor('Month-day must be a string or object');
+    var result = call(OP_MONTH_DAY_FROM_STRING, item);
+    getOverflow(GetOptionsObject(options));
+    return result;
+  }
+
+  function monthDayFrom(item, options = undefined) {
+    return copyIfSame(ToTemporalMonthDay(item, options), item);
+  }
+
+  function monthDayWith(temporalMonthDayLike, options = undefined) {
+    requireKind(this, PLAIN_MONTH_DAY);
+    requirePartial(temporalMonthDayLike);
+    var f = prepareFields(temporalMonthDayLike, DATE_MASK, PARTIAL, 0);
+    var overflow = getOverflow(GetOptionsObject(options));
+    return call(OP_MONTH_DAY_WITH, this, f[0], f[1], f[2], f[3], overflow);
+  }
+
+  function monthDayEquals(other) {
+    requireKind(this, PLAIN_MONTH_DAY);
+    other = ToTemporalMonthDay(other, undefined);
+    return field(this, 0) === field(other, 0) && field(this, 1) === field(other, 1) &&
+      field(this, 2) === field(other, 2) && field(this, 3) === field(other, 3);
+  }
+
+  function monthDayToPlainDate(item) {
+    requireKind(this, PLAIN_MONTH_DAY);
+    if (!isObject(item)) throw new TypeErrorCtor('Argument must be an object');
+    var f = prepareFields(item, 1 << F_YEAR, LIST, 0);
+    return call(OP_MONTH_DAY_TO_DATE, this, f[F_YEAR]);
+  }
+
+  function monthDayToString(options = undefined) {
+    requireKind(this, PLAIN_MONTH_DAY);
+    return call(OP_MONTH_DAY_TO_STRING, this, getCalendarName(GetOptionsObject(options)));
+  }
+
+  function monthDayToJSON() {
+    requireKind(this, PLAIN_MONTH_DAY);
+    return call(OP_MONTH_DAY_TO_STRING, this, 0);
+  }
+
+  function monthDayToLocaleString(locales = undefined, options = undefined) {
+    requireKind(this, PLAIN_MONTH_DAY);
+    return call(OP_MONTH_DAY_TO_STRING, this, 0);
+  }
+
+  setupClass(PlainMonthDay, PLAIN_MONTH_DAY, PlainMonthDayPrototype, [
+    'from', monthDayFrom,
+  ]);
+  getters(PlainMonthDayPrototype, calendarGetters(PLAIN_MONTH_DAY, [CF_MONTH_CODE, CF_DAY]));
+  methods(PlainMonthDayPrototype, [
+    'with', monthDayWith,
+    'equals', monthDayEquals,
+    'toString', monthDayToString,
+    'toLocaleString', monthDayToLocaleString,
+    'toJSON', monthDayToJSON,
+    'valueOf', valueOf,
+    'toPlainDate', monthDayToPlainDate,
+  ]);
+
+  function dateToPlainYearMonth() {
+    requireKind(this, PLAIN_DATE);
+    return call(OP_DATE_TO_YEAR_MONTH, this);
+  }
+
+  function dateToPlainMonthDay() {
+    requireKind(this, PLAIN_DATE);
+    return call(OP_DATE_TO_MONTH_DAY, this);
+  }
+
+  methods(PlainDatePrototype, [
+    'toPlainYearMonth', dateToPlainYearMonth,
+    'toPlainMonthDay', dateToPlainMonthDay,
+  ]);
+
+  // ==== Temporal.ZonedDateTime ====
+
+  var OFFSET_OPTIONS = ['use', 'prefer', 'ignore', 'reject'];
+  var OFFSET_USE = 0, OFFSET_PREFER = 1, OFFSET_IGNORE = 2, OFFSET_REJECT = 3;
+  function getOffsetOption(options, fallback) { return getChoice(options, 'offset', OFFSET_OPTIONS, fallback); }
+
+  // ZonedDateTime fields: date, time, offset, time zone.
+  var ZONED_MASK = DATE_MASK | TIME_MASK | OFFSET_MASK | ZONE_MASK;
+
+  function zonedFromFields(f, overflow, disambiguation, offsetOption) {
+    var zone = f[F_TIME_ZONE];
+    return call(OP_ZONED_FROM_FIELDS, f[0], f[1], f[2], f[3], overflow, f[4], f[5], f[6], f[7], f[8], f[9],
+      f[F_OFFSET], zone[0], zone[1], zone[2], disambiguation, offsetOption);
+  }
+
+  // A constructor's time zone argument: an identifier, not an ISO string.
+  function constructorTimeZone(value) {
+    if (typeof value !== 'string') throw new TypeErrorCtor('Time zone must be a string');
+    return call(OP_ZONE_FROM_IDENTIFIER, value);
+  }
+
+  function ZonedDateTime(epochNanoseconds, timeZone, calendar = undefined) {
+    if (new.target === undefined) throw new TypeErrorCtor('Constructor Temporal.ZonedDateTime requires new');
+    var ns = ToBigInt(epochNanoseconds);
+    var ms = ns / NS_PER_MS, rest = ns % NS_PER_MS;
+    if (rest < 0n) { ms -= 1n; rest += NS_PER_MS; }
+    if (ms < -8640000000000000n || ms > 8640000000000000n || (ms === 8640000000000000n && rest > 0n)) {
+      throw new RangeErrorCtor('Instant out of range');
+    }
+    var zone = constructorTimeZone(timeZone);
+    var c = constructorCalendar(calendar);
+    init(this, OP_ZONED_NEW, Number(ms), Number(rest), zone[0], zone[1], zone[2], c);
+  }
+  var ZonedDateTimePrototype = ZonedDateTime.prototype;
+
+  // ToTemporalZonedDateTime; a ZonedDateTime is returned itself.
+  function ToTemporalZonedDateTime(item, options) {
+    var resolved, disambiguation, offsetOption, overflow;
+    if (isObject(item)) {
+      if (kindOf(item) === ZONED_DATE_TIME) {
+        resolved = GetOptionsObject(options);
+        getDisambiguation(resolved);
+        getOffsetOption(resolved, OFFSET_REJECT);
+        getOverflow(resolved);
+        return item;
+      }
+      bagCalendar(item);
+      var f = prepareFields(item, ZONED_MASK, LIST, ZONE_MASK);
+      resolved = GetOptionsObject(options);
+      disambiguation = getDisambiguation(resolved);
+      offsetOption = getOffsetOption(resolved, OFFSET_REJECT);
+      overflow = getOverflow(resolved);
+      return zonedFromFields(f, overflow, disambiguation, offsetOption);
+    }
+    if (typeof item !== 'string') throw new TypeErrorCtor('ZonedDateTime must be a string or object');
+    call(OP_ZONED_PARSE, item);
+    resolved = GetOptionsObject(options);
+    disambiguation = getDisambiguation(resolved);
+    offsetOption = getOffsetOption(resolved, OFFSET_REJECT);
+    getOverflow(resolved);
+    return call(OP_ZONED_FROM_STRING, item, disambiguation, offsetOption);
+  }
+
+  function zonedFrom(item, options = undefined) {
+    return copyIfSame(ToTemporalZonedDateTime(item, options), item);
+  }
+
+  function zonedCompare(one, two) {
+    return call(OP_ZONED_COMPARE, ToTemporalZonedDateTime(one, undefined), ToTemporalZonedDateTime(two, undefined));
+  }
+
+  function zonedField(selector) {
+    return function () {
+      requireKind(this, ZONED_DATE_TIME);
+      return call(OP_ZONED_FIELD, this, selector);
+    };
+  }
+
+  function zonedEpochMilliseconds() {
+    requireKind(this, ZONED_DATE_TIME);
+    return field(this, 0);
+  }
+
+  function zonedEpochNanoseconds() {
+    requireKind(this, ZONED_DATE_TIME);
+    return BigIntCtor(field(this, 0)) * NS_PER_MS + BigIntCtor(field(this, 1));
+  }
+
+  function zonedWith(temporalZonedDateTimeLike, options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    requirePartial(temporalZonedDateTimeLike);
+    var f = prepareFields(temporalZonedDateTimeLike, DATE_MASK | TIME_MASK | OFFSET_MASK, PARTIAL, 0);
+    var resolved = GetOptionsObject(options);
+    var disambiguation = getDisambiguation(resolved);
+    var offsetOption = getOffsetOption(resolved, OFFSET_PREFER);
+    var overflow = getOverflow(resolved);
+    return call(OP_ZONED_WITH, this, f[0], f[1], f[2], f[3], overflow, f[4], f[5], f[6], f[7], f[8], f[9],
+      f[F_OFFSET], disambiguation, offsetOption);
+  }
+
+  function zonedWithPlainTime(plainTimeLike = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_ZONED_WITH_TIME, this, timeOrMidnight(plainTimeLike));
+  }
+
+  function zonedWithTimeZone(timeZoneLike) {
+    requireKind(this, ZONED_DATE_TIME);
+    var zone = ToTimeZone(timeZoneLike);
+    return call(OP_ZONED_WITH_ZONE, this, zone[0], zone[1], zone[2]);
+  }
+
+  function zonedWithCalendar(calendarLike) {
+    requireKind(this, ZONED_DATE_TIME);
+    ToCalendar(calendarLike);
+    return call(OP_COPY, this);
+  }
+
+  function zonedAddition(zoned, sign, temporalDurationLike, options) {
+    var duration = ToTemporalDuration(temporalDurationLike);
+    var overflow = getOverflow(GetOptionsObject(options));
+    return call(OP_ZONED_ADD, zoned, duration, sign, overflow);
+  }
+
+  function zonedAdd(temporalDurationLike, options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    return zonedAddition(this, 1, temporalDurationLike, options);
+  }
+
+  function zonedSubtract(temporalDurationLike, options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    return zonedAddition(this, -1, temporalDurationLike, options);
+  }
+
+  function zonedDifference(zoned, since, other, options) {
+    other = ToTemporalZonedDateTime(other, undefined);
+    var settings = differenceSettings(GetOptionsObject(options), DATETIME, []);
+    return call(OP_ZONED_DIFFERENCE, zoned, other, since, settings[0], settings[1], settings[2], settings[3]);
+  }
+
+  function zonedUntil(other, options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    return zonedDifference(this, 0, other, options);
+  }
+
+  function zonedSince(other, options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    return zonedDifference(this, 1, other, options);
+  }
+
+  function zonedRound(roundTo) {
+    requireKind(this, ZONED_DATE_TIME);
+    var options = roundingOptions(roundTo);
+    var increment = getRoundingIncrement(options);
+    var mode = getRoundingMode(options, HALF_EXPAND);
+    var smallest = getUnit(options, 'smallestUnit', true);
+    if (smallest !== DAY) validateUnit(smallest, TIME, false);
+    return call(OP_ZONED_ROUND, this, smallest, mode, increment);
+  }
+
+  function zonedEquals(other) {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_ZONED_EQUALS, this, ToTemporalZonedDateTime(other, undefined));
+  }
+
+  var OFFSET_DISPLAYS = ['auto', 'never'];
+  var TIME_ZONE_NAMES = ['auto', 'never', 'critical'];
+
+  function zonedToString(options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    var resolved = GetOptionsObject(options);
+    var calendarName = getCalendarName(resolved);
+    var digits = getFractionalSecondDigits(resolved);
+    var offset = getChoice(resolved, 'offset', OFFSET_DISPLAYS, 0);
+    var mode = getRoundingMode(resolved, TRUNC);
+    var smallest = getUnit(resolved, 'smallestUnit', false);
+    var timeZoneName = getChoice(resolved, 'timeZoneName', TIME_ZONE_NAMES, 0);
+    validateUnit(smallest, TIME, false);
+    if (smallest === HOUR) throw new RangeErrorCtor('Invalid smallestUnit hour');
+    return call(OP_ZONED_TO_STRING, this, digits, smallest, mode, calendarName, offset, timeZoneName);
+  }
+
+  function zonedToJSON() {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_ZONED_TO_STRING, this, -1, undefined, TRUNC, 0, 0, 0);
+  }
+
+  function zonedToLocaleString(locales = undefined, options = undefined) {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_ZONED_TO_STRING, this, -1, undefined, TRUNC, 0, 0, 0);
+  }
+
+  function zonedStartOfDay() {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_ZONED_START_OF_DAY, this);
+  }
+
+  var DIRECTIONS = ['next', 'previous'];
+
+  function zonedGetTimeZoneTransition(directionParam) {
+    requireKind(this, ZONED_DATE_TIME);
+    if (directionParam === undefined) throw new TypeErrorCtor('getTimeZoneTransition requires a direction');
+    var options;
+    if (typeof directionParam === 'string') {
+      options = create(null);
+      options.direction = directionParam;
+    } else {
+      options = GetOptionsObject(directionParam);
+    }
+    var direction = getChoice(options, 'direction', DIRECTIONS, -1);
+    if (direction < 0) throw new RangeErrorCtor('direction is required');
+    return call(OP_ZONED_TRANSITION, this, direction);
+  }
+
+  function zonedToInstant() {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_INSTANT_NEW, field(this, 0), field(this, 1));
+  }
+
+  function zonedToPlainDate() {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_DATE_OF, this);
+  }
+
+  function zonedToPlainTime() {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_TIME_OF, this);
+  }
+
+  function zonedToPlainDateTime() {
+    requireKind(this, ZONED_DATE_TIME);
+    return call(OP_DATE_TIME_OF, this);
+  }
+
+  setupClass(ZonedDateTime, ZONED_DATE_TIME, ZonedDateTimePrototype, [
+    'from', zonedFrom,
+    'compare', zonedCompare,
+  ]);
+  getters(ZonedDateTimePrototype, calendarGetters(ZONED_DATE_TIME, ALL_DATE_FIELDS));
+  getters(ZonedDateTimePrototype, [
+    'timeZoneId', zonedField(9),
+    'hour', zonedField(0),
+    'minute', zonedField(1),
+    'second', zonedField(2),
+    'millisecond', zonedField(3),
+    'microsecond', zonedField(4),
+    'nanosecond', zonedField(5),
+    'epochMilliseconds', zonedEpochMilliseconds,
+    'epochNanoseconds', zonedEpochNanoseconds,
+    'hoursInDay', zonedField(8),
+    'offsetNanoseconds', zonedField(6),
+    'offset', zonedField(7),
+  ]);
+  methods(ZonedDateTimePrototype, [
+    'with', zonedWith,
+    'withPlainTime', zonedWithPlainTime,
+    'withTimeZone', zonedWithTimeZone,
+    'withCalendar', zonedWithCalendar,
+    'add', zonedAdd,
+    'subtract', zonedSubtract,
+    'until', zonedUntil,
+    'since', zonedSince,
+    'round', zonedRound,
+    'equals', zonedEquals,
+    'toString', zonedToString,
+    'toLocaleString', zonedToLocaleString,
+    'toJSON', zonedToJSON,
+    'valueOf', valueOf,
+    'startOfDay', zonedStartOfDay,
+    'getTimeZoneTransition', zonedGetTimeZoneTransition,
+    'toInstant', zonedToInstant,
+    'toPlainDate', zonedToPlainDate,
+    'toPlainTime', zonedToPlainTime,
+    'toPlainDateTime', zonedToPlainDateTime,
+  ]);
+
+  // ==== Temporal.Now ====
+
+  // The time zone argument of the Now functions: the host's zone when undefined.
+  function nowZone(temporalTimeZoneLike) {
+    return temporalTimeZoneLike === undefined ? [NaN_, NaN_, NaN_] : ToTimeZone(temporalTimeZoneLike);
+  }
+
+  function nowTimeZoneId() {
+    return call(OP_NOW_ZONE_ID);
+  }
+
+  function nowInstant() {
+    return call(OP_NOW_INSTANT);
+  }
+
+  function nowPlain(which, temporalTimeZoneLike) {
+    var zone = nowZone(temporalTimeZoneLike);
+    return call(OP_NOW_PLAIN, which, zone[0], zone[1], zone[2]);
+  }
+
+  function nowZonedDateTimeISO(temporalTimeZoneLike = undefined) { return nowPlain(0, temporalTimeZoneLike); }
+  function nowPlainDateTimeISO(temporalTimeZoneLike = undefined) { return nowPlain(1, temporalTimeZoneLike); }
+  function nowPlainDateISO(temporalTimeZoneLike = undefined) { return nowPlain(2, temporalTimeZoneLike); }
+  function nowPlainTimeISO(temporalTimeZoneLike = undefined) { return nowPlain(3, temporalTimeZoneLike); }
+
+  var Now = create(ObjectCtor.prototype);
+  methods(Now, [
+    'timeZoneId', nowTimeZoneId,
+    'instant', nowInstant,
+    'plainDateTimeISO', nowPlainDateTimeISO,
+    'plainDateISO', nowPlainDateISO,
+    'plainTimeISO', nowPlainTimeISO,
+    'zonedDateTimeISO', nowZonedDateTimeISO,
+  ]);
+  defineProperty(Now, toStringTag, { value: 'Temporal.Now', writable: false, enumerable: false, configurable: true });
+
+  // ==== Date.prototype.toTemporalInstant ====
+
+  function dateToTemporalInstant() {
+    var time = dateValue(this);
+    if (time === undefined || time === null) throw new TypeErrorCtor('Receiver must be a Date');
+    if (time !== time) throw new RangeErrorCtor('Invalid Date');
+    return call(OP_INSTANT_FROM_EPOCH_MILLISECONDS, time);
+  }
+
+  // The Date prelude (src/javascript.js) runs before this one.
+  if (typeof DateCtor === 'function') methods(DateCtor.prototype, ['toTemporalInstant', dateToTemporalInstant]);
 
   // ==== The Temporal namespace ====
 
@@ -1354,7 +1903,11 @@
   define(Temporal, 'PlainDate', PlainDate);
   define(Temporal, 'PlainTime', PlainTime);
   define(Temporal, 'PlainDateTime', PlainDateTime);
+  define(Temporal, 'PlainYearMonth', PlainYearMonth);
+  define(Temporal, 'PlainMonthDay', PlainMonthDay);
+  define(Temporal, 'ZonedDateTime', ZonedDateTime);
+  define(Temporal, 'Now', Now);
   defineProperty(Temporal, toStringTag, { value: 'Temporal', writable: false, enumerable: false, configurable: true });
   es.temporal_install(Temporal);
 })(__es, Object, Symbol, BigInt, Math, Function.prototype, TypeError, RangeError,
-  String.prototype, Array.prototype);
+  String.prototype, typeof Date === 'function' ? Date : undefined);

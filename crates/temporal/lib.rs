@@ -191,6 +191,16 @@ impl Args {
         self.position < self.count.min(RESULTS) && !state().io[self.position].is_nan()
     }
 
+    /// The kind of the next operand if it is a Temporal object, without
+    /// consuming it.
+    pub fn peek_kind(&self) -> Option<Kind> {
+        if self.position < self.count.min(RESULTS) {
+            Kind::from_f64(state().io[self.position])
+        } else {
+            None
+        }
+    }
+
     /// The next operand, if it is not undefined (NaN).
     pub fn optional(&mut self) -> Option<f64> {
         let value = self.number();
