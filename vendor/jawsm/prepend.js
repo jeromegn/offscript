@@ -34,7 +34,11 @@
   // arrays that take the dense write path; species results use CreateDataPropertyOrThrow.
   const $isArray = Array.isArray;
   const reflectSet = Reflect.set;
-  const isConstructorValue = __es.is_constructor;
+  // Compiled programs always provide __es; a runtime-only module without it never reaches the
+  // species path, so the approximation below is unobservable there.
+  const isConstructorValue = typeof __es === 'object'
+    ? __es.is_constructor
+    : function (value) { return typeof value === 'function'; };
   const arraySpeciesIsDefault = JAWSM.ArraySpeciesIsDefault;
   const arraySpeciesDirect = JAWSM.ArraySpeciesDirect;
   const arraySpeciesDefaultResult = JAWSM.ArraySpeciesDefaultResult;
