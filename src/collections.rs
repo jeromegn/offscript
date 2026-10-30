@@ -372,17 +372,13 @@ mod weak_layout_report {
 /// accumulate in a long-lived collection (trunk held every key and value).
 #[cfg(test)]
 mod weak_entry_collection {
-    use wasmtime::Module;
 
-    /// Run `source`, collect, and return (live bytes, GC heap capacity).
+    /// Run `source` as a unit against the shared runtime (a whole module
+    /// would cost a gigabyte of compilation), collect, and return (live
+    /// bytes, GC heap capacity).
     fn measure(source: &str) -> (usize, usize) {
-        let artifact = crate::compile_javascript(source).unwrap();
-        let engine = crate::host::engine(false).unwrap();
-        let module = Module::new(&engine, &artifact.wasm).unwrap();
-        let (mut store, _instance) = crate::host::initialize(&engine, &module, false).unwrap();
-        let capacity = store.gc_heap_capacity();
-        store.gc(None).unwrap();
-        (store.gc_heap_allocated_bytes(), capacity)
+        let (live, capacity, _) = run(source);
+        (live, capacity)
     }
 
     const SETUP: &str = "var cache = new WeakMap(), seen = new WeakSet(), kept = [];\n";
@@ -426,12 +422,12 @@ mod weak_entry_collection {
         assert!(live > empty && live - empty < 1000 * 1024, "{live} {empty}");
     }
 
-    /// Run `source`, collect, and return (live bytes, GC heap capacity, stdout).
+    /// Run `source` as a unit, collect, and return (live bytes, GC heap
+    /// capacity, stdout).
     fn run(source: &str) -> (usize, usize, String) {
-        let artifact = crate::compile_javascript(source).unwrap();
-        let engine = crate::host::engine(false).unwrap();
-        let module = Module::new(&engine, &artifact.wasm).unwrap();
-        let (mut store, _instance) = crate::host::initialize(&engine, &module, false).unwrap();
+        let unit = crate::units::testing::unit(source);
+        let (mut store, _, result) = crate::units::testing::start(Default::default(), &unit, false);
+        assert!(result.is_ok_and(|code| code == 0), "{}", String::from_utf8_lossy(&store.data().stdout));
         let capacity = store.gc_heap_capacity();
         store.gc(None).unwrap();
         let output = String::from_utf8(store.data().stdout.clone()).unwrap();

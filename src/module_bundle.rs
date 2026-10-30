@@ -452,8 +452,9 @@ mod tests {
         let whole = super::compile(&root.join("whole.mjs"), Default::default()).unwrap();
         assert_eq!(crate::run_program(&whole.wasm, options()).unwrap(), "héllo ☃ 😀 10 ünï\n");
         assert!(super::compile(&root.join("linked.mjs"), Default::default()).is_err());
+        // The linked bundle runs against the tests' shared runtime.
         let linked = super::compile_linked(&root.join("linked.mjs")).unwrap();
-        assert_eq!(crate::run_program(&linked.wasm, options()).unwrap(), "héllo ☃ 😀 10 ünï 2\n");
+        assert_eq!(crate::units::testing::try_run_unit(&linked.wasm, None).unwrap(), "héllo ☃ 😀 10 ünï 2\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
