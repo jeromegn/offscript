@@ -1,22 +1,25 @@
 // Promise states, reactions and the microtask queue are native (the promise
 // core in vendor/jawsm/src/wasm.rs); this file keeps the public API and the
-// observable slow paths. Only the global Promise is declared here: every
-// helper is local to the closure below, so none is a binding of the global
-// scope or a property of globalThis. The microtask checkpoint `__fsDrain`
-// is declared by the runtime (ecmascript::install).
-// Promise reactions always run at a microtask checkpoint, including adoption.
-function Promise(executor) {
-  if (!new.target) throw new TypeError('Promise constructor requires new');
-  if (typeof executor !== 'function') throw new TypeError('The Promise executor must be a function');
-  // Brands this and calls the executor with native resolving functions:
-  // anonymous built-ins of length 1 without [[Construct]].
-  __es.promise_construct(this, executor);
-}
-(function () {
+// observable slow paths. Every helper is local to the closure below, so none
+// is a binding of the global scope or a property of globalThis. The microtask
+// checkpoint `__fsDrain` is declared by the runtime (ecmascript::install).
+// The global Promise is assigned with `var`, not declared as a function: the
+// runtime preinstalls it as a built-in data property (writable, configurable,
+// not enumerable), which a var keeps and a function declaration would
+// redefine as enumerable and non-configurable (CreateGlobalFunctionBinding).
+var Promise = (function () {
+  // Promise reactions always run at a microtask checkpoint, including adoption.
+  function Promise(executor) {
+    if (!new.target) throw new TypeError('Promise constructor requires new');
+    if (typeof executor !== 'function') throw new TypeError('The Promise executor must be a function');
+    // Brands this and calls the executor with native resolving functions:
+    // anonymous built-ins of length 1 without [[Construct]].
+    __es.promise_construct(this, executor);
+  }
   // Keep the intrinsic identity independent of the mutable global binding.
   var __fsIntrinsicPromise = Promise;
   __es.promise_constructor(Promise);
-  // The global Promise is this declaration: its name is "Promise" and its
+  // The global Promise is this function: its name is "Promise" and its
   // prototype property is non-writable, as the Promise constructor requires.
   Object.defineProperty(Promise, 'name', {value: 'Promise', configurable: true});
   Object.defineProperty(Promise, 'prototype', {writable: false});
@@ -330,4 +333,5 @@ function Promise(executor) {
   })();
   // Pin the protector's cells now that the intrinsics are complete.
   __es.promise_protect(__fsThen, __fsSpeciesGetter, __fsThenSlow);
+  return Promise;
 })();
