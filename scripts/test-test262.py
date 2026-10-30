@@ -17,6 +17,9 @@ spec.loader.exec_module(r)
 progress_spec = importlib.util.spec_from_file_location('progress', Path(__file__).with_name('test262-progress.py'))
 progress = importlib.util.module_from_spec(progress_spec)
 progress_spec.loader.exec_module(progress)
+gate_spec = importlib.util.spec_from_file_location('perf_gate', Path(__file__).with_name('perf-gate.py'))
+gate = importlib.util.module_from_spec(gate_spec)
+gate_spec.loader.exec_module(gate)
 
 
 def process(phase='compile', code=0, stdout='', stderr='', timeout=False):
@@ -721,6 +724,57 @@ class RunnerTests(unittest.TestCase):
         source = Path(r.__file__).read_text()
         self.assertEqual(r.adapter_hash(source), r.adapter_hash(source.replace("default=['ferro'])", "default=['quickjs'])")))
         self.assertNotEqual(r.adapter_hash(source), r.adapter_hash(source.replace("return 'fail-async'", "return 'pass'")))
+
+
+class PerfGateTests(unittest.TestCase):
+    def test_driver_replaces_the_timed_runner_with_fixed_iterations(self):
+        for name in gate.ITERATIONS:
+            source = (gate.ROOT / 'vendor/javascript-zoo/bench' / f'{name}.js').read_text()
+            program = gate.driver(source, 7)
+            start = source.rindex('BenchmarkSuite.RunSuites(')
+            self.assertTrue(program.startswith(source[:start]), name)
+            tail = program[start:]
+            self.assertNotIn('RunSuites', tail)
+            self.assertIn('BenchmarkSuite.ResetRNG();', tail)
+            self.assertIn('__fsRun < 7;', tail)
+            self.assertIn(gate.DRIVER_DONE, tail)
+        self.assertEqual(set(gate.ITERATIONS), set(gate.zoo.BENCHMARKS))
+
+    def test_cpu_lists_are_counted(self):
+        self.assertEqual([gate.cpu_count(cpus) for cpus in ('2,3', '6', '4-7', '0,2-3')], [2, 1, 4, 3])
+
+    def test_instruction_counts_are_parsed_or_rejected(self):
+        self.assertEqual(gate.parse_instructions('# started\n\n1234567,,instructions:u,1000,100.00,,\n'), 1234567)
+        self.assertIsNone(gate.parse_instructions('<not supported>,,instructions:u,0,100.00,,\n'))
+        self.assertIsNone(gate.parse_instructions('<not counted>,,instructions:u,0,0.00,,\n'))
+        self.assertIsNone(gate.parse_instructions(''))
+
+    def test_missing_or_blocked_perf_fails_clearly(self):
+        with patch.object(gate.shutil, 'which', return_value=None):
+            with self.assertRaises(SystemExit) as raised:
+                gate.require_perf('0')
+        self.assertIn('perf is required', str(raised.exception))
+        blocked = subprocess.CompletedProcess([], 255, '', 'Access to performance monitoring is limited')
+        with patch.object(gate.shutil, 'which', return_value='/usr/bin/perf'), \
+             patch.object(gate, 'perf_stat', return_value=(blocked, None)):
+            with self.assertRaises(SystemExit) as raised:
+                gate.require_perf('0')
+        self.assertIn('perf_event_paranoid', str(raised.exception))
+
+    def test_instructions_gate_tightly_and_scores_loosely(self):
+        budgets = {'instructions': 0.03, 'score': 0.15, 'identical_score': 0.15, 'compile': 0.2, 'size': 0.02}
+        old = {'instructions': 1000, 'score': 100, 'compile_seconds': 1.0, 'wasm_bytes': 100, 'wasm_sha256': 'a'}
+        baseline = {'metrics': {'richards': old}}
+        def rows(**changes):
+            entry = dict(old, compile_instructions=50, wasm_sha256='b', **changes)
+            return {row[0]: row for row in gate.compare(baseline, {'richards': entry}, budgets)}
+        result = rows(instructions=1040, score=90)
+        self.assertTrue(result['richards.instructions'][-1])
+        self.assertFalse(result['richards.score'][-1])
+        self.assertNotIn('richards.compile_instructions', result)  # absent from the older recording
+        self.assertFalse(rows(instructions=1020)['richards.instructions'][-1])
+        self.assertTrue(rows(score=80)['richards.score'][-1])
+        self.assertFalse(rows(instructions=900)['richards.instructions'][-1])
 
 
 @unittest.skipUnless(os.environ.get('TEST262_INTEGRATION') == '1', 'set TEST262_INTEGRATION=1 for existing-engine checks')

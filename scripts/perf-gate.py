@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Mechanical performance gate: Zoo workload scores, compile time and output size.
+"""Mechanical performance gate: Zoo workload instructions and scores, compile time and output size.
 
 Compiles the six supported Zoo workloads and a minimal program with a candidate
-CLI, runs each workload --repetitions times pinned to --cpus, and compares the
-medians. Exits 1 when a score drops, or a compile time or output size grows,
-beyond its budget. With --reference, the reference CLI is measured in the same
-run, alternating with the candidate, so load on a busy host affects both;
---baseline compares with a recording instead, which needs a quiet host.
+CLI. The primary speed metric counts user-space instructions (perf stat -e
+instructions:u) for a fixed number of iterations of each workload, minus a
+setup-only run of the same driver, so the count excludes Wasmtime compilation
+and runtime start-up and barely depends on host load. The workloads' own
+wall-clock scores remain a secondary metric with a loose budget, for slowdowns
+that instruction counts miss (cache misses, memory traffic). Exits 1 when the
+instructions or a score, a compile time or an output size regress beyond their
+budgets. With --reference, the reference CLI is measured in the same run,
+alternating with the candidate, so load on a busy host affects both; --baseline
+compares with a recording instead. perf must be able to count instructions:u
+(kernel.perf_event_paranoid <= 2); the gate fails otherwise.
 
   scripts/perf-gate.py --ferro new/ferroscript --reference old/ferroscript
   scripts/perf-gate.py --ferro target/test262/ferroscript --record /data/ferro-agents/perf-baseline.json
   scripts/perf-gate.py --ferro target/test262/ferroscript --baseline /data/ferro-agents/perf-baseline.json
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -33,6 +40,72 @@ zoo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(zoo)
 # The fixed runtime cost every compiled program pays.
 MINIMAL = 'print(1);\n'
+# Iterations of each benchmark's run function in the instruction-count driver:
+# a few billion instructions at the time of writing, far above the setup-run
+# variation. Changing them changes the metric; record a new baseline.
+ITERATIONS = {'raytrace': 4, 'richards': 30, 'navier-stokes': 3, 'deltablue': 20, 'splay': 60, 'crypto': 1}
+DRIVER_DONE = 'ferroscript-perf-gate: done'
+
+
+def driver(source, iterations):
+    """The Zoo script with its timed suite runner replaced by a fixed-iteration
+    loop. The deterministic random-number generator is reset first, as the
+    suite runner does, so every run executes the same work."""
+    start = source.rindex('BenchmarkSuite.RunSuites(')
+    return source[:start] + f'''
+BenchmarkSuite.ResetRNG();
+for (var __fsSuite = 0; __fsSuite < BenchmarkSuite.suites.length; __fsSuite++) {{
+  var __fsBenchmarks = BenchmarkSuite.suites[__fsSuite].benchmarks;
+  for (var __fsIndex = 0; __fsIndex < __fsBenchmarks.length; __fsIndex++) {{
+    var __fsBenchmark = __fsBenchmarks[__fsIndex];
+    __fsBenchmark.Setup();
+    for (var __fsRun = 0; __fsRun < {iterations}; __fsRun++) __fsBenchmark.run();
+    __fsBenchmark.TearDown();
+  }}
+}}
+print('{DRIVER_DONE}');
+'''
+
+
+def parse_instructions(text):
+    """The instructions:u count from `perf stat -x,` output, or None."""
+    for line in text.splitlines():
+        fields = line.split(',')
+        if len(fields) > 2 and fields[2].startswith('instructions'):
+            return int(fields[0]) if fields[0].isdigit() else None
+    return None
+
+
+def perf_stat(command, cpus, timeout, env=None):
+    """Run command pinned to cpus under perf stat; (completed process, user-space instructions)."""
+    with tempfile.NamedTemporaryFile('r', prefix='ferroscript-perf-stat-', suffix='.csv') as stat:
+        result = subprocess.run(['taskset', '-c', cpus, 'perf', 'stat', '-x,', '-e', 'instructions:u',
+                                 '-o', stat.name, '--', *map(str, command)],
+                                capture_output=True, text=True, timeout=timeout, env=env)
+        return result, parse_instructions(Path(stat.name).read_text())
+
+
+def cpu_count(cpus):
+    """The number of CPUs in a taskset list such as '2,3' or '4-7'."""
+    count = 0
+    for part in cpus.split(','):
+        first, _, last = part.partition('-')
+        count += int(last or first) - int(first) + 1
+    return max(1, count)
+
+
+def require_perf(cpus):
+    """Fail clearly, rather than fall back, when instructions cannot be counted."""
+    if not shutil.which('perf'):
+        sys.exit('perf-gate: perf is required to count instructions (install linux perf)')
+    result, count = perf_stat(['true'], cpus, 30)
+    if result.returncode or not count:
+        try:
+            paranoid = Path('/proc/sys/kernel/perf_event_paranoid').read_text().strip()
+        except OSError:
+            paranoid = 'unknown'
+        sys.exit('perf-gate: perf stat cannot count instructions:u '
+                 f'(kernel.perf_event_paranoid={paranoid}; it must be 2 or lower):\n{result.stderr[-500:]}')
 
 
 def sha(path):
@@ -40,16 +113,26 @@ def sha(path):
 
 
 def compile_program(ferro, source, wasm, cpus, timeout):
-    """CPU seconds and output bytes. CPU time is less sensitive to scheduling delays on a busy host."""
+    """CPU seconds, user-space instructions and output bytes. CPU time is less
+    sensitive to scheduling delays on a busy host; instructions barely at all."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    subprocess.run(['taskset', '-c', cpus, str(ferro), 'compile', str(source), '-o', str(wasm)],
-                   check=True, capture_output=True, timeout=timeout)
+    result, instructions = perf_stat([ferro, 'compile', source, '-o', wasm], cpus, timeout)
+    if result.returncode or instructions is None:
+        raise RuntimeError(f'compiling {source} failed with {ferro}: {result.stderr[-500:]}')
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     seconds = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
-    return seconds, wasm.stat().st_size
+    return seconds, instructions, wasm.stat().st_size
 
 
-def measure(executables, repetitions, cpus, timeout, compiles=3):
+def run_driver(ferro, module, cpus, timeout, env):
+    """User-space instructions of one fixed-iteration driver run."""
+    result, instructions = perf_stat([ferro, 'run', module, '--gc-heap-mib', '8'], cpus, timeout, env)
+    if result.returncode or DRIVER_DONE not in result.stdout or instructions is None:
+        raise RuntimeError(f'{module.name} failed with {ferro}: {result.stderr[-500:]}')
+    return instructions
+
+
+def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_repetitions=2):
     """Metrics for each executable; compiles and runs alternate in rotating order."""
     env = {k: v for k, v in os.environ.items() if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'}}
     metrics = [{} for _ in executables]
@@ -68,17 +151,51 @@ def measure(executables, repetitions, cpus, timeout, compiles=3):
             # Repeated, interleaved compiles: one compile's CPU time on a busy
             # host varies by tens of percent.
             seconds = [[] for _ in executables]
+            counts = [[] for _ in executables]
             for _ in range(compiles):
                 for index, ferro in enumerate(executables):
                     modules[index, name] = directory / f'{name}-{index}.wasm'
-                    cpu, size = compile_program(ferro, source, modules[index, name], cpus, timeout)
+                    cpu, instructions, size = compile_program(ferro, source, modules[index, name], cpus, timeout)
                     seconds[index].append(cpu)
+                    counts[index].append(instructions)
             for index in range(len(executables)):
-                metrics[index][name] = {'compile_seconds': statistics.median(seconds[index]),
+                # Load only slows a process down: the fastest compile is the
+                # least disturbed measurement of its CPU time.
+                metrics[index][name] = {'compile_seconds': min(seconds[index]),
+                                        'compile_seconds_median': statistics.median(seconds[index]),
+                                        'compile_instructions': statistics.median(counts[index]),
                                         'wasm_bytes': modules[index, name].stat().st_size,
                                         'wasm_sha256': sha(modules[index, name])}
                 if label:
                     metrics[index][name].update(label=label, scores=[])
+        # Fixed-iteration drivers, and setup-only drivers whose count (Wasmtime
+        # compilation, runtime start-up, benchmark setup) is subtracted.
+        # Instruction counts do not depend on scheduling, so these compiles and
+        # runs share the measurement CPUs concurrently, one process per CPU.
+        drivers = {}
+        jobs = []
+        for name in zoo.BENCHMARKS:
+            source = (ROOT / 'vendor/javascript-zoo/bench' / f'{name}.js').read_text()
+            for iterations, kind in ((ITERATIONS[name], 'run'), (0, 'setup')):
+                script = directory / f'{name}-{kind}.js'
+                script.write_text(driver(source, iterations))
+                for index, ferro in enumerate(executables):
+                    drivers[index, name, kind] = directory / f'{name}-{kind}-{index}.wasm'
+                    jobs.append((ferro, script, drivers[index, name, kind], cpus, timeout))
+        workers = cpu_count(cpus)
+        with ThreadPoolExecutor(workers) as pool:
+            list(pool.map(lambda job: compile_program(*job), jobs))
+            runs = [(index, name, 'setup') for name in zoo.BENCHMARKS for index in range(len(executables))]
+            runs += [(index, name, 'run') for _ in range(instruction_repetitions)
+                     for name in zoo.BENCHMARKS for index in range(len(executables))]
+            counts = pool.map(lambda run: run_driver(executables[run[0]], drivers[run], cpus, timeout, env), runs)
+            for (index, name, kind), count in zip(runs, counts):
+                entry = metrics[index][name]
+                entry.setdefault('iterations', ITERATIONS[name])
+                if kind == 'setup':
+                    entry['setup_instructions'] = count
+                else:
+                    entry.setdefault('instruction_samples', []).append(count)
         order = list(range(len(executables)))
         for repetition in range(repetitions):
             for name in zoo.BENCHMARKS:
@@ -93,7 +210,12 @@ def measure(executables, repetitions, cpus, timeout, compiles=3):
                     metrics[index][name]['scores'].append(float(match[1]))
     for entry in (entry for run in metrics for entry in run.values()):
         if 'scores' in entry:
-            entry['score'] = statistics.median(entry['scores'])
+            # As for compiles, the best of the timed runs is the least
+            # disturbed by other work on the host.
+            entry['score'] = max(entry['scores'])
+            entry['score_median'] = statistics.median(entry['scores'])
+        if 'instruction_samples' in entry:
+            entry['instructions'] = statistics.median(entry['instruction_samples']) - entry['setup_instructions']
     return metrics
 
 
@@ -104,13 +226,19 @@ def compare(baseline, candidate, budgets):
         old = baseline['metrics'].get(name)
         if old is None:
             continue
-        checks = [('compile_seconds', -1, budgets['compile']), ('wasm_bytes', -1, budgets['size'])]
+        checks = [('compile_seconds', -1, budgets['compile']), ('compile_instructions', -1, budgets['compile']),
+                  ('wasm_bytes', -1, budgets['size'])]
         if 'score' in entry:
             # Identical modules run the same generated code; only the host
             # runtime could change their speed, so allow more measurement noise.
             identical = entry.get('wasm_sha256') is not None and entry.get('wasm_sha256') == old.get('wasm_sha256')
             checks.insert(0, ('score', 1, budgets['identical_score'] if identical else budgets['score']))
+        if 'instructions' in entry:
+            checks.insert(0, ('instructions', -1, budgets['instructions']))
         for key, direction, budget in checks:
+            # Older recordings may lack a metric; compare what both contain.
+            if key not in entry or key not in old:
+                continue
             change = entry[key] / old[key] - 1
             rows.append((f'{name}.{key}', old[key], entry[key], change, direction * change < -budget))
     return rows
@@ -123,11 +251,18 @@ def main():
     action.add_argument('--reference', type=Path, help='measure this CLI alongside and compare with it')
     action.add_argument('--baseline', type=Path, help='compare with this recorded baseline')
     action.add_argument('--record', type=Path, help='write a new baseline here')
-    parser.add_argument('--repetitions', type=int, default=5)
-    parser.add_argument('--compiles', type=int, default=3, help='compiles per program and CLI; the median counts')
+    parser.add_argument('--repetitions', type=int, default=5,
+                        help='timed score runs per workload and CLI; the best counts')
+    parser.add_argument('--instruction-repetitions', type=int, default=2,
+                        help='fixed-iteration runs per workload and CLI; the median counts')
+    parser.add_argument('--compiles', type=int, default=3,
+                        help='compiles per program and CLI; the fastest CPU time and median instructions count')
     parser.add_argument('--cpus', default='2,3')
     parser.add_argument('--timeout', type=float, default=180)
-    parser.add_argument('--score-budget', type=float, default=0.05, help='largest allowed score drop')
+    parser.add_argument('--instruction-budget', type=float, default=0.03,
+                        help='largest allowed growth of a workload\'s instruction count')
+    parser.add_argument('--score-budget', type=float, default=0.15,
+                        help='largest allowed wall-clock score drop (secondary, noisy on a busy host)')
     parser.add_argument('--compile-budget', type=float, default=0.20, help='largest allowed compile-time growth')
     parser.add_argument('--identical-score-budget', type=float, default=0.15,
                         help='largest allowed score drop for a workload whose module is byte-identical')
@@ -136,17 +271,22 @@ def main():
     args = parser.parse_args()
     if not shutil.which('taskset'):
         parser.error('taskset is required')
+    if args.repetitions < 1 or args.instruction_repetitions < 1 or args.compiles < 1:
+        parser.error('repetitions and compiles must be positive')
+    require_perf(args.cpus)
     ferro = args.ferro.resolve()
     executables = [ferro] + ([args.reference.resolve()] if args.reference else [])
-    measured = measure(executables, args.repetitions, args.cpus, args.timeout, args.compiles)
+    measured = measure(executables, args.repetitions, args.cpus, args.timeout, args.compiles,
+                       args.instruction_repetitions)
     metrics = measured[0]
     result = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'ferro_sha256': sha(ferro),
-              'repetitions': args.repetitions, 'cpus': args.cpus, 'metrics': metrics}
+              'repetitions': args.repetitions, 'instruction_repetitions': args.instruction_repetitions,
+              'cpus': args.cpus, 'metrics': metrics}
     if args.record:
         args.record.write_text(json.dumps(result, indent=2) + '\n')
         for name, entry in metrics.items():
-            print(f'{name:14} score={entry.get("score", "-")} compile={entry["compile_seconds"]:.2f}s '
-                  f'wasm={entry["wasm_bytes"]:,}')
+            print(f'{name:14} instructions={entry.get("instructions", "-")} score={entry.get("score", "-")} '
+                  f'compile={entry["compile_seconds"]:.2f}s wasm={entry["wasm_bytes"]:,}')
         print(f'recorded {args.record}')
         return
     if args.reference:
@@ -154,7 +294,8 @@ def main():
         result['reference'] = baseline
     else:
         baseline = json.loads(args.baseline.read_text())
-    budgets = {'score': args.score_budget, 'compile': args.compile_budget, 'size': args.size_budget,
+    budgets = {'instructions': args.instruction_budget, 'score': args.score_budget,
+               'compile': args.compile_budget, 'size': args.size_budget,
                'identical_score': args.identical_score_budget}
     rows = compare(baseline, metrics, budgets)
     for metric, old, new, change, failed in rows:
