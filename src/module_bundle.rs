@@ -134,12 +134,13 @@ struct Needs {
 }
 
 /// Parse and check one module, and record what it needs.
-fn analyze(source: &str, name: &str, needs: &mut Needs) -> Result<(boa_ast::Module, Interner)> {
+/// `units`: the modules run as linked units, whose runtime compiles eval.
+fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(boa_ast::Module, Interner)> {
     let mut interner = Interner::default();
     let module = Parser::new(Source::from_bytes(source))
         .parse_module(&Scope::default(), &mut interner)
         .map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
-    crate::syntax_support::check_module(&module, &interner, false).with_context(|| name.to_owned())?;
+    crate::syntax_support::check_module(&module, &interner, units).with_context(|| name.to_owned())?;
     needs.asynchronous |= boa_ast::operations::contains(&module, boa_ast::operations::ContainsSymbol::AwaitExpression)
         || crate::syntax_support::uses_async_iteration(&module);
     let (meta, import) = crate::module_units::meta_and_import(&module);
@@ -164,7 +165,7 @@ fn analyze(source: &str, name: &str, needs: &mut Needs) -> Result<(boa_ast::Modu
 
 /// Read and check the graph; returns its modules (entry first), the loader
 /// table from (referrer key, specifier, type) to key, and what it needs.
-fn graph(entry: &Path) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+fn graph(entry: &Path, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
@@ -178,7 +179,7 @@ fn graph(entry: &Path) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)>
         let key = typed_key(&relative(&base, &path), kind);
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         let source = synthesized(kind, text, &path)?;
-        let (module, interner) = analyze(&source, &path.display().to_string(), &mut needs)?;
+        let (module, interner) = analyze(&source, &path.display().to_string(), units, &mut needs)?;
         if kind == 0 {
             for (specifier, request_kind) in requests(&module, &interner) {
                 let Some(target) = resolve(&path, &specifier) else {
@@ -245,7 +246,7 @@ const RESOLVE: &str = r#"function __fsBundleResolve(referrer, specifier) {
 /// the runtime (`compile --link runtime`): the graph's sources are embedded,
 /// and the runtime's compiler compiles each module when it is first loaded.
 pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
-    let (modules, table, _) = graph(entry)?;
+    let (modules, table, _) = graph(entry, true)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -296,7 +297,7 @@ __fsModuleSetFileUrls({base});"#,
 
 /// Compile the module graph at `entry` into one whole module.
 pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph(entry)?;
+    let (modules, table, needs) = graph(entry, false)?;
     // import.meta.url: the compile-time location of each module.
     let base = std::fs::canonicalize(entry)?
         .parent()
@@ -314,11 +315,11 @@ pub struct Graph {
 }
 
 impl Graph {
-    fn prepare(self) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+    fn prepare(self, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
         let mut needs = Needs::default();
         let mut modules = Vec::new();
         for (key, source) in self.modules {
-            analyze(&source, &key, &mut needs)?;
+            analyze(&source, &key, units, &mut needs)?;
             modules.push(Module { key, source });
         }
         let table = self
@@ -332,13 +333,13 @@ impl Graph {
 
 /// Compile an in-memory module graph into one whole module.
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph.prepare()?;
+    let (modules, table, needs) = graph.prepare(false)?;
     compile_whole(modules, table, needs, "", options)
 }
 
 /// Compile an in-memory module graph into a linked program unit.
 pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
-    let (modules, table, _) = graph.prepare()?;
+    let (modules, table, _) = graph.prepare(true)?;
     linked(modules, table, "")
 }
 
@@ -421,4 +422,27 @@ fn compile_whole(
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Both bundle forms of a graph with non-ASCII paths, specifiers and
+    /// strings; only the linked one, whose runtime compiles, accepts eval.
+    #[test]
+    fn bundles_carry_non_ascii_sources_and_linked_ones_eval() {
+        let root = std::env::temp_dir().join(format!("ferroscript-bundle-ü-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("dép.mjs"), "export const s = 'héllo ☃ 😀';\n").unwrap();
+        std::fs::write(root.join("dàta.json"), "{\"k\": \"ünï\"}").unwrap();
+        let main = "import { s } from './dép.mjs';\nconst j = await import('./dàta.json', { with: { type: 'json' } });\n";
+        std::fs::write(root.join("whole.mjs"), format!("{main}console.log(s, s.length, j.default.k);\n")).unwrap();
+        std::fs::write(root.join("linked.mjs"), format!("{main}console.log(s, s.length, j.default.k, eval(\"'ü☃'\").length);\n")).unwrap();
+        let options = || crate::RunOptions { initial_heap_bytes: None, fuel: None, stream_output: false };
+        let whole = super::compile(&root.join("whole.mjs"), Default::default()).unwrap();
+        assert_eq!(crate::run_program(&whole.wasm, options()).unwrap(), "héllo ☃ 😀 10 ünï\n");
+        assert!(super::compile(&root.join("linked.mjs"), Default::default()).is_err());
+        let linked = super::compile_linked(&root.join("linked.mjs")).unwrap();
+        assert_eq!(crate::run_program(&linked.wasm, options()).unwrap(), "héllo ☃ 😀 10 ünï 2\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
