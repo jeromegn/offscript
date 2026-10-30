@@ -279,6 +279,8 @@ fn unit_baseline(
     module.data_offset = manifest.data_end as usize;
     let mut translator = WasmTranslator::new(Interner::default(), module);
     translator.optimize_argument_forwarding = forwarding;
+    // As in `backend::start_scripts_with_hook`.
+    translator.localize_lexicals = forwarding;
     translator.optimize_scalar_arguments = scalar;
     translator.legacy_timers = true;
     install(&mut translator, variant)?;
@@ -607,6 +609,12 @@ fn finish_unit(
             .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
+        crate::lexical_locals::promote(
+            &mut module,
+            &translator.localized_lexicals,
+            &translator.translated_functions,
+            &suspended,
+        );
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended);
     }
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();

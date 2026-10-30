@@ -1439,6 +1439,7 @@ impl WasmTranslator {
         let mut unit = Self::new(interner, module);
         unit.legacy_timers = self.legacy_timers;
         unit.optimize_argument_forwarding = self.optimize_argument_forwarding;
+        unit.localize_lexicals = self.localize_lexicals;
         unit.optimize_scalar_arguments = self.optimize_scalar_arguments;
         unit.function_name_counters = self.function_name_counters.clone();
         unit.functions = self.functions.clone();
