@@ -3593,6 +3593,11 @@ impl WasmTranslator {
         let returned = self
             .current_function()
             .add_local("$derived_super_returned", WasmType::Anyref);
+        // The receiver for the superclass call is a temporary: `this` is bound only
+        // after the call, so a second super() that throws leaves `this` unchanged.
+        let receiver = self
+            .current_function()
+            .add_local("$derived_super_receiver", WasmType::Anyref);
         let mut instructions = vec![
             W::local_get("$meta"),
             W::call("$fs_current_constructor"),
@@ -3632,11 +3637,11 @@ impl WasmTranslator {
             W::local_get("$new_target"),
             W::local_get(&super_constructor),
             W::call("$fs_prepare_derived_super_receiver"),
-            W::local_set("$this"),
+            W::local_set(&receiver),
             W::local_get("$meta"),
             W::local_get(&super_constructor),
             W::ref_cast(WasmType::r#ref("$Function")),
-            W::local_get("$this"),
+            W::local_get(&receiver),
             W::local_get(&arguments),
             W::ref_cast(WasmType::r#ref("$JSArgs")),
             W::call("$fs_call_super"),
@@ -3660,11 +3665,13 @@ impl WasmTranslator {
             W::I32Eqz,
             W::r#if(vec![], Some(vec![W::call("$fs_derived_super_twice_error")])),
             W::local_get(&returned),
-            W::local_get("$this"),
+            W::local_get(&receiver),
             W::call("$fs_super_constructor_result"),
             W::local_set("$this"),
             W::ref_null_any(),
             W::local_set(&returned),
+            W::ref_null_any(),
+            W::local_set(&receiver),
             W::i32_const(1),
             W::local_set(initialized),
             W::local_get("$__fs_derived_this_cell"),
