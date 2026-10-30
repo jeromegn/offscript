@@ -12,8 +12,9 @@ const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
   ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--regexp-engine auto|always|never]
+                    [--normalizer auto|always|never]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
-                      [--regexp-engine auto|always|never]
+                      [--regexp-engine auto|always|never] [--normalizer auto|always|never]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
@@ -30,6 +31,8 @@ Run accepts source directly or a previously compiled Ferroscript core Wasm file.
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
+--normalizer works the same for the Unicode normalizer behind
+String.prototype.normalize and localeCompare.
 
 HTTP: serve and --runtime http require a build with --features http.
 TypeScript HTTP applications require --mode js. Default listen: 127.0.0.1:8000.
@@ -75,6 +78,7 @@ struct Options {
     /// Emit a unit linked against the separately compiled runtime.
     link_runtime: bool,
     regexp_engine: Option<ferroscript::RegExpEngine>,
+    normalizer: Option<ferroscript::Normalizer>,
     heap: u64,
     fuel: Option<u64>,
     listen: std::net::SocketAddr,
@@ -101,6 +105,7 @@ impl Options {
             },
             link_runtime: false,
             regexp_engine: None,
+            normalizer: None,
             heap: 2 * 1024 * 1024,
             fuel: None,
             listen: ([127, 0, 0, 1], 8000).into(),
@@ -153,6 +158,13 @@ impl Options {
                         value()?
                             .parse()
                             .context("--regexp-engine must be auto, always or never")?,
+                    );
+                }
+                "--normalizer" if command == "compile" || command == "run" => {
+                    result.normalizer = Some(
+                        value()?
+                            .parse()
+                            .context("--normalizer must be auto, always or never")?,
                     );
                 }
                 "--gc-heap-mib" if command != "compile" => {
@@ -216,8 +228,11 @@ impl Options {
                 "input is already Wasm; use run or serve"
             );
             ensure!(
-                result.mode.is_none() && result.language.is_none() && result.regexp_engine.is_none(),
-                "--mode, --lang and --regexp-engine apply only to source files"
+                result.mode.is_none()
+                    && result.language.is_none()
+                    && result.regexp_engine.is_none()
+                    && result.normalizer.is_none(),
+                "--mode, --lang, --regexp-engine and --normalizer apply only to source files"
             );
         }
         Ok(result)
@@ -264,9 +279,9 @@ impl Options {
             "--link runtime supports JavaScript-mode scripts; native and HTTP programs link whole"
         );
         ensure!(
-            self.regexp_engine.is_none()
+            (self.regexp_engine.is_none() && self.normalizer.is_none())
                 || (mode == Mode::Js && self.runtime == Runtime::Script && !self.link_runtime),
-            "--regexp-engine applies to JavaScript-mode scripts linked whole"
+            "--regexp-engine and --normalizer apply to JavaScript-mode scripts linked whole"
         );
         if mode == Mode::Native {
             let source =
@@ -308,6 +323,7 @@ impl Options {
             &javascript,
             ferroscript::JavascriptOptions {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
+                normalizer: self.normalizer.unwrap_or_default(),
                 ..Default::default()
             },
         )

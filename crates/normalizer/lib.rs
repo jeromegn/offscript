@@ -56,7 +56,10 @@ static STATE: Global = Global(UnsafeCell::new(None));
 fn state() -> &'static mut State {
     // SAFETY: single-threaded, and no exported function re-enters another.
     let state = unsafe { &mut *STATE.0.get() };
-    state.get_or_insert_with(|| State { input: Vec::new(), output: Vec::new() })
+    state.get_or_insert_with(|| State {
+        input: Vec::new(),
+        output: Vec::new(),
+    })
 }
 
 /// Size `buffer` to `units` code units without initializing them; the caller
@@ -98,7 +101,8 @@ impl Iterator for Run<'_> {
             if let Some(&low) = self.units.get(self.position + 1) {
                 if (0xDC00..0xE000).contains(&low) {
                     self.position += 2;
-                    let point = 0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                    let point =
+                        0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
                     // SAFETY: a surrogate pair encodes a scalar value up to U+10FFFF.
                     return Some(unsafe { char::from_u32_unchecked(point) });
                 }
@@ -174,8 +178,17 @@ pub enum Outcome {
 /// is already normalized. An unpaired surrogate is its own starter and
 /// passes through unchanged, so the text is normalized in runs between them.
 pub fn normalize(source: &[u16], form: u32, out: &mut Vec<u16>) -> Outcome {
-    let mut sink = Sink { source, out, matched: 0, diverged: false, overflow: false };
-    let mut run = Run { units: source, position: 0 };
+    let mut sink = Sink {
+        source,
+        out,
+        matched: 0,
+        diverged: false,
+        overflow: false,
+    };
+    let mut run = Run {
+        units: source,
+        position: 0,
+    };
     loop {
         match form {
             NFC => sink.characters(ComposingNormalizer::new_nfc().normalize_iter(&mut run)),
@@ -186,7 +199,9 @@ pub fn normalize(source: &[u16], form: u32, out: &mut Vec<u16>) -> Outcome {
         if sink.overflow {
             return Outcome::TooLong;
         }
-        let Some(&lone) = source.get(run.position) else { break };
+        let Some(&lone) = source.get(run.position) else {
+            break;
+        };
         sink.unit(lone);
         run.position += 1;
     }

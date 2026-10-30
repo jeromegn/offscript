@@ -27,8 +27,14 @@ fn test262_return_normalized_string() {
     assert_eq!(nfkc, "\u{1E69}");
     assert_eq!(nfkd, "\u{0073}\u{0323}\u{0307}");
     let [nfc, nfd, nfkc, nfkd] = forms("\u{00C5}\u{2ADC}\u{0958}\u{2126}\u{0344}");
-    assert_eq!(nfc, "\u{C5}\u{2ADD}\u{0338}\u{0915}\u{093C}\u{03A9}\u{0308}\u{0301}");
-    assert_eq!(nfd, "A\u{030A}\u{2ADD}\u{0338}\u{0915}\u{093C}\u{03A9}\u{0308}\u{0301}");
+    assert_eq!(
+        nfc,
+        "\u{C5}\u{2ADD}\u{0338}\u{0915}\u{093C}\u{03A9}\u{0308}\u{0301}"
+    );
+    assert_eq!(
+        nfd,
+        "A\u{030A}\u{2ADD}\u{0338}\u{0915}\u{093C}\u{03A9}\u{0308}\u{0301}"
+    );
     assert_eq!(nfkc, nfc);
     assert_eq!(nfkd, nfd);
 }
@@ -53,11 +59,18 @@ fn unchanged_text_does_not_touch_the_output() {
 #[test]
 fn lone_surrogates_pass_through() {
     for form in [NFC, NFD, NFKC, NFKD] {
-        let source = [0xD800u16, 0x61, 0x301, 0xDC00, 0xDBFF, 0xD834, 0xDD5E, 0xDFFF, 0x63, 0x327];
+        let source = [
+            0xD800u16, 0x61, 0x301, 0xDC00, 0xDBFF, 0xD834, 0xDD5E, 0xDFFF, 0x63, 0x327,
+        ];
         let result = run(&source, form);
         let expected: Vec<u16> = match form {
-            NFC | NFKC => vec![0xD800, 0xE1, 0xDC00, 0xDBFF, 0xD834, 0xDD57, 0xD834, 0xDD65, 0xDFFF, 0xE7],
-            _ => vec![0xD800, 0x61, 0x301, 0xDC00, 0xDBFF, 0xD834, 0xDD57, 0xD834, 0xDD65, 0xDFFF, 0x63, 0x327],
+            NFC | NFKC => vec![
+                0xD800, 0xE1, 0xDC00, 0xDBFF, 0xD834, 0xDD57, 0xD834, 0xDD65, 0xDFFF, 0xE7,
+            ],
+            _ => vec![
+                0xD800, 0x61, 0x301, 0xDC00, 0xDBFF, 0xD834, 0xDD57, 0xD834, 0xDD65, 0xDFFF, 0x63,
+                0x327,
+            ],
         };
         assert_eq!(result, expected, "form {form}");
     }
@@ -141,10 +154,21 @@ fn normalization_test_file() {
         let fields: Vec<Vec<u16>> = line
             .split(';')
             .take(5)
-            .map(|field| field.split_whitespace().map(|c| u32::from_str_radix(c, 16).unwrap()).map(|c| char::from_u32(c).unwrap()).collect::<String>().encode_utf16().collect())
+            .map(|field| {
+                field
+                    .split_whitespace()
+                    .map(|c| u32::from_str_radix(c, 16).unwrap())
+                    .map(|c| char::from_u32(c).unwrap())
+                    .collect::<String>()
+                    .encode_utf16()
+                    .collect()
+            })
             .collect();
         if single {
-            let c = char::decode_utf16(fields[0].iter().copied()).next().unwrap().unwrap();
+            let c = char::decode_utf16(fields[0].iter().copied())
+                .next()
+                .unwrap()
+                .unwrap();
             listed.insert(c);
         }
         let (c1, c2, c3, c4, c5) = (&fields[0], &fields[1], &fields[2], &fields[3], &fields[4]);
@@ -176,10 +200,11 @@ fn normalization_test_file() {
     }
 }
 
-/// A checksum of every code point's normalization in context, which the
-/// runtime's tests/js and glue checks against (see docs/string-normalize.md):
-/// FNV-1a over the UTF-16 units of each form of `s`, `a` + `s`, `s` + U+0301
-/// and `xy` + `s` + U+0323 + `z`, 0xFFFF after each result.
+/// A checksum of every code point's normalization in context. The compiled
+/// runtime computes the same one in JavaScript (checksum.js), which checks
+/// its copying and offsets against this crate for all of Unicode: FNV-1a over
+/// the UTF-16 units of each form of `s`, `a` + `s`, `s` + U+0301 and
+/// `xy` + `s` + U+0323 + `z`, with 0xFFFF after each result.
 #[test]
 #[ignore = "prints a checksum; run with --ignored --nocapture"]
 fn exhaustive_checksum() {

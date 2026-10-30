@@ -102,20 +102,28 @@ pub struct JavascriptOptions {
     pub optimize_properties: bool,
     /// Whether to link the regex engine (docs/regexp-elision.md).
     pub regexp_engine: RegExpEngine,
+    /// Whether to link the Unicode normalizer (docs/string-normalize.md).
+    pub normalizer: Normalizer,
 }
 
-/// Whether a compiled program carries the embedded regex engine.
+/// Whether a compiled program carries an embedded engine (the regex engine,
+/// docs/regexp-elision.md, or the Unicode normalizer, docs/string-normalize.md).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RegExpEngine {
-    /// Link it unless the program provably cannot create or run a RegExp.
+pub enum EngineLinking {
+    /// Link it unless the program provably cannot reach it.
     #[default]
     Auto,
     Always,
-    /// Leave it out; creating a RegExp throws an internal error.
+    /// Leave it out; reaching it throws an internal error.
     Never,
 }
 
-impl std::str::FromStr for RegExpEngine {
+/// Whether to link the regex engine.
+pub type RegExpEngine = EngineLinking;
+/// Whether to link the Unicode normalizer.
+pub type Normalizer = EngineLinking;
+
+impl std::str::FromStr for EngineLinking {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self> {
@@ -143,6 +151,7 @@ impl JavascriptOptions {
         optimize_call_arguments: false,
         optimize_properties: false,
         regexp_engine: RegExpEngine::Auto,
+        normalizer: Normalizer::Auto,
     };
 }
 
@@ -161,6 +170,7 @@ impl Default for JavascriptOptions {
             optimize_call_arguments: true,
             optimize_properties: true,
             regexp_engine: RegExpEngine::Auto,
+            normalizer: Normalizer::Auto,
         }
     }
 }

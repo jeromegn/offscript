@@ -38,6 +38,10 @@ Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
   `Reencode`). This costs a few milliseconds per compile.
 - Tarnik now prints `$memory` first so data segments and unlabeled memory
   instructions keep memory 0.
+- The linker takes a list of engines. The Unicode normalizer behind
+  `String.prototype.normalize` and `localeCompare` is linked the same way under
+  the `fs-norm:` prefix with its own placeholder memory, and independently
+  (docs/string-normalize.md).
 - With the separately compiled runtime (docs/runtime-split.md) the engine
   is linked into the runtime unit, whose build goes through the same
   pipeline, and lives in its compiled, cached module. Script units only

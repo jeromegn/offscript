@@ -4,7 +4,7 @@
 //! `regex_engine.wasm` is the `regress` crate compiled for
 //! `wasm32-unknown-unknown` (crates/regex-engine, rebuilt by
 //! scripts/build-regex-engine.sh). The generated runtime declares a second,
-//! empty memory exported as [`MEMORY_EXPORT`] and one stub function per engine
+//! empty memory exported as `fs-regex:memory` and one stub function per engine
 //! export it calls, exported as `fs-regex:NAME`. After the WAT is encoded,
 //! [`link`] appends the engine's types, functions, tables, globals, elements
 //! and data to the module, gives the engine the placeholder memory, and
@@ -52,11 +52,6 @@ pub(crate) static NORMALIZER: Spec = Spec {
 
 /// The engines a runtime can declare, in link order.
 pub(crate) static ENGINES: [&Spec; 2] = [&REGEX, &NORMALIZER];
-
-/// Export name of the generated runtime's placeholder engine memory.
-pub(crate) const MEMORY_EXPORT: &str = "fs-regex:memory";
-/// Export name prefix of the stubs that forward to engine exports.
-pub(crate) const FUNCTION_PREFIX: &str = "fs-regex:";
 
 /// Whether an export of a generated runtime is an engine's placeholder
 /// memory or call stub.
