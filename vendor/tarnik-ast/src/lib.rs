@@ -65,6 +65,7 @@ pub enum WasmType {
     F32,
     F64,
     I8,
+    I16,
     I31Ref,
     Anyref,
     NullRef,
@@ -87,7 +88,7 @@ pub enum WasmType {
 impl WasmType {
     pub fn is_numeric(&self) -> bool {
         use WasmType::*;
-        matches!(self, I32 | I64 | F32 | I8 | I31Ref)
+        matches!(self, I32 | I64 | F32 | I8 | I16 | I31Ref)
     }
 
     pub fn r#ref(name: impl Into<String>) -> Self {
@@ -192,6 +193,7 @@ impl fmt::Display for WasmType {
             WasmType::F32 => write!(f, "f32"),
             WasmType::F64 => write!(f, "f64"),
             WasmType::I8 => write!(f, "i8"),
+            WasmType::I16 => write!(f, "i16"),
             WasmType::Anyref => write!(f, "anyref"),
             WasmType::NullRef => write!(f, "nullref"),
             WasmType::I31Ref => write!(f, "i31ref"),
@@ -250,6 +252,7 @@ impl FromStr for WasmType {
             "f32" => Self::F32,
             "f64" => Self::F64,
             "i8" => Self::I8,
+            "i16" => Self::I16,
             "i31ref" => Self::I31Ref,
             "anyref" => Self::Anyref,
             "nullref" => Self::NullRef,

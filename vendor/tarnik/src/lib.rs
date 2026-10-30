@@ -863,7 +863,7 @@ fn translate_unary(
                 WasmType::I64 => vec![WatInstruction::I64Eqz],
                 WasmType::F32 => vec![WatInstruction::F32Eqz],
                 WasmType::F64 => vec![WatInstruction::F64Eqz],
-                WasmType::I8 => vec![WatInstruction::i32_eqz()],
+                WasmType::I8 | WasmType::I16 => vec![WatInstruction::i32_eqz()],
                 WasmType::I31Ref => vec![
                     WatInstruction::I31GetS,
                     WatInstruction::I32Eqz,
@@ -901,7 +901,7 @@ fn translate_unary(
                 WasmType::I64 => vec![WatInstruction::I64Const(-1), WatInstruction::I64Mul],
                 WasmType::F32 => vec![WatInstruction::F32Neg],
                 WasmType::F64 => vec![WatInstruction::F64Neg],
-                WasmType::I8 => vec![WatInstruction::i32_const(-1), WatInstruction::I32Mul],
+                WasmType::I8 | WasmType::I16 => vec![WatInstruction::i32_const(-1), WatInstruction::I32Mul],
                 WasmType::I31Ref => vec![
                     WatInstruction::I31GetS,
                     WatInstruction::i32_const(-1),
@@ -1076,7 +1076,7 @@ fn logical_operand(
     instructions: &mut InstructionsList,
 ) -> Result<()> {
     match get_type(module, function, instructions) {
-        Some(WasmType::I32 | WasmType::I8) => Ok(()),
+        Some(WasmType::I32 | WasmType::I8 | WasmType::I16) => Ok(()),
         Some(WasmType::I31Ref) => {
             instructions.push(WatInstruction::I31GetS);
             Ok(())
@@ -1275,7 +1275,7 @@ fn translate_binary(
     };
 
     // if the negotiated type is I31Ref or I8, we have to convert it to I32 anyway
-    if ty == WasmType::I31Ref || ty == WasmType::I8 {
+    if ty == WasmType::I31Ref || ty == WasmType::I8 || ty == WasmType::I16 {
         ty = WasmType::I32;
     }
 
@@ -1283,7 +1283,7 @@ fn translate_binary(
 
     let mut left_ty = left_ty.unwrap();
     // i8 is valid only in arrays, getting it out results in I32
-    if left_ty == WasmType::I8 {
+    if (left_ty == WasmType::I8 || left_ty == WasmType::I16) {
         left_ty = WasmType::I32;
     }
     if left_ty != ty {
@@ -1293,7 +1293,7 @@ fn translate_binary(
 
     let mut right_ty = right_ty.unwrap();
     // i8 is valid only in arrays, getting it out results in I32
-    if right_ty == WasmType::I8 {
+    if (right_ty == WasmType::I8 || right_ty == WasmType::I16) {
         right_ty = WasmType::I32;
     }
     if right_ty != ty {
@@ -1311,7 +1311,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Add,
                 WasmType::F32 => WatInstruction::F32Add,
                 WasmType::F64 => WatInstruction::F64Add,
-                WasmType::I8 => WatInstruction::I32Add,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Add,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1328,7 +1328,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Sub,
                 WasmType::F32 => WatInstruction::F32Sub,
                 WasmType::F64 => WatInstruction::F64Sub,
-                WasmType::I8 => WatInstruction::I32Sub,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Sub,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1345,7 +1345,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Mul,
                 WasmType::F32 => WatInstruction::F32Mul,
                 WasmType::F64 => WatInstruction::F64Mul,
-                WasmType::I8 => WatInstruction::I32Mul,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Mul,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1362,7 +1362,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64DivS,
                 WasmType::F32 => WatInstruction::F32Div,
                 WasmType::F64 => WatInstruction::F64Div,
-                WasmType::I8 => WatInstruction::I32DivS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32DivS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1377,7 +1377,7 @@ fn translate_binary(
             let instruction = match ty {
                 WasmType::I32 => WatInstruction::I32RemS,
                 WasmType::I64 => WatInstruction::I64RemS,
-                WasmType::I8 => WatInstruction::I32RemS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32RemS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1395,7 +1395,7 @@ fn translate_binary(
             let instruction = match ty {
                 WasmType::I32 => WatInstruction::I32Xor,
                 WasmType::I64 => WatInstruction::I64Xor,
-                WasmType::I8 => WatInstruction::I32Xor,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Xor,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1410,7 +1410,7 @@ fn translate_binary(
             let instruction = match ty {
                 WasmType::I32 => WatInstruction::I32And,
                 WasmType::I64 => WatInstruction::I64And,
-                WasmType::I8 => WatInstruction::I32And,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32And,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1425,7 +1425,7 @@ fn translate_binary(
             let instruction = match ty {
                 WasmType::I32 => WatInstruction::I32Or,
                 WasmType::I64 => WatInstruction::I64Or,
-                WasmType::I8 => WatInstruction::I32Or,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Or,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1440,7 +1440,7 @@ fn translate_binary(
             let instruction = match ty {
                 WasmType::I32 => WatInstruction::I32Shl,
                 WasmType::I64 => WatInstruction::I64Shl,
-                WasmType::I8 => WatInstruction::I32Shl,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Shl,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1455,7 +1455,7 @@ fn translate_binary(
             let instruction = match ty {
                 WasmType::I32 => WatInstruction::I32ShrS,
                 WasmType::I64 => WatInstruction::I64ShrS,
-                WasmType::I8 => WatInstruction::I32ShrS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32ShrS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1472,7 +1472,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Eq,
                 WasmType::F32 => WatInstruction::F32Eq,
                 WasmType::F64 => WatInstruction::F64Eq,
-                WasmType::I8 => WatInstruction::I32Eq,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Eq,
                 WasmType::I31Ref => WatInstruction::RefEq,
                 WasmType::Anyref => WatInstruction::RefEq,
                 WasmType::NullRef => WatInstruction::RefEq,
@@ -1491,7 +1491,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64LtS,
                 WasmType::F32 => WatInstruction::F32Lt,
                 WasmType::F64 => WatInstruction::F64Lt,
-                WasmType::I8 => WatInstruction::I32LtS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32LtS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1508,7 +1508,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64LeS,
                 WasmType::F32 => WatInstruction::F32Le,
                 WasmType::F64 => WatInstruction::F64Le,
-                WasmType::I8 => WatInstruction::I32LeS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32LeS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1525,7 +1525,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Ne,
                 WasmType::F32 => WatInstruction::F32Ne,
                 WasmType::F64 => WatInstruction::F64Ne,
-                WasmType::I8 => WatInstruction::I32Ne,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Ne,
                 WasmType::I31Ref => WatInstruction::RefEq,
                 WasmType::Anyref => WatInstruction::RefEq,
                 WasmType::NullRef => WatInstruction::RefEq,
@@ -1544,7 +1544,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64GeS,
                 WasmType::F32 => WatInstruction::F32Ge,
                 WasmType::F64 => WatInstruction::F64Ge,
-                WasmType::I8 => WatInstruction::I32GeS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32GeS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1561,7 +1561,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64GtS,
                 WasmType::F32 => WatInstruction::F32Gt,
                 WasmType::F64 => WatInstruction::F64Gt,
-                WasmType::I8 => WatInstruction::I32GtS,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32GtS,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1578,7 +1578,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Add,
                 WasmType::F32 => WatInstruction::F32Add,
                 WasmType::F64 => WatInstruction::F64Add,
-                WasmType::I8 => WatInstruction::I32Add,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Add,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -1595,7 +1595,7 @@ fn translate_binary(
                 WasmType::I64 => WatInstruction::I64Sub,
                 WasmType::F32 => WatInstruction::F32Sub,
                 WasmType::F64 => WatInstruction::F64Sub,
-                WasmType::I8 => WatInstruction::I32Sub,
+                WasmType::I8 | WasmType::I16 => WatInstruction::I32Sub,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         op,
@@ -2112,7 +2112,7 @@ fn translate_for_loop(
     }
 
     let element_type = get_element_type(module, function, &array_type).unwrap();
-    let current_type = if element_type == WasmType::I8 {
+    let current_type = if (element_type == WasmType::I8 || element_type == WasmType::I16) {
         WasmType::I32
     } else {
         element_type.clone()
@@ -2121,7 +2121,7 @@ fn translate_for_loop(
 
     instructions.push(WatInstruction::local_get(&for_target_local));
     instructions.push(WatInstruction::local_get(&i_local));
-    if element_type == WasmType::I8 {
+    if (element_type == WasmType::I8 || element_type == WasmType::I16) {
         instructions.push(WatInstruction::array_get_u(&array_type));
     } else {
         instructions.push(WatInstruction::array_get(&array_type));
@@ -2213,7 +2213,7 @@ fn translate_lit(
                 WasmType::I64 => vec![WatInstruction::I64Const(lit_int.base10_parse().unwrap())],
                 WasmType::F32 => vec![WatInstruction::F32Const(lit_int.base10_parse().unwrap())],
                 WasmType::F64 => vec![WatInstruction::F64Const(lit_int.base10_parse().unwrap())],
-                WasmType::I8 => vec![WatInstruction::I32Const(lit_int.base10_parse().unwrap())],
+                WasmType::I8 | WasmType::I16 => vec![WatInstruction::I32Const(lit_int.base10_parse().unwrap())],
                 WasmType::I31Ref => {
                     vec![
                         WatInstruction::I32Const(lit_int.base10_parse().unwrap()),
@@ -2941,7 +2941,7 @@ fn translate_expression(
                         }
                     },
                     // this should never happen?
-                    WasmType::I8 => todo!("convert i8"),
+                    WasmType::I8 | WasmType::I16 => todo!("convert i8"),
                     WasmType::I31Ref => match target_type {
                         WasmType::I32 => current_block.push(WatInstruction::I31GetS),
                         WasmType::I64 => {
@@ -3006,7 +3006,7 @@ fn translate_expression(
                         WasmType::I64 => todo!(),
                         WasmType::F32 => todo!(),
                         WasmType::F64 => todo!(),
-                        WasmType::I8 => todo!(),
+                        WasmType::I8 | WasmType::I16 => todo!(),
                         WasmType::I31Ref => todo!(),
                         WasmType::Anyref => todo!(),
                         WasmType::NullRef => todo!(),
@@ -3149,7 +3149,7 @@ fn translate_expression(
                         let array_type = get_array_type(module, function, &target_name).unwrap();
 
                         let element_type = get_element_type(module, function, &array_type).unwrap();
-                        if element_type == WasmType::I8 {
+                        if (element_type == WasmType::I8 || element_type == WasmType::I16) {
                             current_block.push(WatInstruction::array_get_u(array_type));
                         } else {
                             current_block.push(WatInstruction::array_get(array_type));
@@ -3350,6 +3350,7 @@ impl ToTokens for OurWasmType {
             WasmType::F32 => quote! { tarnik_ast::WasmType::F32 },
             WasmType::F64 => quote! { tarnik_ast::WasmType::F64 },
             WasmType::I8 => quote! { tarnik_ast::WasmType::I8 },
+            WasmType::I16 => quote! { tarnik_ast::WasmType::I16 },
             WasmType::I31Ref => quote! { tarnik_ast::WasmType::I31Ref },
             WasmType::Anyref => quote! { tarnik_ast::WasmType::Anyref },
             WasmType::NullRef => quote! { tarnik_ast::WasmType::NullRef },
