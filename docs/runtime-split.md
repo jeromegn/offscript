@@ -233,18 +233,46 @@ are byte-identical to before.
   `(function (P\n) {\nbody\n})` (an anonymous expression, so `anonymous` is
   not bound inside) and returns its completion value, the new function. The
   native then names it `anonymous` and applies `newTarget.prototype`.
-- **Link state.** The host keeps, per store, an arena of memory it grows
-  itself, beyond anything the runtime's allocators hand out. A unit's data is
-  placed there before it runs. Its new names join the linked-unit name table
-  and hash index, which move to the arena on first use and then grow
-  geometrically; the runtime's existing unit lookups find them unchanged.
-  Code-table indices continue from the tables' current length.
+- **Link state.** Each store has an arena of memory beyond anything the
+  runtime's allocators hand out, whose bounds are runtime globals
+  (`$fs_arena_start`, `$fs_arena_end`) that the host and the runtime both
+  allocate from (`dynamic::allocate`, `$fs_arena_allocate`, which grows
+  memory itself). A unit's data is placed there before it runs. Its new names
+  join the linked-unit name table and hash index, which move to the arena on
+  first use and then grow geometrically (`$fs_unit_names_capacity`,
+  `$fs_unit_index_count`); the runtime's existing unit lookups find them
+  unchanged. Code-table indices continue from the tables' current length.
+  The store keeps the table's names as a list that requests share
+  (`State::names`), and each compiler thread keeps them as an offsets layer
+  that grows by what was added since (`units::store_names`; see
+  docs/compiler-throughput.md). The runtime appends run-time names to the
+  same table while the program runs, so `dynamic::link_names` extends the
+  list by the entries added since it last read the table, in the same
+  generation, rather than reading it again: run-time names reach the
+  compiler's layer incrementally too. Linking a cached script unit needs
+  only the table's digest (below). Measurements are in docs/object-model.md,
+  "Run-time names".
 - **Canonical names.** A property key is a name's data offset, or a key local
-  to one map for strings that were not names. A dynamic unit adds names after
-  maps may already hold such a string under a local key, which would then be
-  found under two keys. The runtime therefore records every string a map
-  interns locally in an 8 KiB Bloom filter, and the host checks a unit's
-  names against it when it links the unit (`dynamic::interned_names`):
+  to one map for strings that were not names. A string first used as a key
+  at run time (`JSON.parse` keys, `o[k]`, `globalThis[name] = v`,
+  `defineProperty`) becomes a *run-time name* (docs/object-model.md,
+  "Run-time names"): the runtime copies its text into the arena and appends
+  it to the linked-unit name table and index itself (`$fs_runtime_name`, raw
+  WAT that `dynamic::install` puts in place of a stub returning 0), with no
+  host call. Its offset is then its key in every map, and a dynamic unit
+  compiled later that names it gets that offset from the table like any
+  linked name. Offsets stay increasing, so the table stays ordered: a unit's
+  data and a run-time name's text are both allocated from the arena's
+  start. At most 16,384 run-time names of at most 64 units each, 512 KiB of
+  text in all, are registered; past that, and for longer strings, keys stay
+  map-local. In a whole module the stub stays, and every such key is
+  map-local.
+
+  A dynamic unit can still add a name after maps hold that string under a
+  local key, which would then be found under two keys. The runtime therefore
+  records every string a map interns locally in an 8 KiB Bloom filter, and
+  the host checks a unit's names against it when it links the unit
+  (`dynamic::interned_names`):
   - Every string of a unit's data is one of its names, string literals
     included. One that the unit's code only turns into string values
     (`units::value_names`, read from its encoded Wasm only once a name hits
@@ -259,33 +287,33 @@ are byte-identical to before.
   - A unit that uses such a string as a property key or binding name is
     still refused (TypeError, "Dynamic compilation of this source is not
     supported"; `FERROSCRIPT_UNITS_DEBUG=1` names the string) rather than
-    compiled wrong. This breaks a common page pattern: an earlier script
-    creates keys at run time (`var config = JSON.parse('{"apiKey": 7}')`,
-    `o["dyn" + "Key"] = 1`, `globalThis[name] = v`) and an inline script or
-    eval code names them (`config.apiKey`, `o.dynKey`, `name`):
-    `ferroscript run data.js --inline inline.js`. External scripts of a page
-    are linked before any runs, so only inline scripts and eval reach it.
+    compiled wrong. With run-time names this needs a key of more than 64
+    units or one created past the budget. Before them it broke a common
+    page pattern: an earlier script creates keys at run time (`var config =
+    JSON.parse('{"apiKey": 7}')`, `o["dyn" + "Key"] = 1`, `globalThis[name]
+    = v`) and an inline script or eval code names them (`config.apiKey`,
+    `o.dynKey`, `name`): `ferroscript run data.js --inline inline.js`. And
+    after about 10,000 such keys the filter was full enough that most new
+    names of any eval hit it: 300 evals of fresh names after parsing 10,000
+    one-key JSON documents failed on trunk and pass now (30,000 documents
+    pass too while the budget holds; past it the filter fills again).
+  The bug lane's tests, `units::tests::dynamic_units_find_keys_maps_created_at_run_time`
+  (reads, writes, `in`, descriptors, delete, prototypes, globals, `with`,
+  spread, Proxy targets, for-in) and `tests/cli.rs`
+  `inline_scripts_read_keys_created_at_run_time`, match QuickJS-NG and pass
+  with run-time names. (Branch `agent/realworld-bugs-late-names` had an
+  alternative: the host registers such names as *late names*, and a lookup
+  by a canonical key that misses in an entry map re-keys the map's local
+  entry. Run-time names keep the objects compact instead, and need no check
+  on lookups.)
 
-  The object-model lane plans an agent-wide table of names first seen at run
-  time, which would give such a unit the existing name's identity. Branch
-  `agent/realworld-bugs-late-names` (commit "Find keys created at run time
-  from later dynamic units") has a working alternative and its tests, for
-  reference: the host registers such names as canonical *late names* in a
-  table (`fs_late_names`, in `UNIT_NAMES` so whole modules fold the checks
-  away), and a lookup by a canonical key that misses in an entry map
-  (`propertymap_get`, the global object's index) looks the key up in that
-  table and the map's interner, then re-keys the local entry in place
-  through a new record, so later writes and deletes take their usual
-  paths. Measured on the six Zoo workloads: no change; app-objects +0.016%
-  of instructions. Checking every insertion in `propertymap_set` instead
-  cost app-objects 0.36% (its dictionaries insert about two million keys
-  per iteration), and without any insertion handling `defineProperty` (also
-  through a Proxy) duplicated keys. Its tests,
-  `units::tests::dynamic_units_find_keys_maps_created_at_run_time` (reads,
-  writes, `in`, descriptors, delete, prototypes, globals, `with`, spread,
-  Proxy targets, for-in) and `tests/cli.rs`
-  `inline_scripts_read_keys_created_at_run_time`, match QuickJS-NG and
-  apply to any fix.
+  A cached script unit's link record (`dynamic::encode_script_unit`) holds
+  the SHA-256 chained over the name table's entries when it was compiled
+  (`names_digest`), and links only into a store with the same digest, as
+  well as the same data start and table length: run-time names make the
+  table depend on what code ran, not only on the scripts linked. A page
+  links its external scripts before any runs, so their records still match
+  on every visit.
 - **Compilation.** Compiler threads with the compiler's stack keep their
   runtime views between requests (`units::on_compiler_thread`: a pool of
   up to two idle threads, shared by dynamic units and the library's compile

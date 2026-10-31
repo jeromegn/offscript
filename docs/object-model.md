@@ -231,11 +231,12 @@ affected directories and the Zoo gate; steps 3 and 4 need a full Test262
 run.
 
 1. **Stop leaving the compact form** (implemented: caps, deletion,
-   reflection, symbol keys, `in`; see Step 1 below). Two parts remain:
+   reflection, symbol keys, `in`; see Step 1 below). Then:
    - **Names first seen at run time** in an agent-wide, bounded table, so
-     computed and `JSON.parse` keys are compact (Step 1, dynamic names).
-     With it, a hash index for the entries of maps that stay dictionaries
-     (more than 64 keys, or a full table): `propertymap_get` and
+     computed and `JSON.parse` keys are compact (implemented for programs
+     linked against the runtime; see Run-time names below).
+   - A hash index for the entries of maps that stay dictionaries (more
+     than 64 keys, or a full table): `propertymap_get` and
      `propertymap_set` scan entries linearly today, which docs/json.md
      notes for large parsed objects.
    - **Attributes in shapes**, which would make prototypes and frozen
@@ -403,9 +404,116 @@ the text), in a dictionary. String literals used only as values, such as
 
 An agent-wide table of names first seen at run time, which gives each a
 positive key like a data offset and keeps it for the agent's lifetime
-under a memory bound like the shape table's, would make such objects
-compact and share their names. The names are compared by offset
-everywhere, so the change sits in `get_data_offset_str` and the
-offset-to-text paths (`offset_to_string`, property-name enumeration,
-proxies, error messages), which today assume an offset points into linear
-memory. It is the next step proposed in Steps above.
+under a memory bound like the shape table's, makes such objects compact
+and shares their names (Run-time names, below).
+
+## Run-time names (implemented)
+
+A string first stored as a property key that is not a name of the runtime
+or of a linked unit becomes a *run-time name*: `propertymap_set` (every
+store with a key of 0), `JSON.parse`'s member keys (`fs_json_member_key`,
+whose key cache then keeps the offset) and its large-object path call
+`fs_runtime_name`, which copies the text into linear memory and appends
+it to the linked-unit name table and hash index that dynamic units already
+use (docs/runtime-split.md, "Canonical names"). Its offset is then its key
+everywhere, like a data offset: `get_data_offset_str` finds it through the
+unit index, and `offset_to_string` and the other offset-to-text paths read
+its text by offset range unchanged, so no lookup path changed. A dynamic
+unit compiled later that names the string gets the same offset, which is
+what made inline scripts reading a JSON-created config fail before.
+
+- **Where.** The runtime does the whole registration in Wasm (raw WAT in
+  `src/dynamic.rs`, put in place of a DSL stub that returns 0), with no
+  host call: it allocates the text, a moved table and a rebuilt index from
+  the store's arena, whose bounds are runtime globals the host allocates
+  from too, growing memory by whole pages itself. Every allocation happens
+  before the table changes, so a failure leaves it consistent and turns
+  registration off. No import was added. In a whole module the stub
+  stays and such keys stay map-local, as before.
+- **Bounds.** At most 16,384 run-time names of 1 to 64 UTF-16 units, 512
+  KiB of text in all, kept for the store's lifetime: the text (2 bytes a
+  unit), 8 bytes of table and 16 to 32 of index per name, with the copies
+  that geometric growth leaves behind, at most about 2 MiB. Past the budget
+  and for longer strings, keys are interned per map as before. A string
+  refused once is refused for good (the counts only grow), so no string is
+  both a run-time name and a map-local key.
+- **Ids.** Keys that look like numbers (`"1001"`, `"01"`) register too.
+  Array-index keys still enumerate first and in ascending order (tested
+  with `Object.keys`, for-in and `JSON.stringify`). Interning thousands of
+  id-like keys per map would fill the interned filter, so that most names of
+  any later eval or inline script would hit it.
+- **Lookups by such keys.** A string that is a run-time name is found in the
+  unit index, whose probe compares the text with memory, where an interned
+  key used to be found by string identity first. The last 256 strings the
+  unit index found (up to 64 units each), by hash, answer a lookup with the
+  same string value without that comparison (`fs_find_unit_string`). Names
+  never move, so these entries never go stale.
+- **Compiling later units.** The store's list of the table's names, which
+  requests share, and the compiler threads' layers of them
+  (docs/compiler-throughput.md) grow by the run-time names registered since
+  the last compile, rather than being read again (`dynamic::link_names`).
+  Cached script units link against a SHA-256 digest of the table, since
+  run-time names make it depend on what ran.
+
+Measured on release builds of trunk 9fa320e6 and this branch (bytes from
+`live_heap_of_a_program`; instructions are `instructions:u` differences of
+runs with and without the measured part: the per-object rows repeat to within
+0.01%, the eval rows to within about 5%, since compiles run on a thread pool):
+
+| | trunk | run-time names |
+| --- | ---: | ---: |
+| `{}` given 3 keys by `o[names[j]]` | 608 B | 112 B |
+| `JSON.parse` record `{userId, title, completed, tags}`, keys never named | 669 B | 317 B |
+| per object: `o[names[i]] = i`, the same key each time | 8,914 instr. | 5,786 |
+| per object: the same with a new key each time | 9,227 | 8,056 |
+| per object: a dictionary (after `defineProperty`), the same key | 20,154 | 18,829 |
+| per object: the same with a new key each time | 20,467 | 20,763 |
+| one eval of new names, after 10,000 one-key `JSON.parse` documents | refused (the filter is full) | 23.0-23.6 M instr., as with none (22.9-23.3 M) |
+| one eval in a program with 20,000 property names, a run-time name registered before each | 23.4-24.0 M | 23.5-24.4 M |
+
+Registering a name costs about 1,930 instructions, once per distinct name
+(the dictionary rows' difference; the compact rows add a new shape per
+key), with no host call. Because the store's name list and the compiler's
+layers grow by the entries added since the last compile, an eval after
+run-time names were registered costs what it costs without them (the last
+row). Linked `scripts/bench.py` workloads (`compile --link runtime`),
+instructions per iteration: app-objects -16.0%, app-functional -6.0%,
+app-vdom -1.5%, app-json -0.8%, app-classes -0.3%, app-templating -0.2%,
+app-mapset +0.6%, micro-props, micro-json-parse, tooling-marked and
+tooling-acorn 0.0%; peak RSS -1.2% (geomean, within the runs' noise). The six
+Zoo workloads (whole modules) are unchanged (`scripts/perf-gate.py`:
+instructions within 0.01%), and a whole `print(1)` module grows by 344 bytes
+(0.04%: the stub calls and the recent-string cache, unreachable there).
+
+app-mapset's +0.6% is dictionary lookups: its word-count object holds 1,500
+keys in entries, which `propertymap_get` scans linearly. An interned key used
+to fail fast on maps whose interner lacked it (a miss up the prototype chain
+or on a first occurrence); a run-time name, like any data offset, is looked
+for by scanning. The hash index for dictionary entries in Steps would remove
+both costs.
+
+The YouTube watch page's scripts (`bench/workloads/page-youtube-all`, top-level
+execution) register 2,934 run-time names with 61,862 units of text; the
+linked-unit table then holds 25,842 names in all. With every script from the
+cache, the page runs in 405.8 M instructions instead of 444.7 M, with 29.1 MiB
+of anonymous memory at the end instead of 30.8. With its three inline scripts
+compiled at load (`--inline`), 871-887 M instead of 891-914 M, with the same
+anonymous memory (64-67 MiB). (File-backed resident memory, mostly the mapped
+native code of the units, varied by up to 20 MiB in either direction between
+cache directories of the same build, so it is not compared.) On trunk those
+2,934 keys were interned per map and recorded in the interned filter, where
+each new name of a later inline script or eval had about a 0.7% chance of
+hitting it and getting the unit refused.
+
+Remaining costs and limits:
+
+- Run-time names are never freed. A program that keys objects by ever new
+  strings (ids of a stream) stops registering at the budget and interns per
+  map again, and the filter fills again from there: 30,000 one-key documents
+  refuse later evals, as 10,000 did before.
+- Whole modules keep map-local keys (608 B and 669 B above). Enabling the
+  table there would make the unit-name globals mutable in every module,
+  losing the folding that removes the unit branches today.
+- Enumerating such keys (`Object.keys`, for-in, `JSON.stringify`) makes a
+  string from memory when the 128-entry reverse cache misses
+  (`offset_to_string`), where an interned key reused its string.

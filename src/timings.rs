@@ -121,6 +121,23 @@ pub fn gc_report<T>(store: &wasmtime::Store<T>) {
     eprintln!("{line}");
 }
 
+/// Report how many run-time names the program registered, their text in
+/// UTF-16 units (docs/object-model.md, "Run-time names") and the runtime's
+/// linear memory size, when the runtime has them.
+pub fn runtime_names_report<T>(store: &mut wasmtime::Store<T>, runtime: &wasmtime::Instance) {
+    if !enabled() {
+        return;
+    }
+    let read = |store: &mut wasmtime::Store<T>, name: &str| {
+        let global = runtime.get_global(&mut *store, &format!("global/{name}"))?;
+        global.get(&mut *store).i32()
+    };
+    if let (Some(count), Some(units)) = (read(store, "fs_runtime_name_count"), read(store, "fs_runtime_name_units")) {
+        let memory = runtime.get_memory(&mut *store, "memory").map_or(0, |memory| memory.data_size(&*store));
+        eprintln!("[timings] run-time names={count} units={units} linear_memory={memory}");
+    }
+}
+
 /// Resident bytes of the mapping that contains `address` (Linux smaps). The
 /// GC heap never returns pages on its own, so at exit this is its peak.
 pub(crate) fn resident_bytes(address: usize) -> Option<u64> {

@@ -504,12 +504,38 @@ initializer, 5 `new.target` available, 6 method (home object), 7 class, 8 inside
 `src/dynamic.rs` (`enable`, `compile`). A host with the compiler: reads the
 runtime's `global/fs_interned_filter` and `table/fs_js_code_table` and name
 tables, compiles the source against them with the Ferroscript compiler
-(`Runtime::compile_dynamic`), grows its own arena in the runtime's memory for the
-unit's data, registers the unit's new names, instantiates the unit with the
+(`Runtime::compile_dynamic`), places the unit's data in the store's arena,
+registers the unit's new names, instantiates the unit with the
 runtime's exports, and keeps the result by source so the same source later is
 the same instance. Names are data offsets, so a string some property map
 interned locally cannot become a canonical name: the host refuses such a unit
-(`UNSUPPORTED`) rather than compile it wrong. The compiler is a large crate
+(`UNSUPPORTED`) rather than compile it wrong.
+
+**The arena and the name table are shared with the runtime.** The runtime adds
+names itself: a string first stored as a property key that is not already a
+name (`JSON.parse` keys, computed keys) becomes a *run-time name*, which the
+runtime appends to the same linked-unit name table and hash index, allocating
+its text, a moved table and a rebuilt index from the same arena
+(docs/runtime-split.md, "Canonical names"). No import is involved, and a host
+without a compiler needs to do nothing. A host that links units must allocate
+from the arena only through the runtime's globals, and read the table's size
+from the table, since both change while guest code runs:
+
+| Global (mutable `i32`) | Meaning |
+| --- | --- |
+| `fs_arena_start`, `fs_arena_end` | the free part of the arena; 0 and 0 until either side first allocates. Allocate by bumping `fs_arena_start` (4-byte aligned); when the request does not fit, grow memory by enough whole pages and set both to the new pages' bounds (the runtime does the same, so never assume the arena ends at the memory's end) |
+| `fs_unit_names` | the ordered table: `count: u32`, then `count` (offset, length) pairs, offsets increasing |
+| `fs_unit_names_capacity` | entries the table at `fs_unit_names` has room for; 0 while it is still a unit's own table, which must be moved to the arena before an append |
+| `fs_unit_index_offset`, `fs_unit_index_size` | the hash index (8-byte slots), as before |
+| `fs_unit_index_count` | names the index holds; 0 while it is a unit's own index, which must be rebuilt before an insertion. Rebuild at `count * 4` slots once `count * 2` would exceed the size |
+| `fs_unit_data_start` | the lowest unit or run-time name offset |
+| `fs_runtime_name_count`, `fs_runtime_name_units` | the runtime's budget (16,384 names, 262,144 units); hosts only read them |
+
+A unit's data and its names must come from the arena at or past
+`fs_arena_start` at the time it is linked, so offsets stay increasing.
+Compile against the table's current contents: a unit compiled earlier can
+only be linked while the table is unchanged (`dynamic::link_script_unit`
+compares a SHA-256 chained over its entries). The compiler is a large crate
 (the TypeScript checker is optional, the parser and the JAWSM lowering are not);
 Bowser vendors only the small numeric host crate today.
 
@@ -1014,7 +1040,11 @@ names the feature as the engine's `Spec` does; not run).
    throw `EvalError`; inline scripts are not compiled at load), or implement the
    hook with the Ferroscript compiler in the process, including `import()`
    resolution and, for inline handlers, `fs_scoped_function` with the real
-   `document`/form/element chain and `fs_realm_*` for iframes.
+   `document`/form/element chain and `fs_realm_*` for iframes. A host that links
+   units allocates its data, name table and index through the runtime's arena
+   globals and reads the table fresh before each compile, because the runtime
+   appends run-time names to the same table and arena ("The arena and the name
+   table are shared with the runtime"); there is no import for it.
 8. **Timers.** Either enable the shared-memory host (op 7 and 8) or drive the WASI
    `poll`/`main_loop` protocol from the browser's event loop. Neither is shipped
    in a form a browser can reuse; without one, `setTimeout` traps.

@@ -21183,10 +21183,11 @@ pub fn generate_module() -> WatModule {
         // Member names by FNV-1a hash of their units: 128 entries of at most
         // 32 units with their data offsets. A repeated key (arrays of
         // records, the same small document parsed again) then needs no
-        // string and no name lookup. Offsets of indexed names never change;
-        // a 0 (a name outside the index) is trusted only in the parse
-        // (epoch) that looked it up. At most 128 short strings stay
-        // referenced between parses.
+        // string and no name lookup. Offsets of indexed names never change,
+        // and a key outside the index becomes a run-time name when the
+        // runtime can register it (fs_runtime_name); a 0 (a key that stays
+        // map-local) is trusted only in the parse (epoch) that looked it up.
+        // At most 128 short strings stay referenced between parses.
         static mut fs_json_key_names: AnyrefArray = [];
         static mut fs_json_key_offsets: I32Array = [];
         static mut fs_json_key_epochs: I32Array = [];
@@ -21577,7 +21578,9 @@ pub fn generate_module() -> WatModule {
                 // Escapes and errors take the value path.
                 let named: String = fs_json_string() as String;
                 fs_json_key = named;
-                return get_data_offset_str(named);
+                let named_offset: i32 = get_data_offset_str(named);
+                if named_offset == 0 { named_offset = fs_runtime_name(named); }
+                return named_offset;
             }
             fs_json_pos = pos + 1;
             let count: i32 = pos - start;
@@ -21601,6 +21604,7 @@ pub fn generate_module() -> WatModule {
                         // it may have been registered by a unit since.
                         if known == 0 && epochs[slot] != fs_json_epoch {
                             known = get_data_offset_str(cached);
+                            if known == 0 { known = fs_runtime_name(cached); }
                             offsets[slot] = known;
                             epochs[slot] = fs_json_epoch;
                         }
@@ -21610,6 +21614,9 @@ pub fn generate_module() -> WatModule {
             }
             let key: String = fs_json_slice(start, pos, bits, 1);
             let offset: i32 = get_data_offset_str(key);
+            // Every member key is stored: a key outside the index becomes a
+            // run-time name now, whose offset the cache keeps for good.
+            if offset == 0 { offset = fs_runtime_name(key); }
             fs_json_key = key;
             if count <= 32 {
                 let names_out: AnyrefArray = fs_json_key_names;
@@ -21914,6 +21921,7 @@ pub fn generate_module() -> WatModule {
             while i < count {
                 let key: i32 = offsets[base + i];
                 let value: anyref = values[base + i];
+                if key == 0 { key = fs_runtime_name(names[base + i] as String); }
                 if key == 0 {
                     if ref_test!(map.interner, null) { map.interner = create_interner(); }
                     key = get_or_create_interned_string(map.interner as Interner, names[base + i] as String);
@@ -30389,6 +30397,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn propertymap_set(map: PropertyMap, key_param: i32, value: Property) -> i32 {
+            // A string that is not a name becomes one when the runtime can
+            // register it (fs_runtime_name), so the map can stay compact and
+            // later units find it by its offset.
+            if key_param == 0 {
+                let registered: i32 = fs_runtime_name(current_string_lookup as String);
+                if registered > 0 { key_param = registered; }
+            }
             if value.flags == 7 && !ref_test!(value.value, AccessorMethod) {
                 if fs_compact_store(map, key_param, value.value) { return key_param; }
             }
@@ -34175,6 +34190,18 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // Run-time names (docs/object-model.md): a property key that is not a
+        // name of the runtime or of a linked unit gets a canonical key of its
+        // own, the offset of a copy of its text in the linked-unit name table,
+        // so objects keyed by it stay compact and a dynamic unit compiled
+        // later that names it finds the same key. Returns 0 when the string
+        // stays a map-local key: in a whole module (this stub), and in a
+        // separately compiled runtime, whose src/dynamic.rs replaces the stub,
+        // for names longer than 64 units and past the budget.
+        fn fs_runtime_name(name: String) -> i32 {
+            return 0;
+        }
+
         // The high half of the unsigned product hash * size: the first slot
         // of a name-index probe (src/lookups.rs, index_slot).
         fn fs_index_slot(hash: i32, size: i32) -> i32 {
@@ -34207,9 +34234,25 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
-        // The same probe over a linked script unit's own name index.
+        // The same probe over a linked script unit's own name index. The
+        // strings it found last, by hash, answer a lookup with the same string
+        // without comparing its text with memory: computed keys usually come
+        // from the same string values again (words of a vocabulary, keys of
+        // an earlier object). A name's offset never changes, so entries never
+        // go stale; at most 256 names of up to 64 units stay referenced.
+        static mut fs_unit_lookup_strings: StringArray = [];
+        static mut fs_unit_lookup_offsets: I32Array = [];
         fn fs_find_unit_string(str: String, hash: i32) -> i32 {
             let length: i32 = str.length;
+            let recent: i32 = hash & 255;
+            if len!(fs_unit_lookup_offsets) != 0 {
+                let strings: StringArray = fs_unit_lookup_strings;
+                let wanted: Nullable<String> = str;
+                if strings[recent] == wanted {
+                    let offsets: I32Array = fs_unit_lookup_offsets;
+                    return offsets[recent];
+                }
+            }
             let mut slot: i32 = fs_index_slot(hash, fs_unit_index_size);
             let mut address: i32;
             let mut offset: i32;
@@ -34218,7 +34261,19 @@ pub fn generate_module() -> WatModule {
                 offset = memory[address];
                 if offset == 0 { return 0; }
                 if memory[address + 4] == length {
-                    if fs_string_equals_memory(str, offset) { return offset; }
+                    if fs_string_equals_memory(str, offset) {
+                        if length <= 64 {
+                            if len!(fs_unit_lookup_offsets) == 0 {
+                                fs_unit_lookup_strings = [null; 256];
+                                fs_unit_lookup_offsets = [0; 256];
+                            }
+                            let strings_out: StringArray = fs_unit_lookup_strings;
+                            strings_out[recent] = str;
+                            let offsets_out: I32Array = fs_unit_lookup_offsets;
+                            offsets_out[recent] = offset;
+                        }
+                        return offset;
+                    }
                 }
                 slot += 1;
                 if slot == fs_unit_index_size { slot = 0; }

@@ -513,3 +513,30 @@ fn run_runs_several_scripts_as_a_page_of_cached_script_units() {
     assert_eq!(success(output.clone()), "a undefined\na microtask\ne2 A\n");
     assert_eq!((mapped(&output), links()), (1, 6));
 }
+
+/// An inline script that names keys an earlier script created at run time
+/// (a config from JSON.parse, computed keys) finds them as run-time names;
+/// it was refused ("Dynamic compilation of this source is not supported").
+#[test]
+fn inline_scripts_read_keys_created_at_run_time() {
+    let dir = Directory::new();
+    let write = |name: &str, text: &str| fs::write(dir.0.join(name), text).unwrap();
+    write(
+        "data.js",
+        "var config = JSON.parse('{\"apiKeyZz\": 7, \"nested\": {\"flagQq\": true}}');\n\
+         var counts = {}; 'aZz bZz'.split(' ').forEach(function (w, i) { counts[w] = i + 1; });\n\
+         globalThis['glob' + 'Zz'] = 5;\n",
+    );
+    write(
+        "inline.js",
+        "config.apiKeyZz += 1; counts.bZz = 10;\n\
+         console.log(config.apiKeyZz, config.nested.flagQq, 'apiKeyZz' in config, Object.keys(config).join(), JSON.stringify(counts), globZz);\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        .current_dir(&dir.0)
+        .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
+        .args(["run", "data.js", "--inline", "inline.js"])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "8 true true apiKeyZz,nested {\"aZz\":1,\"bZz\":10} 5\n");
+}
