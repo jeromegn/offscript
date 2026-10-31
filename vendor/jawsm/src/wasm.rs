@@ -27743,6 +27743,10 @@ pub fn generate_module() -> WatModule {
                             }
                         }
                     }
+                } else {
+                    // Arrays and primitives: their prototype's method through
+                    // the site's holder record, or the complete lookup.
+                    return fs_read_primitive_holder_at(target, name, site);
                 }
             }
             return fs_read_named_property_miss(target, name, site);
@@ -27759,7 +27763,14 @@ pub fn generate_module() -> WatModule {
         // slot cache and key filters, whose collisions follow data offsets.
         fn fs_read_named_property_miss(target: anyref, name: i32, site: i32) -> anyref {
             if fs_lookup_cache_enabled && name > 0 {
-                if ref_test!(target, Object) {
+                if !ref_test!(target, Object) {
+                    // `length` is an own property of Arrays and strings.
+                    if name != data!("length") {
+                        if ref_test!(target, Array) || ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) {
+                            return fs_read_primitive_holder_at(target, name, site);
+                        }
+                    }
+                } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
                     if !ref_test!(inner, null) {
@@ -27817,6 +27828,119 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            return fs_read_named_property_slow(target, name);
+        }
+
+        // Read sites of methods on Arrays and primitives mark their cell's
+        // receiver word (site + 8, a shape id + 1 for Objects) with -2, -3 or
+        // -4: an Array whose named own properties are none (its `properties`
+        // map is null), a String, whose own properties are `length` and
+        // indices only, or a Number, which has none. For any other name (the
+        // fill checks), the receiver lacks it, so its direct prototype (the
+        // Array's own, the running realm's String.prototype or
+        // Number.prototype) holds it if the holder's entry at the cell's hint
+        // (site + 4) has that key: the walk would find exactly that property
+        // first. -1 marks a site whose receiver could not be recorded.
+        fn fs_primitive_holder(target: anyref, mark: i32) -> anyref {
+            if mark == -2 {
+                if ref_test!(target, Array) {
+                    let array: Array = target as Array;
+                    if ref_test!(array.properties, null) { return array.own_prototype; }
+                }
+                return null;
+            }
+            if mark == -3 {
+                if ref_test!(target, String) || ref_test!(target, StaticString) { return global_string_prototype; }
+            }
+            if mark == -4 {
+                if ref_test!(target, Number) { return global_number_prototype; }
+            }
+            return null;
+        }
+
+        // The data property at the site's hint in `holder`'s own map, if it
+        // is `name`; fs_inherited_miss otherwise.
+        fn fs_read_holder_at(holder: anyref, name: i32, site: i32) -> anyref {
+            if !ref_test!(holder, Object) { return fs_inherited_miss; }
+            let object: Object = holder as Object;
+            if ref_test!(object.value, ProxyRecord) { return fs_inherited_miss; }
+            let held: PropertyMap = object.properties;
+            let hint: i32 = memory::<i32>[site + 4];
+            if hint >= held.size { return fs_inherited_miss; }
+            let held_shape: Nullable<PropertyShape> = held.shape;
+            if !ref_test!(held_shape, null) {
+                let keys: I32Array = (held_shape as PropertyShape).keys;
+                if keys[hint] != name { return fs_inherited_miss; }
+                let values: PropertyValuesArray = held.values;
+                return values[hint];
+            }
+            let entries: PropertyEntriesArray = held.entries;
+            let property: Property = entries[hint] as Property;
+            if property.key != name { return fs_inherited_miss; }
+            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
+            return property.value;
+        }
+
+        // An Array's or primitive string's inherited property through the
+        // site's holder record, which a miss records.
+        fn fs_read_primitive_holder_at(target: anyref, name: i32, site: i32) -> anyref {
+            let mark: i32 = memory::<i32>[site + 8];
+            // A site whose record failed once takes the complete lookup.
+            if mark == -1 { return fs_read_named_property_slow(target, name); }
+            if mark < 0 {
+                let holder: anyref = fs_primitive_holder(target, mark);
+                if !ref_test!(holder, null) {
+                    let found: anyref = fs_read_holder_at(holder, name, site);
+                    if !ref_test!(found, Number) { return found; }
+                    if !((found as Number) == fs_inherited_miss) { return found; }
+                }
+            }
+            return fs_read_primitive_holder_fill(target, name, site);
+        }
+
+        // Records an Array's or primitive string's holder for the site (see
+        // fs_primitive_holder) when the direct prototype holds `name` as a
+        // data property; any other read takes the complete lookup.
+        fn fs_read_primitive_holder_fill(target: anyref, name: i32, site: i32) -> anyref {
+            let mark: i32 = -3;
+            if ref_test!(target, Array) { mark = -2; }
+            if ref_test!(target, Number) { mark = -4; }
+            let holder: anyref = fs_primitive_holder(target, mark);
+            if name != data!("length") && ref_test!(holder, Object) {
+                let object: Object = holder as Object;
+                let inner: anyref = object.value;
+                let text: Nullable<String> = offset_to_string(name);
+                if !ref_test!(inner, ProxyRecord) && !ref_test!(inner, Uint8ArrayRecord) && !ref_test!(text, null) {
+                    if fs_array_index_key(text as String) < (0 as i64) {
+                        let held: PropertyMap = object.properties;
+                        let slot: i32 = -1;
+                        if !ref_test!(held.shape, null) {
+                            slot = fs_compact_slot(held, name);
+                        } else {
+                            let entries: PropertyEntriesArray = held.entries;
+                            let index: i32 = 0;
+                            while index < held.size {
+                                let property: Property = entries[index] as Property;
+                                if property.key == name {
+                                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { slot = index; }
+                                    break;
+                                }
+                                index += 1;
+                            }
+                        }
+                        if slot >= 0 {
+                            memory::<i32>[site + 4] = slot;
+                            memory::<i32>[site + 8] = mark;
+                            let found: anyref = fs_read_holder_at(holder, name, site);
+                            if !ref_test!(found, Number) { return found; }
+                            if !((found as Number) == fs_inherited_miss) { return found; }
+                        }
+                    }
+                }
+            }
+            // Not recordable (an inherited name further up, an own property,
+            // an accessor): do not search again at this site.
+            memory::<i32>[site + 8] = -1;
             return fs_read_named_property_slow(target, name);
         }
 

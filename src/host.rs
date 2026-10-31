@@ -1126,6 +1126,7 @@ mod gc_census_probe {
         // With FERROSCRIPT_CENSUS_SITES, count allocations per function and
         // allocated type as well (the whole run, not only what survives).
         let mut sites = Vec::new();
+        let mut boxes = Vec::new();
         if std::env::var_os("FERROSCRIPT_CENSUS_SITES").is_some() {
             let mut out = String::with_capacity(wat.len() * 2);
             let mut function = String::new();
@@ -1136,6 +1137,20 @@ mod gc_census_probe {
                 }
                 let mut words = trimmed.split_whitespace();
                 let op = words.next().unwrap_or("");
+                // Number boxes are allocated by `fs_box_number`, which reuses
+                // small integers: count each caller's allocating calls through
+                // a wrapper, to find the box sites.
+                let callee = words.clone().next().unwrap_or("");
+                if !function.is_empty()
+                    && op == "call"
+                    && matches!(callee, "$fs_box_number" | "$fs_lazy_box")
+                {
+                    let index = sites.len();
+                    sites.push(format!("{function} call {callee} (allocating)"));
+                    boxes.push((index, callee == "$fs_lazy_box"));
+                    out.push_str(&format!("call $census_box_{index}\n"));
+                    continue;
+                }
                 if !function.is_empty()
                     && (op.starts_with("struct.new") || op.starts_with("array.new"))
                 {
@@ -1149,9 +1164,36 @@ mod gc_census_probe {
                 out.push_str(line);
                 out.push('\n');
             }
-            let declarations: String = (0..sites.len())
+            let mut declarations: String = (0..sites.len())
                 .map(|index| format!("(global $census_site_{index} (export \"census_site|{index}\") (mut i64) (i64.const 0))\n"))
                 .collect();
+            for (index, pair) in boxes {
+                // A pair local's box is allocated only for a Number.
+                let (other, result, pass, call) = if pair {
+                    (
+                        "(param $other anyref)",
+                        "anyref anyref",
+                        "local.get $other ref.is_null i32.eqz br_if $small",
+                        "local.get $value local.get $other call $fs_lazy_box",
+                    )
+                } else {
+                    ("", "(ref $Number)", "", "local.get $value call $fs_box_number")
+                };
+                declarations.push_str(&format!(
+                    "(func $census_box_{index} (param $value f64) {other} (result {result}) (local $index i32)
+                       block $small
+                         {pass}
+                         local.get $value i32.trunc_sat_f64_u local.tee $index i32.const 256 i32.lt_u
+                         if
+                           local.get $value local.get $index f64.convert_i32_u f64.eq
+                           local.get $value i64.reinterpret_f64 i64.const 0 i64.ge_s i32.and
+                           br_if $small
+                         end
+                         global.get $census_site_{index} i64.const 1 i64.add global.set $census_site_{index}
+                       end
+                       {call})\n"
+                ));
+            }
             out.insert_str(out.rfind(')').unwrap(), &declarations);
             wat = out;
         }

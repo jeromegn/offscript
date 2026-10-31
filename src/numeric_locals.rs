@@ -11,6 +11,17 @@
 //! arithmetic pair (see addition_pairs.rs): an f64 and a companion that is
 //! null for a Number and otherwise holds the String or BigInt result.
 //! Arithmetic reads it without boxing; other reads materialize the value.
+//!
+//! A local that also takes other values (a parameter, a property read or a
+//! call result) and is updated arithmetically inside a loop that does not
+//! also write it otherwise (`c` in `while (n-- > 0) c = c * k + x;`) is a lazy
+//! pair (`Repr::Lazy`): its companion is null for a Number, a Number's box
+//! once one exists, or else the value itself (undefined as the element
+//! marker). Arithmetic and Number tests read it without boxing. A generic
+//! read of an unboxed Number allocates its box and keeps it in the companion,
+//! so such a local allocates at most one box per Number write, as the boxed
+//! local would; the loop rule keeps its extra tests off straight-line code
+//! where a write would rarely be boxed.
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -83,10 +94,22 @@ struct Value {
     arithmetic: bool,
     /// A read of a pair local, which an arithmetic consumer takes unboxed.
     pair: bool,
+    /// A Number literal's box (which later passes pool).
+    literal: bool,
 }
 
-/// Materializes a pair local's value for a generic consumer.
-const PAIR_BOX: &str = "$fs_pair_local_box";
+/// `(f64, other) -> anyref`: an arithmetic pair local's value.
+const SUM_BOX: &str = "$fs_pair_local_box";
+/// `(f64, other) -> (value, other')`: a lazy pair local's value for a generic
+/// consumer, and its companion, which keeps the box it allocates.
+const PAIR_BOX: &str = "$fs_lazy_box";
+/// `anyref -> (f64, other)`: any value as a pair local's pair.
+const PAIR_VALUE: &str = "$fs_lazy_value";
+/// `(f64, other) -> f64`: `ref.cast (ref $Number)` of a pair local's value
+/// and its `struct.get`; traps as the cast would.
+const PAIR_NUMBER: &str = "$fs_lazy_number";
+/// `(f64, value) -> (f64, other)`: a typed call's tagged result as a pair.
+const PAIR_TAGGED: &str = "$fs_lazy_tagged";
 
 static NO_PAIRS: BTreeSet<String> = BTreeSet::new();
 
@@ -158,6 +181,14 @@ impl<'a> Calls<'a> {
     }
 }
 
+/// The pair local a pair read's producer reads.
+fn pair_local(group: &[W]) -> String {
+    match group.first() {
+        Some(W::LocalGet(name)) => name.clone(),
+        _ => unreachable!("pair read"),
+    }
+}
+
 struct Pass<'a> {
     calls: &'a Calls<'a>,
     structs: &'a BTreeMap<String, usize>,
@@ -166,6 +197,24 @@ struct Pass<'a> {
     pairs: &'a BTreeSet<String>,
     bad: BTreeSet<String>,
     bad_pairs: BTreeSet<String>,
+    /// The lazy pairs among `pairs`; the others are arithmetic pairs.
+    lazy: &'a BTreeSet<String>,
+    /// While arithmetic pairs settle: every pair candidate, whose writes
+    /// are recorded as if it were a lazy pair (`lazy_gains` and so on), to
+    /// decide whether lazy pairs need an analysis of their own.
+    probe: &'a BTreeSet<String>,
+    /// Arithmetic pair candidates written with a value they cannot hold.
+    bad_sums: BTreeSet<String>,
+    /// Lazy pair candidates: the deepest loop of a write the boxed local
+    /// would allocate a box for (a computed Number or arithmetic result).
+    lazy_gains: BTreeMap<String, usize>,
+    /// Lazy pair candidates: the shallowest loop of a write of another value.
+    lazy_others: BTreeMap<String, usize>,
+    /// Lazy pair candidates written from a pair's read: (source, target,
+    /// loop depth).
+    pair_copies: BTreeSet<(String, String, usize)>,
+    /// The loop nesting depth of the current instruction.
+    depth: usize,
     needed_pair_box: bool,
     rewrite: bool,
     needed: BTreeSet<(String, u8)>,
@@ -200,6 +249,53 @@ struct Pass<'a> {
     undefined: &'a BTreeSet<String>,
     /// Numeric locals written with a value that may be `undefined`.
     written_undefined: BTreeSet<String>,
+    /// Definite assignment at the branches to each enclosing block, by
+    /// label: the locals assigned on every branch seen so far (None: no
+    /// branch yet).
+    labels: Vec<(String, Option<Assigned>)>,
+    /// Definite assignment at the end of the list `list_from` last
+    /// processed; None when its end is unreachable.
+    end: Option<Assigned>,
+    /// The function's locals, whose indices `Assigned` holds.
+    locals: Option<&'a tarnik_ast::IndexMap<String, T>>,
+}
+
+/// Definitely assigned locals, by their index in the function's locals: a
+/// few words to copy at each nested list and branch, and to meet at joins.
+#[derive(Clone, Default, Debug)]
+struct Assigned(Vec<u64>);
+
+impl Assigned {
+    fn insert(&mut self, index: usize) {
+        let word = index / 64;
+        if word >= self.0.len() {
+            self.0.resize(word + 1, 0);
+        }
+        self.0[word] |= 1 << (index % 64);
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        self.0.get(index / 64).is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// The locals assigned on both of two paths; None is an unreachable path.
+fn meet(a: Option<Assigned>, b: Option<Assigned>) -> Option<Assigned> {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            a.0.truncate(b.0.len());
+            for (word, other) in a.0.iter_mut().zip(&b.0) {
+                *word &= other;
+            }
+            Some(a)
+        }
+        (a, None) => a,
+        (None, b) => b,
+    }
 }
 
 /// A typed-array guard and record read on every call: a body without a
@@ -296,16 +392,31 @@ fn helper_name(name: &str, mask: u8) -> String {
 }
 
 impl Pass<'_> {
+    /// A generic read of a pair local: its value (a lazy pair's boxed once).
+    fn pair_read(&self, name: &str) -> InstructionsList {
+        let companion = pair_companion(name);
+        if self.lazy.contains(name) {
+            vec![
+                W::local_get(name),
+                W::local_get(&companion),
+                W::call(PAIR_BOX),
+                W::local_set(&companion),
+            ]
+        } else {
+            vec![W::local_get(name), W::local_get(&companion), W::call(SUM_BOX)]
+        }
+    }
+
     /// The element record of the hinted typed array a value is: a read of
     /// a parameter or of a temporary holding it, once assigned.
     fn view(
         &self,
         value: &Value,
         groups: &[InstructionsList],
-        assigned: &BTreeSet<String>,
+        assigned: &Assigned,
     ) -> Option<String> {
         match groups[value.producer].as_slice() {
-            [W::LocalGet(local)] if assigned.contains(local) => self.views?.get(local).cloned(),
+            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local).cloned(),
             _ => None,
         }
     }
@@ -321,7 +432,7 @@ impl Pass<'_> {
         index: usize,
         args: &[Value],
         groups: &[InstructionsList],
-        assigned: &BTreeSet<String>,
+        assigned: &Assigned,
     ) -> bool {
         match w {
             W::LocalSet(name) | W::LocalTee(name) => self.numbers.contains(name),
@@ -482,7 +593,7 @@ impl Pass<'_> {
                 unreachable!("pair read")
             };
             groups[value.producer] = vec![W::local_get(&name), W::local_get(pair_companion(&name))];
-            Repr::Sum
+            if self.lazy.contains(&name) { Repr::Lazy } else { Repr::Sum }
         } else if let Some((operation, inputs)) = value.addition {
             // This value has one stack consumer, which accepts the pair. No
             // actual operation or operand evaluation moves from its old site.
@@ -521,7 +632,14 @@ impl Pass<'_> {
         }
     }
 
-    fn list(&mut self, input: &[W], assigned: BTreeSet<String>) -> Result<InstructionsList> {
+    /// Whether `name` is definitely assigned.
+    fn assigned(&self, assigned: &Assigned, name: &str) -> bool {
+        self.locals
+            .and_then(|locals| locals.get_index_of(name))
+            .is_some_and(|index| assigned.contains(index))
+    }
+
+    fn list(&mut self, input: &[W], assigned: Assigned) -> Result<InstructionsList> {
         self.list_from(input, assigned, 0)
     }
 
@@ -530,7 +648,7 @@ impl Pass<'_> {
     fn list_from(
         &mut self,
         input: &[W],
-        mut assigned: BTreeSet<String>,
+        mut assigned: Assigned,
         inputs: usize,
     ) -> Result<InstructionsList> {
         let mut stack = Vec::<Value>::new();
@@ -550,12 +668,20 @@ impl Pass<'_> {
                 known_true: false,
                 arithmetic: false,
                 pair: false,
+                literal: false,
             });
             groups.push(Vec::new());
         }
         // i32 locals known to be 1 here (`Value::known_true`), in this list
         // only: forgotten after any nested block or branch.
         let mut flags = BTreeSet::<String>::new();
+        // Whether the current instruction can be reached. Definite
+        // assignment flows through blocks, loops and ifs: after a block, the
+        // locals assigned at its end and at every branch to it; after a
+        // loop, at its end (a branch to a loop goes to its start, where the
+        // facts of its entry still hold, since assignment only grows along
+        // a path); after an if, at the end of both arms.
+        let mut reachable = true;
         // The input in order, then (first) the arms taken in place, last
         // instruction first.
         let mut next = 0;
@@ -616,12 +742,20 @@ impl Pass<'_> {
                         "block values"
                     );
                     ensure!(stack.is_empty(), "live stack across block");
+                    self.labels.push((label.clone(), None));
+                    let body = self.list(&instructions.borrow(), assigned.clone())?;
+                    let (_, branches) = self.labels.pop().unwrap();
+                    let after = meet(self.end.take(), branches);
+                    if reachable {
+                        match after {
+                            Some(after) => assigned = after,
+                            None => reachable = false,
+                        }
+                    }
                     Some(W::Block {
                         label: label.clone(),
                         signature: signature.clone(),
-                        instructions: Rc::new(RefCell::new(
-                            self.list(&instructions.borrow(), assigned.clone())?,
-                        )),
+                        instructions: Rc::new(RefCell::new(body)),
                     })
                 }
                 W::Loop {
@@ -629,11 +763,24 @@ impl Pass<'_> {
                     instructions,
                 } => {
                     ensure!(stack.is_empty(), "live stack across loop");
+                    // Branches to the loop's label go to its start: shadow
+                    // any enclosing block of the same name.
+                    self.labels.push((label.clone(), None));
+                    self.depth += 1;
+                    let body = self.list(&instructions.borrow(), assigned.clone());
+                    self.depth -= 1;
+                    let body = body?;
+                    self.labels.pop();
+                    let after = self.end.take();
+                    if reachable {
+                        match after {
+                            Some(after) => assigned = after,
+                            None => reachable = false,
+                        }
+                    }
                     Some(W::Loop {
                         label: label.clone(),
-                        instructions: Rc::new(RefCell::new(
-                            self.list(&instructions.borrow(), assigned.clone())?,
-                        )),
+                        instructions: Rc::new(RefCell::new(body)),
                     })
                 }
                 // Like blocks, no facts flow out of a try region. Each catch
@@ -676,13 +823,24 @@ impl Pass<'_> {
                 W::If { then, r#else } => {
                     ensure!(stack.len() == 1, "live stack across if");
                     stack.pop();
-                    Some(W::r#if(
-                        self.list(&then.borrow(), assigned.clone())?,
-                        r#else
-                            .as_ref()
-                            .map(|list| self.list(&list.borrow(), assigned.clone()))
-                            .transpose()?,
-                    ))
+                    let then = self.list(&then.borrow(), assigned.clone())?;
+                    let then_end = self.end.take();
+                    let otherwise = r#else
+                        .as_ref()
+                        .map(|list| self.list(&list.borrow(), assigned.clone()))
+                        .transpose()?;
+                    let else_end = if otherwise.is_some() {
+                        self.end.take()
+                    } else {
+                        Some(assigned.clone())
+                    };
+                    if reachable {
+                        match meet(then_end, else_end) {
+                            Some(after) => assigned = after,
+                            None => reachable = false,
+                        }
+                    }
+                    Some(W::r#if(then, otherwise))
                 }
                 _ => None,
             };
@@ -760,6 +918,8 @@ impl Pass<'_> {
             let mut known_true = false;
             let mut arithmetic_result = false;
             let mut pair = false;
+            let literal = matches!(w, W::Call(name) if name == "$new_number")
+                && matches!(groups[args[0].producer].as_slice(), [W::F64Const(_)]);
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value");
             match w {
@@ -770,11 +930,35 @@ impl Pass<'_> {
                         code = vec![W::Drop, W::I32Const(1)];
                     }
                 }
+                // A pair local's value is a Number exactly when its companion
+                // is null or a Number box.
+                W::RefTest(ty) if *ty == T::r#ref("$Number") && args[0].pair => {
+                    if self.rewrite {
+                        let local = pair_local(&groups[args[0].producer]);
+                        groups[args[0].producer] = vec![W::local_get(pair_companion(&local))];
+                        code = vec![W::ref_test(T::ref_null("$Number"))];
+                    }
+                }
+                W::RefCast(ty) if *ty == T::r#ref("$Number") && args[0].pair => {
+                    number = true;
+                    if self.rewrite {
+                        self.representation(args[0], &mut groups, false);
+                        code = vec![W::call(PAIR_NUMBER), W::call("$new_number")];
+                        self.needed_pair_box = true;
+                    }
+                }
+                // The value of a proven Number's box: the f64 it unboxes to.
+                W::StructGet(ty, field) if ty == "$Number" && field == "$value" && args[0].number => {
+                    if self.rewrite {
+                        self.unbox(args[0], &mut groups);
+                        code.clear();
+                    }
+                }
                 W::LocalGet(name) => {
                     known_true = flags.contains(name);
                     number = self.numbers.contains(name);
                     undefined = number && self.undefined.contains(name);
-                    if number && !assigned.contains(name) {
+                    if number && !self.assigned(&assigned, name) {
                         self.bad.insert(name.clone());
                     }
                     if self.rewrite && self.unboxed.contains(name) {
@@ -782,11 +966,11 @@ impl Pass<'_> {
                     }
                     if self.pairs.contains(name) {
                         pair = true;
-                        if !assigned.contains(name) {
+                        if !self.assigned(&assigned, name) {
                             self.bad_pairs.insert(name.clone());
                         }
                         if self.rewrite {
-                            code.extend([W::local_get(pair_companion(name)), W::call(PAIR_BOX)]);
+                            code = self.pair_read(name);
                             self.needed_pair_box = true;
                         }
                     }
@@ -801,12 +985,40 @@ impl Pass<'_> {
                     if !args[0].number {
                         self.bad.insert(name.clone());
                     }
-                    if self.pairs.contains(name)
-                        && !((args[0].number && !args[0].undefined) || args[0].arithmetic || args[0].pair)
-                    {
-                        self.bad_pairs.insert(name.clone());
+                    let sum = self.pairs.contains(name) && !self.lazy.contains(name);
+                    let probed = self.lazy.contains(name) || (!sum && self.probe.contains(name));
+                    if (sum || probed) && !self.rewrite {
+                        let number = args[0].number && !args[0].undefined;
+                        // A pair's read, or (probing) a candidate's.
+                        let source = match groups[args[0].producer].first() {
+                            Some(W::LocalGet(source) | W::LocalTee(source))
+                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source)) =>
+                            {
+                                Some(source)
+                            }
+                            _ => None,
+                        };
+                        if sum {
+                            // An arithmetic pair holds Numbers, Strings and BigInts.
+                            if !(number
+                                || args[0].arithmetic
+                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source))))
+                            {
+                                self.bad_sums.insert(name.clone());
+                            }
+                        } else if let Some(source) = source {
+                            self.pair_copies.insert((source.clone(), name.clone(), self.depth));
+                        } else if (number && !args[0].literal) || args[0].arithmetic || args[0].tagged {
+                            let deepest = self.lazy_gains.entry(name.clone()).or_default();
+                            *deepest = (*deepest).max(self.depth);
+                        } else if !number {
+                            let shallowest = self.lazy_others.entry(name.clone()).or_insert(usize::MAX);
+                            *shallowest = (*shallowest).min(self.depth);
+                        }
                     }
-                    assigned.insert(name.clone());
+                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name)) {
+                        assigned.insert(index);
+                    }
                     number = args[0].number;
                     undefined = args[0].undefined;
                     if undefined {
@@ -817,7 +1029,7 @@ impl Pass<'_> {
                         if matches!(w, W::LocalTee(_)) {
                             code.push(W::call("$new_number"));
                         }
-                    } else if self.rewrite && self.pairs.contains(name) {
+                    } else if self.rewrite && self.pairs.contains(name) && !self.lazy.contains(name) {
                         let companion = pair_companion(name);
                         let store = if args[0].number {
                             self.unbox(args[0], &mut groups);
@@ -834,7 +1046,48 @@ impl Pass<'_> {
                             } else {
                                 pair = true;
                                 self.needed_pair_box = true;
-                                vec![W::local_get(name), W::local_get(&companion), W::call(PAIR_BOX)]
+                                self.pair_read(name)
+                            };
+                        } else {
+                            code = store;
+                        }
+                    } else if self.pairs.contains(name) && !self.rewrite {
+                        if matches!(w, W::LocalTee(_)) && !number {
+                            pair = true;
+                        }
+                    } else if self.pairs.contains(name) {
+                        let companion = pair_companion(name);
+                        let mut store = Vec::new();
+                        if args[0].number {
+                            // A literal's box is pooled: keep it for generic reads.
+                            let literal = match groups[args[0].producer].as_slice() {
+                                [W::F64Const(value), W::Call(box_call)] if box_call == "$new_number" => Some(*value),
+                                _ => None,
+                            };
+                            self.unbox(args[0], &mut groups);
+                            store.push(W::local_set(name));
+                            match literal {
+                                Some(value) => store.extend([W::F64Const(value), W::call("$new_number")]),
+                                None => store.push(W::ref_null_any()),
+                            }
+                            store.push(W::local_set(&companion));
+                        } else {
+                            match self.representation(args[0], &mut groups, true) {
+                                Repr::Sum | Repr::Element | Repr::Lazy => {}
+                                Repr::Tagged => store.push(W::call(PAIR_TAGGED)),
+                                Repr::Boxed => store.push(W::call(PAIR_VALUE)),
+                                Repr::Number => unreachable!("unboxed pair write"),
+                            }
+                            store.extend([W::local_set(&companion), W::local_set(name)]);
+                            self.needed_pair_box = true;
+                        }
+                        if matches!(w, W::LocalTee(_)) {
+                            groups.push(store);
+                            code = if number {
+                                vec![W::local_get(name), W::call("$new_number")]
+                            } else {
+                                pair = true;
+                                self.pair_read(name)
                             };
                         } else {
                             code = store;
@@ -884,6 +1137,18 @@ impl Pass<'_> {
                         } else {
                             for value in args.iter().filter(|v| v.number) {
                                 self.unbox(*value, &mut groups);
+                            }
+                            // A pair local's read reaches the helper as its
+                            // pair rather than a materialized box (bit 2 for
+                            // the first operand, bit 3 for the second).
+                            let mut mask = mask;
+                            for (index, value) in args.iter().enumerate() {
+                                if !value.number && value.pair {
+                                    let representation = self.representation(*value, &mut groups, false);
+                                    debug_assert!(matches!(representation, Repr::Sum | Repr::Lazy));
+                                    mask |= 4 << index;
+                                    self.stats.removed_boxes += 1;
+                                }
                             }
                             self.needed_bitwise.insert((name.clone(), mask));
                             code = vec![
@@ -938,7 +1203,7 @@ impl Pass<'_> {
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
                         if representations
                             .iter()
-                            .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element))
+                            .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element | Repr::Lazy))
                         {
                             let helper = PairHelper {
                                 operation: name.clone(),
@@ -1097,6 +1362,7 @@ impl Pass<'_> {
                         Repr::Tagged => groups[args[0].producer].push(W::call(RETURN_TAGGED)),
                         // Element pairs are not offered here (`false` above).
                         Repr::Boxed | Repr::Element => {}
+                        Repr::Lazy => unreachable!("typed entries have no pair locals"),
                     }
                 }
                 W::RefCast(ty) if self.boxed.is_some() && *ty == T::r#ref("$Number") => {
@@ -1147,27 +1413,108 @@ impl Pass<'_> {
                     known_true,
                     arithmetic: arithmetic_result,
                     pair,
+                    literal,
                 });
             }
             // Do not derive initialization facts from unreachable instructions.
             // Blocks never export facts, so conditional branches need no merge.
+            if let W::Br(label) | W::BrIf(label) = w
+                && let Some((_, facts)) = self.labels.iter_mut().rev().find(|(name, _)| name == label)
+            {
+                *facts = meet(facts.take(), reachable.then(|| assigned.clone()));
+            }
             if matches!(w, W::Br(_) | W::Return | W::Throw(_)) {
                 ensure!(stack.is_empty(), "branch with live values");
                 assigned.clear();
+                reachable = false;
             }
         }
         ensure!(stack.is_empty(), "implicit result");
+        self.end = reachable.then_some(assigned);
         Ok(groups.into_iter().flatten().collect())
     }
 }
 
 /// `(number, null)` is a Number; `(0, other)` is the String or BigInt `other`.
-fn pair_box_helper() -> WatFunction {
-    let mut function = WatFunction::new(PAIR_BOX.trim_start_matches('$'));
-    function.add_param("$number", &T::F64);
-    function.add_param("$other", &T::Anyref);
-    function.add_result(T::Anyref);
-    function.add_instructions(vec![
+/// The helpers of pair locals (`Repr::Lazy`): `(number, null)` and
+/// `(number, box)` are a Number, `(0, other)` is `other` (undefined as the
+/// element marker).
+fn pair_helpers(tagged_calls: bool) -> Vec<WatFunction> {
+    let mut boxed = WatFunction::new(PAIR_BOX.trim_start_matches('$'));
+    boxed.add_param("$number", &T::F64);
+    boxed.add_param("$other", &T::Anyref);
+    boxed.results = vec![T::Anyref, T::Anyref];
+    boxed.add_local_exact("$box", T::Anyref);
+    boxed.add_instructions(vec![
+        W::local_get("$other"),
+        W::ref_test(T::NullRef),
+        W::r#if(
+            vec![
+                W::local_get("$number"),
+                W::call("$new_number"),
+                W::local_tee("$box"),
+                W::local_get("$box"),
+                W::Return,
+            ],
+            None,
+        ),
+        W::local_get("$other"),
+        W::call("$fs_element_value"),
+        W::local_get("$other"),
+    ]);
+    let mut value = WatFunction::new(PAIR_VALUE.trim_start_matches('$'));
+    value.add_param("$value", &T::Anyref);
+    value.results = vec![T::F64, T::Anyref];
+    value.add_instructions(vec![
+        W::local_get("$value"),
+        W::ref_test(T::r#ref("$Number")),
+        W::r#if(
+            vec![
+                W::local_get("$value"),
+                W::ref_cast(T::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+                W::local_get("$value"),
+                W::Return,
+            ],
+            None,
+        ),
+        W::F64Const(0.0),
+        W::local_get("$value"),
+        W::call("$fs_element_other"),
+    ]);
+    let mut number = WatFunction::new(PAIR_NUMBER.trim_start_matches('$'));
+    number.add_param("$number", &T::F64);
+    number.add_param("$other", &T::Anyref);
+    number.add_result(T::F64);
+    number.add_instructions(vec![
+        W::local_get("$other"),
+        W::ref_test(T::ref_null("$Number")),
+        W::r#if(vec![W::local_get("$number"), W::Return], None),
+        // Not a Number: the cast fails as the original one would.
+        W::local_get("$other"),
+        W::ref_cast(T::r#ref("$Number")),
+        W::struct_get("$Number", "$value"),
+    ]);
+    let mut tagged = WatFunction::new(PAIR_TAGGED.trim_start_matches('$'));
+    tagged.add_param("$number", &T::F64);
+    tagged.add_param("$value", &T::Anyref);
+    tagged.results = vec![T::F64, T::Anyref];
+    tagged.add_instructions(vec![
+        W::local_get("$value"),
+        W::ref_test(T::r#ref(crate::addition_pairs::NUMBER_TAG_TYPE)),
+        W::r#if(
+            vec![W::local_get("$number"), W::ref_null_any(), W::Return],
+            None,
+        ),
+        W::F64Const(0.0),
+        W::local_get("$value"),
+        W::call("$fs_element_other"),
+    ]);
+    let mut sum = WatFunction::new(SUM_BOX.trim_start_matches('$'));
+    sum.add_param("$number", &T::F64);
+    sum.add_param("$other", &T::Anyref);
+    sum.add_result(T::Anyref);
+    sum.add_instructions(vec![
         W::local_get("$other"),
         W::ref_test(T::NullRef),
         W::r#if(
@@ -1176,7 +1523,11 @@ fn pair_box_helper() -> WatFunction {
         ),
         W::local_get("$other"),
     ]);
-    function
+    let mut helpers = vec![sum, boxed, value, number];
+    if tagged_calls {
+        helpers.push(tagged);
+    }
+    helpers
 }
 
 fn helper(name: &str, mask: u8) -> WatFunction {
@@ -1246,34 +1597,46 @@ fn helper(name: &str, mask: u8) -> WatFunction {
 
 /// A bitwise operator with one proven Number operand (an f64 parameter). The
 /// other operand is tested; the general helper handles a non-Number, and its
-/// result is a Number because the proven operand is not a BigInt.
+/// result is a Number because the proven operand is not a BigInt. With bit 2
+/// (first operand) or 3 (second) of `mask`, the other operand is a pair
+/// local's pair (`$x`, `$x_other`, `Repr::Lazy` of src/addition_pairs.rs).
 fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
     let (operation, conversion) = bitwise(name).unwrap();
     let mut function = WatFunction::new(bitwise_helper_name(name, mask).trim_start_matches('$'));
     let params = ["$a", "$b"];
+    let pair = |i: usize| mask & (4 << i) != 0;
     for (i, arg) in params.iter().enumerate() {
         function.add_param(
             *arg,
-            &if mask & (1 << i) != 0 {
+            &if mask & (1 << i) != 0 || pair(i) {
                 T::F64
             } else {
                 T::Anyref
             },
         );
+        if pair(i) {
+            function.add_param(format!("{arg}_other"), &T::Anyref);
+        }
     }
     function.add_result(T::F64);
-    let boxed = params[usize::from(mask & 1 != 0)];
+    let tested = usize::from(mask & 1 != 0);
+    let boxed = params[tested];
     let mut fast = Vec::new();
     let mut slow = Vec::new();
     for (i, arg) in params.iter().enumerate() {
         fast.push(W::local_get(*arg));
-        slow.push(W::local_get(*arg));
-        if mask & (1 << i) == 0 {
+        if pair(i) {
+            // Not a Number here: the companion is the value itself.
+            slow.extend([W::local_get(format!("{arg}_other")), W::call("$fs_element_value")]);
+        } else {
+            slow.push(W::local_get(*arg));
+        }
+        if mask & (1 << i) == 0 && !pair(i) {
             fast.extend([
                 W::ref_cast(T::r#ref("$Number")),
                 W::struct_get("$Number", "$value"),
             ]);
-        } else {
+        } else if mask & (1 << i) != 0 {
             slow.push(W::call("$new_number"));
         }
         fast.push(W::call("$fs_number_to_int32"));
@@ -1284,7 +1647,11 @@ fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
         W::ref_cast(T::r#ref("$Number")),
         W::struct_get("$Number", "$value"),
     ]);
-    function.add_instructions(vec![W::local_get(boxed), W::ref_test(T::r#ref("$Number"))]);
+    function.add_instructions(if pair(tested) {
+        vec![W::local_get(format!("{boxed}_other")), W::ref_test(T::ref_null("$Number"))]
+    } else {
+        vec![W::local_get(boxed), W::ref_test(T::r#ref("$Number"))]
+    });
     function.add_instruction(W::r#if(fast, None));
     function.add_instructions(slow);
     function
@@ -1481,6 +1848,13 @@ impl Context<'_> {
             pairs: &NO_PAIRS,
             bad: BTreeSet::new(),
             bad_pairs: BTreeSet::new(),
+            lazy: &NO_PAIRS,
+            probe: &NO_PAIRS,
+            bad_sums: BTreeSet::new(),
+            lazy_gains: BTreeMap::new(),
+            lazy_others: BTreeMap::new(),
+            pair_copies: BTreeSet::new(),
+            depth: 0,
             needed_pair_box: false,
             rewrite,
             needed: BTreeSet::new(),
@@ -1500,6 +1874,9 @@ impl Context<'_> {
             views,
             undefined,
             written_undefined: BTreeSet::new(),
+            labels: Vec::new(),
+            end: None,
+            locals: None,
         }
     }
 
@@ -1537,8 +1914,9 @@ impl Context<'_> {
                     views,
                     &undefined,
                 );
+                analysis.locals = Some(locals);
                 analysis
-                    .list(input, BTreeSet::new())
+                    .list(input, Assigned::default())
                     .map_err(|error| error.to_string())?;
                 (analysis.bad, analysis.sharing, analysis.written_undefined)
             };
@@ -1573,7 +1951,7 @@ impl Context<'_> {
         // write is a Number, an arithmetic result or another pair local, and
         // whose every read is definitely assigned. Removing one can
         // disqualify those it copies.
-        let mut pairs: BTreeSet<String> = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        let candidates: BTreeSet<String> = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
             locals
                 .iter()
                 .filter(|(name, ty)| {
@@ -1587,8 +1965,17 @@ impl Context<'_> {
         } else {
             BTreeSet::new()
         };
+        // Arithmetic pairs first, then lazy pairs among the rest. Removing
+        // a pair can disqualify those it copies to, and both sets only
+        // shrink, so they reach a fixed point. The arithmetic rounds also
+        // probe every candidate as a lazy pair, so a body without a useful
+        // one needs no further round.
+        let mut pairs = candidates.clone();
+        let mut lazy = BTreeSet::new();
+        // Lazy pairs need a loop; without one, do not probe for them.
+        let mut lazy_phase = !crate::type_hints::contains_loop(input);
         while !pairs.is_empty() {
-            let bad = {
+            let (bad, bad_sums, gains, others, copies) = {
                 let mut analysis = self.pass(
                     &numbers,
                     &unboxed,
@@ -1600,16 +1987,71 @@ impl Context<'_> {
                     views,
                     &undefined,
                 );
+                analysis.locals = Some(locals);
                 analysis.pairs = &pairs;
+                analysis.lazy = &lazy;
+                if !lazy_phase {
+                    analysis.probe = &candidates;
+                }
                 analysis
-                    .list(input, BTreeSet::new())
+                    .list(input, Assigned::default())
                     .map_err(|error| error.to_string())?;
-                analysis.bad_pairs
+                (
+                    analysis.bad_pairs,
+                    analysis.bad_sums,
+                    analysis.lazy_gains,
+                    analysis.lazy_others,
+                    analysis.pair_copies,
+                )
             };
-            let previous = pairs.len();
-            pairs.retain(|name| !bad.contains(name));
-            if pairs.len() == previous {
-                break;
+            // A lazy pair pays where a write the boxed local would box sits
+            // in a loop deeper than its other writes: directly, or through a
+            // pair it copies from in such a loop.
+            let shallowest = |name: &String| others.get(name).map_or(-1, |depth| *depth as isize);
+            let mut useful: BTreeSet<String> = gains
+                .iter()
+                .filter(|(name, depth)| **depth as isize > shallowest(name))
+                .map(|(name, _)| name.clone())
+                .collect();
+            let sums: BTreeSet<&String> = pairs.iter().filter(|name| !lazy.contains(*name)).collect();
+            loop {
+                let before = useful.len();
+                for (source, target, depth) in &copies {
+                    if (useful.contains(source) || sums.contains(source)) && *depth as isize > shallowest(target) {
+                        useful.insert(target.clone());
+                    }
+                }
+                if useful.len() == before {
+                    break;
+                }
+            }
+            let previous = (pairs.len(), lazy.len());
+            pairs.retain(|name| {
+                !bad.contains(name)
+                    && if lazy.contains(name) {
+                        useful.contains(name)
+                    } else {
+                        !bad_sums.contains(name)
+                    }
+            });
+            lazy.retain(|name| pairs.contains(name));
+            if (pairs.len(), lazy.len()) == previous {
+                if lazy_phase {
+                    break;
+                }
+                // (A loop-free body never gets here: it starts in the lazy
+                // phase with no lazy pairs.)
+                // The arithmetic pairs are settled: the useful lazy pairs
+                // among the rest, if any, take further rounds.
+                lazy_phase = true;
+                lazy = useful
+                    .into_iter()
+                    .filter(|name| candidates.contains(name) && !pairs.contains(name))
+                    .collect();
+                if lazy.is_empty() {
+                    break;
+                }
+                pairs.extend(lazy.iter().cloned());
             }
         }
         let (output, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls, needed_pair_box) = {
@@ -1624,9 +2066,11 @@ impl Context<'_> {
                 views,
                 &undefined,
             );
+            rewrite.locals = Some(locals);
             rewrite.pairs = &pairs;
+            rewrite.lazy = &lazy;
             let output = rewrite
-                .list(input, BTreeSet::new())
+                .list(input, Assigned::default())
                 .map_err(|error| error.to_string())?;
             (
                 output,
@@ -2037,7 +2481,10 @@ pub(crate) fn optimize(
         }
     };
     if needed_pair_box {
-        add(module, pair_box_helper());
+        let tagged_calls = module.globals.contains_key(crate::addition_pairs::NUMBER_TAG);
+        for function in pair_helpers(tagged_calls) {
+            add(module, function);
+        }
     }
     for (name, mask) in needed {
         add(module, helper(&name, mask));
