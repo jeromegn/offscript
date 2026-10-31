@@ -1108,6 +1108,13 @@ fn finish_unit(
         .map_or(0, |table| table.functions.len());
     lower_tables(&mut module, runtime, runtime_length)?;
     drop(tables);
+    // After every pass that reads `i32.const name; call $fs_global_get`.
+    if crate::global_records::offered(
+        |name| manifest.functions.get(name).is_some(),
+        |name| manifest.globals.get(name).is_some(),
+    ) {
+        crate::timings::time("global records", || crate::global_records::run(&mut module, None));
+    }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // Units of a runtime that marks calls (it then has the counting helpers).

@@ -53,8 +53,11 @@ const AGENT_GLOBALS: &[&str] = &[
 
 /// Agent-wide prefixes: the well-known symbols, per-site caches that
 /// script lowering adds (a unit's view of the runtime lacks the preludes'),
-/// and JSON's transient parse/stringify state and name caches (docs/json.md).
-const AGENT_PREFIXES: &[&str] = &["$symbol_", "$fs_template_site_", "$fs_regexp_site_", "$fs_json_"];
+/// JSON's transient parse/stringify state and name caches (docs/json.md),
+/// and the program's global records (src/global_records.rs), which a realm
+/// switch invalidates by changing the read epoch.
+const AGENT_PREFIXES: &[&str] =
+    &["$symbol_", "$fs_template_site_", "$fs_regexp_site_", "$fs_json_", crate::global_records::RECORD_PREFIX];
 
 /// Numeric globals that describe one realm's global environment. Every other
 /// numeric global is agent-wide.

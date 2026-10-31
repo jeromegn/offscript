@@ -386,7 +386,7 @@ fn remove_markers(list: &mut InstructionsList, markers: &[&str]) -> usize {
     removed
 }
 
-fn for_each_list(instruction: &W, mut f: impl FnMut(&mut InstructionsList)) {
+pub(crate) fn for_each_list(instruction: &W, mut f: impl FnMut(&mut InstructionsList)) {
     match instruction {
         W::Block { instructions, .. } | W::Loop { instructions, .. } => f(&mut instructions.borrow_mut()),
         W::If { then, r#else } => {

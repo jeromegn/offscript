@@ -41,6 +41,7 @@ pub mod http;
 mod hybrid;
 mod ir;
 mod javascript;
+mod global_records;
 mod late_cleanup;
 mod lexical_locals;
 mod linear_buffers;
