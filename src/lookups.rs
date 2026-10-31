@@ -220,6 +220,17 @@ pub(crate) fn small_index_names(module: &mut WatModule) -> Result<Vec<u8>> {
 /// Returns the number of sites.
 pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result<usize> {
     let start = module.data_offset.checked_add(3).context("read site alignment overflow")? & !3;
+    let next = place_read_sites(module, functions, start)?;
+    module.data_offset = next;
+    Ok((next - start) / 24)
+}
+
+/// `read_sites` with the cells from `start` (4-aligned) on, without
+/// reserving them in the module's data: a script unit places them after its
+/// data, which its entry copies in, and zeroes them itself, so that the
+/// cells cost no bytes in its Wasm. Returns the end of the cells.
+pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], start: usize) -> Result<usize> {
+    ensure!(start % 4 == 0, "read sites must be aligned");
     let mut next = start;
     let top = crate::backend::top_level(module);
     let mut cursor = module.cursor();
@@ -231,8 +242,7 @@ pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result
     }
     drop(cursor);
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
-    module.data_offset = next;
-    Ok((next - start) / 24)
+    Ok(next)
 }
 
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
