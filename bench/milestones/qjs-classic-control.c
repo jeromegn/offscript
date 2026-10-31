@@ -226,8 +226,7 @@ static void classic_proof(const char *mode, const char *filename,
 int main(int argc, char **argv)
 {
     const char *mode, *hash, *artifact = NULL, *filename;
-    int first, status = 1, script_argc, i;
-    char **effective_argv;
+    int first, status = 1, script_argc;
     JSRuntime *rt;
     JSContext *ctx;
     JSValue value = JS_UNDEFINED;
@@ -250,30 +249,23 @@ int main(int argc, char **argv)
     filename = argv[first];
     if (!*filename || strlen(filename) > CLASSIC_FILENAME_MAX)
         goto usage;
-    /* Preserve stock execArgv/argv0/scriptArgs semantics, without revealing
-     * source hashes, modes or artifact paths as program arguments. */
+    /* Compact pointers only after saving all transport values. Original argv
+     * storage lives until process exit, as stock expects: its detached workers
+     * may still create contexts after the main runtime has been destroyed. */
     script_argc = argc - first;
-    effective_argv = calloc((size_t)script_argc + 2, sizeof(char *));
-    if (!effective_argv) {
-        fputs("qjs: cannot allocate arguments\n", stderr);
-        return 2;
-    }
-    effective_argv[0] = argv[0];
-    for (i = 0; i < script_argc; i++)
-        effective_argv[i + 1] = argv[first + i];
+    memmove(argv + 1, argv + first, (size_t)script_argc * sizeof(char *));
+    argv[script_argc + 1] = NULL;
     qjs__argc = script_argc + 1;
-    qjs__argv = effective_argv;
+    qjs__argv = argv;
     /* Keep the ordinary stock startup probe; appended standalone modules are
      * not a supported input to this explicitly classic control. */
     if (!js_exepath(exebuf, &exebuf_size) && is_standalone(exebuf)) {
         fputs("classic control: appended standalone executable is unsupported\n", stderr);
-        free(effective_argv);
         return 1;
     }
     rt = JS_NewRuntime();
     if (!rt) {
         fputs("qjs: cannot allocate JS runtime\n", stderr);
-        free(effective_argv);
         return 2;
     }
     const char *dump = getenv("QJS_DUMP_FLAGS");
@@ -289,7 +281,7 @@ int main(int argc, char **argv)
     }
     JS_SetModuleLoaderFunc2(rt, NULL, js_module_loader, js_module_check_attributes, NULL);
     JS_SetHostPromiseRejectionTracker(rt, js_std_promise_rejection_tracker, NULL);
-    js_std_add_helpers(ctx, script_argc, effective_argv + 1);
+    js_std_add_helpers(ctx, script_argc, argv + 1);
     if (!strcmp(mode, "bytecode")) {
         value = classic_load(ctx, artifact, filename, hash, &source_len, &payload_len);
         if (JS_IsException(value))
@@ -362,7 +354,6 @@ int main(int argc, char **argv)
     if (ctx)
         JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
-    free(effective_argv); /* workers/contexts have finished before this release */
     return status;
  usage:
     fputs("usage: qjs-classic-control source SOURCE_SHA256 FILE [args...]\n"

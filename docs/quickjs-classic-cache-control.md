@@ -158,8 +158,10 @@ The read buffer is freed before EvalFunction because ReadObject uses copy mode.
 Source bytes are freed after compilation/evaluation; preparation frees the
 compiled value immediately after serialization and frees the serialized buffer
 after publication. EvalFunction consumes its input exactly once. Stock handler
-cleanup and context/runtime destruction precede freeing the effective argv
-storage used by custom/worker contexts.
+cleanup and context/runtime destruction are retained. Argument pointers are
+compacted in the original process-lifetime argv storage, with no new heap
+array: stock workers are detached and may still read qjs__argv during main
+runtime teardown. Their callback never observes freed argument storage.
 
 ## Integrator build and preparation commands
 
