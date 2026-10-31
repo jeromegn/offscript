@@ -4136,6 +4136,7 @@ mod tests {
             include_str!("../tests/js/method-holder-sites.js"),
             include_str!("../tests/js/dictionary-inherited-mutations.js"),
             include_str!("../tests/js/property-site-hints.js"),
+            include_str!("../tests/js/name-filter-dispersion.js"),
         ];
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             for source in sources {

@@ -31682,7 +31682,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_property_key_bit(key: i32) -> i64 {
-            return (1 as i64) << (((key ^ (key >> 9)) & 63) as i64);
+            // Use high product bits: nearby canonical offsets can have equal
+            // low bits. src/lookups.rs inlines this in its compact-store path.
+            return (1 as i64) << ((((key * -1028477387) >> 26) & 63) as i64);
         }
 
         // A property for reading: from a compact map, a new record with the

@@ -70,10 +70,11 @@ fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
     } else {
         ""
     };
+    // High product bits disperse aligned offsets across 64 two-way sets.
+    // Bounds and exact tags are unchanged; no cache capacity is added.
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(r#"
-        local.get $target_offset i32.const 2 i32.shr_u
-        local.get $target_offset i32.const 10 i32.shr_u i32.xor
-        i32.const 63 i32.and i32.const 1 i32.shl local.set $fs_slot
+        local.get $target_offset i32.const -1028477387 i32.mul
+        i32.const 26 i32.shr_u i32.const 1 i32.shl local.set $fs_slot
         global.get $fs_name_cache_values ref.is_null i32.eqz
         if
             global.get $fs_name_cache_keys local.get $fs_slot array.get $I32Array
@@ -374,7 +375,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          local.get $map
          local.get $map struct.get $PropertyMap $key_filter
          i64.const 1
-         local.get $name local.get $name i32.const 9 i32.shr_s i32.xor i32.const 63 i32.and
+         local.get $name i32.const -1028477387 i32.mul i32.const 26 i32.shr_u
          i64.extend_i32_u i64.shl i64.or
          struct.set $PropertyMap $key_filter
          local.get $site local.get $hint i32.store
@@ -718,6 +719,74 @@ mod tests {
             .collect();
         assert_eq!(words, [3, 4, 0, 4, 1, 12, 1]);
         assert!(super::ordered_names(&[(4, vec![1])]).is_err());
+    }
+
+    #[test]
+    fn aligned_name_sets_reuse_strings_after_warmup_and_collection() {
+        let strides = [4, 8, 16, 20, 28, 32, 40, 64, 128, 512, 1024];
+        let mut source = String::new();
+        for (group, stride) in strides.iter().enumerate() {
+            for i in 0..32 {
+                let id = group * 32 + i;
+                let name = char::from_u32(0xe000 + id as u32).unwrap();
+                source.push_str(&format!("'{name}';\n"));
+                if *stride > 4 {
+                    let pad = char::from_u32(0xf000 + id as u32).unwrap().to_string().repeat((stride - 4) / 2);
+                    source.push_str(&format!("'{pad}';\n"));
+                }
+            }
+        }
+        let mut wat = crate::compile_javascript(&source).unwrap().wat;
+        wat.insert_str(wat.rfind(')').unwrap(), r#"
+            (global $dispersion_keys (mut (ref null $I32Array)) (ref.null $I32Array))
+            (global $dispersion_values (mut (ref null $StringArray)) (ref.null $StringArray))
+            (func (export "warm_stride") (param $first i32) (param $stride i32)
+                (local $i i32) (local $n i32) (local $entry i32) (local $key i32) (local $previous i32)
+                i32.const 32 array.new_default $I32Array global.set $dispersion_keys
+                ref.null $String i32.const 32 array.new $StringArray global.set $dispersion_values
+                block $done loop $next
+                    local.get $i global.get $data_offsets_offset i32.load i32.ge_u br_if $done
+                    global.get $data_offsets_offset i32.const 4 i32.add local.get $i i32.const 3 i32.shl i32.add local.set $entry
+                    local.get $entry i32.load local.set $key
+                    local.get $entry i32.load offset=4 i32.const 1 i32.eq
+                    if
+                        local.get $key i32.load16_u local.get $first i32.sub i32.const 32 i32.lt_u
+                        if
+                            local.get $n
+                            if local.get $key local.get $previous i32.sub local.get $stride i32.ne if unreachable end end
+                            local.get $key local.set $previous
+                            global.get $dispersion_keys local.get $n local.get $key array.set $I32Array
+                            global.get $dispersion_values local.get $n local.get $key call $offset_to_string array.set $StringArray
+                            local.get $n i32.const 1 i32.add local.set $n
+                        end
+                    end
+                    local.get $i i32.const 1 i32.add local.set $i br $next
+                end end
+                local.get $n i32.const 32 i32.ne if unreachable end)
+            (func (export "probe_stride") (local $round i32) (local $i i32)
+                loop $rounds
+                    i32.const 0 local.set $i
+                    loop $next
+                        global.get $dispersion_keys local.get $i array.get $I32Array call $offset_to_string
+                        global.get $dispersion_values local.get $i array.get $StringArray
+                        ref.eq i32.eqz if unreachable end
+                        local.get $i i32.const 1 i32.add local.tee $i i32.const 32 i32.lt_u br_if $next
+                    end
+                    local.get $round i32.const 1 i32.add local.tee $round i32.const 64 i32.lt_u br_if $rounds
+                end)
+        "#);
+        let engine = crate::host::engine(false).unwrap();
+        let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
+        let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+        let warm = instance.get_typed_func::<(i32, i32), ()>(&mut store, "warm_stride").unwrap();
+        let probe = instance.get_typed_func::<(), ()>(&mut store, "probe_stride").unwrap();
+        for (group, stride) in strides.into_iter().enumerate() {
+            warm.call(&mut store, (0xe000 + group as i32 * 32, stride as i32)).unwrap();
+            store.gc(None).unwrap();
+            let before = store.gc_heap_allocated_bytes();
+            probe.call(&mut store, ()).unwrap_or_else(|error| panic!("stride={stride}: {error:#}"));
+            assert_eq!(store.gc_heap_allocated_bytes(), before, "stride={stride}");
+        }
     }
 
     #[test]
