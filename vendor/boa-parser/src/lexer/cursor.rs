@@ -173,6 +173,22 @@ impl<R: ReadChar> Cursor<R> {
     }
 
     /// Retrieves the next UTF-8 character.
+    /// FerroScript: `ReadChar::take_ascii_run` from the cursor's position,
+    /// advancing the column past what it consumed. None of those characters
+    /// ends a line. Nothing is taken while a character is peeked.
+    pub(crate) fn take_ascii_run(&mut self, stop: u8, out: &mut Vec<u16>) -> Result<usize, Error> {
+        if self.peeked[0].is_some() {
+            return Ok(0);
+        }
+        let taken = self.iter.take_ascii_run(stop, out)?;
+        if taken != 0 {
+            let line = self.pos.line_number();
+            let column = self.pos.column_number() + taken as u32;
+            self.pos = Position::new(line, column);
+        }
+        Ok(taken)
+    }
+
     pub(crate) fn next_char(&mut self) -> Result<Option<u32>, Error> {
         let _timer = Profiler::global().start_event("cursor::next_char()", "Lexing");
 

@@ -122,8 +122,15 @@ impl StringLiteral {
     {
         let mut buf = Vec::new();
         let mut escape_sequence = EscapeSequence::empty();
+        let stop = match terminator {
+            StringTerminator::SingleQuote => b'\'',
+            StringTerminator::DoubleQuote => b'"',
+        };
 
         loop {
+            // FerroScript: plain ASCII text up to the next quote, escape or
+            // line end in one step; the loop below handles that character.
+            cursor.take_ascii_run(stop, &mut buf)?;
             let ch_start_pos = cursor.pos();
             let ch = cursor.next_char()?;
 

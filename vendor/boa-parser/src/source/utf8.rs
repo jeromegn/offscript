@@ -56,6 +56,26 @@ impl<R: Read> UTF8Input<R> {
 }
 
 impl<R: Read> ReadChar for UTF8Input<R> {
+    fn take_ascii_run(&mut self, stop: u8, out: &mut Vec<u16>) -> io::Result<usize> {
+        let mut taken = 0;
+        loop {
+            if self.position == self.filled && !self.fill()? {
+                return Ok(taken);
+            }
+            let block = &self.buffer[self.position..self.filled];
+            let run = block
+                .iter()
+                .position(|&byte| byte >= 0x80 || byte == stop || byte == b'\\' || byte == b'\n' || byte == b'\r')
+                .unwrap_or(block.len());
+            out.extend(block[..run].iter().map(|&byte| u16::from(byte)));
+            self.position += run;
+            taken += run;
+            if self.position < self.filled {
+                return Ok(taken);
+            }
+        }
+    }
+
     /// Retrieves the next unchecked char in u32 code point.
     fn next_char(&mut self) -> io::Result<Option<u32>> {
         // Decode UTF-8
