@@ -195,7 +195,7 @@ pub(super) fn install(m: &mut WatModule) {
         local.get $pairs ref.test (ref $Array) i32.eqz if ref.null any return end
         local.get $pairs ref.cast (ref $Array) struct.get $Array $length local.set $count
         local.get $count i32.const 8388608 i32.gt_u if ref.null any return end
-        local.get $pairs ref.cast (ref $Array) struct.get $Array $array local.set $items
+        local.get $pairs ref.cast (ref $Array) call $fs_array_cells local.set $items
         local.get $count i32.const 2 i32.mul array.new_default $AnyrefArray local.set $encoded
         block $encoded_all loop $encode
             local.get $i local.get $count i32.ge_u br_if $encoded_all
@@ -203,7 +203,7 @@ pub(super) fn install(m: &mut WatModule) {
             local.get $pair ref.cast (ref $Array) struct.get $Array $length i32.const 2 i32.lt_u if ref.null any return end
             i32.const 0 local.set $j
             loop $two
-                local.get $pair ref.cast (ref $Array) struct.get $Array $array local.get $j array.get $AnyrefArray local.set $value
+                local.get $pair ref.cast (ref $Array) call $fs_array_cells local.get $j array.get $AnyrefArray local.set $value
                 local.get $value ref.test (ref $String) local.get $value ref.test (ref $StaticString) i32.or i32.eqz if ref.null any return end
                 local.get $value i32.const 0 call $fs_http_url_encode local.set $value
                 local.get $value ref.is_null if ref.null any return end

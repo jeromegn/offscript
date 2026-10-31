@@ -307,6 +307,14 @@ const ELEMENT_ACCESSES_WITHOUT_LOOP: usize = 4;
 pub(crate) const ELEMENT_GET: &str = "$fs_typedarray_get_f64";
 /// `(ref $Uint8ArrayRecord, f64, f64)`: store a Number element.
 pub(crate) const ELEMENT_SET: &str = "$fs_typedarray_set_f64";
+/// `(anyref, f64, f64)`: `target[index] = value` for a Number index and value.
+const NUMBER_SET: &str = "$fs_set_numeric_number";
+/// `(anyref, anyref, f64)`: `target[key] = value` for a Number value.
+const NUMBER_KEY_SET: &str = "$fs_set_number_key";
+/// `(anyref, f64, f64, anyref)`: `target[index] = ` an element pair.
+const PAIR_SET: &str = "$fs_set_numeric_pair";
+/// `(anyref, anyref, f64, anyref)`: `target[key] = ` an element pair.
+const PAIR_KEY_SET: &str = "$fs_set_key_pair";
 
 /// The name id in a JS binding local's name, as the binding passes number it.
 fn binding_name(local: &str) -> Option<i32> {
@@ -1148,6 +1156,15 @@ impl Pass<'_> {
                                     debug_assert!(matches!(representation, Repr::Sum | Repr::Lazy));
                                     mask |= 4 << index;
                                     self.stats.removed_boxes += 1;
+                                } else if !value.number
+                                    && value.element
+                                    && matches!(self.representation(*value, &mut groups, true), Repr::Element)
+                                {
+                                    // An element read reaches the helper as its
+                                    // split pair: (number, null) for a Number,
+                                    // and its slow path takes `other` itself.
+                                    mask |= 4 << index;
+                                    self.stats.removed_boxes += 1;
                                 }
                             }
                             self.needed_bitwise.insert((name.clone(), mask));
@@ -1329,6 +1346,43 @@ impl Pass<'_> {
                         code = vec![W::call(ELEMENT_SET)];
                         self.stats.element_accesses += 1;
                         self.stats.direct += 1;
+                        self.stats.removed_boxes += 1;
+                    } else if self.rewrite
+                        && name == "$set_property_or_array_value"
+                        && args[1].number
+                        && args[2].number
+                    {
+                        // A Number stored at a Number index: a numeric Array
+                        // (Array.numbers in vendor/jawsm/src/wasm.rs) keeps it
+                        // unboxed, and any other receiver gets the box.
+                        self.unbox(args[1], &mut groups);
+                        self.unbox(args[2], &mut groups);
+                        code = vec![W::call(NUMBER_SET)];
+                        self.stats.indices += 1;
+                        self.stats.direct += 1;
+                        self.stats.removed_boxes += 1;
+                    } else if self.rewrite && name == "$set_property_or_array_value" && args[2].number {
+                        // A Number stored under any key: a Number key of a
+                        // numeric Array stores it unboxed, and every other
+                        // store boxes it for the general path.
+                        self.unbox(args[2], &mut groups);
+                        code = vec![W::call(NUMBER_KEY_SET)];
+                        self.stats.removed_boxes += 1;
+                    } else if self.rewrite
+                        && name == "$set_property_or_array_value"
+                        && !args[2].number
+                        && args[2].element
+                        && self.view(&args[0], &groups, &assigned).is_none()
+                        && matches!(self.representation(args[2], &mut groups, true), Repr::Element)
+                    {
+                        // An element read stored as it is (`a[i] = b[j]`): its
+                        // split pair reaches the store, so a Number element
+                        // moves between numeric Arrays without a box.
+                        let numeric_key = args[1].number;
+                        if numeric_key {
+                            self.unbox(args[1], &mut groups);
+                        }
+                        code = vec![W::call(if numeric_key { PAIR_SET } else { PAIR_KEY_SET })];
                         self.stats.removed_boxes += 1;
                     } else if self.rewrite
                         && matches!(

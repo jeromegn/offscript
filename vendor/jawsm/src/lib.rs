@@ -7361,6 +7361,16 @@ impl WasmTranslator {
             return instructions;
         }
 
+        // `[]` starts as a numeric Array (vendor/jawsm/src/wasm.rs,
+        // Array.numbers): its elements stay unboxed while they are Numbers.
+        if array.is_empty() {
+            let mut instructions = vec![W::i32_const(0), W::call("$fs_create_number_array")];
+            if !will_use_return {
+                instructions.push(W::Drop);
+            }
+            return instructions;
+        }
+
         let var = self
             .current_function()
             .add_local("$array_elem", WasmType::Anyref);

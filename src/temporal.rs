@@ -393,8 +393,8 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
         local.get $arguments i32.const 2 call $get_arguments_element call $ToNumber struct.get $Number $value f64.const 0 f64.ne local.set $getter
         block $done loop $next
           local.get $i local.get $list struct.get $Array $length i32.ge_s br_if $done
-          local.get $list struct.get $Array $array local.get $i array.get $AnyrefArray local.set $name
-          local.get $list struct.get $Array $array local.get $i i32.const 1 i32.add array.get $AnyrefArray ref.cast (ref $Function) local.set $function
+          local.get $list ref.as_non_null call $fs_array_cells local.get $i array.get $AnyrefArray local.set $name
+          local.get $list ref.as_non_null call $fs_array_cells local.get $i i32.const 1 i32.add array.get $AnyrefArray ref.cast (ref $Function) local.set $function
           local.get $name ref.test (ref $StaticString)
           if (result i32) local.get $name ref.cast (ref $StaticString) struct.get $StaticString $offset
           else local.get $name ref.cast (ref $String) call $get_data_offset_str end

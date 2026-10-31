@@ -99,6 +99,7 @@ pub fn generate_module() -> WatModule {
 
         type I32Array = [mut i32];
         type I64Array = [mut i64];
+        type F64Array = [mut f64];
         // String primitives (docs/strings.md). `data` is StringBytes (one-byte
         // Latin-1 units), StringChars (UTF-16 units) or, later, a rope. The
         // units are data[start .. start + length]; `info` holds `start` in
@@ -641,6 +642,12 @@ pub fn generate_module() -> WatModule {
             length_writable: mut i32,
             properties: mut Nullable<PropertyMap>,
             own_prototype: mut anyref,
+            // A numeric Array keeps its elements here as f64 (holes as
+            // FS_ARRAY_HOLE) and `array` empty, until a value that is not a
+            // Number, or an operation that needs cells, moves them to `array`
+            // for good (fs_array_cells). Null: the elements are in `array`.
+            // The field fits in the object's 16-byte alignment.
+            numbers: mut Nullable<F64Array>,
         }
 
         type PollableFunction = fn(scope: Scope, this: anyref) -> anyref;
@@ -856,6 +863,11 @@ pub fn generate_module() -> WatModule {
         // JS Array wrappers remain distinct; fixed-length empty storage has no
         // writable cells and can be shared until the first insertion.
         static fs_empty_array_elements: AnyrefArray = [];
+        static fs_empty_numbers: F64Array = [];
+        // The hole of a numeric Array (Array.numbers): a NaN whose payload no
+        // stored Number has, since stores canonicalize NaN (fs_number_cell).
+        static FS_ARRAY_HOLE: i64 = 9219994337134247937;
+        static FS_CANONICAL_NAN: i64 = 9221120237041090560;
         static fs_empty_i32_array: I32Array = [];
         static fs_empty_binary_bytes: ArrayBufferBytes = [];
         static fs_empty_string_bytes: StringBytes = [];
@@ -2852,8 +2864,16 @@ pub fn generate_module() -> WatModule {
         // Whether every cell in [from, to) is populated, so that each of those
         // indices is an own data element whatever the prototype chain holds.
         fn fs_array_populated_range(array: Array, from: i32, to: i32) -> i32 {
-            let elements: AnyrefArray = array.array;
             let index: i32 = from;
+            if !ref_test!(array.numbers, null) {
+                let numbers: Nullable<F64Array> = array.numbers;
+                while index < to {
+                    if fs_is_number_hole(numbers[index]) { return 0; }
+                    index += 1;
+                }
+                return 1;
+            }
+            let elements: AnyrefArray = array.array;
             while index < to {
                 if is_empty(elements[index]) { return 0; }
                 index += 1;
@@ -2868,8 +2888,7 @@ pub fn generate_module() -> WatModule {
         // complete lookup.
         fn fs_array_present_element(array: Array, k: i32) -> anyref {
             if k < array.length {
-                let elements: AnyrefArray = array.array;
-                let element: anyref = elements[k];
+                let element: anyref = fs_array_cell(array, k);
                 if !is_empty(element) { return element; }
             }
             let absent: i31ref = 3 as i31ref;
@@ -2882,8 +2901,7 @@ pub fn generate_module() -> WatModule {
         // Get(array, k) for an index that need not be present (find and its kin).
         fn fs_array_element_value(array: Array, k: i32) -> anyref {
             if k < array.length {
-                let elements: AnyrefArray = array.array;
-                let element: anyref = elements[k];
+                let element: anyref = fs_array_cell(array, k);
                 if !is_empty(element) { return element; }
             }
             if fs_array_plain_hole_safe(array) { return null; }
@@ -2918,6 +2936,23 @@ pub fn generate_module() -> WatModule {
                 let length: i32 = array.length;
                 let count: i32 = len!(arguments);
                 if count <= 2147483647 - length && fs_array_plain_storage(array) {
+                    let numbers: Nullable<F64Array> = array.numbers;
+                    if !ref_test!(numbers, null) {
+                        if count == 1 && ref_test!(arguments[0], Number) {
+                            let pushed: f64 = (arguments[0] as Number).value;
+                            if length < len!(numbers) {
+                                array.length = length + 1;
+                            } else {
+                                fs_numbers_set_length(array, length + 1);
+                                numbers = array.numbers;
+                            }
+                            if pushed != pushed { pushed = fs_number_cell(pushed); }
+                            numbers[length] = pushed;
+                            return new_number((length + 1) as f64);
+                        }
+                        if fs_numbers_append(array, arguments) { return new_number((length + count) as f64); }
+                        fs_array_box_numbers(array);
+                    }
                     let elements: AnyrefArray = array.array;
                     let new_length: i32 = length + count;
                     // Cells past the length are always holes, so appending within
@@ -2939,6 +2974,43 @@ pub fn generate_module() -> WatModule {
             return fs_array_generic(scope, this, arguments);
         }
 
+        // Array_push of Numbers onto a numeric Array of plain storage: 0 when
+        // an argument is not a Number (nothing is appended then).
+        fn fs_numbers_append(array: Array, arguments: JSArgs) -> i32 {
+            let count: i32 = len!(arguments);
+            let i: i32 = 0;
+            while i < count {
+                if !ref_test!(arguments[i], Number) { return 0; }
+                i += 1;
+            }
+            let length: i32 = array.length;
+            let new_length: i32 = length + count;
+            let numbers: Nullable<F64Array> = array.numbers;
+            if new_length <= len!(numbers) {
+                array.length = new_length;
+            } else {
+                fs_numbers_set_length(array, new_length);
+                numbers = array.numbers;
+            }
+            i = 0;
+            while i < count {
+                numbers[length + i] = fs_number_cell((arguments[i] as Number).value);
+                i += 1;
+            }
+            return 1;
+        }
+
+        // Whether arguments[from..] are all Numbers.
+        fn fs_arguments_numbers(arguments: JSArgs, from: i32) -> i32 {
+            let i: i32 = from;
+            let count: i32 = len!(arguments);
+            while i < count {
+                if !ref_test!(arguments[i], Number) { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
         fn Array_pop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, Array) {
@@ -2946,8 +3018,7 @@ pub fn generate_module() -> WatModule {
                 let length: i32 = array.length;
                 if (array.length_writable & 7) == 1 {
                     if length == 0 { return null; }
-                    let elements: AnyrefArray = array.array;
-                    let value: anyref = elements[length - 1];
+                    let value: anyref = fs_array_cell(array, length - 1);
                     // A populated last cell is an own configurable data element.
                     if !is_empty(value) || fs_array_plain_hole_safe(array) {
                         if is_empty(value) { value = null; }
@@ -2966,6 +3037,14 @@ pub fn generate_module() -> WatModule {
                 let length: i32 = array.length;
                 if fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
                     if length == 0 { return null; }
+                    if !ref_test!(array.numbers, null) {
+                        let numbers: Nullable<F64Array> = array.numbers;
+                        let first: anyref = fs_number_cell_value(numbers, 0);
+                        if is_empty(first) { first = null; }
+                        array_copy(F64Array, F64Array, numbers, 0, numbers, 1, length - 1);
+                        array_set_length(array, length - 1);
+                        return first;
+                    }
                     let elements: AnyrefArray = array.array;
                     let value: anyref = elements[0];
                     if is_empty(value) { value = null; }
@@ -2986,8 +3065,19 @@ pub fn generate_module() -> WatModule {
                 let length: i32 = array.length;
                 let count: i32 = len!(arguments);
                 if count <= 2147483647 - length && fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
+                    if !ref_test!(array.numbers, null) && !fs_arguments_numbers(arguments, 0) { fs_array_box_numbers(array); }
                     if count != 0 {
                         array_set_length(array, length + count);
+                        if !ref_test!(array.numbers, null) {
+                            let numbers: Nullable<F64Array> = array.numbers;
+                            array_copy(F64Array, F64Array, numbers, count, numbers, 0, length);
+                            let j: i32 = 0;
+                            while j < count {
+                                numbers[j] = fs_number_cell((arguments[j] as Number).value);
+                                j += 1;
+                            }
+                            return new_number((length + count) as f64);
+                        }
                         let elements: AnyrefArray = array.array;
                         array_copy(AnyrefArray, AnyrefArray, elements, count, elements, 0, length);
                         let i: i32 = 0;
@@ -3028,6 +3118,12 @@ pub fn generate_module() -> WatModule {
                     && fs_array_plain_storage(array)
                     && fs_array_dense_range(array, actual_start, length)
                     && fs_array_species_is_default(this) {
+                    if !ref_test!(array.numbers, null) {
+                        if fs_arguments_numbers(arguments, 2) {
+                            return fs_numbers_splice(array, arguments, actual_start, delete_count, insert_count);
+                        }
+                        fs_array_box_numbers(array);
+                    }
                     let elements: AnyrefArray = array.array;
                     let removed: Array = create_array(delete_count);
                     array_copy(AnyrefArray, AnyrefArray, removed.array, 0, elements, actual_start, delete_count);
@@ -3053,6 +3149,31 @@ pub fn generate_module() -> WatModule {
             return fs_array_generic(scope, this, arguments);
         }
 
+        // Array_splice of a numeric Array whose inserted items are Numbers.
+        fn fs_numbers_splice(array: Array, arguments: JSArgs, start: i32, delete_count: i32, insert_count: i32) -> Array {
+            let length: i32 = array.length;
+            let numbers: Nullable<F64Array> = array.numbers;
+            let removed: Array = fs_create_number_array(delete_count);
+            array_copy(F64Array, F64Array, removed.numbers, 0, numbers, start, delete_count);
+            let tail: i32 = length - start - delete_count;
+            let new_length: i32 = length - delete_count + insert_count;
+            if insert_count < delete_count {
+                array_copy(F64Array, F64Array, numbers, start + insert_count, numbers, start + delete_count, tail);
+                array_set_length(array, new_length);
+            } else if insert_count > delete_count {
+                array_set_length(array, new_length);
+                numbers = array.numbers;
+                array_copy(F64Array, F64Array, numbers, start + insert_count, numbers, start + delete_count, tail);
+            }
+            numbers = array.numbers;
+            let i: i32 = 0;
+            while i < insert_count {
+                numbers[start + i] = fs_number_cell((arguments[i + 2] as Number).value);
+                i += 1;
+            }
+            return removed;
+        }
+
         fn Array_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let start: anyref = first_argument_or_null(arguments);
@@ -3068,6 +3189,11 @@ pub fn generate_module() -> WatModule {
                 // absent indices, and the result's length is then count anyway.
                 if (fs_array_plain_hole_safe(array) || fs_array_populated_range(array, from, to))
                     && fs_array_species_is_default(this) {
+                    if !ref_test!(array.numbers, null) {
+                        let numeric: Array = fs_create_number_array(count);
+                        array_copy(F64Array, F64Array, numeric.numbers, 0, array.numbers, from, count);
+                        return numeric;
+                    }
                     let result: Array = create_array(count);
                     array_copy(AnyrefArray, AnyrefArray, result.array, 0, array.array, from, count);
                     return result;
@@ -3085,8 +3211,11 @@ pub fn generate_module() -> WatModule {
         fn fs_array_iterate(array: Array, callback: anyref, this_argument: anyref, mode: i32) -> anyref {
             let length: i32 = array.length;
             let result: Nullable<Array> = null;
-            if mode == 1 { result = create_array(length); }
-            if mode == 2 { result = create_array(0); }
+            // The default species result is not observable before it is
+            // returned, so map's takes its kind from the first outcome.
+            if mode == 2 {
+                if ref_test!(array.numbers, null) { result = create_array(0); } else { result = fs_create_number_array(0); }
+            }
             let selected: i32 = 0;
             let k: i32 = 0;
             let step: i32 = 1;
@@ -3098,8 +3227,7 @@ pub fn generate_module() -> WatModule {
                 let value: anyref = null;
                 let present: i32 = 0;
                 if k < array.length {
-                    let elements: AnyrefArray = array.array;
-                    value = elements[k];
+                    value = fs_array_cell(array, k);
                     present = !is_empty(value);
                 }
                 if !present {
@@ -3115,8 +3243,10 @@ pub fn generate_module() -> WatModule {
                     let index: Number = new_number(k as f64);
                     let outcome: anyref = fs_call_callback3(callback, this_argument, value, index, array);
                     if mode == 1 {
-                        let mapped: AnyrefArray = (result as Array).array;
-                        mapped[k] = outcome;
+                        if ref_test!(result, null) {
+                            if ref_test!(outcome, Number) { result = fs_create_number_array(length); } else { result = create_array(length); }
+                        }
+                        fs_create_array_data_property(result as Array, k, outcome);
                     } else if mode != 0 {
                         let truthy: i32 = cast_ref_to_i32_bool(outcome);
                         if mode == 2 {
@@ -3137,6 +3267,7 @@ pub fn generate_module() -> WatModule {
                 }
                 k += step;
             }
+            if mode == 1 && ref_test!(result, null) { return create_array(length); }
             if mode == 1 || mode == 2 { return result; }
             if mode == 3 { return new_boolean(0); }
             if mode == 4 { return new_boolean(1); }
@@ -3219,8 +3350,7 @@ pub fn generate_module() -> WatModule {
                 let value: anyref = null;
                 let present: i32 = 0;
                 if k < array.length {
-                    let elements: AnyrefArray = array.array;
-                    value = elements[k];
+                    value = fs_array_cell(array, k);
                     present = !is_empty(value);
                 }
                 if !present {
@@ -3330,13 +3460,12 @@ pub fn generate_module() -> WatModule {
             if !fs_array_plain_storage(array) || !fs_array_dense_range(array, 0, length) {
                 return fs_array_generic(scope, this, arguments);
             }
-            let elements: AnyrefArray = array.array;
             let items: AnyrefArray = [null; length];
             let count: i32 = 0;
             let undefineds: i32 = 0;
             let k: i32 = 0;
             while k < length {
-                let value: anyref = elements[k];
+                let value: anyref = fs_array_cell(array, k);
                 if !is_empty(value) {
                     if ref_test!(value, null) {
                         undefineds += 1;
@@ -3356,7 +3485,20 @@ pub fn generate_module() -> WatModule {
             let sorted: AnyrefArray = fs_array_merge_sort(items, count, comparator);
             let written: i32 = count + undefineds;
             if array.length == length && fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
-                elements = array.array;
+                if !ref_test!(array.numbers, null) {
+                    // Numeric storage holds only Numbers and holes, so the
+                    // items are Numbers and none was undefined.
+                    let numbers: Nullable<F64Array> = array.numbers;
+                    k = 0;
+                    while k < count {
+                        numbers[k] = (sorted[k] as Number).value;
+                        k += 1;
+                    }
+                    let number_hole: f64 = fs_array_hole();
+                    if length > count { array_fill(F64Array, numbers, count, number_hole, length - count); }
+                    return this;
+                }
+                let elements: AnyrefArray = array.array;
                 array_copy(AnyrefArray, AnyrefArray, elements, 0, sorted, 0, count);
                 let hole: i31ref = 3 as i31ref;
                 k = count;
@@ -3404,8 +3546,7 @@ pub fn generate_module() -> WatModule {
                 let value: anyref = null;
                 let present: i32 = 0;
                 if k < array.length {
-                    let elements: AnyrefArray = array.array;
-                    value = elements[k];
+                    value = fs_array_cell(array, k);
                     present = !is_empty(value);
                 }
                 if !present {
@@ -3476,6 +3617,44 @@ pub fn generate_module() -> WatModule {
         // value is an Array whose elements and spreading are plain (see
         // fs_array_concat_spreads) or a primitive, which never spreads: the
         // result is the values' storage copied in order, holes as holes.
+        // Whether the receiver and the items of a dense concat are all numeric
+        // Arrays or Numbers, so the result is a numeric Array.
+        fn fs_concat_numbers(this: anyref, arguments: JSArgs) -> i32 {
+            let count: i32 = len!(arguments);
+            let i: i32 = -1;
+            while i < count {
+                let item: anyref = this;
+                if i >= 0 { item = arguments[i]; }
+                if ref_test!(item, Array) {
+                    if ref_test!((item as Array).numbers, null) { return 0; }
+                } else if !ref_test!(item, Number) { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
+        fn fs_numbers_concat(this: anyref, arguments: JSArgs, total: i32) -> Array {
+            let result: Array = fs_create_number_array(total);
+            let numbers: Nullable<F64Array> = result.numbers;
+            let count: i32 = len!(arguments);
+            let next: i32 = 0;
+            let i: i32 = -1;
+            while i < count {
+                let item: anyref = this;
+                if i >= 0 { item = arguments[i]; }
+                if ref_test!(item, Array) {
+                    let part: Array = item as Array;
+                    array_copy(F64Array, F64Array, numbers, next, part.numbers, 0, part.length);
+                    next += part.length;
+                } else {
+                    numbers[next] = fs_number_cell((item as Number).value);
+                    next += 1;
+                }
+                i += 1;
+            }
+            return result;
+        }
+
         fn Array_concat(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Array) || !fs_array_species_is_default(this) {
@@ -3500,6 +3679,7 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             if total > (2147483647 as i64) { return fs_array_generic(scope, this, arguments); }
+            if fs_concat_numbers(this, arguments) { return fs_numbers_concat(this, arguments, total as i32); }
             let result: Array = create_array(total as i32);
             let elements: AnyrefArray = result.array;
             let next: i32 = 0;
@@ -3509,7 +3689,7 @@ pub fn generate_module() -> WatModule {
                 if i >= 0 { value = arguments[i]; }
                 if ref_test!(value, Array) {
                     let part: Array = value as Array;
-                    array_copy(AnyrefArray, AnyrefArray, elements, next, part.array, 0, part.length);
+                    fs_array_copy_cells(elements, next, part, 0, part.length);
                     next += part.length;
                 } else {
                     elements[next] = value;
@@ -3528,6 +3708,19 @@ pub fn generate_module() -> WatModule {
                 let array: Array = this as Array;
                 let length: i32 = array.length;
                 if fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
+                    if !ref_test!(array.numbers, null) {
+                        let numbers: Nullable<F64Array> = array.numbers;
+                        let low: i32 = 0;
+                        let high: i32 = length - 1;
+                        while low < high {
+                            let swapped: f64 = numbers[low];
+                            numbers[low] = numbers[high];
+                            numbers[high] = swapped;
+                            low += 1;
+                            high -= 1;
+                        }
+                        return this;
+                    }
                     let elements: AnyrefArray = array.array;
                     let lower: i32 = 0;
                     let upper: i32 = length - 1;
@@ -3558,7 +3751,16 @@ pub fn generate_module() -> WatModule {
                     let from: i32 = fs_array_relative_index(start, length, 0);
                     let to: i32 = fs_array_relative_index(end, length, length);
                     if to > from {
-                        array_fill(AnyrefArray, array.array, from, first_argument_or_null(arguments), to - from);
+                        let filler: anyref = first_argument_or_null(arguments);
+                        if !ref_test!(array.numbers, null) {
+                            if ref_test!(filler, Number) {
+                                let number: f64 = fs_number_cell((filler as Number).value);
+                                array_fill(F64Array, array.numbers, from, number, to - from);
+                                return this;
+                            }
+                            fs_array_box_numbers(array);
+                        }
+                        array_fill(AnyrefArray, array.array, from, filler, to - from);
                     }
                     return this;
                 }
@@ -3623,6 +3825,9 @@ pub fn generate_module() -> WatModule {
                     if (stop as i64) > length { stop = length as i32; }
                     let start: i32 = index as i32;
                     if index > (stop as i64) { start = stop; }
+                    if !ref_test!(dense.numbers, null) {
+                        return new_number(fs_numbers_index_of(dense.numbers, start, stop, search) as f64);
+                    }
                     let found: i32 = fs_array_dense_index_of(dense.array, start, stop, search);
                     return new_number(found as f64);
                 }
@@ -3632,8 +3837,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Array) {
                     let array: Array = target as Array;
                     if index < (array.length as i64) {
-                        let values: AnyrefArray = array.array;
-                        let value: anyref = values[index as i32];
+                        let value: anyref = fs_array_cell(array, index as i32);
                         if !is_empty(value) {
                             if strict_equal(value, search) as i32 != 0 { return new_number(index as f64); }
                             handled = 1;
@@ -3655,6 +3859,46 @@ pub fn generate_module() -> WatModule {
         // The first index in [start, stop) of dense storage whose populated
         // value is strictly equal to `search`, or -1; holes never match. A
         // Number is found by comparing values only.
+        // fs_array_dense_index_of over numeric storage: only a Number can
+        // be strictly equal to an element, and the hole (a NaN) never is.
+        fn fs_numbers_index_of(numbers: Nullable<F64Array>, start: i32, stop: i32, search: anyref) -> i32 {
+            if !ref_test!(search, Number) { return -1; }
+            let wanted: f64 = (search as Number).value;
+            let index: i32 = start;
+            while index < stop {
+                if numbers[index] == wanted { return index; }
+                index += 1;
+            }
+            return -1;
+        }
+
+        // SameValueZero search of numeric storage, a hole matching undefined.
+        fn fs_numbers_includes(numbers: Nullable<F64Array>, start: i32, stop: i32, search: anyref) -> i32 {
+            let index: i32 = start;
+            if ref_test!(search, null) {
+                while index < stop {
+                    if fs_is_number_hole(numbers[index]) { return 1; }
+                    index += 1;
+                }
+                return 0;
+            }
+            if !ref_test!(search, Number) { return 0; }
+            let wanted: f64 = (search as Number).value;
+            if wanted != wanted {
+                while index < stop {
+                    let value: f64 = numbers[index];
+                    if value != value && !fs_is_number_hole(value) { return 1; }
+                    index += 1;
+                }
+                return 0;
+            }
+            while index < stop {
+                if numbers[index] == wanted { return 1; }
+                index += 1;
+            }
+            return 0;
+        }
+
         fn fs_array_dense_index_of(values: AnyrefArray, start: i32, stop: i32, search: anyref) -> i32 {
             let index: i32 = start;
             if ref_test!(search, Number) {
@@ -3729,8 +3973,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Array) {
                     let array: Array = target as Array;
                     if index < (array.length as i64) {
-                        let values: AnyrefArray = array.array;
-                        let value: anyref = values[index as i32];
+                        let value: anyref = fs_array_cell(array, index as i32);
                         if !is_empty(value) {
                             if strict_equal(value, search) as i32 != 0 { return new_number(index as f64); }
                             handled = 1;
@@ -3786,7 +4029,9 @@ pub fn generate_module() -> WatModule {
                     if (stop as i64) > length { stop = length as i32; }
                     let start: i32 = index as i32;
                     if index > (stop as i64) { start = stop; }
-                    if fs_array_dense_includes(dense.array, start, stop, search) { return new_boolean(1); }
+                    if !ref_test!(dense.numbers, null) {
+                        if fs_numbers_includes(dense.numbers, start, stop, search) { return new_boolean(1); }
+                    } else if fs_array_dense_includes(dense.array, start, stop, search) { return new_boolean(1); }
                     return new_boolean(ref_test!(search, null) && (stop as i64) < length && index < length);
                 }
             }
@@ -3797,8 +4042,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Array) {
                     let array: Array = target as Array;
                     if index < array.length as i64 && index < 2147483647 as i64 && ref_test!(array.properties, null) {
-                        let elements: AnyrefArray = array.array;
-                        let element: anyref = elements[index as i32];
+                        let element: anyref = fs_array_cell(array, index as i32);
                         if !is_empty(element) {
                             value = element;
                             handled = 1;
@@ -4014,6 +4258,13 @@ pub fn generate_module() -> WatModule {
                 let array: Array = target as Array;
                 if ref_test!(array.properties, null) && array.length_writable & 6 == 0 && index >= 0.0 && index < 2147483647.0 && index == trunc!(index) {
                     let element_index: i32 = index as i32;
+                    if !ref_test!(array.numbers, null) {
+                        if ref_test!(value, Number) && (element_index < array.length || (array.length_writable & 1) != 0) {
+                            fs_create_array_data_property(array, element_index, value);
+                            return;
+                        }
+                        fs_array_box_numbers(array);
+                    }
                     if element_index < array.length {
                         let elements: AnyrefArray = array.array;
                         if !is_empty(elements[element_index]) {
@@ -4028,7 +4279,7 @@ pub fn generate_module() -> WatModule {
                     }
                     if (array.length_writable & 1) != 0 && fs_is_extensible(target) {
                         array_set_length(array, element_index + 1);
-                        let elements: AnyrefArray = array.array;
+                        let elements: AnyrefArray = fs_array_cells(array);
                         elements[element_index] = value;
                         return;
                     }
@@ -4054,6 +4305,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_array_dense_plain(array: Array) -> i32 {
             if !ref_test!(array.properties, null) { return 0; }
+            if !ref_test!(array.numbers, null) { return fs_array_populated_range(array, 0, array.length); }
             let values: AnyrefArray = array.array;
             let i: i32 = 0;
             while i < array.length {
@@ -4064,6 +4316,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn clone_array(array: Array) -> Array {
+            if !ref_test!(array.numbers, null) {
+                let copy: Array = fs_create_number_array(array.length);
+                array_copy(F64Array, F64Array, copy.numbers, 0, array.numbers, 0, array.length);
+                return copy;
+            }
             let empty: i31ref = 3 as i31ref;
             let new_array: AnyrefArray = fs_empty_array_elements;
             if array.length > 0 { new_array = [empty; array.length | 3]; }
@@ -4075,7 +4332,8 @@ pub fn generate_module() -> WatModule {
                 length: array.length,
                 length_writable: 1,
                 properties: null,
-                own_prototype: global_array_prototype
+                own_prototype: global_array_prototype,
+                numbers: null
             };
         }
 
@@ -4116,7 +4374,7 @@ pub fn generate_module() -> WatModule {
             }
             let length: i32 = length_wide as i32;
             let result: Array = create_array(length);
-            let output: AnyrefArray = result.array;
+            let output: AnyrefArray = fs_array_cells(result);
             let index: i32 = 0;
             while index < length {
                 output[index] = fs_get_numeric_index(target, (length - index - 1) as f64);
@@ -4269,7 +4527,7 @@ pub fn generate_module() -> WatModule {
         // collected into a temporary array.
         fn fs_join_dense_strings(array: Array, length: i32, separator: String) -> anyref {
             if !ref_test!(array.properties, null) { return null; }
-            if length > array.length { return null; }
+            if length > array.length || !ref_test!(array.numbers, null) { return null; }
             let elements: AnyrefArray = array.array;
             if length > len!(elements) { return null; }
             let separator_length: i32 = separator.length;
@@ -5588,7 +5846,7 @@ pub fn generate_module() -> WatModule {
         fn Object_keys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let strings: StringArray = get_own_enumerable_property_names(ToObject(first_argument_or_null(arguments)));
             let result: Array = create_array(len!(strings));
-            let result_array: AnyrefArray = result.array;
+            let result_array: AnyrefArray = fs_array_cells(result);
             let length: i32 = len!(strings);
             let mut i: i32 = 0;
             while i < length {
@@ -5614,7 +5872,7 @@ pub fn generate_module() -> WatModule {
             // non-enumerable keys: an earlier getter may make one enumerable.
             let keys: StringArray = get_own_property_names(target);
             let result: Array = create_array(len!(keys));
-            let result_data: AnyrefArray = result.array;
+            let result_data: AnyrefArray = fs_array_cells(result);
             let count: i32 = 0;
             let i: i32 = 0;
             while i < len!(keys) {
@@ -5625,7 +5883,7 @@ pub fn generate_module() -> WatModule {
                     let value: anyref = get_property_or_array_value(target, key);
                     if entries {
                         let pair: Array = create_array(2);
-                        let pair_data: AnyrefArray = pair.array;
+                        let pair_data: AnyrefArray = fs_array_cells(pair);
                         pair_data[0] = key;
                         pair_data[1] = value;
                         result_data[count] = pair;
@@ -5718,7 +5976,7 @@ pub fn generate_module() -> WatModule {
                     if ref_test!(existing, null) {
                         group = create_array(0);
                         array_set_length(group, 1);
-                        let elements: AnyrefArray = group.array;
+                        let elements: AnyrefArray = fs_array_cells(group);
                         elements[0] = value;
                         fs_define_literal_property(groups, key, group);
                     } else {
@@ -5727,7 +5985,7 @@ pub fn generate_module() -> WatModule {
                         let length: i32 = group.length;
                         if length == 2147483647 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length"))); }
                         array_set_length(group, length + 1);
-                        let elements: AnyrefArray = group.array;
+                        let elements: AnyrefArray = fs_array_cells(group);
                         elements[length] = value;
                     }
                 } catch(JSException, exception: anyref) {
@@ -5909,8 +6167,7 @@ pub fn generate_module() -> WatModule {
                 if index >= (0 as i64) && index < (2147483647 as i64) {
                     let array: Array = obj as Array;
                     if is_array_element_available(array, index as i32) {
-                        let values: AnyrefArray = array.array;
-                        return fs_descriptor_object(values[index as i32], PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE);
+                        return fs_descriptor_object(fs_array_cell(array, index as i32), PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE);
                     }
                 }
             }
@@ -5931,7 +6188,7 @@ pub fn generate_module() -> WatModule {
 
             if !ref_test!(fs_proxy_record(target), null) {
                 let keys: Array = fs_proxy_own_keys(target) as Array;
-                let key_values: AnyrefArray = keys.array;
+                let key_values: AnyrefArray = fs_array_cells(keys);
                 let i: i32 = 0;
                 while i < keys.length {
                     let descriptor: anyref = fs_proxy_get_own_property_descriptor(target, key_values[i]);
@@ -5989,7 +6246,7 @@ pub fn generate_module() -> WatModule {
             let target: anyref = ToObject(first_argument_or_null(arguments));
             let strings: StringArray = get_own_property_names(target);
             let result: Array = create_array(len!(strings));
-            let result_array: AnyrefArray = result.array;
+            let result_array: AnyrefArray = fs_array_cells(result);
             let length: i32 = len!(strings);
             let mut i: i32 = 0;
             while i < length {
@@ -6023,7 +6280,7 @@ pub fn generate_module() -> WatModule {
             let entries: SymPropertyEntriesArray = interner.sym_entries;
             let size: i32 = interner.sym_size;
             let result: Array = create_array(size);
-            let result_entries: AnyrefArray = result.array;
+            let result_entries: AnyrefArray = fs_array_cells(result);
             let index: i32 = 0;
             while index < size {
                 let entry: SymPropertyMapEntry = entries[index] as SymPropertyMapEntry;
@@ -6239,7 +6496,7 @@ pub fn generate_module() -> WatModule {
         fn fs_define_properties_from_keys(object: anyref, source: anyref) {
             let key_list: Array = Reflect_ownKeys(global_scope as Scope, null, create_arguments_1(source), null) as Array;
             let count: i32 = key_list.length;
-            let key_values: AnyrefArray = key_list.array;
+            let key_values: AnyrefArray = fs_array_cells(key_list);
             let keys: AnyrefArray = [null; count];
             let descriptors: AnyrefArray = [null; count];
             let staged: i32 = 0;
@@ -6582,7 +6839,7 @@ pub fn generate_module() -> WatModule {
                 let index: i64 = fs_array_index_key(key as String);
                 if index >= (0 as i64) && index < (2147483647 as i64) {
                     if is_array_element_available(array, index as i32) {
-                        let data: AnyrefArray = array.array;
+                        let data: AnyrefArray = fs_array_cells(array);
                         existing = create_property(data[index as i32]);
                     }
                 }
@@ -6645,7 +6902,7 @@ pub fn generate_module() -> WatModule {
                     if index >= (array.length as i64) { array_set_length(array, (index as i32) + 1); }
                     // An exceptional descriptor lives in the map. A hole in
                     // dense storage prevents the fast path from bypassing it.
-                    let data: AnyrefArray = array.array;
+                    let data: AnyrefArray = fs_array_cells(array);
                     let hole: i31ref = 3 as i31ref;
                     data[index as i32] = hole;
                 }
@@ -6717,7 +6974,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_proxy_argument_array(arguments: JSArgs) -> Array {
             let result: Array = create_array(len!(arguments));
-            let values: AnyrefArray = result.array;
+            let values: AnyrefArray = fs_array_cells(result);
             let i: i32 = 0;
             while i < len!(arguments) { values[i] = arguments[i]; i += 1; }
             return result;
@@ -7009,7 +7266,7 @@ pub fn generate_module() -> WatModule {
         fn fs_proxy_apply_integrity(proxy: anyref, frozen: i32) -> anyref {
             if !fs_prevent_extensions(proxy) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot prevent extensions"))); }
             let keys: Array = fs_proxy_own_keys(proxy) as Array;
-            let values: AnyrefArray = keys.array;
+            let values: AnyrefArray = fs_array_cells(keys);
             let i: i32 = 0;
             while i < keys.length {
                 let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, values[i]);
@@ -7035,7 +7292,7 @@ pub fn generate_module() -> WatModule {
         fn fs_proxy_test_integrity(proxy: anyref, frozen: i32) -> i32 {
             if fs_is_extensible(proxy) { return 0; }
             let keys: Array = fs_proxy_own_keys(proxy) as Array;
-            let values: AnyrefArray = keys.array;
+            let values: AnyrefArray = fs_array_cells(keys);
             let i: i32 = 0;
             while i < keys.length {
                 let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, values[i]);
@@ -7095,7 +7352,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let result: Array = create_array(len!(names) + symbol_count);
-            let output: AnyrefArray = result.array;
+            let output: AnyrefArray = fs_array_cells(result);
             let i: i32 = 0;
             while i < len!(names) { output[i] = names[i]; i += 1; }
             let entries: SymPropertyEntriesArray = own_symbol_entries;
@@ -7106,7 +7363,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_proxy_string_keys(proxy: anyref, enumerable_only: i32) -> StringArray {
             let keys: Array = fs_proxy_own_keys(proxy) as Array;
-            let key_values: AnyrefArray = keys.array;
+            let key_values: AnyrefArray = fs_array_cells(keys);
             let included: I32Array = [0; keys.length];
             let count: i32 = 0;
             let i: i32 = 0;
@@ -7134,12 +7391,12 @@ pub fn generate_module() -> WatModule {
 
         fn fs_proxy_symbol_keys(proxy: anyref) -> Array {
             let keys: Array = fs_proxy_own_keys(proxy) as Array;
-            let key_values: AnyrefArray = keys.array;
+            let key_values: AnyrefArray = fs_array_cells(keys);
             let count: i32 = 0;
             let i: i32 = 0;
             while i < keys.length { if ref_test!(key_values[i], Symbol) { count += 1; } i += 1; }
             let result: Array = create_array(count);
-            let output: AnyrefArray = result.array;
+            let output: AnyrefArray = fs_array_cells(result);
             let j: i32 = 0;
             let k: i32 = 0;
             while k < keys.length { if ref_test!(key_values[k], Symbol) { output[j] = key_values[k]; j += 1; } k += 1; }
@@ -7148,7 +7405,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_proxy_assign(target: anyref, source: anyref) {
             let keys: Array = fs_proxy_own_keys(source) as Array;
-            let values: AnyrefArray = keys.array;
+            let values: AnyrefArray = fs_array_cells(keys);
             let index: i32 = 0;
             while index < keys.length {
                 let key: anyref = values[index];
@@ -7168,7 +7425,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_proxy_copy_data_properties(target: Object, source: anyref, excluded: AnyrefArray) {
             let keys: Array = fs_proxy_own_keys(source) as Array;
-            let values: AnyrefArray = keys.array;
+            let values: AnyrefArray = fs_array_cells(keys);
             let index: i32 = 0;
             while index < keys.length {
                 let key: anyref = values[index];
@@ -7210,7 +7467,7 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             let target_keys: Array = fs_proxy_ordinary_own_keys(target);
-            let target_values: AnyrefArray = target_keys.array;
+            let target_values: AnyrefArray = fs_array_cells(target_keys);
             let extensible: i32 = fs_is_extensible(target);
             let mut k: i32 = 0;
             while k < target_keys.length {
@@ -7235,7 +7492,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let result: Array = create_array(len!(keys));
-            let output: AnyrefArray = result.array;
+            let output: AnyrefArray = fs_array_cells(result);
             let n: i32 = 0;
             while n < len!(keys) { output[n] = keys[n]; n += 1; }
             return result;
@@ -7292,8 +7549,7 @@ pub fn generate_module() -> WatModule {
                     let array: Array = current as Array;
                     if index >= (0 as i64) && index < (2147483647 as i64) {
                         if is_array_element_available(array, index as i32) {
-                            let values: AnyrefArray = array.array;
-                            return values[index as i32];
+                            return fs_array_cell(array, index as i32);
                         }
                     }
                 }
@@ -7350,7 +7606,7 @@ pub fn generate_module() -> WatModule {
             }
 
             let result: Array = create_array(len!(names) + symbol_count);
-            let output: AnyrefArray = result.array;
+            let output: AnyrefArray = fs_array_cells(result);
             let mut index: i32 = 0;
             while index < len!(names) {
                 output[index] = names[index];
@@ -7556,7 +7812,7 @@ pub fn generate_module() -> WatModule {
                 if !symbol { fs_compact_own_write(receiver, get_data_offset_str(key as String), value); }
                 if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
                     let array: Array = receiver as Array;
-                    let data: AnyrefArray = array.array;
+                    let data: AnyrefArray = fs_array_cells(array);
                     if index < (array.length as i64) {
                         if !is_empty(data[index as i32]) { data[index as i32] = value; }
                     }
@@ -7570,7 +7826,7 @@ pub fn generate_module() -> WatModule {
                 // A dense element is an existing own property even though it
                 // has no materialized descriptor in the property map.
                 if is_array_element_available(array, i) {
-                    let data: AnyrefArray = array.array;
+                    let data: AnyrefArray = fs_array_cells(array);
                     data[i] = value;
                     return 1;
                 }
@@ -7583,7 +7839,7 @@ pub fn generate_module() -> WatModule {
                     if (array.length_writable & 1) == 0 { return 0; }
                     array_set_length(array, i + 1);
                 }
-                let data: AnyrefArray = array.array;
+                let data: AnyrefArray = fs_array_cells(array);
                 data[i] = value;
                 return 1;
             }
@@ -7800,7 +8056,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many spread elements")));
             }
             array_set_length(target, index + 1);
-            let elements: AnyrefArray = target.array;
+            let elements: AnyrefArray = fs_array_cells(target);
             elements[index] = value;
         }
 
@@ -7825,7 +8081,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_spread_array_to_arguments(source: Array) -> JSArgs {
             let length: i32 = source.length;
-            let elements: AnyrefArray = source.array;
+            let elements: AnyrefArray = fs_array_cells(source);
             // The builder uses AnyrefArray while call frames use JSArgs, so
             // transfer is not type-safe here. Copy the contiguous values in
             // bulk, then detach the temporary builder to release its roots.
@@ -7961,6 +8217,10 @@ pub fn generate_module() -> WatModule {
             }
             let old_length: i32 = array.length;
             if new_length == old_length { return array; }
+            if !ref_test!(array.numbers, null) {
+                fs_numbers_set_length(array, new_length);
+                return array;
+            }
             if new_length == 0 {
                 array.array = fs_empty_array_elements;
                 array.length = 0;
@@ -7996,6 +8256,41 @@ pub fn generate_module() -> WatModule {
             array.array = new_array;
             array.length = new_length;
             return array;
+        }
+
+        // array_set_length of a numeric Array, with the same capacity policy:
+        // cells past the length are holes.
+        fn fs_numbers_set_length(array: Array, new_length: i32) {
+            let hole: f64 = fs_array_hole();
+            let old_length: i32 = array.length;
+            if new_length == 0 {
+                array.numbers = fs_empty_numbers;
+                array.length = 0;
+                return;
+            }
+            let old_numbers: Nullable<F64Array> = array.numbers;
+            let capacity: i32 = len!(old_numbers);
+            if new_length <= capacity && new_length >= capacity / 2 {
+                if new_length < old_length {
+                    array_fill(F64Array, old_numbers, new_length, hole, old_length - new_length);
+                }
+                array.length = new_length;
+                return;
+            }
+            let new_capacity: i32 = new_length;
+            if new_length > capacity {
+                let grown: i64 = (capacity as i64) + ((capacity / 4) as i64);
+                if grown <= 2147483647 && grown > (new_length as i64) {
+                    new_capacity = grown as i32;
+                }
+            }
+            new_capacity = new_capacity | 1;
+            let new_numbers: F64Array = [hole; new_capacity];
+            let stop: i32 = old_length;
+            if new_length < old_length { stop = new_length; }
+            array_copy(F64Array, F64Array, new_numbers, 0, old_numbers, 0, stop);
+            array.numbers = new_numbers;
+            array.length = new_length;
         }
 
         fn is_infinity(number: Number) -> i32 {
@@ -12085,7 +12380,7 @@ pub fn generate_module() -> WatModule {
             let array_value: anyref = fs_array_iterator_value(array_target, array_index);
             if array_iterator.kind == 1 { return array_value; }
             let pair: Array = create_array(2);
-            let elements: AnyrefArray = pair.array;
+            let elements: AnyrefArray = fs_array_cells(pair);
             elements[0] = new_number(array_index);
             elements[1] = array_value;
             return pair;
@@ -12120,7 +12415,7 @@ pub fn generate_module() -> WatModule {
             let value: anyref = fs_typedarray_read_value(view, fs_view_storage(view, buffer), byte_offset, element_size);
             if iterator.kind == 1 { return fs_iterator_result(value, 0); }
             let pair: Array = create_array(2);
-            let elements: AnyrefArray = pair.array;
+            let elements: AnyrefArray = fs_array_cells(pair);
             elements[0] = new_number(index as f64);
             elements[1] = value;
             return fs_iterator_result(pair, 0);
@@ -13515,10 +13810,15 @@ pub fn generate_module() -> WatModule {
                     if length != length || length < 0.0 || length > max_length || length != trunc!(length) {
                         throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length")));
                     }
-                    let result: Array = create_array(length as i32);
+                    let result: Array = fs_create_number_array(length as i32);
                     if is_new_target(meta) { result.own_prototype = prototype; }
                     return result;
                 }
+            }
+            if count == 0 {
+                let empty: Array = fs_create_number_array(0);
+                if is_new_target(meta) { empty.own_prototype = prototype; }
+                return empty;
             }
             let result: Array = create_array(count);
             array_copy(AnyrefArray, JSArgs, result.array, 0, arguments, 0, count);
@@ -15007,7 +15307,7 @@ pub fn generate_module() -> WatModule {
                         throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length")));
                     }
                     array_set_length(errors_list, length + 1);
-                    let elements: AnyrefArray = errors_list.array;
+                    let elements: AnyrefArray = fs_array_cells(errors_list);
                     elements[length] = value;
                 }
             }
@@ -15903,8 +16203,7 @@ pub fn generate_module() -> WatModule {
                     empty_properties = (array.properties as PropertyMap).size == 0;
                 }
                 if empty_properties && index < array.length {
-                    data = array.array;
-                    value = data[index];
+                    value = fs_array_cell(array, index);
                     if !is_empty(value) { return value; }
                 }
             }
@@ -15956,8 +16255,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current, Array) {
                     array = current as Array;
                     if index < array.length {
-                        data = array.array;
-                        value = data[index];
+                        value = fs_array_cell(array, index);
                         if !is_empty(value) { return value; }
                     }
                 }
@@ -17262,7 +17560,7 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_regex_string_length(text);
             let groups: i32 = record.groups;
             let result: Array = create_array(groups + 1);
-            let elements: AnyrefArray = result.array;
+            let elements: AnyrefArray = fs_array_cells(result);
             let index: i32 = 0;
             while index <= groups {
                 elements[index] = fs_regex_capture_value(text, length, index);
@@ -17275,14 +17573,14 @@ pub fn generate_module() -> WatModule {
             propertymap_set(properties, data!("groups"), create_property(group_object));
             if (record.bits & 1) != 0 {
                 let indices: Array = create_array(groups + 1);
-                let pairs: AnyrefArray = indices.array;
+                let pairs: AnyrefArray = fs_array_cells(indices);
                 let pair_values: AnyrefArray = [null; groups + 1];
                 index = 0;
                 while index <= groups {
                     let start: i32 = fs_regex_capture(index * 2);
                     if start >= 0 {
                         let pair: Array = create_array(2);
-                        let bounds: AnyrefArray = pair.array;
+                        let bounds: AnyrefArray = fs_array_cells(pair);
                         bounds[0] = new_number(start as f64);
                         bounds[1] = new_number(fs_regex_capture(index * 2 + 1) as f64);
                         pair_values[index] = pair;
@@ -17667,7 +17965,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_regex_construct(constructor: anyref, first: anyref, second: anyref) -> anyref {
             let list: Array = create_array(2);
-            let elements: AnyrefArray = list.array;
+            let elements: AnyrefArray = fs_array_cells(list);
             elements[0] = first;
             elements[1] = second;
             return Reflect_construct(global_scope as Scope, null, create_arguments_2(constructor, list), null);
@@ -18760,7 +19058,7 @@ pub fn generate_module() -> WatModule {
             if limit == (0 as i64) { return create_array(0); }
             if ref_test!(separator_arg, null) {
                 let result: Array = create_array(1);
-                let elements: AnyrefArray = result.array;
+                let elements: AnyrefArray = fs_array_cells(result);
                 elements[0] = input;
                 return result;
             }
@@ -18770,7 +19068,7 @@ pub fn generate_module() -> WatModule {
                 let count: i32 = input_length;
                 if limit < count as i64 { count = limit as i32; }
                 let result: Array = create_array(count);
-                let elements: AnyrefArray = result.array;
+                let elements: AnyrefArray = fs_array_cells(result);
                 let index: i32 = 0;
                 while index < count {
                     elements[index] = fs_indexed_slice(input, index, index + 1, input_length);
@@ -18795,7 +19093,7 @@ pub fn generate_module() -> WatModule {
                 position = matched + separator_length;
             }
             let result: Array = create_array(count);
-            let elements: AnyrefArray = result.array;
+            let elements: AnyrefArray = fs_array_cells(result);
             position = 0;
             let index: i32 = 0;
             while index < count {
@@ -19265,7 +19563,7 @@ pub fn generate_module() -> WatModule {
         // Tagged-template arrays are constructed internally, not through
         // user-overridable Array/Object globals or inherited indexed setters.
         fn fs_template_set(array: Array, index: i32, value: anyref) {
-            let values: AnyrefArray = array.array;
+            let values: AnyrefArray = fs_array_cells(array);
             values[index] = value;
         }
 
@@ -21849,7 +22147,8 @@ pub fn generate_module() -> WatModule {
                 length: count,
                 length_writable: 1,
                 properties: null,
-                own_prototype: global_array_prototype
+                own_prototype: global_array_prototype,
+                numbers: null
             };
             if fs_json_track {
                 let children: AnyrefArray = fs_empty_array_elements;
@@ -21863,7 +22162,8 @@ pub fn generate_module() -> WatModule {
                     length: count,
                     length_writable: 1,
                     properties: null,
-                    own_prototype: global_array_prototype
+                    own_prototype: global_array_prototype,
+                    numbers: null
                 };
                 fs_json_node = fs_json_tracked(array, start, child_nodes);
             }
@@ -22268,7 +22568,10 @@ pub fn generate_module() -> WatModule {
 
         // A finite number as ToString writes it, -0 as 0; others as null.
         fn fs_json_put_number(number: Number) {
-            let value: f64 = number.value;
+            fs_json_put_f64(number.value);
+        }
+
+        fn fs_json_put_f64(value: f64) {
             if value != value || value == f64::INFINITY || value == f64::NEG_INFINITY {
                 fs_json_put(110); fs_json_put(117); fs_json_put(108); fs_json_put(108);
                 return;
@@ -22476,8 +22779,17 @@ pub fn generate_module() -> WatModule {
             while i < length {
                 if i != 0 { fs_json_put(44); }
                 if fs_json_gap_length != 0 { fs_json_put_indent(depth + 1); }
-                let elements: AnyrefArray = array.array;
-                let item: anyref = elements[i];
+                let numbers: Nullable<F64Array> = array.numbers;
+                if !ref_test!(numbers, null) {
+                    let stored: Nullable<F64Array> = numbers;
+                    let number: f64 = stored[i];
+                    if !fs_is_number_hole(number) {
+                        fs_json_put_f64(number);
+                        i += 1;
+                        continue;
+                    }
+                }
+                let item: anyref = fs_array_cell(array, i);
                 if is_empty(item) {
                     if !fs_array_plain_hole_safe(array) { return 2; }
                     item = null;
@@ -23546,6 +23858,102 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        // A numeric Array (Array.numbers) of `size` holes; the dense Array
+        // that `new Array(n)`, `Array()` and `[]` create.
+        fn fs_create_number_array(size: i32) -> Array {
+            let numbers: F64Array = fs_empty_numbers;
+            if size != 0 {
+                let hole: f64 = fs_array_hole();
+                numbers = [hole; size | 1];
+            }
+            return Array {
+                array: fs_empty_array_elements,
+                length: size,
+                length_writable: 1,
+                properties: null,
+                own_prototype: global_array_prototype,
+                numbers: numbers
+            };
+        }
+
+        fn fs_array_hole() -> f64 {
+            let bits: i64 = FS_ARRAY_HOLE;
+            return f64_from_bits!(bits);
+        }
+
+        fn fs_is_number_hole(value: f64) -> i32 {
+            return f64_to_bits!(value) == FS_ARRAY_HOLE;
+        }
+
+        // The f64 a numeric Array stores for a Number: NaN canonicalized, so
+        // that no stored value is the hole.
+        fn fs_number_cell(value: f64) -> f64 {
+            if value != value {
+                let bits: i64 = FS_CANONICAL_NAN;
+                return f64_from_bits!(bits);
+            }
+            return value;
+        }
+
+        // Element k of numeric storage as a cell: the hole marker or a Number.
+        fn fs_number_cell_value(numbers: Nullable<F64Array>, k: i32) -> anyref {
+            let value: f64 = numbers[k];
+            if fs_is_number_hole(value) {
+                let hole: i31ref = 3 as i31ref;
+                return hole;
+            }
+            return new_number(value);
+        }
+
+        // The cells of an Array: a numeric Array's elements move to `array`
+        // first, boxed, for good (holes become hole markers).
+        fn fs_array_cells(array: Array) -> AnyrefArray {
+            if !ref_test!(array.numbers, null) { fs_array_box_numbers(array); }
+            return array.array;
+        }
+
+        fn fs_array_box_numbers(array: Array) {
+            let numbers: Nullable<F64Array> = array.numbers;
+            let capacity: i32 = len!(numbers);
+            let cells: AnyrefArray = fs_empty_array_elements;
+            if capacity != 0 {
+                let empty: i31ref = 3 as i31ref;
+                cells = [empty; capacity | 3];
+                let k: i32 = 0;
+                let length: i32 = array.length;
+                while k < length {
+                    cells[k] = fs_number_cell_value(numbers, k);
+                    k += 1;
+                }
+            }
+            array.array = cells;
+            array.numbers = null;
+        }
+
+        // Copies `count` elements of `source` from `from` into `cells` at `at`
+        // as cells, without moving a numeric Array's elements to its cells.
+        fn fs_array_copy_cells(cells: AnyrefArray, at: i32, source: Array, from: i32, count: i32) {
+            if ref_test!(source.numbers, null) {
+                array_copy(AnyrefArray, AnyrefArray, cells, at, source.array, from, count);
+                return;
+            }
+            let numbers: Nullable<F64Array> = source.numbers;
+            let k: i32 = 0;
+            while k < count {
+                cells[at + k] = fs_number_cell_value(numbers, from + k);
+                k += 1;
+            }
+        }
+
+        // Element k (below the length) of an Array as a cell, without moving
+        // a numeric Array's elements: the hole marker or the value.
+        fn fs_array_cell(array: Array, k: i32) -> anyref {
+            let numbers: Nullable<F64Array> = array.numbers;
+            if !ref_test!(numbers, null) { return fs_number_cell_value(numbers, k); }
+            let cells: AnyrefArray = array.array;
+            return cells[k];
+        }
+
         fn create_array(size: i32) -> Array {
             let empty: i31ref = 3 as i31ref;
             let elements: AnyrefArray = fs_empty_array_elements;
@@ -23555,7 +23963,8 @@ pub fn generate_module() -> WatModule {
                 length: size,
                 length_writable: 1,
                 properties: null,
-                own_prototype: global_array_prototype
+                own_prototype: global_array_prototype,
+                numbers: null
             };
         }
 
@@ -26271,7 +26680,7 @@ pub fn generate_module() -> WatModule {
             let value: anyref = entries[position * stride + stride - 1];
             if kind == 1 { return value; }
             let pair: Array = create_array(2);
-            let elements: AnyrefArray = pair.array;
+            let elements: AnyrefArray = fs_array_cells(pair);
             elements[0] = key;
             elements[1] = value;
             return pair;
@@ -26728,7 +27137,7 @@ pub fn generate_module() -> WatModule {
                 value: new_static_string(data!("Set"), 3), flags: PROPERTY_CONFIGURABLE, key: 0
             });
             let natives: Array = create_array(5);
-            let elements: AnyrefArray = natives.array;
+            let elements: AnyrefArray = fs_array_cells(natives);
             elements[0] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionBind, null));
             elements[1] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionStep, null));
             elements[2] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionCopy, null));
@@ -27252,13 +27661,12 @@ pub fn generate_module() -> WatModule {
                 fs_sort_array_indices(indices, indexed_count);
             }
 
-            let values: AnyrefArray = array.array;
             let dense_length: i32 = array.length;
             let result_count: i64 = 0;
             let indexed_at: i32 = 0;
             let index: i32 = 0;
             while index < dense_length {
-                let present: i32 = !is_empty(values[index]);
+                let present: i32 = is_array_element_available(array, index);
                 let exceptional: i32 = 0;
                 if indexed_at < indexed_count {
                     let indices: I64Array = index_values as I64Array;
@@ -27287,7 +27695,7 @@ pub fn generate_module() -> WatModule {
             indexed_at = 0;
             index = 0;
             while index < dense_length {
-                let present: i32 = !is_empty(values[index]);
+                let present: i32 = is_array_element_available(array, index);
                 let exceptional: i32 = 0;
                 if indexed_at < indexed_count {
                     let indices: I64Array = index_values as I64Array;
@@ -28293,8 +28701,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(text, null) {
                         let index: i64 = fs_array_index_key(text as String);
                         if index >= (0 as i64) && index < (array.length as i64) && index < (2147483647 as i64) {
-                            let values: AnyrefArray = array.array;
-                            let value: anyref = values[index as i32];
+                            let value: anyref = fs_array_cell(array, index as i32);
                             if !is_empty(value) { return value; }
                         }
                     }
@@ -28338,8 +28745,7 @@ pub fn generate_module() -> WatModule {
                 if index >= (0 as i64) && index < (2147483647 as i64) && ref_test!(current, Array) {
                     let array: Array = current as Array;
                     if is_array_element_available(array, index as i32) {
-                        let values: AnyrefArray = array.array;
-                        return values[index as i32];
+                        return fs_array_cell(array, index as i32);
                     }
                 }
                 current = get_super_lookup_prototype(current);
@@ -28693,10 +29099,9 @@ pub fn generate_module() -> WatModule {
                         let frozen_index: i64 = fs_array_index_key(frozen_text as String);
                         if frozen_index >= (0 as i64) && frozen_index < (2147483647 as i64) {
                             if is_array_element_available(frozen_array, frozen_index as i32) {
-                                let frozen_data: AnyrefArray = frozen_array.array;
                                 let flags: i32 = PROPERTY_ENUMERABLE;
                                 if frozen_array.length_writable & 2 == 0 { flags = flags | PROPERTY_WRITABLE; }
-                                return Property { value: frozen_data[frozen_index as i32], flags: flags, key: 0 };
+                                return Property { value: fs_array_cell(frozen_array, frozen_index as i32), flags: flags, key: 0 };
                             }
                         }
                     }
@@ -28963,16 +29368,16 @@ pub fn generate_module() -> WatModule {
             let mut j: i32 = i;
             let length: i32;
             if ref_test!(obj, Array) {
-                let array: AnyrefArray = (obj as Array).array;
-                length = (obj as Array).length;
+                let source: Array = obj as Array;
+                length = source.length;
                 if i < length {
-                    let new_array: Array = create_array(length - i);
-                    let new_array_array: AnyrefArray = new_array.array;
-                    while j < length {
-                        new_array_array[j - i] = array[j];
-                        j += 1;
+                    if !ref_test!(source.numbers, null) {
+                        let numeric: Array = fs_create_number_array(length - i);
+                        array_copy(F64Array, F64Array, numeric.numbers, 0, source.numbers, i, length - i);
+                        return numeric;
                     }
-
+                    let new_array: Array = create_array(length - i);
+                    array_copy(AnyrefArray, AnyrefArray, new_array.array, 0, source.array, i, length - i);
                     return new_array;
                 }
             }
@@ -28981,8 +29386,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn is_array_element_available(array: Array, i: i32) -> i32 {
-            let data: AnyrefArray = array.array;
             if i < array.length && i >= 0 {
+                let numbers: Nullable<F64Array> = array.numbers;
+                if !ref_test!(numbers, null) {
+                    let present: Nullable<F64Array> = numbers;
+                    return !fs_is_number_hole(present[i]);
+                }
+                let data: AnyrefArray = array.array;
                 return !is_empty(data[i]);
             }
 
@@ -29053,9 +29463,16 @@ pub fn generate_module() -> WatModule {
 
         fn get_array_element(obj: anyref, i: i32) -> anyref {
             if ref_test!(obj, Array) {
-                let array: AnyrefArray = (obj as Array).array;
                 if i >= 0 && i < (obj as Array).length {
-                    if !is_empty(array[i]) { return array[i]; }
+                    let numbers: Nullable<F64Array> = (obj as Array).numbers;
+                    if !ref_test!(numbers, null) {
+                        let stored: Nullable<F64Array> = numbers;
+                        let number: f64 = stored[i];
+                        if !fs_is_number_hole(number) { return new_number(number); }
+                    } else {
+                        let array: AnyrefArray = (obj as Array).array;
+                        if !is_empty(array[i]) { return array[i]; }
+                    }
                 }
                 if i >= 0 {
                     if fs_array_plain_hole_safe(obj as Array) { return null; }
@@ -29093,7 +29510,7 @@ pub fn generate_module() -> WatModule {
             if count < 0 { count = 0; }
             let result: Array = create_array(count);
             if count != 0 {
-                array_copy(AnyrefArray, JSArgs, result.array, 0, arguments, start, count);
+                array_copy(AnyrefArray, JSArgs, fs_array_cells(result), 0, arguments, start, count);
             }
             return result;
         }
@@ -29114,6 +29531,14 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Array) {
                 let array: Array = target as Array;
                 if index >= 0.0 && index < array.length as f64 && index == floor!(index) {
+                    let numbers: Nullable<F64Array> = array.numbers;
+                    if !ref_test!(numbers, null) {
+                        let stored: Nullable<F64Array> = numbers;
+                        let number: f64 = stored[index as i32];
+                        if !fs_is_number_hole(number) { return new_number(number); }
+                        if fs_array_plain_hole_safe(array) { return null; }
+                        return fs_apply_get_index(target, index as i32);
+                    }
                     let data: AnyrefArray = array.array;
                     let value: anyref = data[index as i32];
                     if is_empty(value) {
@@ -29143,6 +29568,12 @@ pub fn generate_module() -> WatModule {
         fn fs_set_numeric_index(target: anyref, index: f64, value: anyref) {
             if ref_test!(target, Array) {
                 let array: Array = target as Array;
+                if !ref_test!(array.numbers, null) && index >= 0.0 && index < 2147483647.0 && index == floor!(index) {
+                    if ref_test!(value, Number) {
+                        if fs_numbers_store(array, index as i32, (value as Number).value) { return; }
+                    }
+                    fs_array_box_numbers(array);
+                }
                 if index >= 0.0 && index < array.length as f64 && index == floor!(index) {
                     let data: AnyrefArray = array.array;
                     if !is_empty(data[index as i32]) && array.length_writable & 2 != 0 { fs_assignment_rejected(); return; }
@@ -29194,6 +29625,14 @@ pub fn generate_module() -> WatModule {
                 let fast_array: Array = target as Array;
                 let fast_index: f64 = (prop_name as Number).value;
                 if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
+                    let fast_numbers: Nullable<F64Array> = fast_array.numbers;
+                    if !ref_test!(fast_numbers, null) {
+                        let fast_stored: Nullable<F64Array> = fast_numbers;
+                        let fast_number: f64 = fast_stored[fast_index as i32];
+                        if !fs_is_number_hole(fast_number) { return new_number(fast_number); }
+                        if fs_array_plain_hole_safe(fast_array) { return null; }
+                        return fs_apply_get_index(target, fast_index as i32);
+                    }
                     let fast_data: AnyrefArray = fast_array.array;
                     let fast_value: anyref = fast_data[fast_index as i32];
                     if is_empty(fast_value) {
@@ -29272,6 +29711,12 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Array) && ref_test!(prop_name, Number) {
                 let fast_array: Array = target as Array;
                 let fast_index: f64 = (prop_name as Number).value;
+                if !ref_test!(fast_array.numbers, null) && fast_index >= 0.0 && fast_index < 2147483647.0 && fast_index == floor!(fast_index) {
+                    if ref_test!(value, Number) {
+                        if fs_numbers_store(fast_array, fast_index as i32, (value as Number).value) { return; }
+                    }
+                    fs_array_box_numbers(fast_array);
+                }
                 if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
                     let fast_data: AnyrefArray = fast_array.array;
                     if !is_empty(fast_data[fast_index as i32]) && fast_array.length_writable & 2 != 0 { fs_assignment_rejected(); return; }
@@ -29336,8 +29781,86 @@ pub fn generate_module() -> WatModule {
             fs_assignment_rejected();
         }
 
+        // [[Set]] of element `index` of a numeric Array to a Number, as the
+        // anyref path does it for a plain store: 1 when done (including a
+        // rejected write to a frozen element), 0 for the complete operation.
+        fn fs_numbers_store(array: Array, index: i32, value: f64) -> i32 {
+            let numbers: Nullable<F64Array> = array.numbers;
+            if index < array.length {
+                if !fs_is_number_hole(numbers[index]) {
+                    if array.length_writable & 2 != 0 { fs_assignment_rejected(); return 1; }
+                    numbers[index] = fs_number_cell(value);
+                    return 1;
+                }
+                if !fs_array_plain_hole_safe(array) { return 0; }
+                numbers[index] = fs_number_cell(value);
+                return 1;
+            }
+            if !fs_array_plain_hole_safe(array) { return 0; }
+            if (array.length_writable & 1) == 0 { fs_assignment_rejected(); return 1; }
+            if index < len!(numbers) {
+                array.length = index + 1;
+            } else {
+                fs_numbers_set_length(array, index + 1);
+                numbers = array.numbers;
+            }
+            numbers[index] = fs_number_cell(value);
+            return 1;
+        }
+
+        // `target[index] = value` for a Number index and a Number value the
+        // compiler holds unboxed (src/numeric_locals.rs): a numeric Array
+        // stores it without a box.
+        fn fs_set_numeric_number(target: anyref, index: f64, value: f64) {
+            if ref_test!(target, Array) {
+                let array: Array = target as Array;
+                let numbers: Nullable<F64Array> = array.numbers;
+                if !ref_test!(numbers, null) && index >= 0.0 && index < 2147483647.0 && index == floor!(index) {
+                    // A populated element of a writable Array: the store itself.
+                    let k: i32 = index as i32;
+                    if k < array.length && array.length_writable & 2 == 0 {
+                        if f64_to_bits!(numbers[k]) != FS_ARRAY_HOLE {
+                            if value != value { value = fs_number_cell(value); }
+                            numbers[k] = value;
+                            return;
+                        }
+                    }
+                    if fs_numbers_store(array, k, value) { return; }
+                }
+            }
+            fs_set_numeric_index(target, index, new_number(value));
+        }
+
+        // `target[key] = value` for a Number value the compiler holds unboxed
+        // and a key it does not (src/numeric_locals.rs).
+        fn fs_set_number_key(target: anyref, key: anyref, value: f64) {
+            if ref_test!(key, Number) {
+                fs_set_numeric_number(target, (key as Number).value, value);
+                return;
+            }
+            set_property_or_array_value(target, key, new_number(value));
+        }
+
+        // Stores of an element read's split pair (src/element_reads.rs):
+        // `(number, null)` for a Number, `(0, other)` for any other value.
+        fn fs_set_numeric_pair(target: anyref, index: f64, number: f64, other: anyref) {
+            if ref_test!(other, null) { fs_set_numeric_number(target, index, number); return; }
+            fs_set_numeric_index(target, index, fs_element_value(other));
+        }
+
+        fn fs_set_key_pair(target: anyref, key: anyref, number: f64, other: anyref) {
+            if ref_test!(other, null) { fs_set_number_key(target, key, number); return; }
+            set_property_or_array_value(target, key, fs_element_value(other));
+        }
+
         fn set_array_element(target: anyref, index: i32, value: anyref) {
             let array: Array = target as Array;
+            if !ref_test!(array.numbers, null) && index >= 0 && index < 2147483647 {
+                if ref_test!(value, Number) {
+                    if fs_numbers_store(array, index, (value as Number).value) { return; }
+                }
+                fs_array_box_numbers(array);
+            }
             if index >= 0 && index < array.length {
                 let data: AnyrefArray = array.array;
                 if !is_empty(data[index]) {
@@ -29353,7 +29876,7 @@ pub fn generate_module() -> WatModule {
                     if (array.length_writable & 1) == 0 { fs_assignment_rejected(); return; }
                     array_set_length(array, index + 1);
                 }
-                let data: AnyrefArray = array.array;
+                let data: AnyrefArray = fs_array_cells(array);
                 data[index] = value;
                 return;
             }
@@ -29368,7 +29891,14 @@ pub fn generate_module() -> WatModule {
         // inherited setter can intercept an indexed write.
         fn fs_create_array_data_property(array: Array, index: i32, value: anyref) {
             if index < 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array index"))); }
+            if !ref_test!(array.numbers, null) && !ref_test!(value, Number) { fs_array_box_numbers(array); }
             if index >= array.length { array_set_length(array, index + 1); }
+            let numbers: Nullable<F64Array> = array.numbers;
+            if !ref_test!(numbers, null) {
+                let stored: Nullable<F64Array> = numbers;
+                stored[index] = fs_number_cell((value as Number).value);
+                return;
+            }
             let data: AnyrefArray = array.array;
             data[index] = value;
         }
@@ -29384,15 +29914,16 @@ pub fn generate_module() -> WatModule {
             let array: Array = object as Array;
             if index < 0 || index >= 2147483647 { return 0; }
             if !ref_test!(array.properties, null) || array.length_writable & 6 != 0 { return 0; }
+            if !ref_test!(array.numbers, null) && !ref_test!(value, Number) { fs_array_box_numbers(array); }
             if index >= array.length {
                 if array.length_writable & 1 == 0 { return 0; }
-                let elements: AnyrefArray = array.array;
-                let capacity: i32 = len!(elements);
-                if index < capacity {
-                    array.length = index + 1;
-                } else {
-                    array_set_length(array, index + 1);
-                }
+                array_set_length(array, index + 1);
+            }
+            let numbers: Nullable<F64Array> = array.numbers;
+            if !ref_test!(numbers, null) {
+                let stored: Nullable<F64Array> = numbers;
+                stored[index] = fs_number_cell((value as Number).value);
+                return 1;
             }
             let data: AnyrefArray = array.array;
             data[index] = value;
@@ -29401,6 +29932,13 @@ pub fn generate_module() -> WatModule {
 
         // Dense storage for an empty Array, sized in advance without changing its length.
         fn fs_array_reserve(array: Array, capacity: i32) {
+            if !ref_test!(array.numbers, null) {
+                let numbers: Nullable<F64Array> = array.numbers;
+                if array.length != 0 || capacity <= len!(numbers) || capacity >= 2147483647 { return; }
+                let hole: f64 = fs_array_hole();
+                array.numbers = [hole; capacity | 1];
+                return;
+            }
             let elements: AnyrefArray = array.array;
             if array.length != 0 || capacity <= len!(elements) || capacity >= 2147483647 { return; }
             let empty: i31ref = 3 as i31ref;
@@ -29412,7 +29950,7 @@ pub fn generate_module() -> WatModule {
             let index: i32 = array.length;
             if index > 2147483644 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many microtasks"))); }
             array_set_length(array, index + 3);
-            let data: AnyrefArray = array.array;
+            let data: AnyrefArray = fs_array_cells(array);
             data[index] = first;
             data[index + 1] = second;
             data[index + 2] = third;
@@ -29496,7 +30034,7 @@ pub fn generate_module() -> WatModule {
                     if is_a_string(target) { return 0 as i31ref; }
                     let own: Nullable<Property> = get_own_property_str(target, name);
                     if ref_test!(own, null) {
-                        let data: AnyrefArray = (target as Array).array;
+                        let data: AnyrefArray = fs_array_cells((target as Array));
                         let hole: i31ref = 3 as i31ref;
                         data[index as i32] = hole;
                         return 1 as i31ref;
@@ -35340,7 +35878,7 @@ pub fn generate_module() -> WatModule {
             let value: anyref = fs_shared_get_index(view, index as f64);
             if iterator.kind == 1 { return fs_iterator_result(value, 0); }
             let pair: Array = create_array(2);
-            let elements: AnyrefArray = pair.array;
+            let elements: AnyrefArray = fs_array_cells(pair);
             elements[0] = new_number(index as f64);
             elements[1] = value;
             return fs_iterator_result(pair, 0);
