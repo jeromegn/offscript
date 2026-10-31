@@ -714,6 +714,14 @@ impl Program {
         if matches!((self.input_identity, other.input_identity), (Some(left), Some(right)) if left != right) {
             return false;
         }
+        if self.input_identity.is_some() && self.input_identity == other.input_identity
+            && matches!((self.native_digest.get(), other.native_digest.get()), (Some(left), Some(right)) if left == right) {
+            // Both immutable definitions already bind the same full input
+            // and actual descriptor bytes. Repeated cached loads need not
+            // rescan every function/free binding. Unseeded or fallback owners
+            // still take the semantic comparison below.
+            return true;
+        }
         self.functions == other.functions && self.free == other.free && self.batches == other.batches
             && self.scripts.len() == other.scripts.len()
             && self.scripts.iter().zip(&other.scripts).all(|(left, right)| {
@@ -1024,6 +1032,44 @@ pub(crate) fn wrapped(kind: LazyKind, text: &str) -> (String, u32) {
     }
 }
 
+/// After table/scalar lowering and protocol marking, replace only the
+/// compiler's body installer sequences. Keep the final JSArgs adapter index
+/// and its PLAIN bit; the temporary Function's scope/arity are never observed.
+pub(crate) fn compact_body_installs(module: &mut WatModule, expected: usize) -> Result<()> {
+    let init = module.get_function_mut("init").context("lazy body installers without init")?;
+    let mut body = init.body.borrow_mut();
+    let mut read = 0;
+    let mut write = 0;
+    let mut rewritten = 0;
+    while read < body.len() {
+        let install = match body.get(read..read + 11) {
+            Some([W::I32Const(id), W::LocalGet(scope), W::I32Const(code), W::RefNull(_), W::Call(new),
+                W::I32Const(strict), W::Call(with_strict), W::I32Const(_length), W::Call(with_length),
+                W::I32Const(count), W::Call(install)])
+                if scope == "$scope" && new == "$new_function" && with_strict == "$fs_function_with_strict"
+                    && with_length == "$fs_function_with_length" && install == "$fs_lazy_install"
+                    && *id >= 0 && *code >= 0 && *count > *id => Some((*id, *code, *strict, *count)),
+            _ => None,
+        };
+        if let Some((id, code, strict, count)) = install {
+            for instruction in [W::i32_const(id), W::i32_const(code), W::i32_const(strict & crate::call_protocol::PLAIN),
+                W::i32_const(count), W::call("$fs_lazy_install_code")] {
+                body[write] = instruction;
+                write += 1;
+            }
+            read += 11;
+            rewritten += 1;
+        } else {
+            if read != write { body.swap(read, write); }
+            read += 1;
+            write += 1;
+        }
+    }
+    body.truncate(write);
+    anyhow::ensure!(rewritten == expected, "lazy body installer changed: expected {expected}, found {rewritten}");
+    Ok(())
+}
+
 /// Runtime support (installed in a separately compiled runtime): the lazy
 /// bodies by id, the stubs' entry and the host compile of a batch.
 pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {
@@ -1046,33 +1092,88 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     };
     let unavailable = throw(module, "Lazy compilation is not available");
     let failed = throw(module, "Lazy compilation of this function failed");
-    // Install a batch's body for `id`: a Function whose code is the body and
-    // whose strictness word says whether it is plain. The array has one
-    // slot per lazy function of the program (`count`).
-    crate::ecmascript::raw(
-        module,
-        "fs_lazy_install",
-        &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
-        None,
-        &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$grown", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$length", T::I32)],
-        "global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array
-         ref.is_null if (result i32) i32.const 0 else local.get $array array.len end local.set $length
-         local.get $id local.get $length i32.ge_u
-         if
-           ref.null any
-           local.get $count local.get $id i32.const 1 i32.add
-           local.get $count local.get $id i32.gt_u select
-           array.new $JSArgs local.set $grown
-           local.get $length
-           if
-             local.get $grown i32.const 0 local.get $array i32.const 0 local.get $length
-             array.copy $JSArgs $JSArgs
-           end
-           local.get $grown global.set $fs_lazy_bodies
-           local.get $grown local.set $array
-         end
-         local.get $array local.get $id local.get $body array.set $JSArgs",
-    );
+    // Indexed bodies need only a code and the PLAIN mark. Keep one packed
+    // record per id, with zero for missing and (code | (plain << 32)) + 1
+    // for installed. Pages of at most 64 records materialize on demand; a
+    // sparse visit retains only a small directory for the other functions.
+    // No internal Function or captured init scope is retained.
+    let page_shift = 6;
+    let page_size = 1 << page_shift;
+    let page_mask = page_size - 1;
+    if function_tables {
+        module.add_type("$fs_LazyBodies", T::Array { mutable: true, ty: Box::new(T::I64) });
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_install_code",
+            &[("$id", T::I32), ("$code", T::I32), ("$plain", T::I32), ("$count", T::I32)],
+            None,
+            &[("$directory", T::ref_null("$JSArgs")), ("$page", T::ref_null("$fs_LazyBodies")),
+                ("$index", T::I32), ("$length", T::I32)],
+            &format!(
+                "local.get $id i32.const {page_shift} i32.shr_u local.set $index
+                 global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null
+                 if
+                   ref.null any local.get $count i32.const {page_mask} i32.add i32.const {page_shift} i32.shr_u
+                   array.new $JSArgs local.tee $directory global.set $fs_lazy_bodies
+                 end
+                 local.get $directory local.get $index array.get $JSArgs
+                 ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null
+                 if
+                   local.get $count local.get $index i32.const {page_shift} i32.shl i32.sub local.set $length
+                   i64.const 0
+                   local.get $length i32.const {page_size} local.get $length i32.const {page_size} i32.lt_u select
+                   array.new $fs_LazyBodies local.set $page
+                   local.get $directory local.get $index local.get $page array.set $JSArgs
+                 end
+                 local.get $page local.get $id i32.const {page_mask} i32.and
+                 local.get $code i64.extend_i32_u
+                 local.get $plain i32.const {plain} i32.and i64.extend_i32_u i64.const 32 i64.shl i64.or
+                 i64.const 1 i64.add array.set $fs_LazyBodies",
+                plain = crate::call_protocol::PLAIN,
+            ),
+        );
+        // Creation sequences must remain ordinary until call_protocol::mark
+        // classifies each body. Preserve their three-argument ABI through
+        // earlier typed passes; the final lowering calls install_code directly.
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_install",
+            &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
+            None,
+            &[],
+            "local.get $id
+             local.get $body ref.cast (ref $Function) struct.get $Function $func
+             local.get $body ref.cast (ref $Function) struct.get $Function $strict
+             local.get $count call $fs_lazy_install_code",
+        );
+    } else {
+        // The non-indexed configuration keeps its existing Function/funcref
+        // representation and call protocol.
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_install",
+            &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
+            None,
+            &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$grown", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$length", T::I32)],
+            "global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array
+             ref.is_null if (result i32) i32.const 0 else local.get $array array.len end local.set $length
+             local.get $id local.get $length i32.ge_u
+             if
+               ref.null any
+               local.get $count local.get $id i32.const 1 i32.add
+               local.get $count local.get $id i32.gt_u select
+               array.new $JSArgs local.set $grown
+               local.get $length
+               if
+                 local.get $grown i32.const 0 local.get $array i32.const 0 local.get $length
+                 array.copy $JSArgs $JSArgs
+               end
+               local.get $grown global.set $fs_lazy_bodies
+               local.get $grown local.set $array
+             end
+             local.get $array local.get $id local.get $body array.set $JSArgs",
+        );
+    }
     // Compile the batch holding `id` through the host and run its entry,
     // which installs the batch's bodies.
     crate::ecmascript::raw(
@@ -1092,33 +1193,67 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         ),
     );
     // The body installed for `id`, compiling its batch first if needed.
-    crate::ecmascript::raw(
-        module,
-        "fs_lazy_body",
-        &[("$id", T::I32)],
-        Some(T::r#ref("$Function")),
-        &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$body", T::Anyref), ("$pass", T::I32)],
-        &format!(
-            "loop $again
-               block $missing
-                 global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array ref.is_null br_if $missing
-                 local.get $id local.get $array array.len i32.ge_u br_if $missing
-                 local.get $array local.get $id array.get $JSArgs local.tee $body ref.is_null br_if $missing
-                 local.get $body ref.cast (ref $Function) return
-               end
-               local.get $pass if {failed} end
-               i32.const 1 local.set $pass
-               local.get $id call $fs_lazy_compile
-               br $again
-             end
-             unreachable"
-        ),
-    );
+    if function_tables {
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_body",
+            &[("$id", T::I32)],
+            Some(T::I64),
+            &[("$directory", T::ref_null("$JSArgs")), ("$page", T::ref_null("$fs_LazyBodies")),
+                ("$index", T::I32), ("$body", T::I64), ("$pass", T::I32)],
+            &format!(
+                "local.get $id i32.const {page_shift} i32.shr_u local.set $index
+                 loop $again
+                   block $missing
+                     global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null br_if $missing
+                     local.get $index local.get $directory array.len i32.ge_u br_if $missing
+                     local.get $directory local.get $index array.get $JSArgs
+                     ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null br_if $missing
+                     local.get $id i32.const {page_mask} i32.and local.get $page array.len i32.ge_u br_if $missing
+                     local.get $page local.get $id i32.const {page_mask} i32.and array.get $fs_LazyBodies local.tee $body i64.eqz br_if $missing
+                     local.get $body i64.const 1 i64.sub return
+                   end
+                   local.get $pass if {failed} end
+                   i32.const 1 local.set $pass
+                   local.get $id call $fs_lazy_compile
+                   br $again
+                 end
+                 unreachable"
+            ),
+        );
+    } else {
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_body",
+            &[("$id", T::I32)],
+            Some(T::r#ref("$Function")),
+            &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$body", T::Anyref), ("$pass", T::I32)],
+            &format!(
+                "loop $again
+                   block $missing
+                     global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array ref.is_null br_if $missing
+                     local.get $id local.get $array array.len i32.ge_u br_if $missing
+                     local.get $array local.get $id array.get $JSArgs local.tee $body ref.is_null br_if $missing
+                     local.get $body ref.cast (ref $Function) return
+                   end
+                   local.get $pass if {failed} end
+                   i32.const 1 local.set $pass
+                   local.get $id call $fs_lazy_compile
+                   br $again
+                 end
+                 unreachable"
+            ),
+        );
+    }
     // A stub's entry: the body for `id`; the closure being called (the
     // protocol's current function, which a stub's closures always get)
     // takes the body's code, and its plain mark when the body has it, if
     // its code is still the stub's (`code`, -1 when code is not indexed);
     // then the call proceeds in the body.
+    let body_code = if function_tables { "local.get $body i32.wrap_i64" }
+        else { "local.get $body struct.get $Function $func" };
+    let body_flags = if function_tables { "local.get $body i64.const 32 i64.shr_u i32.wrap_i64" }
+        else { "local.get $body struct.get $Function $strict" };
     let heal = if function_tables {
         format!(
             "local.get $code i32.const 0 i32.ge_s
@@ -1128,10 +1263,10 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  local.get $current ref.cast (ref $Function) local.tee $closure struct.get $Function $func
                  local.get $code i32.eq
                  if
-                   local.get $closure local.get $body struct.get $Function $func struct.set $Function $func
+                   local.get $closure {body_code} struct.set $Function $func
                    local.get $closure
                    local.get $closure struct.get $Function $strict
-                   local.get $body struct.get $Function $strict i32.const {plain} i32.and i32.or
+                   {body_flags} i32.const {plain} i32.and i32.or
                    struct.set $Function $strict
                  end
                end
@@ -1145,7 +1280,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     // protocol around the stub's unmarked closure counted already: give that
     // level back, so the call counts once, as it does once healed.
     let count = format!(
-        "local.get $body struct.get $Function $strict i32.const {plain} i32.and
+        "{body_flags} i32.const {plain} i32.and
          if global.get $fs_call_budget i32.const 1 i32.add global.set $fs_call_budget end",
         plain = crate::call_protocol::PLAIN
     );
@@ -1167,13 +1302,13 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             ("$code", T::I32),
         ],
         Some(T::Anyref),
-        &[("$body", T::Ref("$Function".into(), tarnik_ast::Nullable::True)), ("$closure", T::Ref("$Function".into(), tarnik_ast::Nullable::True))],
+        &[("$body", if function_tables { T::I64 } else { T::ref_null("$Function") }), ("$closure", T::ref_null("$Function"))],
         &format!(
             "local.get $id call $fs_lazy_body local.set $body
              {heal}
              {count}
              local.get $scope local.get $this local.get $arguments local.get $meta
-             local.get $body struct.get $Function $func
+             {body_code}
              {call}"
         ),
     );
@@ -1271,6 +1406,10 @@ mod tests {
         let shared = super::register(super::decode(&bytes).unwrap());
         assert!(std::sync::Arc::ptr_eq(&program, &shared));
         assert_eq!(shared.native_digest(), program.native_digest());
+        let verified = super::decode_identified(&bytes, program.input_identity.unwrap(), &sources).unwrap();
+        let shared = super::register_verified(verified).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&program, &shared));
+        assert_eq!(shared.native_digest(), program.native_digest(), "seeded owner reuse preserves its identity");
     }
 
     #[test]
@@ -1293,6 +1432,47 @@ mod tests {
         assert!(super::register_verified(different).is_none());
         assert!(std::sync::Arc::ptr_eq(&fallback, &super::lookup(fallback.key).unwrap()));
         assert!(std::sync::Arc::ptr_eq(&owner, &super::lookup(owner.key).unwrap()));
+    }
+
+    #[test]
+    fn indexed_lazy_body_records_materialize_sparse_pages_and_preserve_codes() {
+        let options = crate::JavascriptOptions::default();
+        let unit = testing::unit("");
+        let (mut store, runtime, result) = testing::start(options, &unit, false);
+        assert_eq!(result.unwrap(), 0);
+        let install = runtime.get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "func/fs_lazy_install_code").unwrap();
+        let body = runtime.get_typed_func::<i32, i64>(&mut store, "func/fs_lazy_body").unwrap();
+        store.gc(None).unwrap();
+        let before = store.gc_heap_allocated_bytes();
+        let count = 1003;
+        // The last, partial page arrives first. Code zero is installed, not
+        // the missing sentinel; later installation may replace its flags.
+        install.call(&mut store, (count - 1, 0, 0, count)).unwrap();
+        assert_eq!(body.call(&mut store, count - 1).unwrap(), 0);
+        store.gc(None).unwrap();
+        let sparse = store.gc_heap_allocated_bytes() - before;
+        assert!(sparse < 1024, "one partial page must not allocate records for every id: {sparse}");
+        let root = runtime.get_global(&mut store, "global/fs_lazy_bodies").unwrap().get(&mut store);
+        let directory = root.unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
+        assert_eq!(directory.len(&store).unwrap(), 16);
+        assert!(directory.get(&mut store, 0).unwrap().unwrap_anyref().is_none());
+        let page = directory.get(&mut store, 15).unwrap().unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
+        assert_eq!(page.len(&store).unwrap(), 43);
+        install.call(&mut store, (count - 1, 17, -1, count)).unwrap();
+        assert_eq!(body.call(&mut store, count - 1).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 17);
+        install.call(&mut store, (0, i32::MAX, 0, count)).unwrap();
+        assert_eq!(body.call(&mut store, 0).unwrap(), i64::from(i32::MAX));
+        // Dense installs fill every page without per-body GC objects.
+        for id in 0..count {
+            install.call(&mut store, (id, id, crate::call_protocol::PLAIN, count)).unwrap();
+        }
+        store.gc(None).unwrap();
+        let dense = store.gc_heap_allocated_bytes() - before;
+        assert!(dense < count as usize * 9, "dense records plus GC array headers: {dense}");
+        assert_eq!(body.call(&mut store, 63).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 63);
+        assert_eq!(body.call(&mut store, 64).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 64);
+        eprintln!("lazy body records: {count} ids, sparse {sparse} bytes, dense {dense} bytes including GC headers");
+        assert!(body.call(&mut store, count).is_err(), "missing id must take the compile/failure path");
     }
 
     /// Compile `source` lazily against the runtime of `options` and run it

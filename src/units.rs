@@ -3008,6 +3008,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // leaves adapters under the original names. Install the sites first,
     // as finish_unit does, so the implementation keeps the same cache cells.
     lower_tables(&mut module, runtime, request.table_length)?;
+    if runtime.options.optimize_function_tables {
+        crate::lazy::compact_body_installs(&mut module, installs.len())?;
+    }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
