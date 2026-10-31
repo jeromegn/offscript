@@ -2,7 +2,9 @@
 
 The final candidate substantially improves first-use cost for large code while retaining warm-cache tradeoffs. With the common runtime ready, base completion falls from24.503s eager to13.727s defaultFull lazy (44.0% lower), with peakRSS1019.70→399.51MiB (60.8% lower). Opt-in quick bootstrap completes12.686s (48.2% lower),409.01MiB. With all application caches empty, completion is28.140/17.296/16.235s and peaks1022.42/406.72/394.21MiB. This is a balanced cold/warm result, not warm domination or a universal engine win.
 
-Full bootstrap remains default. Quick bootstrap is explicit `FERROSCRIPT_LAZY_BOOTSTRAP_TIER=quick`; neither tier nor runtime source was changed after measurement. Deferred bodies remain quick at selected common64KiB. All final96cold,84learned and24width trials passed, with every repetition retained. Targeted32/128-key instruction costs5.22%/7.62% remain documented and unaccepted; these measurements do not waive them or authorize a merge.
+Full bootstrap remains default. Quick bootstrap is explicit `FERROSCRIPT_LAZY_BOOTSTRAP_TIER=quick`; neither tier nor runtime source was changed after measurement. Deferred bodies remain quick at selected common64KiB. All final96cold,84learned and24width trials passed, with every repetition retained. Targeted32/128-key instruction costs5.22%/7.62% remain documented follow-up costs of the opt-in lazy mode.
+
+The integrator accepted this cold/warm tradeoff after the unchanged merge queue passed at `370f1e85f60cf06d72f8b87d57e3c6fd0a1b8a3c`:225 Rust tests,480 JavaScript cases,559 sampled and22,946 targeted conformance variants, and34 release performance comparisons on the first attempt. Limits remained3% instructions,5% score,15% compilation time and2% output size; no waivers or protected-path exceptions were used. Separately, forced-lazy22,946 statuses exactly matched both preserved baselines, and two new-process replays proved140 native hits with zero compiler attempts. The integrated release binary is byte-identical to the measured candidate. All1,328 original work-in-progress files were rechecked unchanged after integration. The default engine remains eager; this acceptance does not claim that lazy mode wins every workload or metric.
 
 ## First-use results
 
@@ -94,4 +96,4 @@ Evidence root `/data/ferro-agents/lazy-advantage-20261031/`:
 - `qjs-classic-preparation/normal-8f49-r1/REPORT.md`: normal3-repeat preparation and outside-clock controller costs.
 - `milestones/runtime-name-targeted-{first,spread}/`: original and repaired targeted costs, all samples and residual5–8%. Prior incomplete16/256 guard cohorts and v2 fixture qualification remain immutable.
 
-All normal/cold/width processes are terminal. The result supports a substantial large-code cold benefit with explicit warm, memory, code-size and cache-policy tradeoffs. No default tier/source changes, merge approval or universal lazy/QJS superiority follows from these measurements.
+All normal/cold/width processes are terminal. The result supports a substantial large-code cold benefit with explicit warm, memory, code-size and cache-policy tradeoffs. Default tiers were preserved. Integration validation is recorded above; these measurements do not establish universal lazy/QJS superiority.
