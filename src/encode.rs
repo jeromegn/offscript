@@ -553,6 +553,7 @@ impl<'a> Body<'a, '_> {
             }),
             W::RefCast(ty) => I::ref_cast(ast::RefCast { r#type: names.reference(ty)? }),
             W::RefTest(ty) => I::ref_test(ast::RefTest { r#type: names.reference(ty)? }),
+            W::RefAsNonNull => I::ref_as_non_null,
             W::RefFunc(name) => I::ref_func(index(name)?),
             W::RefI31 => I::ref_i31,
             W::RefEq => I::ref_eq,

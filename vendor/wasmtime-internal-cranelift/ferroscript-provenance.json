@@ -56,13 +56,35 @@
     "src/trap.rs": "5c5d0b17e5fe48c106deb654f749c6d6ab9a3d497c57c71a57f03500557e847c"
   },
   "patches": [
-    "array.copy between two GC arrays of references under the copying and null collectors, which read and write references without barriers (the upstream FIXME in emit_raw_array_or_table_copy): a constant length is a bulk copy like a scalar array; otherwise up to 16 bytes keeps the per-element loop and longer copies call memmove. Bounds checks, traps and overlap semantics unchanged"
+    "array.copy between two GC arrays of references under the copying and null collectors, which read and write references without barriers (the upstream FIXME in emit_raw_array_or_table_copy): a constant length is a bulk copy like a scalar array; otherwise up to 16 bytes keeps the per-element loop and longer copies call memmove. Bounds checks, traps and overlap semantics unchanged",
+    "Casts and type tests answered without inspecting the object when the operand's validated type (from wasmparser's validator, in its canonical form) or an earlier test, cast or null check of the same SSA value already decides them (src/translate/cast_facts.rs): ref.test, ref.cast and br_on_cast(_fail) become a constant or a null test, ref.as_non_null and struct/array null checks are dropped. Facts are scoped to the Wasm control frame where they were established (the consequent or alternative of an if on the test, the rest of the frame after a cast, a br_if on the test's eqz, or after an if whose other arm cannot reach its end and whose label no branch targets) and keyed by SSA value, so a local reassigned or read at a join gets no facts",
+    "Struct and array accesses skip the null check when the reference's validated type is non-nullable or an earlier access, cast or test proved it non-null (the upstream TODO in translate_struct_get)",
+    "ref.test/ref.cast of an anyref against a final concrete type skip the VMGcKind header check: a final type's subtype check is an equality with a registered VMSharedTypeIndex, which an internalized externref's reserved index never equals",
+    "GC array element addresses check, in 64-bit arithmetic, that array_ref + base_size + index * elem_size is below 4 GiB when the GC heap's reservation and guard cover the 32-bit index space (bounds_checks::index_space_slack), instead of the array size's 64-bit multiplication and two overflow-checked additions; the Wasm-visible index < length check and TRAP_GC_HEAP_CORRUPT for a corrupt length are unchanged. Spectre: the address is the GC heap base plus the low 32 bits of that sum (equal to it whenever the check passes), or, for a constant index whose offset fits in the guard region beyond 4 GiB, the reference plus that offset, so an access under a misprediction of both checks stays inside the reservation and guard",
+    "The fact scopes are checked against the control stack (count and the innermost frame's kind) at every if, else and end; a mismatch fails the function's compilation with WasmError::Unsupported instead of leaving facts in force"
   ],
   "modified_files": [
-    "src/func_environ.rs"
+    "src/bounds_checks.rs",
+    "src/func_environ.rs",
+    "src/func_environ/gc.rs",
+    "src/translate/cast_facts.rs",
+    "src/translate/code_translator.rs",
+    "src/translate/func_translator.rs",
+    "src/translate/mod.rs",
+    "src/translate/stack.rs"
   ],
-  "patch_sha256": "084ce237b7384d555b07b2e1e70f0545c452096d32b64e14e7e785f2d694c822",
+  "patch_sha256": "8ca898eea8962a02aa676e3c20707519152d4978899828b03fb6483ee94bad39",
   "patched_sha256": {
-    "src/func_environ.rs": "2c9856b202429be769d3045db32b2b084714c12bd1ba9b937db6e72ffe6dd44f"
-  }
+    "src/bounds_checks.rs": "6d6a6d9702c6a44a2e230f7db89c6bc3ecc2c7d0d8523085172c3665684ec2b6",
+    "src/func_environ.rs": "2c9856b202429be769d3045db32b2b084714c12bd1ba9b937db6e72ffe6dd44f",
+    "src/func_environ/gc.rs": "7cc31ba0ae74785be40f5e2250038ef1f82a3931eda29af5e08355bbd22f44cd",
+    "src/translate/cast_facts.rs": "628b82278831f31e40fd25eba90a6d9ed76d234a3e1b82d8148457925c2f6dac",
+    "src/translate/code_translator.rs": "fa42052b8204e37f2116c428827fc1a6e0355c824104a087b8ae9934c7392a26",
+    "src/translate/func_translator.rs": "40c816e002bd63ac7db71e61d55e168f3f875e8de375ea28e661a1d3dbc957c7",
+    "src/translate/mod.rs": "517a6589cc56bbcabf0d58ed70ed9fb87d4bc3bcdba0ba4d59ee66b26b8d6b99",
+    "src/translate/stack.rs": "a950cde172d7cd4a022de0b7e2635319d7e4a72fb023bb52d3a7b765bdaa5eb7"
+  },
+  "added_files": [
+    "src/translate/cast_facts.rs"
+  ]
 }

@@ -495,6 +495,10 @@ pub enum WatInstruction {
     RefNull(WasmType),
     RefCast(WasmType),
     RefTest(WasmType),
+    /// `ref.as_non_null`. Emitted only by the last cleanup before encoding
+    /// (Ferroscript's `late_cleanup`), so passes that model the stack need
+    /// not know it.
+    RefAsNonNull,
     Ref(String),
     RefFunc(String),
     Type(String),
@@ -1108,6 +1112,7 @@ impl fmt::Display for WatInstruction {
 
             WatInstruction::I31GetU => writeln!(f, "i31.get_u"),
             WatInstruction::RefCast(ty) => writeln!(f, "ref.cast {ty}"),
+            WatInstruction::RefAsNonNull => writeln!(f, "ref.as_non_null"),
             WatInstruction::RefTest(ty) => {
                 let ty_str = match ty {
                     WasmType::I31Ref => "i31ref",

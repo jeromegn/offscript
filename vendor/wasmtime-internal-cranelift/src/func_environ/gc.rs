@@ -661,10 +661,9 @@ pub fn translate_struct_get(
         "translate_struct_get({struct_type_index:?}, {field_index:?}, {struct_ref:?}, {extension:?})"
     );
 
-    // TODO: If we know we have a `(ref $my_struct)` here, instead of maybe a
-    // `(ref null $my_struct)`, we could omit the `trapz`. But plumbing that
-    // type info from `wasmparser` and through to here is a bit funky.
-    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
+    // Ferroscript: no `trapz` when the reference is known not to be null
+    // (`ferroscript_gc_access`).
+    trap_null_access(func_env, builder, struct_ref);
 
     emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
 
@@ -716,8 +715,8 @@ pub fn translate_struct_set(
         "translate_struct_set({struct_type_index:?}, {field_index:?}, struct_ref: {struct_ref:?}, new_val: {new_val:?})"
     );
 
-    // TODO: See comment in `translate_struct_get` about the `trapz`.
-    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
+    // Ferroscript: see `translate_struct_get` about the `trapz`.
+    trap_null_access(func_env, builder, struct_ref);
 
     emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
 
@@ -1029,7 +1028,8 @@ pub fn translate_array_len(
 ) -> WasmResult<ir::Value> {
     log::trace!("translate_array_len({array_ref:?})");
 
-    func_env.trapz(builder, array_ref, crate::TRAP_NULL_REFERENCE);
+    // Ferroscript: see `translate_struct_get` about the `trapz`.
+    trap_null_access(func_env, builder, array_ref);
 
     let len_offset = gc_compiler(func_env)?.layouts().array_length_field_offset();
     let len_field = func_env.prepare_gc_ref_access(
@@ -1134,6 +1134,58 @@ fn array_elem_addr(
 
     let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
     func_env.trapz(builder, in_bounds, TRAP_ARRAY_OUT_OF_BOUNDS);
+
+    // Ferroscript: when the GC heap's reservation and guard region cover the
+    // whole 32-bit index space (so that field accesses need no bounds check),
+    // the implementation-internal check below only has to keep the element
+    // inside that space. Computed in 64 bits, `array_ref + base_size + index *
+    // elem_size` cannot overflow, and an element that starts below 4 GiB ends
+    // in bounds or in the guard region. That is one comparison instead of the
+    // array size's overflow checks (a 64-bit multiplication and two checked
+    // additions) and the object-end computation; a corrupt length still traps
+    // with `TRAP_GC_HEAP_CORRUPT` before any access outside the GC heap.
+    //
+    // The address is not computed from the 64-bit `start`: if both the index
+    // check and this one are mispredicted, a speculative access must stay
+    // within the reservation and guard region, as the general path's 32-bit
+    // arithmetic keeps it. It is the GC heap base plus `start`'s low 32 bits,
+    // which equal `start` whenever the check passes, or, for a constant index
+    // whose offset fits in the guard region beyond 4 GiB, plus the reference
+    // and that constant offset (which the load folds in, as for a struct
+    // field).
+    let gc_heap = func_env.get_gc_heap(&mut builder.func);
+    let gc_heap = func_env.heaps[gc_heap].clone();
+    let array_layout = func_env.array_layout(array_type_index)?;
+    let (elem_size, base_size) = (array_layout.elem_size, array_layout.base_size);
+    let slack = crate::bounds_checks::index_space_slack(func_env, &gc_heap)
+        .filter(|slack| u64::from(elem_size) <= *slack);
+    if let (Some(slack), ir::types::I64) = (slack, func_env.pointer_type()) {
+        let constant_offset = crate::bounds_checks::constant_u32(&builder.func, index)
+            .map(|index| u64::from(index) * u64::from(elem_size) + u64::from(base_size))
+            .and_then(|offset| u32::try_from(offset).ok())
+            .filter(|offset| u64::from(*offset) + u64::from(elem_size) <= slack);
+        let index = builder.ins().uextend(ir::types::I64, index);
+        let offset = builder.ins().imul_imm_u(index, i64::from(elem_size));
+        let offset = builder.ins().iadd_imm_u(offset, i64::from(base_size));
+        let array_ref = builder.ins().uextend(ir::types::I64, array_ref);
+        let start = builder.ins().iadd(array_ref, offset);
+        let outside = builder.ins().ushr_imm_u(start, 32);
+        builder.ins().trapnz(outside, TRAP_GC_HEAP_CORRUPT);
+        let (address_index, address_offset) = match constant_offset {
+            Some(offset) => (array_ref, offset),
+            None => {
+                let start = builder.ins().ireduce(ir::types::I32, start);
+                (builder.ins().uextend(ir::types::I64, start), 0)
+            }
+        };
+        return Ok(crate::bounds_checks::compute_addr(
+            &mut builder.cursor(),
+            &gc_heap,
+            ir::types::I64,
+            address_index,
+            address_offset,
+        ));
+    }
 
     // Compute the size (in bytes) of the whole array object.
     let ArraySizeInfo {
@@ -1421,7 +1473,12 @@ pub fn translate_ref_test(
             // `any.convert_extern`, and such an object's header holds the
             // reserved type index rather than a real one, so check the object's
             // kind before reading it.
-            if val_ty.heap_type == WasmHeapType::Any {
+            //
+            // Ferroscript: unless the expected type is final. Then the subtype
+            // check below is a comparison with the expected type's index,
+            // which is a registered one and never the reserved index.
+            let expected_is_final = func_env.types[ty.unwrap_module_type_index()].is_final;
+            if val_ty.heap_type == WasmHeapType::Any && !expected_is_final {
                 let expected_kind = match test_ty.heap_type {
                     WasmHeapType::ConcreteArray(_) => VMGcKind::ArrayRef,
                     WasmHeapType::ConcreteStruct(_) => VMGcKind::StructRef,
@@ -1506,6 +1563,18 @@ pub fn translate_ref_test(
     builder.seal_block(continue_block);
 
     Ok(result)
+}
+
+/// Ferroscript: trap if a struct or array access's reference is null, unless
+/// it is known not to be (`ferroscript_gc_access` in `code_translator.rs`).
+fn trap_null_access(
+    func_env: &mut FuncEnvironment<'_>,
+    builder: &mut FunctionBuilder<'_>,
+    gc_ref: ir::Value,
+) {
+    if func_env.stacks.cast_facts.non_null_access != Some(gc_ref) {
+        func_env.trapz(builder, gc_ref, crate::TRAP_NULL_REFERENCE);
+    }
 }
 
 fn uextend_i32_to_pointer_type(

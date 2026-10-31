@@ -74,6 +74,7 @@
 use crate::bounds_checks::{BoundsCheck, bounds_check_and_compute_addr};
 use crate::func_environ::{Extension, FuncEnvironment};
 use crate::translate::TargetEnvironment;
+use crate::translate::cast_facts::{FrameKind, Known, Scope};
 use crate::translate::environ::StructFieldsVec;
 use crate::translate::stack::{ControlStackFrame, ElseData};
 use crate::translate::translation_utils::{
@@ -151,6 +152,8 @@ pub fn translate_operator(
     let operand_types = operand_types.unwrap_or_else(|| {
         panic!("should always have operand types available for valid, reachable ops; op = {op:?}")
     });
+
+    ferroscript_gc_access(validator, op, operand_types, environ);
 
     // This big match treats all Wasm code operators.
     match op {
@@ -386,6 +389,8 @@ pub fn translate_operator(
                 *blockty,
                 else_is_cold,
             );
+            ferroscript_check_scopes(environ)?;
+            environ.stacks.cast_facts.enter_if(val);
         }
         Operator::Else => {
             let i = environ.stacks.control_stack.len() - 1;
@@ -473,9 +478,11 @@ pub fn translate_operator(
                 }
                 _ => unreachable!(),
             }
+            ferroscript_enter_else(environ, i)?;
         }
         Operator::End => {
             let frame = environ.stacks.control_stack.pop().unwrap();
+            ferroscript_leave_frame(environ, &frame, true)?;
             let next_block = frame.following_code();
             let return_count = frame.num_return_values();
 
@@ -551,7 +558,11 @@ pub fn translate_operator(
             environ.stacks.popn(return_count);
             environ.stacks.reachable = false;
         }
-        Operator::BrIf { relative_depth } => translate_br_if(*relative_depth, builder, environ),
+        Operator::BrIf { relative_depth } => {
+            let condition = *environ.stacks.stack.last().unwrap();
+            translate_br_if(*relative_depth, builder, environ);
+            environ.stacks.cast_facts.fall_through_br_if(condition);
+        }
         Operator::BrTable { targets } => {
             let default = targets.default();
             let mut min_depth = default;
@@ -1390,7 +1401,11 @@ pub fn translate_operator(
         Operator::I32Eqz | Operator::I64Eqz => {
             let arg = environ.stacks.pop1();
             let val = builder.ins().icmp_imm_s(IntCC::Equal, arg, 0);
-            environ.stacks.push1(builder.ins().uextend(I32, val));
+            let result = builder.ins().uextend(I32, val);
+            if let Operator::I32Eqz = op {
+                environ.stacks.cast_facts.record_eqz(arg, result);
+            }
+            environ.stacks.push1(result);
         }
         Operator::I32Eq | Operator::I64Eq => translate_icmp(IntCC::Equal, builder, environ),
         Operator::F32Eq | Operator::F64Eq => translate_fcmp(FloatCC::Equal, builder, environ),
@@ -2749,8 +2764,14 @@ pub fn translate_operator(
             let [.., WasmValType::Ref(r_ty)] = operand_types else {
                 unreachable!("validation")
             };
-            let is_null = environ.translate_ref_is_null(builder.cursor(), r, *r_ty)?;
-            environ.trapnz(builder, is_null, crate::TRAP_NULL_REFERENCE);
+            let operand = environ.stacks.cast_facts.operand.take();
+            if !environ.stacks.cast_facts.non_null(r, operand) {
+                let is_null = environ.translate_ref_is_null(builder.cursor(), r, *r_ty)?;
+                environ.trapnz(builder, is_null, crate::TRAP_NULL_REFERENCE);
+                if let Some(operand) = operand {
+                    environ.stacks.cast_facts.add(r, operand.as_non_null());
+                }
+            }
             environ.stacks.push1(r);
         }
 
@@ -3008,74 +3029,62 @@ pub fn translate_operator(
             let eq = builder.ins().uextend(ir::types::I32, eq);
             environ.stacks.push1(eq);
         }
-        Operator::RefTestNonNull { hty } => {
+        Operator::RefTestNonNull { hty } | Operator::RefTestNullable { hty } => {
+            let nullable = matches!(op, Operator::RefTestNullable { .. });
             let r = environ.stacks.pop1();
             let [.., WasmValType::Ref(r_ty)] = operand_types else {
                 unreachable!("validation")
             };
+            let target = ferroscript_cast_target(validator, nullable, *hty);
             let heap_type = environ.convert_heap_type(*hty)?;
-            let result = environ.translate_ref_test(
+            let result = ferroscript_ref_test(
+                validator,
                 builder,
+                environ,
                 WasmRefType {
                     heap_type,
-                    nullable: false,
+                    nullable,
                 },
+                target,
                 r,
                 *r_ty,
             )?;
+            if let Some(target) = target {
+                environ.stacks.cast_facts.record_test(result, r, target);
+            }
             environ.stacks.push1(result);
         }
-        Operator::RefTestNullable { hty } => {
+        Operator::RefCastNonNull { hty } | Operator::RefCastNullable { hty } => {
+            let nullable = matches!(op, Operator::RefCastNullable { .. });
             let r = environ.stacks.pop1();
             let [.., WasmValType::Ref(r_ty)] = operand_types else {
                 unreachable!("validation")
             };
-            let heap_type = environ.convert_heap_type(*hty)?;
-            let result = environ.translate_ref_test(
-                builder,
-                WasmRefType {
-                    heap_type,
-                    nullable: true,
-                },
-                r,
-                *r_ty,
-            )?;
-            environ.stacks.push1(result);
-        }
-        Operator::RefCastNonNull { hty } => {
-            let r = environ.stacks.pop1();
-            let [.., WasmValType::Ref(r_ty)] = operand_types else {
-                unreachable!("validation")
-            };
-            let heap_type = environ.convert_heap_type(*hty)?;
-            let cast_okay = environ.translate_ref_test(
-                builder,
-                WasmRefType {
-                    heap_type,
-                    nullable: false,
-                },
-                r,
-                *r_ty,
-            )?;
-            environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
-            environ.stacks.push1(r);
-        }
-        Operator::RefCastNullable { hty } => {
-            let r = environ.stacks.pop1();
-            let [.., WasmValType::Ref(r_ty)] = operand_types else {
-                unreachable!("validation")
-            };
-            let heap_type = environ.convert_heap_type(*hty)?;
-            let cast_okay = environ.translate_ref_test(
-                builder,
-                WasmRefType {
-                    heap_type,
-                    nullable: true,
-                },
-                r,
-                *r_ty,
-            )?;
-            environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
+            let target = ferroscript_cast_target(validator, nullable, *hty);
+            let known = ferroscript_known(validator, environ, r, target);
+            match known {
+                Known::Always => {}
+                Known::UnlessNull => {
+                    let is_null = environ.translate_ref_is_null(builder.cursor(), r, *r_ty)?;
+                    environ.trapnz(builder, is_null, crate::TRAP_CAST_FAILURE);
+                }
+                Known::Unknown => {
+                    let heap_type = environ.convert_heap_type(*hty)?;
+                    let cast_okay = environ.translate_ref_test(
+                        builder,
+                        WasmRefType {
+                            heap_type,
+                            nullable,
+                        },
+                        r,
+                        *r_ty,
+                    )?;
+                    environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
+                }
+            }
+            if let (Some(target), false) = (target, known == Known::Always) {
+                environ.stacks.cast_facts.add(r, target);
+            }
             environ.stacks.push1(r);
         }
         Operator::BrOnCast {
@@ -3088,8 +3097,12 @@ pub fn translate_operator(
                 unreachable!("validation")
             };
 
+            let target =
+                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
             let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
-            let cast_is_okay = environ.translate_ref_test(builder, to_ref_type, r, *r_ty)?;
+            let cast_is_okay = ferroscript_ref_test(
+                validator, builder, environ, to_ref_type, target, r, *r_ty,
+            )?;
 
             let (cast_succeeds_block, inputs) = translate_br_if_args(*relative_depth, environ);
             let cast_fails_block = builder.create_block();
@@ -3123,8 +3136,12 @@ pub fn translate_operator(
                 unreachable!("validation")
             };
 
+            let target =
+                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
             let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
-            let cast_is_okay = environ.translate_ref_test(builder, to_ref_type, r, *r_ty)?;
+            let cast_is_okay = ferroscript_ref_test(
+                validator, builder, environ, to_ref_type, target, r, *r_ty,
+            )?;
 
             let (cast_fails_block, inputs) = translate_br_if_args(*relative_depth, environ);
             let cast_succeeds_block = builder.create_block();
@@ -3147,6 +3164,9 @@ pub fn translate_operator(
             // The next Wasm instruction is executed when the cast succeeded and
             // we did not branch away.
             builder.switch_to_block(cast_succeeds_block);
+            if let Some(target) = target {
+                environ.stacks.cast_facts.add(r, target);
+            }
         }
 
         Operator::AnyConvertExtern => {
@@ -3539,9 +3559,11 @@ fn translate_unreachable_operator(
                 }
                 _ => unreachable!(),
             }
+            ferroscript_enter_else(environ, i)?;
         }
         Operator::End => {
             let frame = environ.stacks.control_stack.pop().unwrap();
+            ferroscript_leave_frame(environ, &frame, false)?;
 
             frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
 
@@ -4110,6 +4132,194 @@ fn translate_vector_fcmp(
     let bitcast_b = optionally_bitcast_vector(b, needed_type, builder);
     env.stacks
         .push1(builder.ins().fcmp(cc, bitcast_a, bitcast_b))
+}
+
+/// Ferroscript: the validator's canonical form of a cast's target type.
+fn ferroscript_cast_target(
+    validator: &FuncValidator<impl WasmModuleResources>,
+    nullable: bool,
+    mut heap_type: wasmparser::HeapType,
+) -> Option<wasmparser::RefType> {
+    validator
+        .resources()
+        .check_heap_type(&mut heap_type, 0)
+        .ok()?;
+    wasmparser::RefType::new(nullable, heap_type)
+}
+
+/// Ferroscript: what the operand's validated type and earlier tests already
+/// say about testing `value` against `target` (`cast_facts.rs`).
+fn ferroscript_known(
+    validator: &FuncValidator<impl WasmModuleResources>,
+    environ: &mut FuncEnvironment<'_>,
+    value: Value,
+    target: Option<wasmparser::RefType>,
+) -> Known {
+    let operand = environ.stacks.cast_facts.operand.take();
+    match (operand, target) {
+        (Some(operand), Some(target)) => {
+            environ
+                .stacks
+                .cast_facts
+                .known(validator.resources(), value, operand, target)
+        }
+        _ => Known::Unknown,
+    }
+}
+
+/// Ferroscript: `ref.test`, answered without inspecting the object when the
+/// operand's type or an earlier test decides it.
+fn ferroscript_ref_test(
+    validator: &FuncValidator<impl WasmModuleResources>,
+    builder: &mut FunctionBuilder,
+    environ: &mut FuncEnvironment<'_>,
+    test_ty: WasmRefType,
+    target: Option<wasmparser::RefType>,
+    value: Value,
+    value_ty: WasmRefType,
+) -> WasmResult<Value> {
+    Ok(match ferroscript_known(validator, environ, value, target) {
+        Known::Always => builder.ins().iconst(I32, 1),
+        Known::UnlessNull => {
+            let is_null = environ.translate_ref_is_null(builder.cursor(), value, value_ty)?;
+            builder.ins().bxor_imm(is_null, 1)
+        }
+        Known::Unknown => environ.translate_ref_test(builder, test_ty, value, value_ty)?,
+    })
+}
+
+/// Ferroscript: the kind of fact scope that belongs to `frame`.
+fn ferroscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
+    match frame {
+        ControlStackFrame::If { .. } => FrameKind::If,
+        ControlStackFrame::Block { .. } => FrameKind::Block,
+        ControlStackFrame::Loop { .. } => FrameKind::Loop,
+    }
+}
+
+/// Ferroscript: fail the function's compilation unless there is one fact
+/// scope per control frame and the innermost belongs to the innermost frame
+/// (`cast_facts.rs`). A frame pushed or popped without its scope would leave
+/// facts in force outside the code they hold in.
+fn ferroscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
+    let innermost = environ.stacks.control_stack.last().map(ferroscript_frame_kind);
+    if environ
+        .stacks
+        .cast_facts
+        .matches(environ.stacks.control_stack.len(), innermost)
+    {
+        Ok(())
+    } else {
+        Err(wasm_unsupported!(
+            "Ferroscript: cast facts out of step with the control stack"
+        ))
+    }
+}
+
+/// Ferroscript: an `if` at control stack index `index` turns to its `else`.
+fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
+    ferroscript_check_scopes(environ)?;
+    let reachable = matches!(
+        environ.stacks.control_stack[index],
+        ControlStackFrame::If {
+            head_is_reachable: true,
+            ..
+        }
+    );
+    environ.stacks.cast_facts.enter_else(reachable);
+    Ok(())
+}
+
+/// Ferroscript: the facts of a frame that just ended no longer hold, except
+/// what an `if`'s condition proved when only one of its arms reaches the code
+/// after it. `end_reachable` is whether the end of the arm that just ended is.
+fn ferroscript_leave_frame(
+    environ: &mut FuncEnvironment<'_>,
+    frame: &ControlStackFrame,
+    end_reachable: bool,
+) -> WasmResult<()> {
+    let scope: Option<Scope> = environ.stacks.cast_facts.pop_scope();
+    let Some(scope) = scope.filter(|scope| scope.kind == ferroscript_frame_kind(frame)) else {
+        return Err(wasm_unsupported!(
+            "Ferroscript: cast facts out of step with the control stack"
+        ));
+    };
+    ferroscript_check_scopes(environ)?;
+    let fact = match *frame {
+        ControlStackFrame::If {
+            head_is_reachable: true,
+            exit_is_branched_to: false,
+            consequent_ends_reachable,
+            ..
+        } => match (consequent_ends_reachable, end_reachable) {
+            // No `else`: the code after the `if` is reached from the head
+            // when the condition is false, or from the consequent's end.
+            (None, false) => scope.alternative,
+            (Some(false), true) => scope.alternative,
+            (Some(true), false) => scope.consequent,
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((value, ty)) = fact {
+        environ.stacks.cast_facts.add(value, ty);
+    }
+    Ok(())
+}
+
+/// Ferroscript: a struct or array access needs no null check when its
+/// reference is known not to be null, and proves it is not when it did not
+/// trap.
+fn ferroscript_gc_access(
+    validator: &FuncValidator<impl WasmModuleResources>,
+    op: &Operator,
+    operand_types: &[WasmValType],
+    environ: &mut FuncEnvironment<'_>,
+) {
+    environ.stacks.cast_facts.non_null_access = None;
+    let (depth, type_index) = match *op {
+        Operator::StructGet {
+            struct_type_index, ..
+        }
+        | Operator::StructGetS {
+            struct_type_index, ..
+        }
+        | Operator::StructGetU {
+            struct_type_index, ..
+        } => (0, Some(struct_type_index)),
+        Operator::StructSet {
+            struct_type_index, ..
+        } => (1, Some(struct_type_index)),
+        Operator::ArrayLen => (0, None),
+        Operator::ArrayGet { array_type_index }
+        | Operator::ArrayGetS { array_type_index }
+        | Operator::ArrayGetU { array_type_index } => (1, Some(array_type_index)),
+        Operator::ArraySet { array_type_index } => (2, Some(array_type_index)),
+        _ => return,
+    };
+    let Some(WasmValType::Ref(ty)) = operand_types
+        .len()
+        .checked_sub(depth + 1)
+        .map(|index| operand_types[index])
+    else {
+        return;
+    };
+    let reference = environ.stacks.stack[environ.stacks.stack.len() - 1 - depth];
+    if !ty.nullable || environ.stacks.cast_facts.non_null(reference, None) {
+        environ.stacks.cast_facts.non_null_access = Some(reference);
+        return;
+    }
+    // The access traps on null, so the reference is not null after it.
+    let heap_type = match type_index {
+        Some(index) => wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index)),
+        None => wasmparser::HeapType::Abstract {
+            shared: false,
+            ty: wasmparser::AbstractHeapType::Array,
+        },
+    };
+    if let Some(ty) = ferroscript_cast_target(validator, false, heap_type) {
+        environ.stacks.cast_facts.add(reference, ty);
+    }
 }
 
 fn translate_br_if(

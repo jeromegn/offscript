@@ -373,6 +373,24 @@ fn validate_op_and_get_operand_types<'a>(
         Some(&operand_types[..])
     });
 
+    // Ferroscript: casts compare their operand's validated type with the
+    // target in the validator's canonical form (`cast_facts.rs`).
+    if matches!(
+        op,
+        wasmparser::Operator::RefTestNonNull { .. }
+            | wasmparser::Operator::RefTestNullable { .. }
+            | wasmparser::Operator::RefCastNonNull { .. }
+            | wasmparser::Operator::RefCastNullable { .. }
+            | wasmparser::Operator::BrOnCast { .. }
+            | wasmparser::Operator::BrOnCastFail { .. }
+            | wasmparser::Operator::RefAsNonNull
+    ) {
+        environ.stacks.cast_facts.operand = match validator.get_operand_type(0) {
+            Some(Some(wasmparser::ValType::Ref(ty))) => Some(ty),
+            _ => None,
+        };
+    }
+
     validator.op(pos, &op)?;
 
     Ok(operand_types)
