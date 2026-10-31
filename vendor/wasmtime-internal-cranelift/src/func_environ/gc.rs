@@ -1144,14 +1144,26 @@ fn array_elem_addr(
     // array size's overflow checks (a 64-bit multiplication and two checked
     // additions) and the object-end computation; a corrupt length still traps
     // with `TRAP_GC_HEAP_CORRUPT` before any access outside the GC heap.
+    //
+    // The address is not computed from the 64-bit `start`: if both the index
+    // check and this one are mispredicted, a speculative access must stay
+    // within the reservation and guard region, as the general path's 32-bit
+    // arithmetic keeps it. It is the GC heap base plus `start`'s low 32 bits,
+    // which equal `start` whenever the check passes, or, for a constant index
+    // whose offset fits in the guard region beyond 4 GiB, plus the reference
+    // and that constant offset (which the load folds in, as for a struct
+    // field).
     let gc_heap = func_env.get_gc_heap(&mut builder.func);
     let gc_heap = func_env.heaps[gc_heap].clone();
     let array_layout = func_env.array_layout(array_type_index)?;
     let (elem_size, base_size) = (array_layout.elem_size, array_layout.base_size);
-    if let Ok(access_size) = u8::try_from(elem_size)
-        && func_env.pointer_type() == ir::types::I64
-        && crate::bounds_checks::index_space_is_covered(func_env, &gc_heap, access_size)
-    {
+    let slack = crate::bounds_checks::index_space_slack(func_env, &gc_heap)
+        .filter(|slack| u64::from(elem_size) <= *slack);
+    if let (Some(slack), ir::types::I64) = (slack, func_env.pointer_type()) {
+        let constant_offset = crate::bounds_checks::constant_u32(&builder.func, index)
+            .map(|index| u64::from(index) * u64::from(elem_size) + u64::from(base_size))
+            .and_then(|offset| u32::try_from(offset).ok())
+            .filter(|offset| u64::from(*offset) + u64::from(elem_size) <= slack);
         let index = builder.ins().uextend(ir::types::I64, index);
         let offset = builder.ins().imul_imm_u(index, i64::from(elem_size));
         let offset = builder.ins().iadd_imm_u(offset, i64::from(base_size));
@@ -1159,12 +1171,19 @@ fn array_elem_addr(
         let start = builder.ins().iadd(array_ref, offset);
         let outside = builder.ins().ushr_imm_u(start, 32);
         builder.ins().trapnz(outside, TRAP_GC_HEAP_CORRUPT);
+        let (address_index, address_offset) = match constant_offset {
+            Some(offset) => (array_ref, offset),
+            None => {
+                let start = builder.ins().ireduce(ir::types::I32, start);
+                (builder.ins().uextend(ir::types::I64, start), 0)
+            }
+        };
         return Ok(crate::bounds_checks::compute_addr(
             &mut builder.cursor(),
             &gc_heap,
             ir::types::I64,
-            start,
-            0,
+            address_index,
+            address_offset,
         ));
     }
 

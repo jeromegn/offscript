@@ -467,7 +467,7 @@ impl FuncTranslationStacks {
         try_table_info: Option<(HandlerStateCheckpoint, Vec<Block>)>,
     ) {
         debug_assert!(num_param_types <= self.stack.len());
-        self.cast_facts.push_scope();
+        self.cast_facts.push_scope(super::cast_facts::FrameKind::Block);
         self.control_stack.push(ControlStackFrame::Block {
             destination: following_code,
             original_stack_size: self.stack.len() - num_param_types,
@@ -514,7 +514,7 @@ impl FuncTranslationStacks {
         num_result_types: usize,
     ) {
         debug_assert!(num_param_types <= self.stack.len());
-        self.cast_facts.push_scope();
+        self.cast_facts.push_scope(super::cast_facts::FrameKind::Loop);
         self.control_stack.push(ControlStackFrame::Loop {
             header,
             destination: following_code,
@@ -557,7 +557,7 @@ impl FuncTranslationStacks {
             }
         }
 
-        self.cast_facts.push_scope();
+        self.cast_facts.push_scope(super::cast_facts::FrameKind::If);
         self.control_stack.push(ControlStackFrame::If {
             destination,
             else_data,

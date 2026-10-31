@@ -29,6 +29,14 @@
 //! Test results are recognized by SSA value too: the `i32` that
 //! `translate_ref_test` produced, or the `i32.eqz` of one. A condition that is
 //! any other value proves nothing.
+//!
+//! Scopes are pushed by `FuncTranslationStacks`'s `push_block_impl`,
+//! `push_loop` and `push_if`, popped at every `end`, and record the kind of
+//! frame they belong to. Each `if`, `else` and `end` checks that the scopes
+//! match the control stack, in count and in the innermost kind, and the
+//! function fails to compile otherwise (`code_translator.rs`), so a control
+//! frame pushed or popped elsewhere cannot leave facts in force where they do
+//! not hold.
 
 use cranelift_codegen::ir::Value;
 use std::collections::HashMap;
@@ -62,9 +70,18 @@ struct Entry {
     previous: u32,
 }
 
+/// The kind of control frame a scope belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameKind {
+    Block,
+    Loop,
+    If,
+}
+
 /// The facts of one control frame.
 #[derive(Clone, Copy)]
 pub(crate) struct Scope {
+    pub(crate) kind: FrameKind,
     mark: u32,
     /// For an `if`: the fact its consequent may assume, and its alternative.
     pub(crate) consequent: Option<(Value, RefType)>,
@@ -96,8 +113,9 @@ impl CastFacts {
         self.non_null_access = None;
     }
 
-    pub(crate) fn push_scope(&mut self) {
+    pub(crate) fn push_scope(&mut self, kind: FrameKind) {
         self.scopes.push(Scope {
+            kind,
             mark: self.entries.len() as u32,
             consequent: None,
             alternative: None,
@@ -116,14 +134,16 @@ impl CastFacts {
     }
 
     /// Leave the innermost frame; its facts no longer hold.
-    pub(crate) fn pop_scope(&mut self) -> Scope {
-        let scope = self.scopes.pop().unwrap();
+    pub(crate) fn pop_scope(&mut self) -> Option<Scope> {
+        let scope = self.scopes.pop()?;
         self.truncate(scope.mark);
-        scope
+        Some(scope)
     }
 
-    pub(crate) fn scopes(&self) -> usize {
-        self.scopes.len()
+    /// Whether there is one scope per control frame and the innermost
+    /// belongs to a frame of kind `innermost`.
+    pub(crate) fn matches(&self, frames: usize, innermost: Option<FrameKind>) -> bool {
+        self.scopes.len() == frames && self.scopes.last().map(|scope| scope.kind) == innermost
     }
 
     /// `value` has type `ty` from here to the end of the current frame.

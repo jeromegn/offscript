@@ -1,31 +1,42 @@
 --- a/src/bounds_checks.rs
 +++ b/src/bounds_checks.rs
-@@ -164,6 +164,30 @@
+@@ -164,6 +164,41 @@
      }
  }
  
-+/// Ferroscript: whether every access of `access_size` bytes at a 32-bit index
-+/// into `heap` is in bounds or in the guard region, so that it needs no
++/// Ferroscript: when every access at a 32-bit index into `heap` needs no
 +/// explicit bounds check (the condition under which
-+/// `bounds_check_field_access` elides one).
-+pub(crate) fn index_space_is_covered(
-+    env: &mut FuncEnvironment<'_>,
-+    heap: &HeapData,
-+    access_size: u8,
-+) -> bool {
++/// `bounds_check_field_access` elides one), how far past 4 GiB the
++/// reservation and guard region extend: an access of `size` bytes at any
++/// `index < 4 GiB` plus a constant `offset` with `offset + size <= slack`
++/// stays inside them, so it is in bounds or traps in the guard.
++pub(crate) fn index_space_slack(env: &mut FuncEnvironment<'_>, heap: &HeapData) -> Option<u64> {
 +    let host_page_size_log2 = env.target_config().page_size_align_log2;
 +    let memory_tunables = heap.memory_tunables(env.tunables());
-+    heap.index_type() == ir::types::I32
++    let covered = heap.index_type() == ir::types::I32
 +        && env.clif_memory_traps_enabled()
 +        && heap
 +            .memory
 +            .can_elide_bounds_check(&memory_tunables, host_page_size_log2)
 +        && heap
 +            .memory
-+            .can_use_virtual_memory(memory_tunables.tunables(), host_page_size_log2)
-+        && u64::from(u32::MAX)
-+            <= memory_tunables.reservation() + memory_tunables.guard_size()
-+                - u64::from(access_size)
++            .can_use_virtual_memory(memory_tunables.tunables(), host_page_size_log2);
++    if !covered {
++        return None;
++    }
++    (memory_tunables.reservation() + memory_tunables.guard_size()).checked_sub(1 << 32)
++}
++
++/// Ferroscript: `value`'s constant, if an `iconst` defines it.
++pub(crate) fn constant_u32(func: &ir::Function, value: ir::Value) -> Option<u32> {
++    let inst = func.dfg.value_def(value).inst()?;
++    match func.dfg.insts[inst] {
++        ir::InstructionData::UnaryImm {
++            opcode: ir::Opcode::Iconst,
++            imm,
++        } => u32::try_from(imm.zero_extend_from_width(32).bits().cast_unsigned()).ok(),
++        _ => None,
++    }
 +}
 +
  fn bounds_check_field_access(
@@ -151,7 +162,7 @@
  
      let len_offset = gc_compiler(func_env)?.layouts().array_length_field_offset();
      let len_field = func_env.prepare_gc_ref_access(
-@@ -1135,6 +1135,39 @@
+@@ -1135,6 +1135,58 @@
      let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
      func_env.trapz(builder, in_bounds, TRAP_ARRAY_OUT_OF_BOUNDS);
  
@@ -164,14 +175,26 @@
 +    // array size's overflow checks (a 64-bit multiplication and two checked
 +    // additions) and the object-end computation; a corrupt length still traps
 +    // with `TRAP_GC_HEAP_CORRUPT` before any access outside the GC heap.
++    //
++    // The address is not computed from the 64-bit `start`: if both the index
++    // check and this one are mispredicted, a speculative access must stay
++    // within the reservation and guard region, as the general path's 32-bit
++    // arithmetic keeps it. It is the GC heap base plus `start`'s low 32 bits,
++    // which equal `start` whenever the check passes, or, for a constant index
++    // whose offset fits in the guard region beyond 4 GiB, plus the reference
++    // and that constant offset (which the load folds in, as for a struct
++    // field).
 +    let gc_heap = func_env.get_gc_heap(&mut builder.func);
 +    let gc_heap = func_env.heaps[gc_heap].clone();
 +    let array_layout = func_env.array_layout(array_type_index)?;
 +    let (elem_size, base_size) = (array_layout.elem_size, array_layout.base_size);
-+    if let Ok(access_size) = u8::try_from(elem_size)
-+        && func_env.pointer_type() == ir::types::I64
-+        && crate::bounds_checks::index_space_is_covered(func_env, &gc_heap, access_size)
-+    {
++    let slack = crate::bounds_checks::index_space_slack(func_env, &gc_heap)
++        .filter(|slack| u64::from(elem_size) <= *slack);
++    if let (Some(slack), ir::types::I64) = (slack, func_env.pointer_type()) {
++        let constant_offset = crate::bounds_checks::constant_u32(&builder.func, index)
++            .map(|index| u64::from(index) * u64::from(elem_size) + u64::from(base_size))
++            .and_then(|offset| u32::try_from(offset).ok())
++            .filter(|offset| u64::from(*offset) + u64::from(elem_size) <= slack);
 +        let index = builder.ins().uextend(ir::types::I64, index);
 +        let offset = builder.ins().imul_imm_u(index, i64::from(elem_size));
 +        let offset = builder.ins().iadd_imm_u(offset, i64::from(base_size));
@@ -179,19 +202,26 @@
 +        let start = builder.ins().iadd(array_ref, offset);
 +        let outside = builder.ins().ushr_imm_u(start, 32);
 +        builder.ins().trapnz(outside, TRAP_GC_HEAP_CORRUPT);
++        let (address_index, address_offset) = match constant_offset {
++            Some(offset) => (array_ref, offset),
++            None => {
++                let start = builder.ins().ireduce(ir::types::I32, start);
++                (builder.ins().uextend(ir::types::I64, start), 0)
++            }
++        };
 +        return Ok(crate::bounds_checks::compute_addr(
 +            &mut builder.cursor(),
 +            &gc_heap,
 +            ir::types::I64,
-+            start,
-+            0,
++            address_index,
++            address_offset,
 +        ));
 +    }
 +
      // Compute the size (in bytes) of the whole array object.
      let ArraySizeInfo {
          obj_size,
-@@ -1421,7 +1454,12 @@
+@@ -1421,7 +1473,12 @@
              // `any.convert_extern`, and such an object's header holds the
              // reserved type index rather than a real one, so check the object's
              // kind before reading it.
@@ -205,7 +235,7 @@
                  let expected_kind = match test_ty.heap_type {
                      WasmHeapType::ConcreteArray(_) => VMGcKind::ArrayRef,
                      WasmHeapType::ConcreteStruct(_) => VMGcKind::StructRef,
-@@ -1508,6 +1546,18 @@
+@@ -1508,6 +1565,18 @@
      Ok(result)
  }
  
@@ -226,7 +256,7 @@
      pointer_type: ir::Type,
 --- /dev/null
 +++ b/src/translate/cast_facts.rs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,287 @@
 +//! Ferroscript: what a function's earlier type tests and casts already proved
 +//! about a reference, so that a later `ref.test`, `ref.cast`, `br_on_cast`
 +//! or null check of the same reference can be answered without inspecting the
@@ -258,6 +288,14 @@
 +//! Test results are recognized by SSA value too: the `i32` that
 +//! `translate_ref_test` produced, or the `i32.eqz` of one. A condition that is
 +//! any other value proves nothing.
++//!
++//! Scopes are pushed by `FuncTranslationStacks`'s `push_block_impl`,
++//! `push_loop` and `push_if`, popped at every `end`, and record the kind of
++//! frame they belong to. Each `if`, `else` and `end` checks that the scopes
++//! match the control stack, in count and in the innermost kind, and the
++//! function fails to compile otherwise (`code_translator.rs`), so a control
++//! frame pushed or popped elsewhere cannot leave facts in force where they do
++//! not hold.
 +
 +use cranelift_codegen::ir::Value;
 +use std::collections::HashMap;
@@ -291,9 +329,18 @@
 +    previous: u32,
 +}
 +
++/// The kind of control frame a scope belongs to.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum FrameKind {
++    Block,
++    Loop,
++    If,
++}
++
 +/// The facts of one control frame.
 +#[derive(Clone, Copy)]
 +pub(crate) struct Scope {
++    pub(crate) kind: FrameKind,
 +    mark: u32,
 +    /// For an `if`: the fact its consequent may assume, and its alternative.
 +    pub(crate) consequent: Option<(Value, RefType)>,
@@ -325,8 +372,9 @@
 +        self.non_null_access = None;
 +    }
 +
-+    pub(crate) fn push_scope(&mut self) {
++    pub(crate) fn push_scope(&mut self, kind: FrameKind) {
 +        self.scopes.push(Scope {
++            kind,
 +            mark: self.entries.len() as u32,
 +            consequent: None,
 +            alternative: None,
@@ -345,14 +393,16 @@
 +    }
 +
 +    /// Leave the innermost frame; its facts no longer hold.
-+    pub(crate) fn pop_scope(&mut self) -> Scope {
-+        let scope = self.scopes.pop().unwrap();
++    pub(crate) fn pop_scope(&mut self) -> Option<Scope> {
++        let scope = self.scopes.pop()?;
 +        self.truncate(scope.mark);
-+        scope
++        Some(scope)
 +    }
 +
-+    pub(crate) fn scopes(&self) -> usize {
-+        self.scopes.len()
++    /// Whether there is one scope per control frame and the innermost
++    /// belongs to a frame of kind `innermost`.
++    pub(crate) fn matches(&self, frames: usize, innermost: Option<FrameKind>) -> bool {
++        self.scopes.len() == frames && self.scopes.last().map(|scope| scope.kind) == innermost
 +    }
 +
 +    /// `value` has type `ty` from here to the end of the current frame.
@@ -500,7 +550,7 @@
  use crate::bounds_checks::{BoundsCheck, bounds_check_and_compute_addr};
  use crate::func_environ::{Extension, FuncEnvironment};
  use crate::translate::TargetEnvironment;
-+use crate::translate::cast_facts::{Known, Scope};
++use crate::translate::cast_facts::{FrameKind, Known, Scope};
  use crate::translate::environ::StructFieldsVec;
  use crate::translate::stack::{ControlStackFrame, ElseData};
  use crate::translate::translation_utils::{
@@ -513,27 +563,28 @@
      // This big match treats all Wasm code operators.
      match op {
          /********************************** Locals ****************************************
-@@ -386,6 +389,7 @@
+@@ -386,6 +389,8 @@
                  *blockty,
                  else_is_cold,
              );
++            ferroscript_check_scopes(environ)?;
 +            environ.stacks.cast_facts.enter_if(val);
          }
          Operator::Else => {
              let i = environ.stacks.control_stack.len() - 1;
-@@ -473,9 +477,11 @@
+@@ -473,9 +478,11 @@
                  }
                  _ => unreachable!(),
              }
-+            ferroscript_enter_else(environ, i);
++            ferroscript_enter_else(environ, i)?;
          }
          Operator::End => {
              let frame = environ.stacks.control_stack.pop().unwrap();
-+            ferroscript_leave_frame(environ, &frame, true);
++            ferroscript_leave_frame(environ, &frame, true)?;
              let next_block = frame.following_code();
              let return_count = frame.num_return_values();
  
-@@ -551,7 +557,11 @@
+@@ -551,7 +558,11 @@
              environ.stacks.popn(return_count);
              environ.stacks.reachable = false;
          }
@@ -546,7 +597,7 @@
          Operator::BrTable { targets } => {
              let default = targets.default();
              let mut min_depth = default;
-@@ -1390,7 +1400,11 @@
+@@ -1390,7 +1401,11 @@
          Operator::I32Eqz | Operator::I64Eqz => {
              let arg = environ.stacks.pop1();
              let val = builder.ins().icmp_imm_s(IntCC::Equal, arg, 0);
@@ -559,7 +610,7 @@
          }
          Operator::I32Eq | Operator::I64Eq => translate_icmp(IntCC::Equal, builder, environ),
          Operator::F32Eq | Operator::F64Eq => translate_fcmp(FloatCC::Equal, builder, environ),
-@@ -2749,8 +2763,14 @@
+@@ -2749,8 +2764,14 @@
              let [.., WasmValType::Ref(r_ty)] = operand_types else {
                  unreachable!("validation")
              };
@@ -576,7 +627,7 @@
              environ.stacks.push1(r);
          }
  
-@@ -3008,74 +3028,62 @@
+@@ -3008,74 +3029,62 @@
              let eq = builder.ins().uextend(ir::types::I32, eq);
              environ.stacks.push1(eq);
          }
@@ -689,7 +740,7 @@
              environ.stacks.push1(r);
          }
          Operator::BrOnCast {
-@@ -3088,8 +3096,12 @@
+@@ -3088,8 +3097,12 @@
                  unreachable!("validation")
              };
  
@@ -703,7 +754,7 @@
  
              let (cast_succeeds_block, inputs) = translate_br_if_args(*relative_depth, environ);
              let cast_fails_block = builder.create_block();
-@@ -3123,8 +3135,12 @@
+@@ -3123,8 +3136,12 @@
                  unreachable!("validation")
              };
  
@@ -717,7 +768,7 @@
  
              let (cast_fails_block, inputs) = translate_br_if_args(*relative_depth, environ);
              let cast_succeeds_block = builder.create_block();
-@@ -3147,6 +3163,9 @@
+@@ -3147,6 +3164,9 @@
              // The next Wasm instruction is executed when the cast succeeded and
              // we did not branch away.
              builder.switch_to_block(cast_succeeds_block);
@@ -727,19 +778,19 @@
          }
  
          Operator::AnyConvertExtern => {
-@@ -3539,9 +3558,11 @@
+@@ -3539,9 +3559,11 @@
                  }
                  _ => unreachable!(),
              }
-+            ferroscript_enter_else(environ, i);
++            ferroscript_enter_else(environ, i)?;
          }
          Operator::End => {
              let frame = environ.stacks.control_stack.pop().unwrap();
-+            ferroscript_leave_frame(environ, &frame, false);
++            ferroscript_leave_frame(environ, &frame, false)?;
  
              frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
  
-@@ -4112,6 +4133,161 @@
+@@ -4112,6 +4134,194 @@
          .push1(builder.ins().fcmp(cc, bitcast_a, bitcast_b))
  }
  
@@ -797,8 +848,37 @@
 +    })
 +}
 +
++/// Ferroscript: the kind of fact scope that belongs to `frame`.
++fn ferroscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
++    match frame {
++        ControlStackFrame::If { .. } => FrameKind::If,
++        ControlStackFrame::Block { .. } => FrameKind::Block,
++        ControlStackFrame::Loop { .. } => FrameKind::Loop,
++    }
++}
++
++/// Ferroscript: fail the function's compilation unless there is one fact
++/// scope per control frame and the innermost belongs to the innermost frame
++/// (`cast_facts.rs`). A frame pushed or popped without its scope would leave
++/// facts in force outside the code they hold in.
++fn ferroscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
++    let innermost = environ.stacks.control_stack.last().map(ferroscript_frame_kind);
++    if environ
++        .stacks
++        .cast_facts
++        .matches(environ.stacks.control_stack.len(), innermost)
++    {
++        Ok(())
++    } else {
++        Err(wasm_unsupported!(
++            "Ferroscript: cast facts out of step with the control stack"
++        ))
++    }
++}
++
 +/// Ferroscript: an `if` at control stack index `index` turns to its `else`.
-+fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) {
++fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
++    ferroscript_check_scopes(environ)?;
 +    let reachable = matches!(
 +        environ.stacks.control_stack[index],
 +        ControlStackFrame::If {
@@ -807,6 +887,7 @@
 +        }
 +    );
 +    environ.stacks.cast_facts.enter_else(reachable);
++    Ok(())
 +}
 +
 +/// Ferroscript: the facts of a frame that just ended no longer hold, except
@@ -816,12 +897,14 @@
 +    environ: &mut FuncEnvironment<'_>,
 +    frame: &ControlStackFrame,
 +    end_reachable: bool,
-+) {
-+    let scope: Scope = environ.stacks.cast_facts.pop_scope();
-+    debug_assert_eq!(
-+        environ.stacks.cast_facts.scopes(),
-+        environ.stacks.control_stack.len()
-+    );
++) -> WasmResult<()> {
++    let scope: Option<Scope> = environ.stacks.cast_facts.pop_scope();
++    let Some(scope) = scope.filter(|scope| scope.kind == ferroscript_frame_kind(frame)) else {
++        return Err(wasm_unsupported!(
++            "Ferroscript: cast facts out of step with the control stack"
++        ));
++    };
++    ferroscript_check_scopes(environ)?;
 +    let fact = match *frame {
 +        ControlStackFrame::If {
 +            head_is_reachable: true,
@@ -841,6 +924,7 @@
 +    if let Some((value, ty)) = fact {
 +        environ.stacks.cast_facts.add(value, ty);
 +    }
++    Ok(())
 +}
 +
 +/// Ferroscript: a struct or array access needs no null check when its
@@ -970,7 +1054,7 @@
          try_table_info: Option<(HandlerStateCheckpoint, Vec<Block>)>,
      ) {
          debug_assert!(num_param_types <= self.stack.len());
-+        self.cast_facts.push_scope();
++        self.cast_facts.push_scope(super::cast_facts::FrameKind::Block);
          self.control_stack.push(ControlStackFrame::Block {
              destination: following_code,
              original_stack_size: self.stack.len() - num_param_types,
@@ -978,7 +1062,7 @@
          num_result_types: usize,
      ) {
          debug_assert!(num_param_types <= self.stack.len());
-+        self.cast_facts.push_scope();
++        self.cast_facts.push_scope(super::cast_facts::FrameKind::Loop);
          self.control_stack.push(ControlStackFrame::Loop {
              header,
              destination: following_code,
@@ -986,7 +1070,7 @@
              }
          }
  
-+        self.cast_facts.push_scope();
++        self.cast_facts.push_scope(super::cast_facts::FrameKind::If);
          self.control_stack.push(ControlStackFrame::If {
              destination,
              else_data,

@@ -74,7 +74,7 @@
 use crate::bounds_checks::{BoundsCheck, bounds_check_and_compute_addr};
 use crate::func_environ::{Extension, FuncEnvironment};
 use crate::translate::TargetEnvironment;
-use crate::translate::cast_facts::{Known, Scope};
+use crate::translate::cast_facts::{FrameKind, Known, Scope};
 use crate::translate::environ::StructFieldsVec;
 use crate::translate::stack::{ControlStackFrame, ElseData};
 use crate::translate::translation_utils::{
@@ -389,6 +389,7 @@ pub fn translate_operator(
                 *blockty,
                 else_is_cold,
             );
+            ferroscript_check_scopes(environ)?;
             environ.stacks.cast_facts.enter_if(val);
         }
         Operator::Else => {
@@ -477,11 +478,11 @@ pub fn translate_operator(
                 }
                 _ => unreachable!(),
             }
-            ferroscript_enter_else(environ, i);
+            ferroscript_enter_else(environ, i)?;
         }
         Operator::End => {
             let frame = environ.stacks.control_stack.pop().unwrap();
-            ferroscript_leave_frame(environ, &frame, true);
+            ferroscript_leave_frame(environ, &frame, true)?;
             let next_block = frame.following_code();
             let return_count = frame.num_return_values();
 
@@ -3558,11 +3559,11 @@ fn translate_unreachable_operator(
                 }
                 _ => unreachable!(),
             }
-            ferroscript_enter_else(environ, i);
+            ferroscript_enter_else(environ, i)?;
         }
         Operator::End => {
             let frame = environ.stacks.control_stack.pop().unwrap();
-            ferroscript_leave_frame(environ, &frame, false);
+            ferroscript_leave_frame(environ, &frame, false)?;
 
             frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
 
@@ -4187,8 +4188,37 @@ fn ferroscript_ref_test(
     })
 }
 
+/// Ferroscript: the kind of fact scope that belongs to `frame`.
+fn ferroscript_frame_kind(frame: &ControlStackFrame) -> FrameKind {
+    match frame {
+        ControlStackFrame::If { .. } => FrameKind::If,
+        ControlStackFrame::Block { .. } => FrameKind::Block,
+        ControlStackFrame::Loop { .. } => FrameKind::Loop,
+    }
+}
+
+/// Ferroscript: fail the function's compilation unless there is one fact
+/// scope per control frame and the innermost belongs to the innermost frame
+/// (`cast_facts.rs`). A frame pushed or popped without its scope would leave
+/// facts in force outside the code they hold in.
+fn ferroscript_check_scopes(environ: &FuncEnvironment<'_>) -> WasmResult<()> {
+    let innermost = environ.stacks.control_stack.last().map(ferroscript_frame_kind);
+    if environ
+        .stacks
+        .cast_facts
+        .matches(environ.stacks.control_stack.len(), innermost)
+    {
+        Ok(())
+    } else {
+        Err(wasm_unsupported!(
+            "Ferroscript: cast facts out of step with the control stack"
+        ))
+    }
+}
+
 /// Ferroscript: an `if` at control stack index `index` turns to its `else`.
-fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) {
+fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) -> WasmResult<()> {
+    ferroscript_check_scopes(environ)?;
     let reachable = matches!(
         environ.stacks.control_stack[index],
         ControlStackFrame::If {
@@ -4197,6 +4227,7 @@ fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) {
         }
     );
     environ.stacks.cast_facts.enter_else(reachable);
+    Ok(())
 }
 
 /// Ferroscript: the facts of a frame that just ended no longer hold, except
@@ -4206,12 +4237,14 @@ fn ferroscript_leave_frame(
     environ: &mut FuncEnvironment<'_>,
     frame: &ControlStackFrame,
     end_reachable: bool,
-) {
-    let scope: Scope = environ.stacks.cast_facts.pop_scope();
-    debug_assert_eq!(
-        environ.stacks.cast_facts.scopes(),
-        environ.stacks.control_stack.len()
-    );
+) -> WasmResult<()> {
+    let scope: Option<Scope> = environ.stacks.cast_facts.pop_scope();
+    let Some(scope) = scope.filter(|scope| scope.kind == ferroscript_frame_kind(frame)) else {
+        return Err(wasm_unsupported!(
+            "Ferroscript: cast facts out of step with the control stack"
+        ));
+    };
+    ferroscript_check_scopes(environ)?;
     let fact = match *frame {
         ControlStackFrame::If {
             head_is_reachable: true,
@@ -4231,6 +4264,7 @@ fn ferroscript_leave_frame(
     if let Some((value, ty)) = fact {
         environ.stacks.cast_facts.add(value, ty);
     }
+    Ok(())
 }
 
 /// Ferroscript: a struct or array access needs no null check when its
