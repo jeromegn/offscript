@@ -200,3 +200,45 @@ snapshots; exact SHA-matched copies are preserved under the evidence
 and bounded-drain/eager-hit verification. Fresh final-source proof is required
 before normal measurements; earlier proof is not relabeled as testing a later
 monitor.
+
+## V3 browser fixture normalization
+
+An unmeasured CPU0 probe established that stock QuickJS-ng0.16.2's global
+`navigator` is configurable/enumerable but non-writable. The original shim's
+`var navigator = ...` assignment is ignored there. Ferro's script var binding
+is non-configurable/enumerable/writable and receives the fixture. A descriptor
+inventory of all95 promised fixture globals found only `navigator` non-writable
+in QJS and none in Ferro. The v2 browser/QJS results are consequently
+provisional; they remain immutable, while same-host eager/lazy comparisons are
+unaffected. Executed Acorn code does not reference navigator and jQuery remains
+an input string, not executed code.
+
+`freeze --host-normalization` makes a distinct v3 input set. Before the shim,
+the same JavaScript defines all95 fixture globals as writable/enumerable data
+properties with `configurable:false`. GlobalDeclarationInstantiation has
+already installed script var/function bindings, so requesting configurable:true
+would be wrong on Ferro. The initializer then replaces the QJS navigator value
+normally. The declared-global list and expected types/function arities come
+from pinned Acorn8.19.0 parsing the hash-verified shim source.
+
+Each browser program checks all95 global data descriptors/types/arities and32
+primitive/identity conditions, including exact user agent/platform, dimensions,
+window aliases, navigator identity, storage identity and prototype aliases. Its
+compact `FIXTURE` line is3359bytes, below PIPE_BUF, and `host_ready` separates
+normalization/shim/assertion work from library initialization. The same source
+runs on every engine; no engine-name branch is added.
+
+An additional unmeasured audit compares the complete own-enumerable fixture
+value graph, function arity/prototypes and cross-global aliases in every
+configuration. This deliberately materializes unused function prototypes only
+in the audit, not in the timed program. It is not an exhaustive proof of all
+ambient host features or language semantics. `verify` records its source/hash
+and per-engine matching graph fingerprints; normal runs require that proof.
+The initial eager/QJS CPU0 audit outputs matched byte-for-byte at71672bytes.
+
+V3 changes only network/base program bytes. Acorn and the zero-request control
+are byte-identical to v2. No v2 source/result/report hash is rewritten; a new
+qualification note accompanies the old rows. Do not attribute v2→v3 timing
+changes solely to the runtime, since v3 adds explicit common setup work.
+Evidence: `milestones/navigator-probe-v1` and `fixture-audit-v3` under the external
+evidence root, including raw descriptors, normalization checks and graph output.

@@ -4,6 +4,14 @@ This baseline does **not** demonstrate lazy beating eager. It establishes
 equivalent-program comparisons against standard QuickJS-ng and identifies
 different startup, parsing, verification and memory tradeoffs.
 
+**Qualification added after the immutable v2 run:** browser/QJS rows below are
+provisional. Stock QJS exposes a non-writable `navigator`, so the shim's `var`
+assignment left its native user agent in place. Ferro used the intended Chrome
+fixture. Same-host eager/lazy rows remain valid. Acorn's executed parser code
+does not reference `navigator`; jQuery is parsed data, never executed. Common
+v3 fixture normalization and complete promised-global audits are required before
+new browser/QJS or cold comparisons. Raw v2 data and source hashes are unchanged.
+
 Harness `4b9e8cb73d189261df11bc192f0e277aeea2bcdc`, controller SHA256
 `b44c3ae6828088ae846894c44c73baebb7b93e327611d6c1bae123c088fe9187`.
 Ferro compact source `53bffd6bf6756fea5a657b8bd2d32fe8c51d5c82`, release SHA256

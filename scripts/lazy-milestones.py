@@ -66,6 +66,24 @@ def freeze(args):
             raise RuntimeError('preserved source changed: ' + r['path'])
     out.mkdir(parents=True)
     records = []
+    fixture = None
+    if args.host_normalization:
+        assets=ROOT/'bench/milestones'
+        global_info=json.loads((assets/'fixture-globals.json').read_text())
+        shim=args.fixture_shim.read_text()
+        if sha(args.fixture_shim)!=global_info['source_sha256']:
+            raise RuntimeError('fixture shim differs from audited source')
+        def asset(name):
+            return (assets/name).read_text().replace('__FIXTURE_GLOBAL_NAMES__',json.dumps(global_info['globals'])).replace(
+                '__FIXTURE_EXPECTED_TYPES__',json.dumps(global_info['expected_types'])).replace(
+                '__FIXTURE_EXPECTED_LENGTHS__',json.dumps(global_info['expected_lengths']))
+        normalize=asset('fixture-normalize.js');checks=asset('fixture-assert.js')
+        audit=out/'fixture-audit.js'
+        audit.write_text(ENTRY+normalize+shim+'\n'+checks+asset('fixture-audit.js'))
+        audit.chmod(0o444)
+        fixture=dict(path=str(audit),sha256=sha(audit),globals=global_info['globals'],
+                     shim_sha256=sha(args.fixture_shim),assets={p.name:sha(p) for p in assets.glob('fixture-*')},
+                     scope='95 promisedglobals; own-enumerable graph/function arity/prototypes/aliases audit; not exhaustive host equivalence')
 
     def emit(name, program, stages, scope, provenance, iterations=None):
         path = out / (name + '.js')
@@ -106,12 +124,17 @@ print('RESULT '+JSON.stringify({workload:'acorn-jquery',iterations:4,digest:__di
         # These measure standalone initialization and API availability. They do
         # not simulate successful network/layout/video work or sustained use.
         body = Path(sources[name]['path']).read_text()
+        stages=STAGES
+        if args.host_normalization:
+            if not body.startswith(shim):raise RuntimeError('frozen browser source has a different shim prefix')
+            body=normalize+shim+'\n'+checks+marker('host_ready',"'fixture-v3-verified'")+body[len(shim):]
+            stages=['first_js','host_ready','library_ready','first_result','program_done']
         tail = marker('library_ready', "'top-level-complete'") + 'var __digest=' + expression + ';\n'
         tail += "if(!__digest) throw new Error('empty capability digest');\n"
         tail += marker('first_result', '__digest')
         tail += "print('RESULT '+JSON.stringify({workload:'" + name + "',iterations:1,digest:__digest}));\n"
         tail += marker('program_done', '__digest')
-        emit(name, ENTRY + body + '\n' + tail, STAGES,
+        emit(name, ENTRY + body + '\n' + tail, stages,
              'Startup only: frozen inert DOM shim, top-level execution and capability check; no browser/network/layout and no later-work milestone.', sources[name], 1)
 
     control = ENTRY + 'function unused(x){return x+17;}\n'
@@ -127,6 +150,7 @@ print('RESULT '+JSON.stringify({workload:'acorn-jquery',iterations:4,digest:__di
                     assembler=str(Path(__file__).resolve()), assembler_sha256=sha(__file__),
                     source_manifest=str(args.inputs.resolve()), source_manifest_sha256=sha(args.inputs),
                     records=records, runtime_warm=dict(path=str(warm), sha256=sha(warm)),
+                    fixture_audit=fixture,source_version='v3-host-normalized' if args.host_normalization else 'v2',
                     clock='identical Date.now work clock starts after first inline print; external monotonic receipt includes launch chain',
                     marker_flush='source expectation: both hosts explicitly flush; functional print/busy-work/print verification pending and must be linked before measured acceptance')
     save(out / 'manifest.json', manifest)
@@ -460,9 +484,15 @@ def measure(args):
     if flush.get('exec_stamp_sha256')!=args.exec_stamp_sha256 or functional.get('benchmark') is not False:
         raise RuntimeError('functional/flush proof required before normal measurement')
     if functional['input_manifest_sha256']!=sha(args.inputs):raise RuntimeError('functional proof belongs to different inputs')
+    if source.get('fixture_audit') and functional.get('fixture_audit',{}).get('source_sha256')!=source['fixture_audit']['sha256']:
+        raise RuntimeError('normalized fixture has no matching full graph audit proof')
     proved_engines={e['name']:e for e in functional['engines']['engines']}
     for engine in ee['engines']:
         if engine!=proved_engines.get(engine['name']):raise RuntimeError('engine/configuration not functionally verified')
+        if source.get('fixture_audit'):
+            audit_rows=functional['fixture_audit'].get('engines',[])
+            if not any(r['engine']==engine['name'] for r in audit_rows) or len({r['sha256'] for r in audit_rows})!=1:
+                raise RuntimeError('fixture graph audit incomplete or inconsistent across engines')
         if not any(r['engine']==engine and r['first_before_last'] for r in flush['results']):
             raise RuntimeError('engine has no matching flush proof')
         for case in selected:
@@ -569,6 +599,20 @@ def verify(args):
         d=args.output/'setup'/engine['name']
         run_one(args,engine,warmcase,d/'cache',d/'warm',validate=False,perf=False)
         seeds[engine['name']]=d/'cache'
+    if source.get('fixture_audit'):
+        audit=source['fixture_audit'];reference=None;audits=[]
+        for engine in ee['engines']:
+            d=args.output/'fixture-audit'/engine['name'];cache=d/'cache'
+            if engine['kind']=='ferro':seed_runtime(seeds[engine['name']],cache)
+            r=run_one(args,engine,dict(case='fixture-audit',path=audit['path'],sha256=audit['sha256']),cache,d/'sample',validate=False,perf=False)
+            lines=[x for x in Path(r['logs']['stdout']).read_text().splitlines() if x.startswith('FIXTURE_AUDIT ')]
+            if len(lines)!=1:raise RuntimeError('missing fixture graph audit')
+            graph=json.loads(lines[0][len('FIXTURE_AUDIT '):])
+            if reference is not None and graph!=reference:
+                save(args.output/'fixture-audit-mismatch.json',r);raise RuntimeError('fixture graph differs across engines')
+            reference=graph;audits.append(dict(engine=engine['name'],sha256=hashlib.sha256(lines[0].encode()).hexdigest(),logs=r['logs']))
+        proof['fixture_audit']=dict(source_sha256=audit['sha256'],engines=audits)
+        save(args.output/'functional-proof.json',proof)
     for name in args.cases:
         case=cases[name];identity=None
         for engine in ee['engines']:
@@ -627,6 +671,8 @@ def summarize(args):
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='action',required=True)
     f=sub.add_parser('freeze');f.add_argument('--inputs',type=Path,default=DEFAULT_INPUTS);f.add_argument('--output',type=Path,required=True)
+    f.add_argument('--host-normalization',action='store_true')
+    f.add_argument('--fixture-shim',type=Path,default=Path('/data/ferro-agents/bench/youtube/dom-shim.js'))
     s=sub.add_parser('summarize');s.add_argument('--results',type=Path,required=True);s.add_argument('--output',type=Path)
     for name in ['run','probe','verify']:
         a=sub.add_parser(name);a.add_argument('--engines',type=Path,required=True);a.add_argument('--output',type=Path,required=True)
