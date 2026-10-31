@@ -454,3 +454,32 @@ any work moved earlier on visits that use no deferred bodies. This is a
 proposal, not part of the tested runtime checkpoint. No hash-function change,
 metadata representation change, or 4/16 KiB granularity experiment has run.
 Broader conformance and ordinary merge gates remain the integrator's task.
+
+## Integration acceptance (2026-10-31)
+
+The unchanged merge queue accepted this lane at `a09261d6d5de` on its first
+performance attempt, with no conflicts or waivers. It reported 209 passing
+Rust tests (14 manual tests ignored), 472 passing JavaScript regressions,
+559/559 stratified Test262 variants, and the 22,946-variant targeted selection
+with exactly the recorded statuses (22,906 pass, 36 existing runtime failures,
+4 existing unsupported). All 34 release performance comparisons passed the
+3% instruction, 5% score, 15% compile-time and 2% output-size limits.
+
+The separate forced-lazy/native-cache run matched all 22,946 statuses. Its
+32,327 requests mostly exercised misses (32,326 translations and one native
+hit). A fresh 64-variant cache population followed by two new-process replays
+proved 140 native hits with zero translation attempts, with all 128 replay
+executions passing. No batch fallback, timeout, crash or truncated stats
+occurred. Alternate-mode results were not adopted as the trunk ledger.
+
+The accepted release executable is byte-identical to the measured `248cab4b`
+release: SHA256
+`9b8937f6a7d408f1d393a0edb0dbc67251ad52bee9622f0a8083b8be4d14468d`.
+Evidence is retained under
+`/data/ferro-agents/lazy-native-cache-20261031/merge-gate-248cab4b/` and
+`conformance-248cab4b-review.md`. An independent preservation check also
+confirmed all 1,328 original changed files still match their saved hashes
+and sizes. The source change remains opt-in through lazy compilation;
+default eager execution passed the ordinary gates. Identity reuse and
+granularity experiments remain follow-up work, with no new wall-time claim
+or default enablement implied by acceptance.
