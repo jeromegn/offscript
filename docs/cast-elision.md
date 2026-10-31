@@ -1,0 +1,234 @@
+# Type checks the compiler already knows the answer to
+
+Lane: cast-elision. Status: implemented, measured against trunk `864012ef`.
+Code: `vendor/wasmtime-internal-cranelift/src/translate/cast_facts.rs` and its
+callers in `code_translator.rs`, `func_environ/gc.rs` and `bounds_checks.rs`
+(recorded in that crate's `ferroscript.patch` and provenance), and
+`narrow_casts` in `src/late_cleanup.rs`. Regression: `tests/js/cast-facts.js`.
+
+## What a check cost
+
+Every `ref.cast` and concrete `ref.test` compiled to a full subtype check.
+For an `anyref` operand against one of the runtime's struct types (all of
+them final), Wasmtime emitted, per site, about 22 x86-64 instructions with
+six loads and four branches:
+
+```
+test r,r; je            null?
+test r,1; jne           i31?
+mov [vmctx+8]; mov [+0x20]          GC heap base
+mov 0xb0000000; and [heap+r]; cmp; jne   VMGcKind is a struct?
+mov [heap+r+4]                      the object's type index
+mov [vmctx+0x28]; cmp [+idx]; sete; movzx   equal to the expected index?
+test; je                            the `if` on the result
+```
+
+and a `ref.cast` the same plus a trap. Three things made most of these
+checks unnecessary:
+
+- **Nullable to its own type.** The `wasm!` DSL lowers `x as T` from a
+  `Nullable<T>` to `ref.cast (ref $T)`, and lowering reads nullable locals
+  (`$constructor-1`, argument arrays, `$global_scope`) the same way. The
+  check only needs the null test.
+- **Re-casts after a test.** The DSL's idiom is
+  `if ref_test!(x, T) { ... x as T ... }`, which tests `x` and then checks it
+  again at every use (`strict_equal` checks each operand three times on its
+  Number path).
+- **Accesses of non-null references.** `struct.get`, `struct.set`,
+  `array.get`, `array.set` and `array.len` null-check their reference even
+  when its type is non-nullable (an upstream TODO in `translate_struct_get`).
+
+GC array element accesses added about 17 instructions of their own: the
+index check, then the array's byte size computed with a 64-bit
+multiplication whose high half traps, two overflow-checked additions and the
+object's end, to check that the object lies in the GC heap.
+
+### Census
+
+`ref.cast`, `ref.test` and `br_on_cast` sites by the operand's validated type
+(from wasmparser's validator) against the target. "Pattern-redundant" counts
+casts of a local that an enclosing `ref.test`/`if` or an earlier cast of the
+same local in the same frame already proved (a syntactic lower bound of what
+the Cranelift facts below find).
+
+| Category | `print(1)` whole module, before | after | Unit runtime, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| cast, nullable to own type | 2,924 | 29 | 5,272 | 39 |
+| cast, no-op (operand already a subtype) | 17 | 15 | 21 | 19 |
+| cast, abstract (`anyref`) to concrete | 1,544 | 1,544 | 1,735 | 1,735 |
+| of which pattern-redundant | 737 | 737 | 760 | 760 |
+| cast to an abstract type (`i31ref`, ...) | 46 | 46 | 60 | 60 |
+| test, abstract to concrete | 1,452 | 1,452 | 1,513 | 1,513 |
+| test against `null`, `i31ref` and other abstract types | 1,021 | 1,021 | 1,227 | 1,227 |
+| test, nullable to own type | 4 | 4 | 4 | 4 |
+| `br_on_cast_fail` | 3 | 3 | 3 | 3 |
+| `ref.as_non_null` | 4 | 2,582 | 27 | 5,260 |
+
+Every type the runtime declares is final, so no check ever reached
+Wasmtime's `is_subtype` libcall.
+
+What Cranelift does with the unit runtime's sites after this change, counted
+per function translation (4,706 for the runtime's functions: Wasmtime's
+inliner translates some callees again, so these exceed the site counts
+above; the Wasm already has the narrowed casts):
+
+| Site | Answered statically | Answered by an earlier test or cast | Checked |
+| --- | ---: | ---: | ---: |
+| `ref.cast` | 34 (+45 null tests) | 1,231 | 1,490 |
+| `ref.test` | 4 null tests | 1 | 4,136 (most against `null`) |
+| `ref.as_non_null` | | 3,993 | 4,774 |
+| struct/array null checks | 25,808 | 50 | 90 |
+| `VMGcKind` header checks | 3,711 skipped | | 0 |
+
+A typical program unit (app-objects) has 30 casts (19 answered by facts),
+54 tests, 364 struct/array accesses (all statically non-null) and 37
+`ref.as_non_null` (16 answered).
+
+## Changes
+
+1. **Narrowing at the source** (`late_cleanup::narrow_casts`). The last
+   cleanup before encoding looks at the instruction before each `ref.cast`:
+   a `local.get`/`local.tee` (the function's declared type), `global.get`,
+   `struct.get` or `array.get` (the field's or element's declared type) or
+   another cast. A cast to the operand's own non-null type becomes
+   `ref.as_non_null` (one byte instead of three or four); a cast to the
+   operand's own nullable type, or of a non-null operand to its own type, is
+   dropped. It runs after every pass that models the stack, so no pass sees
+   the new instruction; tarnik-ast gains `WatInstruction::RefAsNonNull` for
+   printing, encoding (`src/encode.rs`) and its own stack model. The text
+   and tree encodings still agree (`FERROSCRIPT_CHECK_ENCODE=1`).
+
+2. **Static types in Cranelift.** Before validating a cast, test or
+   `br_on_cast`, the translator records the validator's type of its operand
+   in canonical form; the target is canonicalized the same way, and
+   wasmparser's own `is_subtype` decides. When the operand is a subtype of
+   the target, a cast emits nothing and a test is the constant 1; when only
+   its non-null version is, they become a null test. This also covers code
+   whose casts the source narrowing cannot see (calls' results, units,
+   modules from other producers).
+
+3. **Facts from earlier tests** (`cast_facts.rs`). Keyed by SSA value, so a
+   local's value read again with `local.get` matches, and any reassignment
+   or a read at a join (a loop header, a block's end) is a new value with no
+   facts. A fact holds where the point that established it dominates, which
+   structured control flow makes a matter of scopes:
+   - after a cast, `ref.as_non_null` or a struct/array access that did not
+     trap, and after a `br_on_cast_fail`'s fall-through: the rest of the
+     current frame;
+   - in the consequent of an `if` on a `ref.test` of the value, in the
+     alternative of one on its `i32.eqz`, and after a `br_if` on the
+     `i32.eqz`;
+   - after an `if` when only one of its arms reaches the `end` and no branch
+     targets its label (the DSL's `if !ref_test!(x, T) { return ...; }`
+     guards).
+   Facts are pushed on a stack cut back to its length at a frame's entry
+   when the frame ends or an `if` turns to its `else`. A `try_table`'s catch
+   clauses branch to enclosing labels, whose code follows the frames whose
+   facts were dropped.
+
+4. **No header kind check for final types.** An `anyref` may be a host
+   `externref`, whose header holds the reserved type index, so Wasmtime
+   checked the object's kind before comparing type indices. For a final
+   expected type the comparison is an equality with a registered index,
+   which the reserved one never equals, so the kind check is skipped.
+
+5. **Null checks of struct and array accesses** are skipped when the
+   reference's validated type is non-nullable or a fact says it is non-null;
+   an access that did not trap is a fact for later ones.
+
+6. **GC array elements** (`array_elem_addr`). When the GC heap's
+   reservation and guard region cover the 32-bit index space (the condition
+   under which its field accesses need no bounds check), the element's start
+   `array_ref + base_size + index * elem_size` is computed in 64 bits, where
+   it cannot overflow, and must be below 4 GiB; the element then ends in
+   bounds or in the guard. One comparison replaces the size computation's
+   three overflow checks. The Wasm-visible `index < length` check is
+   unchanged, and a corrupt length still traps with `TRAP_GC_HEAP_CORRUPT`
+   before any access outside the GC heap. In `fs_interner_index_insert`'s
+   probe loop, the element read went from 17 instructions to 8, and the
+   function became a leaf without a stack frame for spills.
+
+The facts cost a hash lookup per cast, test, `if`, `br_if` and `i32.eqz` and
+an entry per established fact, freed with the function; the compile
+instruction counts below do not move.
+
+## Results
+
+Release builds (`cargo build --release`), trunk `864012ef` against this
+branch, user-space instructions. Loaded host (load 30 to 80 on 32 CPUs).
+
+### Zoo (`scripts/perf-gate.py --cpus 20,21 --repetitions 1`)
+
+| Workload | Instructions | Score | Output bytes | Compile instructions |
+| --- | ---: | ---: | ---: | ---: |
+| richards | -38.6% | +67.9% | -0.5% | +0.1% |
+| deltablue | -35.3% | +36.3% | -0.5% | +0.1% |
+| raytrace | -31.4% | +39.8% | -0.5% | +0.1% |
+| crypto | -29.8% | +33.8% | -0.4% | +0.1% |
+| splay | -29.4% | +32.2% | -0.6% | +0.1% |
+| navier-stokes | -27.6% | +17.8% | -0.5% | +0.1% |
+| minimal program | | | -0.6% (939,070 to 933,205) | +0.1% |
+
+### Benchmark-lane workloads
+
+`scripts/bench.py run --quick`, both CLIs as engines in one run (`ferro`
+and `ferro-t262`), interleaved, five repetitions; per iteration; digests
+equal.
+
+| Workload | Instructions | Cycles | Unit native code |
+| --- | ---: | ---: | ---: |
+| app-objects | 2.597 G to 1.743 G (-32.9%) | -23.3% | -8.5% |
+| app-classes | 1.023 G to 0.724 G (-29.2%) | -25.6% | -7.8% |
+| app-functional | 1.551 G to 1.152 G (-25.7%) | -28.5% | -7.9% |
+| app-json | 6.574 G to 4.873 G (-25.9%) | -16.8% | -5.0% |
+| app-text | 3.494 G to 2.816 G (-19.4%) | -16.8% | -6.0% |
+| micro-props | 140.3 M to 99.8 M (-28.9%) | -38.4% | -5.6% |
+| micro-strings | 405.6 M to 308.5 M (-23.9%) | -25.6% | -7.0% |
+| micro-calls | 101.2 M to 78.2 M (-22.7%) | -18.0% | -4.6% |
+| micro-arrays | 88.4 M to 69.0 M (-22.0%) | -10.1% | -11.9% |
+| tooling-typescript-transpile (three repetitions) | 5.199 G to 3.662 G (-29.6%) | -26.1% | -5.7% |
+
+The separately compiled runtime: Wasm 1,453,177 to 1,442,632 bytes (-0.7%),
+native code 11,918,272 to 11,520,856 bytes (-3.3%). The TypeScript unit
+(9 MB of source): Wasm 15,342,820 to 15,212,014 bytes (-0.9%), native code
+102.4 to 96.5 MB; Wasmtime's compile of it on one CPU took 81.8 s with a
+3,358 MiB phase peak before and 44.2 s with 1,503 MiB after (one compile
+each on a loaded host: less CLIF per cast, and the inliner retains every
+function's CLIF). Ferroscript's own compile of it: 93.92 G to 93.83 G
+instructions. Its run's peak RSS fell from 139 to 121 MiB.
+
+### Which part did what
+
+The same workloads with the parts enabled one at a time (test262-profile
+builds, whose Cranelift output is the release build's; instructions per
+iteration against a build with the source narrowing and none of the
+Cranelift parts, which has 3.7-5.4% fewer than trunk):
+
+| Parts | app-objects | richards | deltablue | micro-props |
+| --- | ---: | ---: | ---: | ---: |
+| static types | -0.0% | -0.0% | -0.0% | -0.0% |
+| + facts | -4.8% | -11.1% | -9.4% | -8.7% |
+| + no kind check | -8.7% | -15.7% | -15.8% | -15.8% |
+| + no null checks on accesses | -13.5% | -20.6% | -20.2% | -19.8% |
+| + array elements (release, against trunk) | -32.9% | | | -28.9% |
+| every cast unchecked (unsound, measurement only) | -15.0% | -22.5% | -22.6% | -24.0% |
+
+Static types add nothing on top of the source narrowing, which already
+turned those casts into null tests. The last row removes every remaining
+`ref.cast` check: the casts this branch still performs are worth 1.5-4% of
+these workloads' instructions.
+
+## Remaining costs
+
+- About 1,490 casts and 1,500 concrete tests of an `anyref` remain in the
+  runtime, each a null test, an i31 test, two loads of the GC heap base (in
+  branches that do not dominate each other, so they are not shared), the
+  header's type index and the expected index, and a comparison. A test's
+  result is materialized as 0 or 1 and branched on again by its `if`;
+  translating `ref.test` followed by `if`/`br_if` as one branch would save
+  about four instructions per test.
+- Facts are only positive: after `ref.test` fails nothing is recorded, and
+  a test against `null` does not make the value non-null in its
+  alternative.
+- Array accesses keep the Wasm-visible bounds check and a length load per
+  access; loops over one array reload the length.

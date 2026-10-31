@@ -164,6 +164,30 @@ pub fn bounds_check_and_compute_addr(
     }
 }
 
+/// Ferroscript: whether every access of `access_size` bytes at a 32-bit index
+/// into `heap` is in bounds or in the guard region, so that it needs no
+/// explicit bounds check (the condition under which
+/// `bounds_check_field_access` elides one).
+pub(crate) fn index_space_is_covered(
+    env: &mut FuncEnvironment<'_>,
+    heap: &HeapData,
+    access_size: u8,
+) -> bool {
+    let host_page_size_log2 = env.target_config().page_size_align_log2;
+    let memory_tunables = heap.memory_tunables(env.tunables());
+    heap.index_type() == ir::types::I32
+        && env.clif_memory_traps_enabled()
+        && heap
+            .memory
+            .can_elide_bounds_check(&memory_tunables, host_page_size_log2)
+        && heap
+            .memory
+            .can_use_virtual_memory(memory_tunables.tunables(), host_page_size_log2)
+        && u64::from(u32::MAX)
+            <= memory_tunables.reservation() + memory_tunables.guard_size()
+                - u64::from(access_size)
+}
+
 fn bounds_check_field_access(
     builder: &mut FunctionBuilder,
     env: &mut FuncEnvironment<'_>,

@@ -293,6 +293,9 @@ pub struct FuncTranslationStacks {
     /// Is the current translation state still reachable? This is false when translating operators
     /// like End, Return, or Unreachable.
     pub(crate) reachable: bool,
+    /// Ferroscript: what earlier tests and casts proved about references,
+    /// with one scope per control frame (`cast_facts.rs`).
+    pub(crate) cast_facts: super::cast_facts::CastFacts,
 }
 
 // Public methods that are exposed to non- API consumers.
@@ -314,6 +317,7 @@ impl FuncTranslationStacks {
             block_param_vars: SecondaryMap::new(),
             handlers: HandlerState::default(),
             reachable: true,
+            cast_facts: Default::default(),
         }
     }
 
@@ -324,6 +328,7 @@ impl FuncTranslationStacks {
         debug_assert!(self.handlers.is_empty());
         self.block_param_vars.clear();
         self.reachable = true;
+        self.cast_facts.clear();
     }
 
     /// Initialize the state for compiling a function with the given signature.
@@ -462,6 +467,7 @@ impl FuncTranslationStacks {
         try_table_info: Option<(HandlerStateCheckpoint, Vec<Block>)>,
     ) {
         debug_assert!(num_param_types <= self.stack.len());
+        self.cast_facts.push_scope();
         self.control_stack.push(ControlStackFrame::Block {
             destination: following_code,
             original_stack_size: self.stack.len() - num_param_types,
@@ -508,6 +514,7 @@ impl FuncTranslationStacks {
         num_result_types: usize,
     ) {
         debug_assert!(num_param_types <= self.stack.len());
+        self.cast_facts.push_scope();
         self.control_stack.push(ControlStackFrame::Loop {
             header,
             destination: following_code,
@@ -550,6 +557,7 @@ impl FuncTranslationStacks {
             }
         }
 
+        self.cast_facts.push_scope();
         self.control_stack.push(ControlStackFrame::If {
             destination,
             else_data,

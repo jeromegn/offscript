@@ -1,3 +1,36 @@
+--- a/src/bounds_checks.rs
++++ b/src/bounds_checks.rs
+@@ -164,6 +164,30 @@
+     }
+ }
+ 
++/// Ferroscript: whether every access of `access_size` bytes at a 32-bit index
++/// into `heap` is in bounds or in the guard region, so that it needs no
++/// explicit bounds check (the condition under which
++/// `bounds_check_field_access` elides one).
++pub(crate) fn index_space_is_covered(
++    env: &mut FuncEnvironment<'_>,
++    heap: &HeapData,
++    access_size: u8,
++) -> bool {
++    let host_page_size_log2 = env.target_config().page_size_align_log2;
++    let memory_tunables = heap.memory_tunables(env.tunables());
++    heap.index_type() == ir::types::I32
++        && env.clif_memory_traps_enabled()
++        && heap
++            .memory
++            .can_elide_bounds_check(&memory_tunables, host_page_size_log2)
++        && heap
++            .memory
++            .can_use_virtual_memory(memory_tunables.tunables(), host_page_size_log2)
++        && u64::from(u32::MAX)
++            <= memory_tunables.reservation() + memory_tunables.guard_size()
++                - u64::from(access_size)
++}
++
+ fn bounds_check_field_access(
+     builder: &mut FunctionBuilder,
+     env: &mut FuncEnvironment<'_>,
 --- a/src/func_environ.rs
 +++ b/src/func_environ.rs
 @@ -4631,6 +4631,68 @@
@@ -81,3 +114,879 @@
          Ok(())
      }
  
+--- a/src/func_environ/gc.rs
++++ b/src/func_environ/gc.rs
+@@ -661,10 +661,9 @@
+         "translate_struct_get({struct_type_index:?}, {field_index:?}, {struct_ref:?}, {extension:?})"
+     );
+ 
+-    // TODO: If we know we have a `(ref $my_struct)` here, instead of maybe a
+-    // `(ref null $my_struct)`, we could omit the `trapz`. But plumbing that
+-    // type info from `wasmparser` and through to here is a bit funky.
+-    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
++    // Ferroscript: no `trapz` when the reference is known not to be null
++    // (`ferroscript_gc_access`).
++    trap_null_access(func_env, builder, struct_ref);
+ 
+     emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
+ 
+@@ -716,8 +715,8 @@
+         "translate_struct_set({struct_type_index:?}, {field_index:?}, struct_ref: {struct_ref:?}, new_val: {new_val:?})"
+     );
+ 
+-    // TODO: See comment in `translate_struct_get` about the `trapz`.
+-    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
++    // Ferroscript: see `translate_struct_get` about the `trapz`.
++    trap_null_access(func_env, builder, struct_ref);
+ 
+     emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
+ 
+@@ -1029,7 +1028,8 @@
+ ) -> WasmResult<ir::Value> {
+     log::trace!("translate_array_len({array_ref:?})");
+ 
+-    func_env.trapz(builder, array_ref, crate::TRAP_NULL_REFERENCE);
++    // Ferroscript: see `translate_struct_get` about the `trapz`.
++    trap_null_access(func_env, builder, array_ref);
+ 
+     let len_offset = gc_compiler(func_env)?.layouts().array_length_field_offset();
+     let len_field = func_env.prepare_gc_ref_access(
+@@ -1135,6 +1135,39 @@
+     let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+     func_env.trapz(builder, in_bounds, TRAP_ARRAY_OUT_OF_BOUNDS);
+ 
++    // Ferroscript: when the GC heap's reservation and guard region cover the
++    // whole 32-bit index space (so that field accesses need no bounds check),
++    // the implementation-internal check below only has to keep the element
++    // inside that space. Computed in 64 bits, `array_ref + base_size + index *
++    // elem_size` cannot overflow, and an element that starts below 4 GiB ends
++    // in bounds or in the guard region. That is one comparison instead of the
++    // array size's overflow checks (a 64-bit multiplication and two checked
++    // additions) and the object-end computation; a corrupt length still traps
++    // with `TRAP_GC_HEAP_CORRUPT` before any access outside the GC heap.
++    let gc_heap = func_env.get_gc_heap(&mut builder.func);
++    let gc_heap = func_env.heaps[gc_heap].clone();
++    let array_layout = func_env.array_layout(array_type_index)?;
++    let (elem_size, base_size) = (array_layout.elem_size, array_layout.base_size);
++    if let Ok(access_size) = u8::try_from(elem_size)
++        && func_env.pointer_type() == ir::types::I64
++        && crate::bounds_checks::index_space_is_covered(func_env, &gc_heap, access_size)
++    {
++        let index = builder.ins().uextend(ir::types::I64, index);
++        let offset = builder.ins().imul_imm_u(index, i64::from(elem_size));
++        let offset = builder.ins().iadd_imm_u(offset, i64::from(base_size));
++        let array_ref = builder.ins().uextend(ir::types::I64, array_ref);
++        let start = builder.ins().iadd(array_ref, offset);
++        let outside = builder.ins().ushr_imm_u(start, 32);
++        builder.ins().trapnz(outside, TRAP_GC_HEAP_CORRUPT);
++        return Ok(crate::bounds_checks::compute_addr(
++            &mut builder.cursor(),
++            &gc_heap,
++            ir::types::I64,
++            start,
++            0,
++        ));
++    }
++
+     // Compute the size (in bytes) of the whole array object.
+     let ArraySizeInfo {
+         obj_size,
+@@ -1421,7 +1454,12 @@
+             // `any.convert_extern`, and such an object's header holds the
+             // reserved type index rather than a real one, so check the object's
+             // kind before reading it.
+-            if val_ty.heap_type == WasmHeapType::Any {
++            //
++            // Ferroscript: unless the expected type is final. Then the subtype
++            // check below is a comparison with the expected type's index,
++            // which is a registered one and never the reserved index.
++            let expected_is_final = func_env.types[ty.unwrap_module_type_index()].is_final;
++            if val_ty.heap_type == WasmHeapType::Any && !expected_is_final {
+                 let expected_kind = match test_ty.heap_type {
+                     WasmHeapType::ConcreteArray(_) => VMGcKind::ArrayRef,
+                     WasmHeapType::ConcreteStruct(_) => VMGcKind::StructRef,
+@@ -1508,6 +1546,18 @@
+     Ok(result)
+ }
+ 
++/// Ferroscript: trap if a struct or array access's reference is null, unless
++/// it is known not to be (`ferroscript_gc_access` in `code_translator.rs`).
++fn trap_null_access(
++    func_env: &mut FuncEnvironment<'_>,
++    builder: &mut FunctionBuilder<'_>,
++    gc_ref: ir::Value,
++) {
++    if func_env.stacks.cast_facts.non_null_access != Some(gc_ref) {
++        func_env.trapz(builder, gc_ref, crate::TRAP_NULL_REFERENCE);
++    }
++}
++
+ fn uextend_i32_to_pointer_type(
+     builder: &mut FunctionBuilder,
+     pointer_type: ir::Type,
+--- /dev/null
++++ b/src/translate/cast_facts.rs
+@@ -0,0 +1,267 @@
++//! Ferroscript: what a function's earlier type tests and casts already proved
++//! about a reference, so that a later `ref.test`, `ref.cast`, `br_on_cast`
++//! or null check of the same reference can be answered without inspecting the
++//! object again.
++//!
++//! A fact says that one SSA value (a reference) has a reference type. SSA
++//! values never change, so the only question is where a fact holds:
++//!
++//! - after a `ref.cast` or `ref.as_non_null` that did not trap, after a
++//!   `struct.get`/`array.get`-like access that did not trap on null, and after
++//!   the fall-through of a `br_on_cast_fail`: in the rest of the current Wasm
++//!   control frame;
++//! - in the consequent of an `if` whose condition is a `ref.test` of the
++//!   value, and in the alternative of one whose condition is its `i32.eqz`;
++//! - after a `br_if` on the `i32.eqz` of a `ref.test`: in the rest of the
++//!   current frame;
++//! - after an `if` whose condition decides a test and one of whose arms
++//!   cannot reach the `end` (it returns, branches elsewhere or traps), when
++//!   nothing branches to the `if`'s label: in the rest of the enclosing frame.
++//!
++//! Structured Wasm control flow cannot enter a frame in the middle: everything
++//! after a point in a frame, nested frames included, is dominated by that
++//! point, and the code after a frame's `end` is reached from wherever the
++//! frame was left. So facts are kept in a stack that is cut back to its length
++//! at a frame's entry when the frame ends (and when an `if` turns to its
++//! `else`). A reference read from a local at a join (a loop header, the code
++//! after a block) is a new SSA value with no facts, which is conservative.
++//!
++//! Test results are recognized by SSA value too: the `i32` that
++//! `translate_ref_test` produced, or the `i32.eqz` of one. A condition that is
++//! any other value proves nothing.
++
++use cranelift_codegen::ir::Value;
++use std::collections::HashMap;
++use std::vec::Vec;
++use wasmparser::{RefType, ValType, WasmModuleResources};
++
++/// What is already known about the outcome of testing a reference against a
++/// type.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Known {
++    /// The test succeeds: the reference's type is a subtype of the target.
++    Always,
++    /// The test succeeds exactly when the reference is not null.
++    UnlessNull,
++    /// The object must be inspected.
++    Unknown,
++}
++
++#[derive(Clone, Copy)]
++struct Test {
++    reference: Value,
++    ty: RefType,
++    /// The value is 1 when the test failed (an `i32.eqz` of the test).
++    negated: bool,
++}
++
++struct Entry {
++    value: Value,
++    ty: RefType,
++    /// The previous entry for the same value, or `u32::MAX`.
++    previous: u32,
++}
++
++/// The facts of one control frame.
++#[derive(Clone, Copy)]
++pub(crate) struct Scope {
++    mark: u32,
++    /// For an `if`: the fact its consequent may assume, and its alternative.
++    pub(crate) consequent: Option<(Value, RefType)>,
++    pub(crate) alternative: Option<(Value, RefType)>,
++}
++
++#[derive(Default)]
++pub(crate) struct CastFacts {
++    entries: Vec<Entry>,
++    /// The latest entry for each value with facts.
++    heads: HashMap<Value, u32>,
++    scopes: Vec<Scope>,
++    tests: HashMap<Value, Test>,
++    /// The validator's type of the operand of the operator being translated,
++    /// set before validation for the operators below that read it.
++    pub(crate) operand: Option<RefType>,
++    /// The reference of the struct or array access being translated, when it
++    /// is known not to be null: the access needs no null check.
++    pub(crate) non_null_access: Option<Value>,
++}
++
++impl CastFacts {
++    pub(crate) fn clear(&mut self) {
++        self.entries.clear();
++        self.heads.clear();
++        self.scopes.clear();
++        self.tests.clear();
++        self.operand = None;
++        self.non_null_access = None;
++    }
++
++    pub(crate) fn push_scope(&mut self) {
++        self.scopes.push(Scope {
++            mark: self.entries.len() as u32,
++            consequent: None,
++            alternative: None,
++        });
++    }
++
++    fn truncate(&mut self, len: u32) {
++        while self.entries.len() as u32 > len {
++            let entry = self.entries.pop().unwrap();
++            if entry.previous == u32::MAX {
++                self.heads.remove(&entry.value);
++            } else {
++                self.heads.insert(entry.value, entry.previous);
++            }
++        }
++    }
++
++    /// Leave the innermost frame; its facts no longer hold.
++    pub(crate) fn pop_scope(&mut self) -> Scope {
++        let scope = self.scopes.pop().unwrap();
++        self.truncate(scope.mark);
++        scope
++    }
++
++    pub(crate) fn scopes(&self) -> usize {
++        self.scopes.len()
++    }
++
++    /// `value` has type `ty` from here to the end of the current frame.
++    pub(crate) fn add(&mut self, value: Value, ty: RefType) {
++        let previous = self.heads.get(&value).copied().unwrap_or(u32::MAX);
++        let index = self.entries.len() as u32;
++        self.entries.push(Entry {
++            value,
++            ty,
++            previous,
++        });
++        self.heads.insert(value, index);
++    }
++
++    /// `result` is 1 when `reference` has type `ty`, 0 otherwise.
++    pub(crate) fn record_test(&mut self, result: Value, reference: Value, ty: RefType) {
++        self.tests.insert(
++            result,
++            Test {
++                reference,
++                ty,
++                negated: false,
++            },
++        );
++    }
++
++    /// `result` is the `i32.eqz` of `argument`.
++    pub(crate) fn record_eqz(&mut self, argument: Value, result: Value) {
++        if let Some(test) = self.tests.get(&argument).copied() {
++            self.tests.insert(
++                result,
++                Test {
++                    negated: !test.negated,
++                    ..test
++                },
++            );
++        }
++    }
++
++    /// An `if` on `condition` was just entered (its frame is the innermost).
++    pub(crate) fn enter_if(&mut self, condition: Value) {
++        let Some(test) = self.tests.get(&condition).copied() else {
++            return;
++        };
++        let fact = Some((test.reference, test.ty));
++        let scope = self.scopes.last_mut().unwrap();
++        if test.negated {
++            scope.alternative = fact;
++        } else {
++            scope.consequent = fact;
++            self.add(test.reference, test.ty);
++        }
++    }
++
++    /// The innermost `if` turns to its `else`; `reachable` is whether the
++    /// alternative is.
++    pub(crate) fn enter_else(&mut self, reachable: bool) {
++        let scope = *self.scopes.last().unwrap();
++        self.truncate(scope.mark);
++        if let (true, Some((value, ty))) = (reachable, scope.alternative) {
++            self.add(value, ty);
++        }
++    }
++
++    /// Execution continues past a `br_if` on `condition`.
++    pub(crate) fn fall_through_br_if(&mut self, condition: Value) {
++        if let Some(test) = self.tests.get(&condition).copied() {
++            if test.negated {
++                self.add(test.reference, test.ty);
++            }
++        }
++    }
++
++    /// What is known about testing `value`, whose validated type is
++    /// `operand`, against `target`.
++    pub(crate) fn known(
++        &self,
++        resources: &impl WasmModuleResources,
++        value: Value,
++        operand: RefType,
++        target: RefType,
++    ) -> Known {
++        let is_subtype = |a: RefType| resources.is_subtype(ValType::Ref(a), ValType::Ref(target));
++        if is_subtype(operand) {
++            return Known::Always;
++        }
++        let mut non_null = !operand.is_nullable();
++        let mut index = self.heads.get(&value).copied().unwrap_or(u32::MAX);
++        while index != u32::MAX {
++            let entry = &self.entries[index as usize];
++            if is_subtype(entry.ty) {
++                return Known::Always;
++            }
++            non_null |= !entry.ty.is_nullable();
++            index = entry.previous;
++        }
++        if non_null {
++            if is_subtype(operand.as_non_null()) {
++                return Known::Always;
++            }
++            let mut index = self.heads.get(&value).copied().unwrap_or(u32::MAX);
++            while index != u32::MAX {
++                let entry = &self.entries[index as usize];
++                if is_subtype(entry.ty.as_non_null()) {
++                    return Known::Always;
++                }
++                index = entry.previous;
++            }
++            return Known::Unknown;
++        }
++        if is_subtype(operand.as_non_null()) {
++            return Known::UnlessNull;
++        }
++        let mut index = self.heads.get(&value).copied().unwrap_or(u32::MAX);
++        while index != u32::MAX {
++            let entry = &self.entries[index as usize];
++            if is_subtype(entry.ty.as_non_null()) {
++                return Known::UnlessNull;
++            }
++            index = entry.previous;
++        }
++        Known::Unknown
++    }
++
++    /// Whether `value`, whose validated type is `operand`, is known not to be
++    /// null.
++    pub(crate) fn non_null(&self, value: Value, operand: Option<RefType>) -> bool {
++        if operand.is_some_and(|ty| !ty.is_nullable()) {
++            return true;
++        }
++        let mut index = self.heads.get(&value).copied().unwrap_or(u32::MAX);
++        while index != u32::MAX {
++            let entry = &self.entries[index as usize];
++            if !entry.ty.is_nullable() {
++                return true;
++            }
++            index = entry.previous;
++        }
++        false
++    }
++}
+--- a/src/translate/code_translator.rs
++++ b/src/translate/code_translator.rs
+@@ -74,6 +74,7 @@
+ use crate::bounds_checks::{BoundsCheck, bounds_check_and_compute_addr};
+ use crate::func_environ::{Extension, FuncEnvironment};
+ use crate::translate::TargetEnvironment;
++use crate::translate::cast_facts::{Known, Scope};
+ use crate::translate::environ::StructFieldsVec;
+ use crate::translate::stack::{ControlStackFrame, ElseData};
+ use crate::translate::translation_utils::{
+@@ -152,6 +153,8 @@
+         panic!("should always have operand types available for valid, reachable ops; op = {op:?}")
+     });
+ 
++    ferroscript_gc_access(validator, op, operand_types, environ);
++
+     // This big match treats all Wasm code operators.
+     match op {
+         /********************************** Locals ****************************************
+@@ -386,6 +389,7 @@
+                 *blockty,
+                 else_is_cold,
+             );
++            environ.stacks.cast_facts.enter_if(val);
+         }
+         Operator::Else => {
+             let i = environ.stacks.control_stack.len() - 1;
+@@ -473,9 +477,11 @@
+                 }
+                 _ => unreachable!(),
+             }
++            ferroscript_enter_else(environ, i);
+         }
+         Operator::End => {
+             let frame = environ.stacks.control_stack.pop().unwrap();
++            ferroscript_leave_frame(environ, &frame, true);
+             let next_block = frame.following_code();
+             let return_count = frame.num_return_values();
+ 
+@@ -551,7 +557,11 @@
+             environ.stacks.popn(return_count);
+             environ.stacks.reachable = false;
+         }
+-        Operator::BrIf { relative_depth } => translate_br_if(*relative_depth, builder, environ),
++        Operator::BrIf { relative_depth } => {
++            let condition = *environ.stacks.stack.last().unwrap();
++            translate_br_if(*relative_depth, builder, environ);
++            environ.stacks.cast_facts.fall_through_br_if(condition);
++        }
+         Operator::BrTable { targets } => {
+             let default = targets.default();
+             let mut min_depth = default;
+@@ -1390,7 +1400,11 @@
+         Operator::I32Eqz | Operator::I64Eqz => {
+             let arg = environ.stacks.pop1();
+             let val = builder.ins().icmp_imm_s(IntCC::Equal, arg, 0);
+-            environ.stacks.push1(builder.ins().uextend(I32, val));
++            let result = builder.ins().uextend(I32, val);
++            if let Operator::I32Eqz = op {
++                environ.stacks.cast_facts.record_eqz(arg, result);
++            }
++            environ.stacks.push1(result);
+         }
+         Operator::I32Eq | Operator::I64Eq => translate_icmp(IntCC::Equal, builder, environ),
+         Operator::F32Eq | Operator::F64Eq => translate_fcmp(FloatCC::Equal, builder, environ),
+@@ -2749,8 +2763,14 @@
+             let [.., WasmValType::Ref(r_ty)] = operand_types else {
+                 unreachable!("validation")
+             };
+-            let is_null = environ.translate_ref_is_null(builder.cursor(), r, *r_ty)?;
+-            environ.trapnz(builder, is_null, crate::TRAP_NULL_REFERENCE);
++            let operand = environ.stacks.cast_facts.operand.take();
++            if !environ.stacks.cast_facts.non_null(r, operand) {
++                let is_null = environ.translate_ref_is_null(builder.cursor(), r, *r_ty)?;
++                environ.trapnz(builder, is_null, crate::TRAP_NULL_REFERENCE);
++                if let Some(operand) = operand {
++                    environ.stacks.cast_facts.add(r, operand.as_non_null());
++                }
++            }
+             environ.stacks.push1(r);
+         }
+ 
+@@ -3008,74 +3028,62 @@
+             let eq = builder.ins().uextend(ir::types::I32, eq);
+             environ.stacks.push1(eq);
+         }
+-        Operator::RefTestNonNull { hty } => {
++        Operator::RefTestNonNull { hty } | Operator::RefTestNullable { hty } => {
++            let nullable = matches!(op, Operator::RefTestNullable { .. });
+             let r = environ.stacks.pop1();
+             let [.., WasmValType::Ref(r_ty)] = operand_types else {
+                 unreachable!("validation")
+             };
++            let target = ferroscript_cast_target(validator, nullable, *hty);
+             let heap_type = environ.convert_heap_type(*hty)?;
+-            let result = environ.translate_ref_test(
+-                builder,
+-                WasmRefType {
+-                    heap_type,
+-                    nullable: false,
+-                },
+-                r,
+-                *r_ty,
+-            )?;
+-            environ.stacks.push1(result);
+-        }
+-        Operator::RefTestNullable { hty } => {
+-            let r = environ.stacks.pop1();
+-            let [.., WasmValType::Ref(r_ty)] = operand_types else {
+-                unreachable!("validation")
+-            };
+-            let heap_type = environ.convert_heap_type(*hty)?;
+-            let result = environ.translate_ref_test(
++            let result = ferroscript_ref_test(
++                validator,
+                 builder,
++                environ,
+                 WasmRefType {
+                     heap_type,
+-                    nullable: true,
++                    nullable,
+                 },
++                target,
+                 r,
+                 *r_ty,
+             )?;
++            if let Some(target) = target {
++                environ.stacks.cast_facts.record_test(result, r, target);
++            }
+             environ.stacks.push1(result);
+         }
+-        Operator::RefCastNonNull { hty } => {
+-            let r = environ.stacks.pop1();
+-            let [.., WasmValType::Ref(r_ty)] = operand_types else {
+-                unreachable!("validation")
+-            };
+-            let heap_type = environ.convert_heap_type(*hty)?;
+-            let cast_okay = environ.translate_ref_test(
+-                builder,
+-                WasmRefType {
+-                    heap_type,
+-                    nullable: false,
+-                },
+-                r,
+-                *r_ty,
+-            )?;
+-            environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
+-            environ.stacks.push1(r);
+-        }
+-        Operator::RefCastNullable { hty } => {
++        Operator::RefCastNonNull { hty } | Operator::RefCastNullable { hty } => {
++            let nullable = matches!(op, Operator::RefCastNullable { .. });
+             let r = environ.stacks.pop1();
+             let [.., WasmValType::Ref(r_ty)] = operand_types else {
+                 unreachable!("validation")
+             };
+-            let heap_type = environ.convert_heap_type(*hty)?;
+-            let cast_okay = environ.translate_ref_test(
+-                builder,
+-                WasmRefType {
+-                    heap_type,
+-                    nullable: true,
+-                },
+-                r,
+-                *r_ty,
+-            )?;
+-            environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
++            let target = ferroscript_cast_target(validator, nullable, *hty);
++            let known = ferroscript_known(validator, environ, r, target);
++            match known {
++                Known::Always => {}
++                Known::UnlessNull => {
++                    let is_null = environ.translate_ref_is_null(builder.cursor(), r, *r_ty)?;
++                    environ.trapnz(builder, is_null, crate::TRAP_CAST_FAILURE);
++                }
++                Known::Unknown => {
++                    let heap_type = environ.convert_heap_type(*hty)?;
++                    let cast_okay = environ.translate_ref_test(
++                        builder,
++                        WasmRefType {
++                            heap_type,
++                            nullable,
++                        },
++                        r,
++                        *r_ty,
++                    )?;
++                    environ.trapz(builder, cast_okay, crate::TRAP_CAST_FAILURE);
++                }
++            }
++            if let (Some(target), false) = (target, known == Known::Always) {
++                environ.stacks.cast_facts.add(r, target);
++            }
+             environ.stacks.push1(r);
+         }
+         Operator::BrOnCast {
+@@ -3088,8 +3096,12 @@
+                 unreachable!("validation")
+             };
+ 
++            let target =
++                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
+             let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
+-            let cast_is_okay = environ.translate_ref_test(builder, to_ref_type, r, *r_ty)?;
++            let cast_is_okay = ferroscript_ref_test(
++                validator, builder, environ, to_ref_type, target, r, *r_ty,
++            )?;
+ 
+             let (cast_succeeds_block, inputs) = translate_br_if_args(*relative_depth, environ);
+             let cast_fails_block = builder.create_block();
+@@ -3123,8 +3135,12 @@
+                 unreachable!("validation")
+             };
+ 
++            let target =
++                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
+             let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
+-            let cast_is_okay = environ.translate_ref_test(builder, to_ref_type, r, *r_ty)?;
++            let cast_is_okay = ferroscript_ref_test(
++                validator, builder, environ, to_ref_type, target, r, *r_ty,
++            )?;
+ 
+             let (cast_fails_block, inputs) = translate_br_if_args(*relative_depth, environ);
+             let cast_succeeds_block = builder.create_block();
+@@ -3147,6 +3163,9 @@
+             // The next Wasm instruction is executed when the cast succeeded and
+             // we did not branch away.
+             builder.switch_to_block(cast_succeeds_block);
++            if let Some(target) = target {
++                environ.stacks.cast_facts.add(r, target);
++            }
+         }
+ 
+         Operator::AnyConvertExtern => {
+@@ -3539,9 +3558,11 @@
+                 }
+                 _ => unreachable!(),
+             }
++            ferroscript_enter_else(environ, i);
+         }
+         Operator::End => {
+             let frame = environ.stacks.control_stack.pop().unwrap();
++            ferroscript_leave_frame(environ, &frame, false);
+ 
+             frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
+ 
+@@ -4112,6 +4133,161 @@
+         .push1(builder.ins().fcmp(cc, bitcast_a, bitcast_b))
+ }
+ 
++/// Ferroscript: the validator's canonical form of a cast's target type.
++fn ferroscript_cast_target(
++    validator: &FuncValidator<impl WasmModuleResources>,
++    nullable: bool,
++    mut heap_type: wasmparser::HeapType,
++) -> Option<wasmparser::RefType> {
++    validator
++        .resources()
++        .check_heap_type(&mut heap_type, 0)
++        .ok()?;
++    wasmparser::RefType::new(nullable, heap_type)
++}
++
++/// Ferroscript: what the operand's validated type and earlier tests already
++/// say about testing `value` against `target` (`cast_facts.rs`).
++fn ferroscript_known(
++    validator: &FuncValidator<impl WasmModuleResources>,
++    environ: &mut FuncEnvironment<'_>,
++    value: Value,
++    target: Option<wasmparser::RefType>,
++) -> Known {
++    let operand = environ.stacks.cast_facts.operand.take();
++    match (operand, target) {
++        (Some(operand), Some(target)) => {
++            environ
++                .stacks
++                .cast_facts
++                .known(validator.resources(), value, operand, target)
++        }
++        _ => Known::Unknown,
++    }
++}
++
++/// Ferroscript: `ref.test`, answered without inspecting the object when the
++/// operand's type or an earlier test decides it.
++fn ferroscript_ref_test(
++    validator: &FuncValidator<impl WasmModuleResources>,
++    builder: &mut FunctionBuilder,
++    environ: &mut FuncEnvironment<'_>,
++    test_ty: WasmRefType,
++    target: Option<wasmparser::RefType>,
++    value: Value,
++    value_ty: WasmRefType,
++) -> WasmResult<Value> {
++    Ok(match ferroscript_known(validator, environ, value, target) {
++        Known::Always => builder.ins().iconst(I32, 1),
++        Known::UnlessNull => {
++            let is_null = environ.translate_ref_is_null(builder.cursor(), value, value_ty)?;
++            builder.ins().bxor_imm(is_null, 1)
++        }
++        Known::Unknown => environ.translate_ref_test(builder, test_ty, value, value_ty)?,
++    })
++}
++
++/// Ferroscript: an `if` at control stack index `index` turns to its `else`.
++fn ferroscript_enter_else(environ: &mut FuncEnvironment<'_>, index: usize) {
++    let reachable = matches!(
++        environ.stacks.control_stack[index],
++        ControlStackFrame::If {
++            head_is_reachable: true,
++            ..
++        }
++    );
++    environ.stacks.cast_facts.enter_else(reachable);
++}
++
++/// Ferroscript: the facts of a frame that just ended no longer hold, except
++/// what an `if`'s condition proved when only one of its arms reaches the code
++/// after it. `end_reachable` is whether the end of the arm that just ended is.
++fn ferroscript_leave_frame(
++    environ: &mut FuncEnvironment<'_>,
++    frame: &ControlStackFrame,
++    end_reachable: bool,
++) {
++    let scope: Scope = environ.stacks.cast_facts.pop_scope();
++    debug_assert_eq!(
++        environ.stacks.cast_facts.scopes(),
++        environ.stacks.control_stack.len()
++    );
++    let fact = match *frame {
++        ControlStackFrame::If {
++            head_is_reachable: true,
++            exit_is_branched_to: false,
++            consequent_ends_reachable,
++            ..
++        } => match (consequent_ends_reachable, end_reachable) {
++            // No `else`: the code after the `if` is reached from the head
++            // when the condition is false, or from the consequent's end.
++            (None, false) => scope.alternative,
++            (Some(false), true) => scope.alternative,
++            (Some(true), false) => scope.consequent,
++            _ => None,
++        },
++        _ => None,
++    };
++    if let Some((value, ty)) = fact {
++        environ.stacks.cast_facts.add(value, ty);
++    }
++}
++
++/// Ferroscript: a struct or array access needs no null check when its
++/// reference is known not to be null, and proves it is not when it did not
++/// trap.
++fn ferroscript_gc_access(
++    validator: &FuncValidator<impl WasmModuleResources>,
++    op: &Operator,
++    operand_types: &[WasmValType],
++    environ: &mut FuncEnvironment<'_>,
++) {
++    environ.stacks.cast_facts.non_null_access = None;
++    let (depth, type_index) = match *op {
++        Operator::StructGet {
++            struct_type_index, ..
++        }
++        | Operator::StructGetS {
++            struct_type_index, ..
++        }
++        | Operator::StructGetU {
++            struct_type_index, ..
++        } => (0, Some(struct_type_index)),
++        Operator::StructSet {
++            struct_type_index, ..
++        } => (1, Some(struct_type_index)),
++        Operator::ArrayLen => (0, None),
++        Operator::ArrayGet { array_type_index }
++        | Operator::ArrayGetS { array_type_index }
++        | Operator::ArrayGetU { array_type_index } => (1, Some(array_type_index)),
++        Operator::ArraySet { array_type_index } => (2, Some(array_type_index)),
++        _ => return,
++    };
++    let Some(WasmValType::Ref(ty)) = operand_types
++        .len()
++        .checked_sub(depth + 1)
++        .map(|index| operand_types[index])
++    else {
++        return;
++    };
++    let reference = environ.stacks.stack[environ.stacks.stack.len() - 1 - depth];
++    if !ty.nullable || environ.stacks.cast_facts.non_null(reference, None) {
++        environ.stacks.cast_facts.non_null_access = Some(reference);
++        return;
++    }
++    // The access traps on null, so the reference is not null after it.
++    let heap_type = match type_index {
++        Some(index) => wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index)),
++        None => wasmparser::HeapType::Abstract {
++            shared: false,
++            ty: wasmparser::AbstractHeapType::Array,
++        },
++    };
++    if let Some(ty) = ferroscript_cast_target(validator, false, heap_type) {
++        environ.stacks.cast_facts.add(reference, ty);
++    }
++}
++
+ fn translate_br_if(
+     relative_depth: u32,
+     builder: &mut FunctionBuilder,
+--- a/src/translate/func_translator.rs
++++ b/src/translate/func_translator.rs
+@@ -373,6 +373,24 @@
+         Some(&operand_types[..])
+     });
+ 
++    // Ferroscript: casts compare their operand's validated type with the
++    // target in the validator's canonical form (`cast_facts.rs`).
++    if matches!(
++        op,
++        wasmparser::Operator::RefTestNonNull { .. }
++            | wasmparser::Operator::RefTestNullable { .. }
++            | wasmparser::Operator::RefCastNonNull { .. }
++            | wasmparser::Operator::RefCastNullable { .. }
++            | wasmparser::Operator::BrOnCast { .. }
++            | wasmparser::Operator::BrOnCastFail { .. }
++            | wasmparser::Operator::RefAsNonNull
++    ) {
++        environ.stacks.cast_facts.operand = match validator.get_operand_type(0) {
++            Some(Some(wasmparser::ValType::Ref(ty))) => Some(ty),
++            _ => None,
++        };
++    }
++
+     validator.op(pos, &op)?;
+ 
+     Ok(operand_types)
+--- a/src/translate/mod.rs
++++ b/src/translate/mod.rs
+@@ -10,6 +10,7 @@
+ //! it's in a transitionary period of being slurped up into
+ //! `wasmtime-cranelift`.
+ 
++mod cast_facts;
+ mod code_translator;
+ mod environ;
+ mod func_translator;
+--- a/src/translate/stack.rs
++++ b/src/translate/stack.rs
+@@ -293,6 +293,9 @@
+     /// Is the current translation state still reachable? This is false when translating operators
+     /// like End, Return, or Unreachable.
+     pub(crate) reachable: bool,
++    /// Ferroscript: what earlier tests and casts proved about references,
++    /// with one scope per control frame (`cast_facts.rs`).
++    pub(crate) cast_facts: super::cast_facts::CastFacts,
+ }
+ 
+ // Public methods that are exposed to non- API consumers.
+@@ -314,6 +317,7 @@
+             block_param_vars: SecondaryMap::new(),
+             handlers: HandlerState::default(),
+             reachable: true,
++            cast_facts: Default::default(),
+         }
+     }
+ 
+@@ -324,6 +328,7 @@
+         debug_assert!(self.handlers.is_empty());
+         self.block_param_vars.clear();
+         self.reachable = true;
++        self.cast_facts.clear();
+     }
+ 
+     /// Initialize the state for compiling a function with the given signature.
+@@ -462,6 +467,7 @@
+         try_table_info: Option<(HandlerStateCheckpoint, Vec<Block>)>,
+     ) {
+         debug_assert!(num_param_types <= self.stack.len());
++        self.cast_facts.push_scope();
+         self.control_stack.push(ControlStackFrame::Block {
+             destination: following_code,
+             original_stack_size: self.stack.len() - num_param_types,
+@@ -508,6 +514,7 @@
+         num_result_types: usize,
+     ) {
+         debug_assert!(num_param_types <= self.stack.len());
++        self.cast_facts.push_scope();
+         self.control_stack.push(ControlStackFrame::Loop {
+             header,
+             destination: following_code,
+@@ -550,6 +557,7 @@
+             }
+         }
+ 
++        self.cast_facts.push_scope();
+         self.control_stack.push(ControlStackFrame::If {
+             destination,
+             else_data,
