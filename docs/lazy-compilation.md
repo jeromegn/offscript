@@ -9,7 +9,9 @@ The initial recovery checkpoint failed Acorn steady parsing. The isolated
 property-site ordering fix restores repeated parsing to within 0.72% of eager
 instructions on that workload, while first-use compilation and peak memory
 remain higher. The historical within-5% result below is not evidence for the
-recovery; see the new paired measurements and pending final gates above.
+recovery. The final combined candidate passed the unchanged merge queue and
+explicit lazy conformance checks at runtime checkpoint `bbee408b`; it remains
+opt-in. See the new paired measurements and acceptance record above.
 
 Status: the cache, page units (one unit per page, an entry per script,
 inline scripts compiled at load) and linked script units (one cached unit
@@ -689,8 +691,11 @@ iteration (34.7 s, the longest 10.2 s, again one giant function).
 
 ### Test262
 
-Current recovery conformance validation is in progress; no historical result
-is inferred from this placeholder. A forced-lazy run uses the normal batched
+The recovered combined candidate's forced-lazy selection matched all 22,946
+trunk statuses, including 40 inherited nonpasses, and recorded 32,327 runtime
+batch compilations. Its ordinary-mode merge-queue checks also passed. These
+are new recovery results, not inferred historical validation. A forced-lazy
+run uses the normal batched
 executor's `execute_units` path, with actual lazy statistics checked. Its
 whole-batch fallback can be eager. A one-case out-of-process compile disables
 forced lazy compilation, so `--batch-size 1` is not lazy coverage. Exact

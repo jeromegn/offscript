@@ -9,8 +9,9 @@ The initial `807a554d` checkpoint failed the Acorn steady parsing check. The
 reviewed property-site ordering fix `4d6e72f7` restores repeated parsing to
 within 0.72% of eager instruction cost in the isolated paired experiment.
 First-use compilation and peak memory remain materially higher. The combined
-candidate still awaits the integrator's final conformance and merge gates;
-this remains opt-in, with no default-use or browser-performance claim.
+candidate passed final conformance and the unchanged merge queue and was
+accepted as runtime checkpoint `bbee408b` on 2026-10-31. This remains opt-in,
+with no default-use or browser-performance claim.
 
 ## Provenance
 
@@ -43,7 +44,7 @@ included.
 
 Exact production file hashes, resource limits and snapshot identities are in
 `/data/ferro-agents/recovery-20261031/evidence/lazy-recovery/implementation-provenance.json`.
-The test262-profile CLI for this checkpoint has SHA-256
+The test262-profile CLI for the first `807a554d` checkpoint has SHA-256
 `8da147ff7dabe759601e0d4f1adc4d95673849b626ba32f5d4211d0ef4bd2cd9`.
 Release-build provenance is recorded independently by the integrator in the
 same evidence directory. Historical performance tables in
@@ -156,8 +157,9 @@ Atomics timeout evidence; it does not imply the entire Atomics suite passed.
 Reports, exact wrapper commands, resource settings, source/binary identities
 and row/process analyses are in `semantics-review.md`,
 `test262-run-manifest.json`, `test262-sample-lazy/` and
-`test262-atomics-{lazy,eager}/` under the evidence directory. The runner and
-ledger were not changed.
+`test262-atomics-{lazy,eager}/` under the evidence directory. The runner was
+unchanged. Agents did not edit the ledger; the integrator's merge queue
+advances its ordinary-mode ledger only after acceptance.
 
 The broader optimized forced-lazy selection at `f76dbd3a` (embedding source
 fix `f4512e36`, before the property-site merge) completed **22,946 variants**:
@@ -171,7 +173,15 @@ deferred-body proof. Evidence and exact commands are in
 `test262-core-run-manifest.json`, `test262-core-lazy/`,
 `test262-core-lazy-analysis.json` and `test262-core-lazy-summary.json`. Its CLI
 SHA-256 is `d32193195d4ca0261d92a4efb7f9a9f8890fbc7eb16d127cab8d07f2fe04f224`.
-The combined property-site candidate needs the integrator's final gates.
+The final combined `bc709236` candidate was rerun using an immutable
+test262-profile CLI with SHA-256
+`3db954bf0abb43afc423bcef68640eb4b9cd26f44f6d76178bba1ffee22ea015`.
+All **22,946 exact statuses matched the snapshotted trunk ledger**, including
+the same 40 nonpasses. It again recorded 32,327 successful runtime lazy batch
+compilations, with no crashes, timeouts, compilation failures, runner fallback
+or truncated stderr. This final run took 221.8 seconds; reports and hashes are
+in `test262-final-run-manifest.json`, `test262-final-lazy/` and
+`test262-final-lazy-analysis.json`.
 
 Normal Test262 batches first use
 `execute_units`, which can force lazy compilation; whole-batch fallback may be
@@ -186,6 +196,34 @@ code, the creating function's closure and code-table slot, descriptors/source
 retained for live programs, and compiler-thread runtime views. Profiles can
 keep load-time functions eager, but an inaccurate profile moves compilation
 into a cached visit. Batch caching is a later relocation/ownership feature.
+
+### Accepted merge-queue result
+
+The unchanged `scripts/merge-queue.py` accepted runtime merge
+`bbee408b7cb843f4b8dca58d8204def78f7e7ff6` from base `a0f159d9`:
+
+- 205 Rust tests passed; 14 manual tests remained ignored. Supplemental
+  global-TDZ 3/3 and REPL 5/5 passed, for 213 Rust checks in total.
+- 472 JavaScript cases passed across default and unoptimized configurations.
+- Shipping-configuration Test262 sample 559 and selected paths 22,946 had no
+  baseline-pass regressions, in addition to the explicit lazy run above.
+- All 34 release-performance comparisons passed. Budgets were instructions
+  3%, Zoo score 5%, compile cost 15%, and emitted size 2%; no waivers were used.
+  Emitted sizes were unchanged in the gate's ordinary-mode workloads.
+
+The first performance attempt rejected Splay's best score (-6.97%). Its Wasm
+was byte-identical and instructions essentially equal. The queue's built-in
+rerun passed every metric, including Splay score +2.58%; budgets were not
+relaxed. Complete integrity-checked reports, both performance attempts,
+release binaries/hashes and invocation are preserved in
+`/data/ferro-agents/recovery-20261031/evidence/lazy-merge-gate/`.
+The accepted release CLI SHA-256 is
+`044c7eb5f5b5fa483b35ecc95930f9bbb09fb9fc6315c61c450961e8e32e3e00`.
+The golden worktree was refreshed at the accepted runtime commit.
+
+Original work was preserved: the final independent check found all 1,328
+manifest-listed files in 319 original worktrees unchanged, including all 15
+lazy-lane files matching snapshot `ca37cc77`.
 
 ### Paired release measurements at the frozen checkpoint
 
@@ -302,8 +340,28 @@ First work, estimated as `N1 − N0`, still costs 12.173 G guided instructions
 versus 7.656 G eager (**+59%**); the guest first parse takes about 610 versus
 242 ms. Three batches compile on first use in each new store. N4 peak RSS is
 267.3 MiB versus 213.0 MiB (**+25.5%**). These costs remain despite the steady
-repair: lazy bodies and compiler work are materialized on demand, retained
-for the store, and batches have no native cache across stores. The choice to
+repair: lazy bodies and compiler work are materialized on demand. Batch code
+lives with the store; idle compiler threads can retain runtime views after
+the store is released. Batches have no native cache across stores. The choice to
 defer bodies trades load work for first-use latency and memory; a load-only
-profile does not predict a later parsing workload. Further memory diagnostics
-and the combined candidate's normal merge gates remain the integrator's work.
+profile does not predict a later parsing workload.
+
+Separate `TIMINGS=1` N4 diagnostics recorded 13 collections in both modes:
+copied surviving bytes were 185,018,128 eager versus 185,050,256 guided
+(+0.017%), last post-GC occupancy 41,839,952 versus 41,861,280 bytes, and
+capacity differed by only 128 KiB. Normal GC residency was about 184.43 MiB
+in both modes. These counters do not measure total allocation traffic.
+Normal process residency was 190.9 MiB anonymous/21.5 MiB file-backed eager
+versus 214.8/52.5 MiB guided. The difference is not explained by a larger live
+GC graph or copying traffic; compiler/runtime-view/module/allocator retention
+and mapped compiler/code support remain host-side costs whose exact split was
+not measured. Diagnostic RSS is not substituted for normal RSS because
+`TIMINGS=1` resets the kernel peak counter. Evidence is in
+`runs/acorn-sites-gc-4d6e/` and `sites-4d6e-summary.md`.
+
+Retention bounds are separate: the source registry and recent lazy-program
+cache each have a 64-MiB budget; the latter also limits recent entries to 256.
+Up to two idle compiler threads retain runtime views and up to four store-name
+maps each. Those map counts are bounded, not their total byte size. Live
+descriptors, linked modules, table entries and GC data depend on the programs
+and stores kept alive. This is not a cap on total process memory.
