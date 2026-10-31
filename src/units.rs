@@ -1272,7 +1272,12 @@ fn finish_unit(
     )?;
     crate::timings::time("drop module", || drop(module));
     let wasm = crate::timings::time("prune names", || crate::wasm_names::prune(wasm))?;
-    let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
+    // Lazy descriptors also name scripts without source-defined functions
+    // (including the drain script), which the reflection table omits.
+    let wasm = match &lazy_program {
+        Some(program) => crate::script_sources::embed(wasm, program.scripts.iter().map(|script| &script.identity)),
+        None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
+    };
     crate::timings::size("unit Wasm", wasm.len());
     Ok(crate::Artifact {
         legacy_wat: String::new(),

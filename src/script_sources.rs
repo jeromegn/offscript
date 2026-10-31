@@ -318,7 +318,7 @@ pub(crate) fn link(linker: &mut wasmtime::Linker<crate::host::Host>) -> wasmtime
 
 /// Append the registered text of `scripts` to `wasm` as a custom section, when
 /// embedding is enabled. Does nothing without scripts.
-pub(crate) fn embed(wasm: Vec<u8>, scripts: &[(u64, u32)]) -> Vec<u8> {
+pub(crate) fn embed<'a>(wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u32)>) -> Vec<u8> {
     if EMBED.load(Ordering::Relaxed) {
         append_section(wasm, scripts)
     } else {
@@ -326,10 +326,7 @@ pub(crate) fn embed(wasm: Vec<u8>, scripts: &[(u64, u32)]) -> Vec<u8> {
     }
 }
 
-fn append_section(mut wasm: Vec<u8>, scripts: &[(u64, u32)]) -> Vec<u8> {
-    if scripts.is_empty() {
-        return wasm;
-    }
+fn append_section<'a>(mut wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u32)>) -> Vec<u8> {
     let mut payload = Vec::new();
     for &identity in scripts {
         let Some(script) = lookup(identity) else { continue };
