@@ -1074,10 +1074,46 @@ mod tests {
             crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], lazy)
         })
         .expect("lazy unit");
+        let program = artifact.lazy_program.as_ref().expect("lazy descriptor owner");
+        assert!(program.functions() > 0, "the semantic fixture must emit real lazy stubs");
+        eprintln!("lazy-test: deferred {} functions in {} batches (batch_bytes={}, optimized={})", program.functions(), program.batches(), lazy.batch_bytes, options.optimize_bindings);
         let (store, _, result) = testing::start(options, &artifact.wasm, true);
         let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
         assert!(matches!(result, Ok(0)), "lazy unit failed: {result:?}; output: {stdout}");
         stdout
+    }
+
+    fn run_eager(options: crate::JavascriptOptions, source: &str) -> String {
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {})
+        }).expect("eager unit");
+        assert!(artifact.lazy_program.is_none(), "eager comparison requires FERROSCRIPT_LAZY unset");
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
+        let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+        assert!(matches!(result, Ok(0)), "eager fixture failed: {result:?}; output: {stdout}");
+        stdout
+    }
+
+    #[test]
+    fn recovery_fixtures_match_eager_with_real_stubs() {
+        let fixtures = [
+            ("closures", include_str!("../tests/js/lazy-recovery-closures.js")),
+            ("protocol", include_str!("../tests/js/lazy-recovery-protocol.js")),
+            ("reflection", include_str!("../tests/js/lazy-recovery-reflection.js")),
+            ("fallback", include_str!("../tests/js/lazy-recovery-fallback.js")),
+        ];
+        for (name, source) in fixtures {
+            let source = if name == "fallback" { format!("var lazyRecoveryDynamic = true;\n{source}") } else { source.to_owned() };
+            for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+                let eager = run_eager(options, &source);
+                assert_eq!(eager, format!("lazy recovery {name} ok\n"));
+                for batch_bytes in [64 * 1024, 1] {
+                    eprintln!("lazy-recovery-fixture: {name}, optimized={}, batch_bytes={batch_bytes}", options.optimize_bindings);
+                    let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                    assert_eq!(run_lazy(options, &source, &lazy), eager, "{name}, {options:?}, batch_bytes={batch_bytes}");
+                }
+            }
+        }
     }
 
     #[test]
