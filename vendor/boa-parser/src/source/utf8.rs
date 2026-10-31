@@ -63,10 +63,7 @@ impl<R: Read> ReadChar for UTF8Input<R> {
                 return Ok(taken);
             }
             let block = &self.buffer[self.position..self.filled];
-            let run = block
-                .iter()
-                .position(|&byte| byte >= 0x80 || byte == stop || byte == b'\\' || byte == b'\n' || byte == b'\r')
-                .unwrap_or(block.len());
+            let run = plain_ascii_run(block, stop);
             out.extend(block[..run].iter().map(|&byte| u16::from(byte)));
             self.position += run;
             taken += run;
@@ -106,6 +103,32 @@ impl<R: Read> ReadChar for UTF8Input<R> {
 
         Ok(Some(ch))
     }
+}
+
+/// FerroScript: the length of the prefix of `block` without a byte that is
+/// `stop`, a backslash, `\n`, `\r` or not ASCII; eight bytes a step.
+fn plain_ascii_run(block: &[u8], stop: u8) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    // A lane's high bit is set where the lane's byte equals `byte` (or is
+    // not ASCII, which `special` also catches).
+    let equal = |word: u64, byte: u8| {
+        let zero = word ^ (ONES * u64::from(byte));
+        zero.wrapping_sub(ONES) & !zero
+    };
+    let mut at = 0;
+    while let Some(chunk) = block.get(at..at + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        let special = (word | equal(word, stop) | equal(word, b'\\') | equal(word, b'\n') | equal(word, b'\r')) & HIGH;
+        if special != 0 {
+            return at + (special.trailing_zeros() / 8) as usize;
+        }
+        at += 8;
+    }
+    at + block[at..]
+        .iter()
+        .position(|&byte| byte >= 0x80 || byte == stop || byte == b'\\' || byte == b'\n' || byte == b'\r')
+        .unwrap_or(block.len() - at)
 }
 
 /// Mask of the value bits of a continuation byte.

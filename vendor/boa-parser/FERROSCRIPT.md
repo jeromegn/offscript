@@ -18,3 +18,15 @@ quote, a backslash, a line end or a non-ASCII character) from the input's
 buffer in one step (`ReadChar::take_ascii_run`, implemented by `UTF8Input`);
 the literal's units and the cursor's position are the same as reading them
 one at a time.
+`UTF8Input` finds the end of such a run eight bytes at a time.
+
+`\uXXXX` and `\xXX` escapes take their digits' value directly instead of
+building a string for `from_str_radix`. That also rejects a `+` among the
+digits (`"\u+041"`), which `from_str_radix` accepted and the grammar does
+not allow.
+
+`AssignmentExpression` returns a string, numeric (not BigInt), boolean or
+null literal that a `,`, `}`, `]` or `)` follows directly, as
+`PrimaryExpression` would make it, instead of descending through every
+precedence level, each of which peeks past it. The token after the literal
+is lexed with the division goal, as those levels lex it.

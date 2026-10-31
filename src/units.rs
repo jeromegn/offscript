@@ -78,6 +78,10 @@ pub struct Manifest {
     pub template_sites: usize,
     /// Hash of the runtime Wasm; part of every unit's import namespace.
     pub id: String,
+    /// The Wasm's `wasm_check`, which a load compares instead of `id`:
+    /// hashing 1.4 MB with FNV took a millisecond of every process's first
+    /// unit.
+    pub wasm_check: u64,
     /// Final type definitions in order: the names each defines, and its text.
     pub types: Vec<(Vec<String>, String)>,
     /// Code tables: element signature and entries, which units extend.
@@ -202,6 +206,13 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// A fast check that stored Wasm is the Wasm a manifest describes
+/// (`Manifest::wasm_check`).
+fn wasm_check(wasm: &[u8]) -> u64 {
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::with_seed(0x6665_7272_6f73_6372).hash_one(wasm)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -479,7 +490,8 @@ pub struct Runtime {
     pub variant: Variant,
     pub options: crate::JavascriptOptions,
     pub wasm: Vec<u8>,
-    pub manifest: Manifest,
+    /// Shared with the process's other compiler threads' views.
+    pub manifest: std::sync::Arc<Manifest>,
     baseline: WasmTranslator,
     /// The baseline's globals, which a unit does not define again.
     baseline_globals: HashSet<String>,
@@ -529,6 +541,7 @@ impl Runtime {
         let mut manifest = manifest.context("runtime manifest")?;
         dump("runtime", &artifact.wat);
         manifest.id = format!("{:016x}", fnv(&artifact.wasm));
+        manifest.wasm_check = wasm_check(&artifact.wasm);
         manifest.names = state
             .names
             .iter()
@@ -545,7 +558,7 @@ impl Runtime {
             variant,
             options,
             wasm: artifact.wasm,
-            manifest,
+            manifest: std::sync::Arc::new(manifest),
             baseline_globals: baseline.module.globals.keys().cloned().collect(),
             baseline,
             fingerprint,
@@ -751,6 +764,7 @@ fn describe(
         template_source: 0,
         template_sites: 0,
         id: String::new(),
+        wasm_check: 0,
         types,
         tables,
         functions: Entities::new(functions)?,
@@ -1367,27 +1381,21 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
              local.get $failed"
         ),
     );
-    // The inline script's text, copied into a string, compiled and run as a
-    // script.
+    // The inline script's text, compiled and run as a script. The text stays
+    // where the host wrote it, as a static string: the compiler's staging
+    // copies a static string's units with one memory.copy, where a string
+    // built from them unit by unit (and written back the same way) took a
+    // quarter of the instructions of compiling the YouTube inline scripts.
     crate::ecmascript::raw(
         module,
         "fs_page_inline_run",
         &[],
         None,
-        &[("$units", T::r#ref("$I32Array")), ("$i", T::I32), ("$at", T::I32)],
+        &[],
         &format!(
-            "global.get $fs_page_inline_offset local.set $at
-             global.get $fs_page_inline_length array.new_default $I32Array local.set $units
-             block $done loop $next
-               local.get $i global.get $fs_page_inline_length i32.ge_s br_if $done
-               local.get $units local.get $i
-               local.get $at local.get $i i32.const 1 i32.shl i32.add i32.load16_u
-               array.set $I32Array
-               local.get $i i32.const 1 i32.add local.set $i br $next
-             end end
-             i32.const {kind}
+            "i32.const {kind}
              i32.const -1 i32.const 0 call $new_static_string
-             local.get $units call $fs_string_from_units
+             global.get $fs_page_inline_offset global.get $fs_page_inline_length call $new_static_string
              call ${compile}
              drop",
             kind = DynamicKind::Script as i32,
@@ -2600,7 +2608,7 @@ thread_local! {
 /// takes seconds and gigabytes.
 struct Built {
     wasm: Vec<u8>,
-    manifest: Manifest,
+    manifest: std::sync::Arc<Manifest>,
 }
 
 type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::sync::Arc<Built>, String>>>;
@@ -3015,11 +3023,12 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
     use crate::timings::time;
+    // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
     let manifest: Manifest = time("runtime manifest", || {
-        serde_json::from_slice(&store.read(&format!("{name}.json"), STORED_LIMIT)?).ok()
+        postcard::from_bytes(&store.read(&format!("{name}.manifest"), STORED_LIMIT)?).ok()
     })?;
     let wasm = store.read(&format!("{name}.wasm"), STORED_LIMIT)?;
-    if manifest.version != VERSION || manifest.id != format!("{:016x}", fnv(&wasm)) {
+    if manifest.version != VERSION || manifest.wasm_check != wasm_check(&wasm) {
         return None;
     }
     let baseline = time("runtime view", || unit_baseline(variant, options, &manifest)).ok()?;
@@ -3028,7 +3037,7 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
         variant,
         options,
         wasm,
-        manifest,
+        manifest: std::sync::Arc::new(manifest),
         baseline_globals: baseline.module.globals.keys().cloned().collect(),
         baseline,
         fingerprint,
@@ -3044,7 +3053,7 @@ fn save(runtime: &Runtime) {
     let name = &stored.name;
     // The manifest goes last: a reader checks the Wasm against its id.
     let saved = store.write(&format!("{name}.wasm"), &runtime.wasm).and_then(|()| {
-        store.write(&format!("{name}.json"), &serde_json::to_vec(&runtime.manifest)?)
+        store.write(&format!("{name}.manifest"), &postcard::to_allocvec(&*runtime.manifest)?)
     });
     if saved.is_ok() {
         store.retire(&stored.owner, &stored.current);
@@ -3619,6 +3628,26 @@ print(eval("var local = read(10); local * 2"));"#;
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
             assert_eq!(run_units(options, &[script]), ["ok\n"]);
         }
+    }
+
+    /// Escapes in string literals: hex digits only (`\u+041` is a
+    /// SyntaxError, as the grammar's Hex4Digits requires), and literals that
+    /// end an expression in arrays, objects and calls (Boa's shortcut).
+    #[test]
+    fn string_escapes_and_literal_values() {
+        let script = r#"
+            print(eval('"\\u0041\\x42\\u{43}"'));
+            try { eval('"\\u+041"'); print("accepted"); } catch (e) { print(e.name); }
+            try { eval('"\\x+4"'); print("accepted"); } catch (e) { print(e.name); }
+            var data = eval('({ a: [1, "two", true, null, 2.5], b: { c: "d" }, e: f("g") })'.replace("f(", "String("));
+            print(JSON.stringify(data));
+            print(eval('[1 / 2, "a" + "b", 3 > 2, (4), [5][0], "x".length]').join());
+        "#;
+        let outputs = run_units(Default::default(), &[script, "print(1);"]);
+        assert_eq!(
+            outputs[0],
+            "ABC\nSyntaxError\nSyntaxError\n{\"a\":[1,\"two\",true,null,2.5],\"b\":{\"c\":\"d\"},\"e\":\"g\"}\n0.5,ab,true,4,5,1\n"
+        );
     }
 
     #[test]

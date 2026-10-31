@@ -97,6 +97,15 @@ impl<R> Tokenizer<R> for StringLiteral {
     }
 }
 
+/// FerroScript: the value of hexadecimal digit characters (`HexDigit`), or
+/// `None` if one is not a hex digit.
+fn hex_value(digits: &[u32]) -> Option<u32> {
+    digits.iter().try_fold(0, |value, &digit| {
+        let digit = char::from_u32(digit)?.to_digit(16)?;
+        Some(value << 4 | digit)
+    })
+}
+
 impl StringLiteral {
     /// Checks if a character is `LineTerminator` as per ECMAScript standards.
     ///
@@ -315,20 +324,9 @@ impl StringLiteral {
                 .next_char()?
                 .ok_or_else(|| Error::syntax("invalid Unicode escape sequence", start_pos))?;
 
-            let mut s = String::with_capacity(buffer.len());
-            for c in buffer {
-                if let Some(c) = char::from_u32(c) {
-                    s.push(c);
-                } else {
-                    return Err(Error::syntax("invalid Unicode escape sequence", start_pos));
-                }
-            }
-
-            let Ok(code_point) = u16::from_str_radix(&s, 16) else {
-                return Err(Error::syntax("invalid Unicode escape sequence", start_pos));
-            };
-
-            Ok(u32::from(code_point))
+            // FerroScript: the digits' value directly, without a string.
+            hex_value(&buffer)
+                .ok_or_else(|| Error::syntax("invalid Unicode escape sequence", start_pos))
         }
     }
 
@@ -347,26 +345,9 @@ impl StringLiteral {
             .next_char()?
             .ok_or_else(|| Error::syntax("invalid Hexadecimal escape sequence", start_pos))?;
 
-        let mut s = String::with_capacity(buffer.len());
-        for c in buffer {
-            if let Some(c) = char::from_u32(c) {
-                s.push(c);
-            } else {
-                return Err(Error::syntax(
-                    "invalid Hexadecimal escape sequence",
-                    start_pos,
-                ));
-            }
-        }
-
-        let Ok(code_point) = u16::from_str_radix(&s, 16) else {
-            return Err(Error::syntax(
-                "invalid Hexadecimal escape sequence",
-                start_pos,
-            ));
-        };
-
-        Ok(u32::from(code_point))
+        // FerroScript: the digits' value directly, without a string.
+        hex_value(&buffer)
+            .ok_or_else(|| Error::syntax("invalid Hexadecimal escape sequence", start_pos))
     }
 
     fn take_legacy_octal_escape_sequence<R>(

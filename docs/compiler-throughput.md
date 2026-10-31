@@ -342,18 +342,62 @@ Octane CodeLoad is unchanged (7.28 G to 7.27 G instructions per iteration):
 it is Cranelift's compile of the jQuery unit and our passes over it
 (`numeric_locals`, instruction clones), not names or sources.
 
+### Inline scripts and the runtime view, third round (lane load-compile-3)
+
+Release builds, trunk `9fa320e6` against this branch, instructions from
+`perf stat -e instructions:u` (wall times on the loaded host are noisy).
+Trunk by then executed the YouTube page's external scripts in 0.38 G
+instructions, so its three inline scripts were over half of a cached visit.
+
+| | trunk `9fa320e6` | now |
+| --- | ---: | ---: |
+| full cached visit (`bench.py page`), instructions | 0.87 G | 0.66 G |
+| of which the three inline scripts | 0.49 G | 0.28 G |
+| wall (min), loaded host | 228 ms (169) | 107 ms (102) |
+| peak RSS; anonymous MiB after the scripts | 130; 51 | 120; 45 |
+| shim and the three inline scripts alone | 528 M | 312 M |
+| `print(1)`'s unit compile, runtime cached | 108.8 M | 94.9 M |
+
+- **The inline script's text.** `fs_page_inline_run` copied the text the
+  host wrote into memory into an `I32Array` a unit at a time, built a
+  string from it, and the dynamic compiler's staging wrote it back to
+  memory a unit at a time. The text is now passed as a static string over
+  the host's copy, which the staging copies with one `memory.copy`: shim
+  and inline scripts 459 M to 321 M instructions.
+- **The runtime view's manifest** is stored with postcard instead of JSON
+  (`{name}.manifest`; 3-4 ms of every process's first unit before), checked
+  against its Wasm with a foldhash `wasm_check` instead of hashing the
+  1.4 MB Wasm with FNV, and shared between compiler threads' views
+  (`Arc<Manifest>`). The view's load: 44 M to 31 M instructions.
+- **`call_protocol::mark`** decoded every data segment of the unit to a
+  string (every runtime name and a large literal's 1.25 MB JSON text) to
+  find the few names of scalar entries: 31 M instructions on the inline
+  scripts. It now compares segments' bytes with those names' UTF-16 bytes,
+  only for segments no longer than the longest.
+- **Boa**: `\u`/`\x` escapes without a string per escape, the ASCII run
+  scan eight bytes at a time, and a shortcut for literals that end an
+  `AssignmentExpression` (`vendor/boa-parser/FERROSCRIPT.md`).
+- **JSON-literal text**: runs of units that need no escape are copied at
+  once; ASCII sources are narrowed from memory and their line starts found
+  eight bytes at a time.
+
+Whole modules and units are byte-identical to trunk (458).
+
 ## What is left
 
 In expected order of benefit for load-time compiles:
 
-1. Inline scripts: boa's parse (about 80 M instructions for the three
-   YouTube inline scripts, a third of their compile), JSON-literal text
-   generation and the runtime's `JSON.parse` of it.
-2. The runtime view on first use per process (13-18 ms): reading the
-   manifest's JSON (3-4 ms), regenerating the declarations (3.5 ms, about
-   20 MiB resident including code pages) and installing the prelude.
+1. Inline scripts: the runtime's `JSON.parse` of large literals' text and
+   the objects it builds (most of what the inline scripts still cost), then
+   Boa's lexing (`StringLiteral`, interning, which converts every new
+   literal to UTF-8) and JSON-literal text generation.
+2. The runtime view on first use per process (about 31 M instructions):
+   regenerating the declarations (`generate_module`, about 9.5 M and 20 MiB
+   resident with code pages), installing the prelude (5.7 M), the manifest
+   (6.2 M) and its fingerprint (5.1 M, recomputed to check regeneration).
 3. Large dynamic units (Octane CodeLoad's jQuery): Cranelift, and our
-   passes' instruction clones.
+   passes' instruction clones; `call_protocol`'s graph is built over the
+   whole module for each unit.
 4. Cursor iteration clones every instruction (`InstructionsCursor::next`):
    `String` names allocate on every clone. Interned names or a borrowing
    iteration API for the hot passes.

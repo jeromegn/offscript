@@ -1377,19 +1377,24 @@ pub const JSON_LITERAL_DEPTH: usize = 64;
 /// A string's JSON text: quotes, backslashes and control characters escaped,
 /// every other code unit (lone surrogates too) as it is.
 fn write_json_string(out: &mut Vec<u16>, units: &[u16]) {
+    out.reserve(units.len() + 2);
     out.push(u16::from(b'"'));
-    for &unit in units {
-        match unit {
-            0x22 | 0x5c => out.extend([u16::from(b'\\'), unit]),
-            0..0x20 => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                out.extend("\\u00".encode_utf16());
-                out.push(u16::from(HEX[usize::from(unit >> 4)]));
-                out.push(u16::from(HEX[usize::from(unit & 15)]));
-            }
-            _ => out.push(unit),
+    // Runs of units that need no escape are copied at once.
+    let mut rest = units;
+    while let Some(run) = rest.iter().position(|&unit| unit == 0x22 || unit == 0x5c || unit < 0x20) {
+        out.extend_from_slice(&rest[..run]);
+        let unit = rest[run];
+        if unit < 0x20 {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.extend("\\u00".encode_utf16());
+            out.push(u16::from(HEX[usize::from(unit >> 4)]));
+            out.push(u16::from(HEX[usize::from(unit & 15)]));
+        } else {
+            out.extend([u16::from(b'\\'), unit]);
         }
+        rest = &rest[run + 1..];
     }
+    out.extend_from_slice(rest);
     out.push(u16::from(b'"'));
 }
 
