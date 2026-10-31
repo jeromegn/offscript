@@ -3589,6 +3589,14 @@ print(eval("var local = read(10); local * 2"));"#;
             Object.prototype.missing = 'present';
             Object.defineProperty(P.prototype, 'x', { set: function () {}, get: function () { return 'g'; } });
             check(run(c, new P(1)), 'Bggpresent' + Math.PI + 'P', 'changed');
+            // Keys outside the names become run-time names (object-model-2)
+            // and take the string-key paths with their offsets.
+            var rec = JSON.parse('{"zqKeyOne": 1}'), key = 'zqKey' + 'One', fresh = 'zqKey' + 'Two';
+            function get(o, k) { return o[k]; }
+            for (var j = 0; j < 20; j++) check(get(rec, key), 1, 'run-time name read');
+            rec[fresh] = 2;
+            check(get(rec, fresh) + get(Object.create(rec), key), 3, 'run-time name store');
+            check(rec.hasOwnProperty(fresh) && !rec.hasOwnProperty('zqKeyThree'), true, 'run-time name own');
             print('ok');
         "#;
         let units = testing::units(Variant::Script, Default::default(), &[script]);
