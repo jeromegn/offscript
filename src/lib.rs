@@ -8,6 +8,7 @@ mod backend;
 mod benchmark;
 mod binding_report;
 mod bindings;
+mod environments;
 mod bounds;
 mod buffers;
 mod call_arguments;

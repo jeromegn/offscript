@@ -28,7 +28,8 @@ thread_local! {
 }
 
 pub(crate) fn enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_BINDING_REPORT").is_some() || probing()
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_BINDING_REPORT").is_some() || probing())
 }
 
 fn probing() -> bool {
@@ -235,7 +236,9 @@ pub(crate) fn report(module: &mut WatModule, names: &[String], program: bool) {
                 } else if depth == 0 {
                     format!("own {kind}")
                 } else {
-                    format!("outer {kind}")
+                    let status = state.status.get(current).map_or("?", String::as_str);
+                    let status = status.split(':').next().unwrap_or(status);
+                    format!("outer {kind} in {status}")
                 };
             }
             match state.parents.get(current) {
