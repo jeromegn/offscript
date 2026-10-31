@@ -6,6 +6,7 @@ use wasmtime::{Caller, Linker};
 
 pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     crate::collections::install(translator)?;
+    crate::lookups::install_site_paths(&mut translator.module)?;
     let scope = T::Ref("$Scope".into(), Nullable::False);
     let args = T::Ref("$JSArgs".into(), Nullable::False);
     let mut setup = WatFunction::new("fs_js_install");

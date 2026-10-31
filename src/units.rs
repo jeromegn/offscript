@@ -888,12 +888,14 @@ fn compile_unit(
 
 /// The passes of `backend::finish_with_partition`, over a unit's functions;
 /// the runtime's installed helpers and tables are imported. Code tables are
-/// lowered by `lower_tables`, after the caller adds its name tables.
+/// lowered by `lower_tables`, after the caller adds its name tables. Also
+/// returns the functions whose property reads and stores get site cells
+/// (`lookups::place_read_sites`), which the caller places after its data.
 fn unit_passes(
     translator: &mut WasmTranslator,
     options: crate::JavascriptOptions,
     arities: &crate::numeric_locals::RuntimeArities,
-) -> Result<WatModule> {
+) -> Result<(WatModule, Vec<String>)> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
     for name in crate::backend::top_level(&translator.module) {
@@ -962,8 +964,9 @@ fn unit_passes(
     if options.optimize_bindings && crate::binding_report::enabled() {
         crate::binding_report::report(&mut module, &translator.translated_functions, true);
     }
+    let mut site_functions = translator.translated_functions.clone();
     if options.optimize_numbers {
-        time("numeric locals", || {
+        let (_, typed) = time("numeric locals", || {
             crate::numeric_locals::optimize(
                 &mut module,
                 &translator.translated_functions,
@@ -973,6 +976,8 @@ fn unit_passes(
                 Some(arities),
             )
         })?;
+        // Typed functions (docs/typescript-hints.md) are translated code too.
+        site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
     }
     time("numeric helpers", || crate::numeric_helpers::inline(&mut module))?;
     if options.optimize_constants {
@@ -993,7 +998,10 @@ fn unit_passes(
         time("small index names", || crate::lookups::small_index_names(&mut module))?;
     }
     time("check runtime bodies", || check_runtime_bodies(&module))?;
-    Ok(module)
+    if !options.optimize_lookups {
+        site_functions.clear();
+    }
+    Ok((module, site_functions))
 }
 
 /// Fold the runtime's configuration into the unit and give its JS functions
@@ -1045,7 +1053,7 @@ fn finish_unit(
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let passes = crate::timings::phase("passes");
-    let mut module = unit_passes(&mut translator, options, runtime.arities())?;
+    let (mut module, site_functions) = unit_passes(&mut translator, options, runtime.arities())?;
     drop(passes);
     let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
@@ -1076,6 +1084,10 @@ fn finish_unit(
     // functions' source descriptors (jawsm::function_source).
     jawsm::resolve_function_sources(&mut module, &translator.source_table)
         .map_err(anyhow::Error::msg)?;
+    // The property sites' cells follow the data, outside the data segment:
+    // the entry zeroes them, so they cost no bytes in the unit's Wasm.
+    let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
+    let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, data_end)?;
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
@@ -1095,8 +1107,11 @@ fn finish_unit(
         page_functions(&mut module, &entry, scripts)?;
     }
     module.add_function(entry);
-    let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    let scratch = data_end.max(30_000);
+    ensure!(
+        module.data_offset.checked_add(3).context("data overflow")? & !3 == data_end,
+        "unit data added after its property sites"
+    );
+    let scratch = sites_end.max(30_000);
     let pages = (scratch + SCRATCH_BYTES).div_ceil(65_536);
     let mut bytes = vec![0_u8; data_end - data_start];
     for (offset, value) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
@@ -1110,12 +1125,14 @@ fn finish_unit(
          end
          i32.const {data_start} i32.const 0 i32.const {length} memory.init {UNIT_DATA}
          data.drop {UNIT_DATA}
+         i32.const {data_end} i32.const 0 i32.const {sites} memory.fill
          i32.const {scratch} global.set $free_memory_offset
          i32.const {scratch_end} global.set $fs_scratch_end
          i32.const {data_start} global.set $fs_unit_data_start
          i32.const {names_offset} global.set $fs_unit_names
         ",
         length = bytes.len(),
+        sites = sites_end - data_end,
         scratch_end = scratch + SCRATCH_BYTES,
     );
     if let Some((offset, size)) = index {
@@ -2430,10 +2447,13 @@ fn compile_dynamic_unit(
     // lowering keeps the functions and classes of the module it was given.
     time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))?;
     let options = runtime.options;
-    let mut module = unit_passes(&mut translator, options, runtime.arities())?;
+    let (mut module, site_functions) = unit_passes(&mut translator, options, runtime.arities())?;
     lower_tables(&mut module, runtime, request.table_length)?;
     jawsm::resolve_function_sources(&mut module, &translator.source_table)
         .map_err(anyhow::Error::msg)?;
+    // The property sites' cells follow the data: zeros the host writes with it.
+    let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
+    module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
     let data_start = request.data_start as usize;
     let names: Vec<(u32, Vec<u8>)> = module
         .data
@@ -3547,6 +3567,58 @@ print(eval("var local = read(10); local * 2"));"#;
         let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
         assert_eq!(run.call(&mut store, ()).unwrap(), 0);
         assert_eq!(String::from_utf8(store.data().stdout.clone()).unwrap(), "90\n");
+    }
+
+    /// Script units get the per-site property caches of whole modules
+    /// (lookups::place_read_sites): their cells follow the unit's data,
+    /// zeroed by its entry, and the unit's Wasm carries none of them.
+    #[test]
+    fn units_have_property_sites() {
+        // A short version of tests/js/property_site_caches.js (run whole by
+        // js_regressions): own, inherited, absent, dictionary and function
+        // reads, adds, and chains that change under the cells.
+        let script = r#"
+            function check(a, e, l) { if (a !== e) throw new Error(l + ': ' + a); }
+            class A { m() { return 'A'; } } class B extends A {} class C extends B {}
+            function P(x) { this.x = x; } P.prototype.f = function () { return this.x; };
+            function run(o, p) { return o.m() + p.x + p.f() + o.missing + Math.PI + P.name; }
+            var c = new C(), last;
+            for (var i = 0; i < 20; i++) last = run(c, new P(i));
+            check(last, 'A1919undefined' + Math.PI + 'P', 'cached');
+            B.prototype.m = function () { return 'B'; };
+            Object.prototype.missing = 'present';
+            Object.defineProperty(P.prototype, 'x', { set: function () {}, get: function () { return 'g'; } });
+            check(run(c, new P(1)), 'Bggpresent' + Math.PI + 'P', 'changed');
+            // Keys outside the names become run-time names (object-model-2)
+            // and take the string-key paths with their offsets.
+            var rec = JSON.parse('{"zqKeyOne": 1}'), key = 'zqKey' + 'One', fresh = 'zqKey' + 'Two';
+            function get(o, k) { return o[k]; }
+            for (var j = 0; j < 20; j++) check(get(rec, key), 1, 'run-time name read');
+            rec[fresh] = 2;
+            check(get(rec, fresh) + get(Object.create(rec), key), 3, 'run-time name store');
+            check(rec.hasOwnProperty(fresh) && !rec.hasOwnProperty('zqKeyThree'), true, 'run-time name own');
+            print('ok');
+        "#;
+        let units = testing::units(Variant::Script, Default::default(), &[script]);
+        let imports: Vec<String> = wasmparser::Parser::new(0)
+            .parse_all(&units[0])
+            .filter_map(|payload| match payload {
+                Ok(wasmparser::Payload::ImportSection(reader)) => Some(
+                    reader.into_imports().map(|import| import.unwrap().name.to_owned()).collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        for name in ["fs_read_named_property_at", "fs_read_method_at", "set_property_value_at"] {
+            assert!(imports.iter().any(|import| import.ends_with(name)), "{name} in {imports:?}");
+        }
+        for name in ["fs_read_named_property", "fs_get_call_property", "set_property_value"] {
+            assert!(!imports.iter().any(|import| import.ends_with(&format!("/{name}"))), "{name} in {imports:?}");
+        }
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            assert_eq!(run_units(options, &[script]), ["ok\n"]);
+        }
     }
 
     #[test]
