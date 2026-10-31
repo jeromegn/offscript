@@ -942,6 +942,10 @@ pub fn generate_module() -> WatModule {
         // watched map, bits 0-29 hold its identity number (0 until assigned).
         static FS_MAP_WATCHED: i32 = 1073741824;
         static FS_MAP_ID_MASK: i32 = 1073741823;
+        // The receiver word (site + 8) of a read site's record for a
+        // dictionary receiver that lacks the name (fs_read_dictionary_at);
+        // compact receivers record their shape id + 1, primitives -2 to -5.
+        static FS_DICTIONARY_RECEIVER: i32 = -6;
         static fs_compact_properties_enabled: i32 = 0;
         static mut global_scope: Nullable<Scope> = null;
         static mut promise_prototype: Nullable<Object> = null;
@@ -28506,7 +28510,7 @@ pub fn generate_module() -> WatModule {
                                     if !((shared as Number) == fs_inherited_miss) { return shared; }
                                 }
                             }
-                            return fs_read_inherited_fill(object, shape, name, site);
+                            return fs_read_inherited_fill(object, shape.id + 1, name, site);
                         }
                         return fs_read_dictionary_at(object, map, name, site);
                     }
@@ -28690,7 +28694,22 @@ pub fn generate_module() -> WatModule {
             let found: anyref = fs_read_own_entry_at(map, object, name, site);
             if !ref_test!(found, Number) { return found; }
             if !((found as Number) == fs_inherited_miss) { return found; }
-            return fs_read_named_property_slow(object, name);
+            // The map lacks the name (the lookup above is complete), as a
+            // shape that lacks it would prove: an inherited name has the
+            // records of compact receivers, under the receiver word
+            // FS_DICTIONARY_RECEIVER, which every dictionary shares.
+            if memory::<i32>[site + 8] == FS_DICTIONARY_RECEIVER {
+                let inherited: anyref = fs_read_inherited_at(object, name, site);
+                if !ref_test!(inherited, Number) { return inherited; }
+                if !((inherited as Number) == fs_inherited_miss) { return inherited; }
+                if memory::<i32>[site + 20] < 0 { return fs_read_named_property_slow(object, name); }
+            }
+            if fs_chain_lookup(object, FS_DICTIONARY_RECEIVER, name, site) > 0 {
+                let shared: anyref = fs_read_inherited_at(object, name, site);
+                if !ref_test!(shared, Number) { return shared; }
+                if !((shared as Number) == fs_inherited_miss) { return shared; }
+            }
+            return fs_read_inherited_fill(object, FS_DICTIONARY_RECEIVER, name, site);
         }
 
         // A non-Proxy function's own property through the site's entry hint,
@@ -28916,8 +28935,8 @@ pub fn generate_module() -> WatModule {
         // through plain Objects that lack it, or such a chain that lacks it
         // altogether (fs_record_holder, fs_watch_chain). Anything else takes
         // the complete lookup, and the site does not try again for the shape.
-        fn fs_read_inherited_fill(object: Object, shape: PropertyShape, name: i32, site: i32) -> anyref {
-            memory::<i32>[site + 8] = shape.id + 1;
+        fn fs_read_inherited_fill(object: Object, shape_word: i32, name: i32, site: i32) -> anyref {
+            memory::<i32>[site + 8] = shape_word;
             memory::<i32>[site + 20] = 0;
             let current: anyref = object.own_prototype;
             let level: i32 = 1;
