@@ -156,6 +156,10 @@ pub(crate) struct Selection {
     pub candidates: HashMap<usize, LazyCandidate>,
     pub found: Vec<Candidate>,
     pub stats: SelectionStats,
+    /// Static binding/property names a deferred body will use. They must
+    /// become canonical before user code can intern the same text locally.
+    /// Values that are only string literals stay deferred with their bodies.
+    pub names: HashSet<Sym>,
     /// Per script: whether it has a nested-name set (no `with`, no direct
     /// eval), and so resolves other names globally.
     pub nested: Vec<bool>,
@@ -212,16 +216,23 @@ impl<'a> SourceIndex<'a> {
     }
 }
 
-/// Whether a function contains a direct `eval` call or a `with` statement
-/// anywhere, nested functions included: either can name any binding around
-/// it, which the binding optimizer then keeps by name in every enclosing
-/// function (an opaque function), so such a body must be compiled with them.
-fn contains_eval_or_with<N: VisitWith>(node: &N) -> bool {
+/// Bindings a deferred body cannot reproduce: dynamic environments, or a
+/// computed instance field's hidden binding named during class lowering.
+/// Scan nested functions too, since they compile with a deferred parent.
+fn needs_eager_bindings<N: VisitWith>(node: &N) -> bool {
     struct Scan;
     impl<'ast> Visitor<'ast> for Scan {
         type BreakTy = ();
         fn visit_with(&mut self, _: &'ast With) -> ControlFlow<()> {
             ControlFlow::Break(())
+        }
+        fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
+            if matches!(element, ClassElement::FieldDefinition(field)
+                if matches!(field.name(), boa_ast::property::PropertyName::Computed(_)))
+            {
+                return ControlFlow::Break(());
+            }
+            element.visit_with(self)
         }
         fn visit_call(&mut self, call: &'ast Call) -> ControlFlow<()> {
             let mut callee = call.function();
@@ -237,17 +248,51 @@ fn contains_eval_or_with<N: VisitWith>(node: &N) -> bool {
     node.visit_with(&mut Scan).is_break()
 }
 
-/// Every identifier a node names or binds, nested functions included.
-fn identifiers<N: VisitWith>(node: &N, out: &mut HashSet<Sym>) {
-    struct Collect<'a>(&'a mut HashSet<Sym>);
+/// Collect captures and static names in one walk, including nested bodies.
+/// Property names are not captures; string values are neither kind of name.
+fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>) {
+    struct Collect<'a> {
+        identifiers: &'a mut HashSet<Sym>,
+        canonical: &'a mut HashSet<Sym>,
+    }
     impl<'ast> Visitor<'ast> for Collect<'_> {
         type BreakTy = ();
         fn visit_identifier(&mut self, identifier: &'ast Identifier) -> ControlFlow<()> {
-            self.0.insert(identifier.sym());
+            self.identifiers.insert(identifier.sym());
+            self.canonical.insert(identifier.sym());
             ControlFlow::Continue(())
         }
+        fn visit_private_name(&mut self, name: &'ast boa_ast::function::PrivateName) -> ControlFlow<()> {
+            // A class owned by a deferred body can declare private
+            // callables whose description is passed as a bare name offset.
+            self.canonical.insert(name.description());
+            ControlFlow::Continue(())
+        }
+        fn visit_property_name(&mut self, name: &'ast boa_ast::property::PropertyName) -> ControlFlow<()> {
+            if let boa_ast::property::PropertyName::Literal(key) = name {
+                self.canonical.insert(*key);
+            }
+            name.visit_with(self)
+        }
+        fn visit_property_access_field(&mut self, field: &'ast boa_ast::expression::access::PropertyAccessField) -> ControlFlow<()> {
+            if let boa_ast::expression::access::PropertyAccessField::Const(key) = field {
+                self.canonical.insert(*key);
+            }
+            field.visit_with(self)
+        }
+        fn visit_binary(&mut self, binary: &'ast boa_ast::expression::operator::Binary) -> ControlFlow<()> {
+            use boa_ast::expression::{literal::Literal, operator::binary::{BinaryOp, RelationalOp}};
+            // The translator can lower a literal key of `in` to a bare
+            // canonical offset rather than constructing a string value.
+            if binary.op() == BinaryOp::Relational(RelationalOp::In) {
+                if let Expression::Literal(Literal::String(key)) = binary.lhs() {
+                    self.canonical.insert(*key);
+                }
+            }
+            binary.visit_with(self)
+        }
     }
-    let _ = node.visit_with(&mut Collect(out));
+    let _ = node.visit_with(&mut Collect { identifiers, canonical });
 }
 
 struct Select<'a> {
@@ -289,8 +334,8 @@ impl Select<'_> {
             self.selection.stats.profiled += 1;
             return false;
         }
-        let supported = !contains_eval_or_with(params)
-            && !contains_eval_or_with(body)
+        let supported = !needs_eager_bindings(params)
+            && !needs_eager_bindings(body)
             && !contains(params, ContainsSymbol::Super)
             && !contains(body, ContainsSymbol::Super)
             && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
@@ -316,16 +361,19 @@ impl Select<'_> {
         // see the scope outside the body's) its own declarations, which
         // shadow outer bindings everywhere inside. A non-arrow function's
         // `arguments` is its own; an arrow's is its enclosing function's.
-        let mut names = HashSet::new();
-        identifiers(params, &mut names);
-        identifiers(body, &mut names);
+        let mut free_names = HashSet::new();
+        collect_names(params, &mut free_names, &mut self.selection.names);
+        collect_names(body, &mut free_names, &mut self.selection.names);
+        if let Some(name) = name {
+            self.selection.names.insert(name);
+        }
         let parameters: HashSet<Sym> = boa_ast::operations::bound_names(params).into_iter().map(|name| name.sym()).collect();
         let declared: HashSet<Sym> = boa_ast::operations::var_declared_names(body)
             .into_iter()
             .map(|name| name.sym())
             .chain(boa_ast::operations::lexically_declared_names(body).into_iter().map(|name| name.sym()))
             .collect();
-        names.retain(|name| !parameters.contains(name) && (params.has_expressions() || !declared.contains(name)));
+        free_names.retain(|name| !parameters.contains(name) && (params.has_expressions() || !declared.contains(name)));
         let global_name = kind == LazyKind::Declaration
             && name.is_some_and(|name| {
                 self.nested.as_ref().is_some_and(|nested| !nested.contains(&name))
@@ -333,12 +381,12 @@ impl Select<'_> {
                     && !declared.contains(&name)
             });
         if kind != LazyKind::Arrow || !boa_ast::operations::contains_arguments(body) && !boa_ast::operations::contains_arguments(params) {
-            names.remove(&Sym::ARGUMENTS);
+            free_names.remove(&Sym::ARGUMENTS);
         }
         if let Some(nested) = &self.nested {
-            names.retain(|name| nested.contains(name) || *name == Sym::ARGUMENTS);
+            free_names.retain(|name| nested.contains(name) || *name == Sym::ARGUMENTS);
         }
-        let mut free: Vec<Sym> = names.into_iter().collect();
+        let mut free: Vec<Sym> = free_names.into_iter().collect();
         free.sort_unstable();
         let candidate = u32::try_from(self.selection.found.len()).unwrap_or(u32::MAX);
         self.selection.found.push(Candidate {
@@ -1034,6 +1082,25 @@ mod tests {
             for batch_bytes in [64 * 1024, 1] {
                 let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
                 assert_eq!(run_lazy(options, source, &lazy), "ok\n", "batch of {batch_bytes} bytes, {options:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_static_names_are_available_before_their_first_call() {
+        let source = include_str!("../tests/js/lazy-deferred-names.js");
+        // Reverse the first-use order in separate stores. A batch must not
+        // depend on another batch making its property names canonical.
+        let reversed = source.replace(
+            "right(object) === 7 && left(object) === 3",
+            "left(object) === 3 && right(object) === 7",
+        );
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for source in [source, reversed.as_str()] {
+                for batch_bytes in [64 * 1024, 1] {
+                    let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                    assert_eq!(run_lazy(options, source, &lazy), "ok\n", "batch of {batch_bytes} bytes, {options:?}");
+                }
             }
         }
     }
