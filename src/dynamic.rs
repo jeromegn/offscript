@@ -401,6 +401,48 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          local.get $at local.get $bytes i32.add global.set $fs_arena_start
          local.get $at",
     );
+    // Only lazy-owned stores quantize new canonical text. The owner global
+    // is installed by lazy::install immediately after this runtime support;
+    // whole modules retain their fs_runtime_name stub instead. Ordinary
+    // stores use the original arena path and its four-byte layout.
+    // Check the lazy path's page/address arithmetic before publishing either
+    // cursor. Text is at most 128 bytes; table/index requests keep four-byte
+    // rounding, but must also fail safely near the address-space boundary.
+    crate::ecmascript::raw(
+        module,
+        "fs_runtime_name_allocate",
+        &[("$bytes", T::I32), ("$text", T::I32)],
+        Some(T::I32),
+        &[("$pages", T::I32), ("$previous", T::I32), ("$at", T::I32), ("$end", T::I32)],
+        "global.get $fs_lazy_program ref.is_null
+         if local.get $bytes call $fs_arena_allocate return end
+         local.get $text
+         if
+           local.get $bytes i32.const 128 i32.gt_u if i32.const 0 return end
+           local.get $bytes i32.const 63 i32.add i32.const -64 i32.and local.set $bytes
+         else
+           local.get $bytes i32.const -4 i32.gt_u if i32.const 0 return end
+           local.get $bytes i32.const 3 i32.add i32.const -4 i32.and local.set $bytes
+         end
+         global.get $fs_arena_start local.set $at
+         global.get $fs_arena_end local.set $end
+         local.get $at local.get $end i32.gt_u if i32.const 0 return end
+         local.get $at i32.eqz
+         local.get $bytes local.get $end local.get $at i32.sub i32.gt_u i32.or
+         if
+           local.get $bytes i32.const 16 i32.shr_u
+           local.get $bytes i32.const 65535 i32.and i32.const 0 i32.ne i32.add local.tee $pages
+           i32.eqz if i32.const 1 local.set $pages end
+           memory.size local.tee $previous i32.const 65535 i32.ge_u if i32.const 0 return end
+           local.get $pages i32.const 65535 local.get $previous i32.sub i32.gt_u
+           if i32.const 0 return end
+           local.get $pages memory.grow i32.const -1 i32.eq if i32.const 0 return end
+           local.get $previous i32.const 16 i32.shl local.set $at
+           local.get $previous local.get $pages i32.add i32.const 16 i32.shl global.set $fs_arena_end
+         end
+         local.get $at local.get $bytes i32.add global.set $fs_arena_start
+         local.get $at",
+    );
     // A linked-unit name index's helpers: insert (offset, length) into an
     // index of `size` 8-byte slots with a free slot (at most half full), and
     // build one from the first `count` entries of an ordered name table,
@@ -455,6 +497,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // At most 16,384 names of 1 to 64 units, 262,144 units (512 KiB of text)
     // in all, kept for the store's lifetime: with the table and the index,
     // and the copies their growth leaves in the arena, at most about 2 MiB.
+    // Lazy-owned text additionally reserves at most 60 padding bytes per
+    // name (983,040 bytes at the count limit), excluding page/tail effects.
     // Past the budget, keys stay map-local as before. Keys that look like ids
     // ("1001") are registered too: interned map-locally instead, thousands of
     // them fill the interned filter until every dynamic unit's names hit it.
@@ -486,16 +530,16 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            if
              i32.const 1 local.set $rebuild
              local.get $count i32.const 1 i32.add i32.const 2 i32.shl local.tee $size
-             i32.const 3 i32.shl call $fs_arena_allocate local.tee $index
+             i32.const 3 i32.shl i32.const 0 call $fs_runtime_name_allocate local.tee $index
              i32.eqz if i32.const 16384 global.set $fs_runtime_name_count i32.const 0 return end
            end
          end
          local.get $capacity
          if
-           local.get $capacity i32.const 3 i32.shl i32.const 4 i32.add call $fs_arena_allocate local.tee $fresh
+           local.get $capacity i32.const 3 i32.shl i32.const 4 i32.add i32.const 0 call $fs_runtime_name_allocate local.tee $fresh
            i32.eqz if i32.const 16384 global.set $fs_runtime_name_count i32.const 0 return end
          end
-         local.get $length i32.const 1 i32.shl call $fs_arena_allocate local.tee $at
+         local.get $length i32.const 1 i32.shl i32.const 1 call $fs_runtime_name_allocate local.tee $at
          i32.eqz if i32.const 16384 global.set $fs_runtime_name_count i32.const 0 return end
          local.get $name local.get $at call $fs_string_store_utf16
          local.get $capacity
@@ -2613,6 +2657,119 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lazy_runtime_name_allocator_preserves_eager_layout_and_failed_growth() {
+        use crate::units::{Variant, testing};
+        let linked = testing::linked(Variant::Script, crate::JavascriptOptions::default());
+        let mut store = wasmtime::Store::new(testing::engine(), wasmtime::StoreLimitsBuilder::new().build());
+        let mut linker = wasmtime::Linker::new(testing::engine());
+        // Only allocator exports run; an accidental host call is a failure.
+        linker.define_unknown_imports_as_traps(&linked.module).unwrap();
+        let runtime = linker.instantiate(&mut store, &linked.module).unwrap();
+        let memory = runtime.get_memory(&mut store, "memory").unwrap();
+        let text_at = memory.grow(&mut store, 1).unwrap() * 65_536;
+        let text = super::utf16("failed-lazy-name-allocation");
+        memory.write(&mut store, text_at as usize, &text).unwrap();
+        *store.data_mut() = wasmtime::StoreLimitsBuilder::new().memory_size(memory.data_size(&store)).build();
+        store.limiter(|limits| limits);
+        let allocate = runtime.get_typed_func::<(i32, i32), i32>(&mut store, "func/fs_runtime_name_allocate").unwrap();
+        let start = runtime.get_global(&mut store, "global/fs_arena_start").unwrap();
+        let end = runtime.get_global(&mut store, "global/fs_arena_end").unwrap();
+        let bounds = |store: &mut wasmtime::Store<wasmtime::StoreLimits>| {
+            (start.get(&mut *store).i32().unwrap() as u32, end.get(store).i32().unwrap() as u32)
+        };
+        start.set(&mut store, wasmtime::Val::I32(256)).unwrap();
+        end.set(&mut store, wasmtime::Val::I32(512)).unwrap();
+        assert_eq!(allocate.call(&mut store, (38, 1)).unwrap(), 256);
+        assert_eq!(bounds(&mut store), (296, 512), "ordinary stores retain four-byte layout");
+        let owner = wasmtime::ExternRef::new(&mut store, ()).unwrap();
+        runtime.get_global(&mut store, "global/fs_lazy_program").unwrap()
+            .set(&mut store, wasmtime::Val::ExternRef(Some(owner))).unwrap();
+        for (bytes, text, expected) in [(38, 1, 64), (64, 1, 64), (66, 1, 128), (128, 1, 128), (38, 0, 40)] {
+            start.set(&mut store, wasmtime::Val::I32(256)).unwrap();
+            assert_eq!(allocate.call(&mut store, (bytes, text)).unwrap(), 256);
+            assert_eq!(bounds(&mut store), (256 + expected, 512));
+        }
+        let pages = memory.size(&store);
+        for (at, limit, bytes, text) in [(256, 512, -1, 0), (256, 512, 129, 1),
+            (u32::MAX - 3, u32::MAX, 64, 1), (0, 0, 64, 1), (512, 256, 64, 1)] {
+            start.set(&mut store, wasmtime::Val::I32(at as i32)).unwrap();
+            end.set(&mut store, wasmtime::Val::I32(limit as i32)).unwrap();
+            assert_eq!(allocate.call(&mut store, (bytes, text)).unwrap(), 0);
+            assert_eq!(bounds(&mut store), (at, limit), "failed allocation cannot publish a cursor");
+            assert_eq!(memory.size(&store), pages);
+        }
+        // Exercise the actual registration failure path, not just allocation:
+        // a fresh name must remain unpublished and registration turns off.
+        start.set(&mut store, wasmtime::Val::I32(0)).unwrap();
+        end.set(&mut store, wasmtime::Val::I32(0)).unwrap();
+        let fields = ["fs_unit_names", "fs_unit_names_capacity", "fs_unit_index_offset", "fs_unit_index_size", "fs_unit_index_count"];
+        let mut before = Vec::new();
+        for field in fields {
+            let global = runtime.get_global(&mut store, &format!("global/{field}")).unwrap();
+            before.push((global, global.get(&mut store).i32().unwrap()));
+        }
+        let mut value = [wasmtime::Val::AnyRef(None)];
+        runtime.get_func(&mut store, "func/new_static_string").unwrap().call(&mut store,
+            &[wasmtime::Val::I32(text_at as i32), wasmtime::Val::I32((text.len() / 2) as i32)], &mut value).unwrap();
+        let mut string = [wasmtime::Val::AnyRef(None)];
+        runtime.get_func(&mut store, "func/convert_static_string_to_string").unwrap()
+            .call(&mut store, &value, &mut string).unwrap();
+        let mut registered = [wasmtime::Val::I32(-1)];
+        runtime.get_func(&mut store, "func/fs_runtime_name").unwrap().call(&mut store, &string, &mut registered).unwrap();
+        assert_eq!(registered[0].i32(), Some(0));
+        for (global, value) in before { assert_eq!(global.get(&mut store).i32(), Some(value)); }
+        assert_eq!(runtime.get_global(&mut store, "global/fs_runtime_name_count").unwrap().get(&mut store).i32(), Some(16_384));
+        assert_eq!(runtime.get_global(&mut store, "global/fs_runtime_name_units").unwrap().get(&mut store).i32(), Some(0));
+        assert_eq!(bounds(&mut store), (0, 0));
+        assert_eq!(memory.size(&store), pages);
+    }
+
+    #[test]
+    fn lazy_runtime_name_quantum_keeps_text_and_count_quotas() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let fields = (0..128).map(|i| format!("quotaField{i}:{i}")).collect::<Vec<_>>().join(",");
+            let source = format!("globalThis.nameQuotaObject = {{{fields}}}; function nameQuotaDeferred() {{ return 1; }}");
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())
+            }).unwrap();
+            // These are actual text-unit budgets, unaffected by padding.
+            for (count, units, key, registered, length) in [
+                (16_384, 0, "['quota', 'Trial'].join('')", false, 10),
+                (0, 262_144, "['quota', 'Trial'].join('')", false, 10),
+                (16_383, 0, "['quota', 'Trial'].join('')", true, 10),
+                (0, 262_134, "['quota', 'Trial'].join('')", true, 10),
+                (0, 0, "'Q'.repeat(65)", false, 65),
+                (0, 0, "''", false, 0),
+            ] {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let driver = format!("globalThis.nameQuotaObject[{key}] = 7; print(globalThis.nameQuotaObject[{key}]);");
+                let unit = super::compile_script_unit(&mut store, &driver).unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                let (_, before) = super::name_table(&mut store, runtime, memory).unwrap();
+                super::set_global_i32(&mut store, runtime, "fs_runtime_name_count", count).unwrap();
+                super::set_global_i32(&mut store, runtime, "fs_runtime_name_units", units).unwrap();
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"7\n", "quota fallback remains usable");
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_runtime_name_count").unwrap() as u32,
+                    count + u32::from(registered));
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_runtime_name_units").unwrap() as u32,
+                    units + if registered { length } else { 0 });
+                let (_, after) = super::name_table(&mut store, runtime, memory).unwrap();
+                assert_eq!(after, before + u32::from(registered));
+                if registered {
+                    let added = super::read_names(&mut store, runtime, memory, before as usize, after as usize).unwrap();
+                    assert_eq!(added[0].1, super::utf16("quotaTrial"), "table/copy store actual text, not reservation");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lazy_placement_checks_alignment_capacity_and_address_limits() {
         assert_eq!(super::aligned_lazy_start(0, 65_536, 1), None);
         assert_eq!(super::aligned_lazy_start(65_536, 65_792, 256), Some(65_536));
@@ -2662,7 +2819,7 @@ mod tests {
             // The same short-name variation can cross another alignment
             // boundary. First cache learns the new base; second cache has the
             // same base but must reject its now-moved positive dependency.
-            visits.extend([(208, 0, 2), (208, 6, 0), (208, 6, 2), (80, 0, 1)]);
+            visits.extend([(160, 0, 2), (160, 14, 0), (160, 14, 2), (80, 0, 1)]);
             for (padding, digits, expected_hits) in visits {
                 let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0);
@@ -2688,6 +2845,59 @@ mod tests {
                 let state = store.data().dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, expected_hits, "padding={padding}, digits={digits}, options={options:?}");
                 assert_eq!(state.lazy_translation_attempts, 2 - expected_hits, "padding={padding}, digits={digits}, options={options:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn lazy_native_runtime_name_quantum_preserves_later_dependencies() {
+        use crate::units::{Variant, testing};
+        let fixture = include_str!("../tests/js/lazy-native-name-reservation.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let fields = (0..128).map(|i| format!("quantumField{i}:{i}")).collect::<Vec<_>>().join(",");
+            let source = format!("// runtime name quantum process {}\nglobalThis.quantumObject = {{{fields}}};\n{fixture}", std::process::id());
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+            let mut visits: Vec<_> = (0..=6).map(|digits| (digits, digits != 0)).collect();
+            // The 19-unit prefix crosses the 32-unit / 64-byte quantum at
+            // suffix length14. Its later dependency must then safely miss.
+            visits.extend([(13, true), (14, false), (14, true), (0, false)]);
+            let mut placement = None;
+            let mut dependency = None;
+            for (digits, hit) in visits {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let prepare = format!("globalThis.quantumObject[['closure_', 'listenable_'].join('') + '7'.repeat({digits})] = 1; globalThis.quantumObject[['lazyQuantum', 'Dependency'].join('')] = 42;");
+                let mut entries = Vec::new();
+                for driver in [prepare.as_str(), "print(nativeRuntimeDependency());"] {
+                    let unit = super::compile_script_unit(&mut store, driver).unwrap();
+                    let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                    entries.push(super::link_script_unit(&mut store, &unit, &module).unwrap());
+                }
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                super::arena(&mut store, memory, 65_536).unwrap();
+                let (_, before) = super::name_table(&mut store, runtime, memory).unwrap();
+                entries[0].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                let (_, after) = super::name_table(&mut store, runtime, memory).unwrap();
+                let names = super::read_names(&mut store, runtime, memory, before as usize, after as usize).unwrap();
+                let expected = super::utf16("lazyQuantumDependency");
+                let offset = names.iter().find(|(_, bytes)| *bytes == expected)
+                    .unwrap_or_else(|| panic!("guest-created dependency: before={before}, after={after}, names={names:?}, count={:?}, units={:?}, arena={:?}",
+                        super::global_i32(&mut store, runtime, "fs_runtime_name_count"), super::global_i32(&mut store, runtime, "fs_runtime_name_units"), (super::arena_bounds(&mut store, runtime), &store.data().stdout))).0;
+                let initial = *dependency.get_or_insert(offset);
+                assert_eq!(offset, initial + if digits > 13 { 64 } else { 0 });
+                let start = super::arena(&mut store, memory, 65_536).unwrap();
+                let code = runtime.get_table(&mut store, "table/fs_js_code_table").map(|table| table.size(&store));
+                assert_eq!(*placement.get_or_insert((start, code)), (start, code), "only the dependency moves");
+                entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"lazyQuantumDependency\n");
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, usize::from(hit), "digits={digits}, options={options:?}");
+                assert_eq!(state.lazy_translation_attempts, usize::from(!hit), "digits={digits}, options={options:?}");
             }
         }
     }
