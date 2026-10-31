@@ -280,11 +280,18 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     let mut stats = Stats::default();
     for name in &entries {
         let function = module.get_function(name).unwrap();
-        // A direct self-tail call (`return_call` of the function's own
-        // generic entry, which strict self tail calls and the guards of
-        // dynamic tail calls emit) reaches the adapter below, so that adapter
-        // tail-calls the scalar body: the frame is still replaced.
-        let self_tail = contains_self_return_call(&function.body.borrow(), name);
+        // Direct self-tail calls require the function's generic JSFunc ABI so
+        // return_call replaces the current frame instead of entering an
+        // adapter that adds another call frame.
+        if contains_self_return_call(&function.body.borrow(), name) {
+            candidates.push((
+                name.clone(),
+                function.params[2].0.clone().unwrap(),
+                None,
+                0,
+            ));
+            continue;
+        }
         let parameter = function.params[2].0.clone().unwrap();
         let reserved = [
             COUNT.to_owned(),
@@ -310,10 +317,10 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
             cursor.set_current_function(name)?;
             reads(&mut cursor, &parameter, false, &mut used)
         };
-        candidates.push((name.clone(), parameter, eligible, used, self_tail));
+        candidates.push((name.clone(), parameter, eligible, used));
     }
     let mut table = Vec::new();
-    for (index, (name, parameter, eligible, used, self_tail)) in candidates.into_iter().enumerate() {
+    for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
         let index = index + base.unwrap_or(0);
         if base.is_none() && name == "$Function_call" {
             stats.fallback += 1;
@@ -353,19 +360,13 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
             W::local_get(original.params[3].0.as_ref().unwrap()),
             // Its own entry is never the fallback, which alone reads CODE.
             W::i32_const(index as i32),
-        ]);
-        if self_tail {
-            // A self tail call enters here: replace that frame, so tail
-            // recursion keeps a constant stack.
-            adapter.push(W::Identifier(format!("return_call_indirect {TABLE} (type {SIGNATURE})\n")));
-        } else {
             // Keep one machine-code implementation too: a direct adapter call
             // lets Wasmtime inline the whole scalar body into the legacy entry.
-            adapter.push(W::CallIndirect {
+            W::CallIndirect {
                 table: TABLE.into(),
                 signature: SIGNATURE.into(),
-            });
-        }
+            },
+        ]);
         original.set_body(adapter);
         original.locals.clear();
         original.locals_counters.clear();
