@@ -16,8 +16,9 @@ holes, as for cells. A hole is the NaN `0x7FF4_0000_0000_0001`
 
 `[]`, `new Array()`, `Array()` and `new Array(n)` create numeric Arrays
 (`fs_create_number_array`); so do `slice`, `concat` of numeric parts and
-Numbers, `splice`'s removed elements, `map` whose first result is a Number,
-`filter` of a numeric Array, a numeric Array's rest elements
+Numbers, `splice`'s removed elements, `map` and `filter` results over more
+than 4,096 elements (`map`'s when its first result is a Number), a numeric
+Array's rest elements
 (`[a, ...rest] = numbers`) and `Array.from` of a numeric Array (`clone_array`).
 Every other creation path (literals with elements, runtime results) makes a
 cell Array as before.
@@ -64,6 +65,26 @@ Compiler side (src/numeric_locals.rs, src/element_reads.rs):
 - Bitwise operators take an element read's split pair
   (`this_array[i] & 0x3fff`), as they already took pair locals.
 
+## Callback passes
+
+A callback method (forEach, map, filter, some, every, the find methods,
+reduce, reduceRight, flatMap) passes each element of a numeric Array boxed:
+a box per element per pass, shared only for 0..255. An Array that callbacks
+keep visiting would box the same elements again on every pass, so
+`fs_numbers_callback_pass` counts the passes over a numeric Array of at most
+4,096 elements (`FS_NUMBERS_CALLBACK_CELLS`) in bits 3-4 of
+`length_writable`, and the third pass moves it to cells: its elements are
+boxed once and every later pass reads them as before numeric Arrays existed.
+A numeric store resets the count (`fs_set_numeric_number`,
+`fs_numbers_store`), so an Array that numeric code writes between passes
+stays numeric; one that is mapped once or twice and then used in numeric
+code keeps its f64s too. Larger Arrays always stay numeric: boxing per pass
+costs less there than the collector copying their live boxes.
+
+`map` and `filter` over at most 4,096 elements create cell results, which
+keep the boxes the callback returned or was passed instead of unboxing them
+for the next pass to box again; map stores into a cell result directly.
+
 ## Measurements
 
 Release builds, user-space instructions, trunk `a2afdbf4` against this
@@ -96,13 +117,36 @@ elements `(i * 7919) % N`):
 | push | 1,000 | 1,682.6 | 1,745.2 | 1,017.6 |
 | shift (queue) | 100,000 | 21,671 | 40,608 | 39,622 |
 
+Callback passes (trunk `60e0f4c6`, numeric Arrays without this, against
+this branch; instructions per repetition, 1,000 elements of 300..1,300):
+
+| workload | trunk | branch |
+| --- | ---: | ---: |
+| forEach + map over the same Array, repeated | 1,314 K | 1,068 K |
+| fresh Array per repetition, one forEach + one map (minus the fill) | 1,313 K | 1,190 K |
+| numeric read-write loop, forEach every 8th repetition | 529.8 K | 529.1 K |
+| numeric read-only loop, map every 8th repetition | 283.4 K | 300.6 K |
+
+The read-only Array moves to cells after its third map: its loop then reads
+boxes (+6%). Resetting the count on numeric reads too kept it numeric
+(242 K) but cost navier-stokes 1.0% and crypto 0.4% (a flag test in every
+split element read), so reads do not reset it.
+
+arraybench, repeated passes over one Array (instructions per element;
+before numeric Arrays / numeric Arrays / this branch): map(10) 779 / 949 /
+785, map(1,000) 488 / 663 / 488, forEach(1,000) 559 / 627 / 562,
+filter(1,000) 532 / 665 / 547, reduce(1,000) 558 / 639 / 584,
+forEach(100,000) 745 / 609 / 604; QuickJS-NG Wasm: 1,880, 1,026, 652, 898,
+653, 666.
+
 ## Remaining costs
 
-- A read into a generic context boxes the element: callbacks of the native
-  iteration methods get a box per element (shared for 0..255), so small
-  and medium arrays of larger values are 10-35% slower per element there.
-  Passing elements to callbacks through their typed entries (perf-calls'
-  tagged pairs) would remove it.
+- A read into a generic context boxes the element. Callback passes over a
+  numeric Array still box per element until the third pass (single passes
+  over fresh small Arrays: about +9% per element against cell Arrays), and
+  an Array that numeric code only reads (never writes) between repeated
+  callback passes moves to cells. Typed entries exist only for hinted
+  TypeScript functions, so plain callbacks cannot take elements unboxed.
 - Moving elements costs twice the bytes of references: shift, unshift and
   splice of large numeric Arrays move 8 bytes per element (QuickJS moves
   16).

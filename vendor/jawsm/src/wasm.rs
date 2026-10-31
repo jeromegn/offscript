@@ -868,6 +868,11 @@ pub fn generate_module() -> WatModule {
         // stored Number has, since stores canonicalize NaN (fs_number_cell).
         static FS_ARRAY_HOLE: i64 = 9219994337134247937;
         static FS_CANONICAL_NAN: i64 = 9221120237041090560;
+        // The largest numeric Array that callback methods move to cells on
+        // repeated passes (fs_numbers_callback_pass); larger ones keep their
+        // f64s and box per pass, which costs less than the collector copying
+        // their live boxes.
+        static FS_NUMBERS_CALLBACK_CELLS: i32 = 4096;
         static fs_empty_i32_array: I32Array = [];
         static fs_empty_binary_bytes: ArrayBufferBytes = [];
         static fs_empty_string_bytes: StringBytes = [];
@@ -3208,13 +3213,32 @@ pub fn generate_module() -> WatModule {
         // storage, which the callback may replace, grow, shrink or fill. The map
         // result is a fresh intrinsic Array that no user code sees before it is
         // returned, so its elements are plain stores.
+        // A callback pass over a numeric Array boxes each element it passes.
+        // An Array of at most FS_NUMBERS_CALLBACK_CELLS elements that callback
+        // methods keep visiting moves to cells on its third pass, so that its
+        // elements are boxed once rather than on every pass; one visited once
+        // or twice keeps its unboxed elements for numeric code. Bits 3-4 of
+        // `length_writable` count the passes.
+        fn fs_numbers_callback_pass(array: Array) {
+            if array.length > FS_NUMBERS_CALLBACK_CELLS { return; }
+            let flags: i32 = array.length_writable;
+            if flags & 16 != 0 {
+                fs_array_box_numbers(array);
+                return;
+            }
+            array.length_writable = flags + 8;
+        }
+
         fn fs_array_iterate(array: Array, callback: anyref, this_argument: anyref, mode: i32) -> anyref {
             let length: i32 = array.length;
             let result: Nullable<Array> = null;
+            if !ref_test!(array.numbers, null) { fs_numbers_callback_pass(array); }
             // The default species result is not observable before it is
-            // returned, so map's takes its kind from the first outcome.
+            // returned, so map's takes its kind from the first outcome. A
+            // small result keeps the boxes its callback reads or returns.
+            let numeric_result: i32 = length > FS_NUMBERS_CALLBACK_CELLS;
             if mode == 2 {
-                if ref_test!(array.numbers, null) { result = create_array(0); } else { result = fs_create_number_array(0); }
+                if ref_test!(array.numbers, null) || !numeric_result { result = create_array(0); } else { result = fs_create_number_array(0); }
             }
             let selected: i32 = 0;
             let k: i32 = 0;
@@ -3244,9 +3268,17 @@ pub fn generate_module() -> WatModule {
                     let outcome: anyref = fs_call_callback3(callback, this_argument, value, index, array);
                     if mode == 1 {
                         if ref_test!(result, null) {
-                            if ref_test!(outcome, Number) { result = fs_create_number_array(length); } else { result = create_array(length); }
+                            if ref_test!(outcome, Number) && numeric_result { result = fs_create_number_array(length); } else { result = create_array(length); }
                         }
-                        fs_create_array_data_property(result as Array, k, outcome);
+                        // The result has `length` elements and no other
+                        // reference: a cell result takes the value itself.
+                        let mapped_numbers: Nullable<F64Array> = result.numbers;
+                        if ref_test!(mapped_numbers, null) {
+                            let mapped: Nullable<AnyrefArray> = result.array;
+                            mapped[k] = outcome;
+                        } else {
+                            fs_create_array_data_property(result as Array, k, outcome);
+                        }
                     } else if mode != 0 {
                         let truthy: i32 = cast_ref_to_i32_bool(outcome);
                         if mode == 2 {
@@ -3322,6 +3354,7 @@ pub fn generate_module() -> WatModule {
                 return fs_array_generic(scope, this, arguments);
             }
             let array: Array = this as Array;
+            if !ref_test!(array.numbers, null) { fs_numbers_callback_pass(array); }
             let length: i32 = array.length;
             let k: i32 = 0;
             let step: i32 = 1;
@@ -3537,6 +3570,7 @@ pub fn generate_module() -> WatModule {
                 return fs_array_generic(scope, this, arguments);
             }
             let array: Array = this as Array;
+            if !ref_test!(array.numbers, null) { fs_numbers_callback_pass(array); }
             let length: i32 = array.length;
             let this_argument: anyref = second_argument_or_null(arguments);
             let result: Array = create_array(0);
@@ -4123,7 +4157,7 @@ pub fn generate_module() -> WatModule {
                 }
                 if ref_test!(array.properties, null) &&
                     intrinsic_prototype_matches != 0 &&
-                    array.length_writable == 1 && array.length == length {
+                    (array.length_writable & 7) == 1 && array.length == length {
                     skip_length_set = 1;
                 }
             }
@@ -29794,6 +29828,9 @@ pub fn generate_module() -> WatModule {
         // rejected write to a frozen element), 0 for the complete operation.
         fn fs_numbers_store(array: Array, index: i32, value: f64) -> i32 {
             let numbers: Nullable<F64Array> = array.numbers;
+            // Numeric code uses the Array: its callback passes start counting
+            // again (fs_numbers_callback_pass).
+            if array.length_writable & 24 != 0 { array.length_writable = array.length_writable & -25; }
             if index < array.length {
                 if !fs_is_number_hole(numbers[index]) {
                     if array.length_writable & 2 != 0 { fs_assignment_rejected(); return 1; }
@@ -29825,8 +29862,10 @@ pub fn generate_module() -> WatModule {
                 let numbers: Nullable<F64Array> = array.numbers;
                 if !ref_test!(numbers, null) && index >= 0.0 && index < 2147483647.0 && index == floor!(index) {
                     // A populated element of a writable Array: the store itself.
+                    // Not frozen, and no callback pass counted
+                    // (fs_numbers_store resets the count).
                     let k: i32 = index as i32;
-                    if k < array.length && array.length_writable & 2 == 0 {
+                    if k < array.length && array.length_writable & 26 == 0 {
                         if f64_to_bits!(numbers[k]) != FS_ARRAY_HOLE {
                             if value != value { value = fs_number_cell(value); }
                             numbers[k] = value;
