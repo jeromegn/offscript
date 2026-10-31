@@ -6,7 +6,8 @@ if (globalThis.qjsClassicGlobal !== 17 || globalThis.qjsClassicNamed !== qjsClas
   throw new Error('classic global declarations changed');
 if (qjsClassicNamed.name !== 'qjsClassicNamed' || qjsClassicNamed.length !== 2)
   throw new Error('function metadata changed');
-if (argv0 !== execArgv[0] || JSON.stringify(execArgv.slice(1)) !== JSON.stringify(scriptArgs))
+if (argv0 !== execArgv[0] || execArgv[1] !== '--script' ||
+    JSON.stringify(execArgv.slice(2)) !== JSON.stringify(scriptArgs))
   throw new Error('transport arguments leaked into program arguments');
 var qjsClassicDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'qjsClassicGlobal');
 var qjsClassicNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');

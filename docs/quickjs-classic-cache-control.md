@@ -1,7 +1,8 @@
 # Supplementary QuickJS-ng classic bytecode control
 
-Source for the supplementary control is prepared, but has **not been compiled,
-executed or functionally validated**. This is not a measured result or a
+The corrected source is prepared but has **not yet been rebuilt or functionally
+validated**. An initial probe exposed and corrected a shell-mode assumption;
+the failed run remains preserved below. This is not a measured result or a
 replacement for the stock source-per-process QJS rows. The primary v3 normalization and batch screen
 come first. No new core source, compiler flag or engine build is downloaded.
 
@@ -165,8 +166,8 @@ runtime teardown. Their callback never observes freed argument storage.
 
 ## Integrator build and preparation commands
 
-**Do not run these during a quiet measurement window.** No helper executable,
-artifact or parity result exists in this source checkpoint. Run from this
+**Do not run these during a quiet measurement window.** No validated executable or artifact exists for this corrected source checkpoint.
+The initial helper build and failed stock-mode probe remain preserved. Run from this
 worktree and choose a new private external directory. Do not use the existing
 `build-quickjs-ng.sh`, which would run an engine probe after compilation.
 
@@ -237,11 +238,12 @@ frozen fixtures. Build/prepare manifests are private, trusted campaign inputs,
 not authorizations to deserialize files supplied by arbitrary users.
 
 All three helper invocations construct `execArgv` as
-`[helper-executable, original-filename, ...program-args]` and `scriptArgs` as
-`[original-filename, ...program-args]`. `argv0` is the helper executable token,
-as it is the stock executable token in raw QJS. Cache path, mode and hash are
-absent from program data. Source mode retains stock module detection and rejects
-module inputs, then performs direct global JS_Eval. It does not use compilation
+`[helper-executable, "--script", original-filename, ...program-args]` and
+`scriptArgs` as `[original-filename, ...program-args]`. The required stock
+comparison is **`qjs --script FILE args`**, matching the primary milestone
+runner. `argv0` is each executable's own token. Cache path, operation and hash
+are absent from program data. Source mode rejects `.mjs` files and performs
+exactly one direct global JS_Eval; GLOBAL syntax rejects static import/export. It does not use compilation
 plus EvalFunction to make the source parity control artificially resemble the
 cached path. Optional stock command-line features such as REPL, `--std`, module
 execution and memory/stack overrides are outside this default classic control.
@@ -250,7 +252,7 @@ Dynamic imports and dynamic eval inside a classic program retain stock behavior.
 ## Required checks after the build
 
 `bench/milestones/qjs-classic-parity.js` is prepared source, not a passing test
-result. Compare its exact stdout across stock QJS, helper source, and a fresh
+result. Compare its exact stdout across stock `qjs --script`, helper source, and a fresh
 helper bytecode process with identical filename/arguments. It covers global
 this/declarations/descriptors, name/length/toString, navigator descriptor and
 userAgent, args, dynamic eval, original error-stack filename, Promise jobs and a
@@ -267,3 +269,21 @@ trusted negative fixtures under resource limits; ordinary mutation tests should
 stop at SHA preflight. Check no source access on the hit path, including with
 the original input unavailable after preflight. Measure source-shell parity
 before interpreting bytecode differences, and keep stock QJS primary in reports.
+
+## Initial functional finding and correction
+
+The first stock parity probe at helper checkpoint `5fa1b821` failed its first
+statement: default `qjs FILE` ran module-valid classic text as a module, so
+top-level `this` was undefined. Evidence is preserved at
+`/data/ferro-agents/lazy-advantage-20261031/qjs-classic-validation/run-1`.
+No helper workload or cached comparison ran in that failed attempt.
+
+Pinned `JS_DetectModule` (`quickjs.c:64847`) allocates a separate runtime/context
+and compile-tests the entire input as a module. It is not a cheap token
+classifier. Calling it from an explicitly classic helper both rejects many
+valid classic scripts and adds an unreported compilation. The corrected helper
+never calls it: explicit GLOBAL evaluation/compile-only is the single source
+compilation. The already-published primary milestone runner used `--script`
+and is unaffected. The parity fixture and observable execArgv now include that
+option consistently. Rebuild/seal into a new `qjs-classic-build-v2` directory;
+do not overwrite the first executable, header, build plan or failed logs.

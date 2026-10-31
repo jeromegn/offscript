@@ -253,9 +253,10 @@ int main(int argc, char **argv)
      * storage lives until process exit, as stock expects: its detached workers
      * may still create contexts after the main runtime has been destroyed. */
     script_argc = argc - first;
-    memmove(argv + 1, argv + first, (size_t)script_argc * sizeof(char *));
-    argv[script_argc + 1] = NULL;
-    qjs__argc = script_argc + 1;
+    memmove(argv + 2, argv + first, (size_t)script_argc * sizeof(char *));
+    argv[1] = "--script"; /* Match the stock classic CLI's observable execArgv. */
+    argv[script_argc + 2] = NULL;
+    qjs__argc = script_argc + 2;
     qjs__argv = argv;
     /* Keep the ordinary stock startup probe; appended standalone modules are
      * not a supported input to this explicitly classic control. */
@@ -281,7 +282,7 @@ int main(int argc, char **argv)
     }
     JS_SetModuleLoaderFunc2(rt, NULL, js_module_loader, js_module_check_attributes, NULL);
     JS_SetHostPromiseRejectionTracker(rt, js_std_promise_rejection_tracker, NULL);
-    js_std_add_helpers(ctx, script_argc, argv + 1);
+    js_std_add_helpers(ctx, script_argc, argv + 2);
     if (!strcmp(mode, "bytecode")) {
         value = classic_load(ctx, artifact, filename, hash, &source_len, &payload_len);
         if (JS_IsException(value))
@@ -298,9 +299,11 @@ int main(int argc, char **argv)
             classic_error(ctx, "source exceeds control limit");
             goto exception;
         }
-        /* Match the stock default file classifier, then explicitly reject
-         * modules instead of silently changing this control's semantics. */
-        if (js__has_suffix(filename, ".mjs") || JS_DetectModule((const char *)source, source_len)) {
+        /* Explicit classic semantics, matching stock --script. Do not call
+         * JS_DetectModule: it compile-tests the entire source as a module,
+         * accepts module-valid classic text, and would add a hidden compile.
+         * GLOBAL evaluation below rejects static import/export syntax. */
+        if (js__has_suffix(filename, ".mjs")) {
             JS_ThrowTypeError(ctx, "classic control: module source is unsupported");
             goto exception;
         }
