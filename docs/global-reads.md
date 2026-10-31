@@ -66,6 +66,34 @@ anywhere below the top level keeps the walk for every reference to it. The
 binding optimizer never sees the new calls take `$scope`, so no function loses
 its optimization.
 
+## Global property records
+
+The global read cache (two ways per set, 256 sets, in linear memory) holds a
+name, an index and the epoch it was filled in. For an object-backed binding
+(`var`, function declarations, implicit globals the scope records) a hit used to
+re-derive the property from the index: the global object (a cast from
+`anyref`), its map, the map's size and shape, its entries array, the entry (a
+cast) and its key, about 130 instructions in Wasmtime, where each concrete
+cast is a full subtype check and each array element access carries overflow
+and bounds checks. `fs_global_read_properties`, a per-realm array of 512
+property records parallel to the ways, now holds the property itself: a hit
+reads the record, its value and checks it is not an accessor. Lexical entries
+keep a null record and their scope slot.
+
+A record stays current because the global object's dictionary map replaces a
+property record only in `propertymap_set`, which updates a cached record of
+that name (`fs_global_read_replace`), and removes one only in
+`propertymap_delete`, which changes the epoch; a realm switch changes the epoch
+too, and the array is per realm, so a hit is always the running realm's
+current record. Writes through the cache (`fs_global_cached_write`) update the
+record in place. A global that is only assigned, never read, used to miss on
+every write (the cache was filled by reads); the slow write now fills it
+(`fs_global_write_fill`) under the same conditions as a read.
+
+The array is 512 references (2 KiB plus header) per realm, allocated on the
+first fill. A stale record (after an epoch change) keeps its property alive
+until the way is refilled: at most 512 per realm.
+
 ## Large scopes
 
 `Scope` has an `index` field, null until a lookup in a scope of 32 or more
@@ -141,6 +169,8 @@ splay -0.7%, raytrace -0.3%, crypto -0.1%, navier-stokes +0.0%; outputs -0.1%
 - Scopes the binding optimizer keeps by name (lexical, catch and class scopes,
   functions with try statements) still look their own and outer bindings up by
   name; agent/bindings-lexical resolves those to slots.
-- Global function calls still read the binding each time (about 15
-  instructions on a cache hit); the direct-call check for perf-calls reuses
-  that read (Design 1).
+- Global function calls still read the binding each time, through a call into
+  the runtime: about 90 instructions of a hit (stack check, hash and ways,
+  the record array's element access, the accessor test). Per-site caches in
+  the compiled code (a record and an epoch in the unit's own globals) would
+  make a hit about 25 instructions without a call.
