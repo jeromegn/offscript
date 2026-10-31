@@ -1080,45 +1080,52 @@ fn fnv(units: impl Iterator<Item = u16>) -> u32 {
 /// plain string: a lookup with it finds no canonical name and takes the
 /// string path, which finds the map's own key. Which names are only values
 /// is read from the unit's `wasm` (`units::value_names`) when a name hits
-/// the filter; a unit linked from the cache has no Wasm, so none is. A key
+/// the filter; native lazy records instead retain validated value offsets. A key
 /// or binding name that a map may hold is refused, returning its text: the
 /// map would keep the other key.
-fn interned_names(
+fn interned_names<'a>(
     data: &[u8],
     filter: usize,
-    names: &[(u32, Vec<u8>)],
+    names: &'a [(u32, Vec<u8>)],
     wasm: &[u8],
-) -> std::result::Result<Option<Vec<(u32, Vec<u8>)>>, String> {
-    interned_names_with_values(data, filter, names, || {
-        let offsets: Vec<u32> = names.iter().map(|(offset, _)| *offset).collect();
-        crate::units::value_names(wasm, &offsets)
+) -> std::result::Result<Option<Vec<(u32, &'a [u8])>>, String> {
+    let mut values = None;
+    interned_names_with_values(data, filter, borrowed_names(names), |offset| {
+        let values = values.get_or_insert_with(|| {
+            let offsets: Vec<u32> = names.iter().map(|(offset, _)| *offset).collect();
+            crate::units::value_names(wasm, &offsets)
+        });
+        values.binary_search(&offset).is_ok()
     })
 }
 
-fn interned_names_with_values(
+/// Borrow only for validation and linking. A compiler view, if one already
+/// exists, explicitly takes independent ownership in register_names.
+fn borrowed_names(names: &[(u32, Vec<u8>)]) -> impl ExactSizeIterator<Item = (u32, &[u8])> + Clone {
+    names.iter().map(|(offset, text)| (*offset, text.as_slice()))
+}
+
+fn interned_names_with_values<'a>(
     data: &[u8],
     filter: usize,
-    names: &[(u32, Vec<u8>)],
-    value_names: impl FnOnce() -> Vec<u32>,
-) -> std::result::Result<Option<Vec<(u32, Vec<u8>)>>, String> {
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
+    mut is_value: impl FnMut(u32) -> bool,
+) -> std::result::Result<Option<Vec<(u32, &'a [u8])>>, String> {
     let units = |bytes: &[u8]| bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
     let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
-    let mut kept: Option<Vec<(u32, Vec<u8>)>> = None;
-    let mut values: Option<Vec<u32>> = None;
-    let mut value_names = Some(value_names);
-    for (index, (offset, bytes)) in names.iter().enumerate() {
+    let mut kept: Option<Vec<(u32, &'a [u8])>> = None;
+    for (index, (offset, bytes)) in names.clone().enumerate() {
         let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
         if !(set(hash & 0xffff) && set(hash >> 16)) {
             if let Some(kept) = &mut kept {
-                kept.push((*offset, bytes.clone()));
+                kept.push((offset, bytes));
             }
             continue;
         }
-        let values = values.get_or_insert_with(|| value_names.take().unwrap()());
-        if values.binary_search(offset).is_err() {
+        if !is_value(offset) {
             return Err(String::from_utf16_lossy(&units(bytes)));
         }
-        kept.get_or_insert_with(|| names[..index].to_vec());
+        kept.get_or_insert_with(|| names.clone().take(index).collect());
     }
     Ok(kept)
 }
@@ -1576,21 +1583,22 @@ fn compile_lazy(
         if let Some(cached) = cache.as_ref().and_then(|cache| {
             let available = arena_bounds(caller, runtime).ok()?.1 - data_start;
             let engine = caller.engine().clone();
-            cache.load(&engine, available as usize, |unit, dependencies| {
-                validate_native_names(caller, runtime, memory, unit, dependencies).unwrap_or(false)
+            cache.load(&engine, available as usize, |record| {
+                validate_native_names(caller, runtime, memory, record.names(), record.dependencies()).unwrap_or(false)
             })
         }) {
             lookup_time += lookup.elapsed();
             #[cfg(test)]
             { caller.data_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
-            let entry = link_unit_module(caller, runtime, memory, &cached.unit, &cached.module, Some(&cached.values))?;
+            let entry = link_unit_with_names(caller, runtime, memory, cached.record.data(), cached.record.names(),
+                &cached.module, |offset| cached.record.is_value(offset))?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     program.batches[batch as usize].len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
-                    started.elapsed().as_secs_f64() * 1e3, cached.wasm_bytes,
+                    started.elapsed().as_secs_f64() * 1e3, cached.record.wasm_bytes,
                     lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
-                    cached.unit.data.len(), cached.unit.names.len());
+                    cached.record.data().len(), cached.record.names().len());
             }
             return Ok(entry);
         }
@@ -1637,7 +1645,7 @@ fn compile_lazy(
     let module = compile_unit_module(caller.engine(), &unit, crate::lazy::full_tier())?;
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
-    let entry = link_unit_module(caller, runtime, memory, &unit, &module, None)?;
+    let entry = link_unit_module(caller, runtime, memory, &unit, &module)?;
     let link_time = linking.elapsed();
     let persist = std::time::Instant::now();
     if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
@@ -1679,7 +1687,7 @@ fn link_unit_tier(
     full: bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let module = compile_unit_module(caller.engine(), unit, full)?;
-    link_unit_module(caller, runtime, memory, unit, &module, None)
+    link_unit_module(caller, runtime, memory, unit, &module)
 }
 
 fn compile_unit_module(
@@ -1702,16 +1710,31 @@ fn link_unit_module(
     memory: wasmtime::Memory,
     unit: &crate::units::DynamicUnit,
     module: &wasmtime::Module,
-    values: Option<&[u32]>,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let mut values = None;
+    link_unit_with_names(caller, runtime, memory, &unit.data, borrowed_names(&unit.names), module, |offset| {
+        let values = values.get_or_insert_with(|| {
+            let offsets: Vec<u32> = unit.names.iter().map(|(offset, _)| *offset).collect();
+            crate::units::value_names(&unit.wasm, &offsets)
+        });
+        values.binary_search(&offset).is_ok()
+    })
+}
+
+fn link_unit_with_names<'a>(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    data: &[u8],
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
+    module: &wasmtime::Module,
+    values: impl FnMut(u32) -> bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
-    let checked = match values {
-        Some(values) => interned_names_with_values(memory.data(&*caller), filter, &unit.names, || values.to_vec()),
-        None => interned_names(memory.data(&*caller), filter, &unit.names, &unit.wasm),
-    };
-    let names = match checked {
+    let checked = interned_names_with_values(memory.data(&*caller), filter, names.clone(), values);
+    let filtered = match checked {
         Ok(names) => names,
         Err(name) => {
             crate::units::report(&anyhow::anyhow!("dynamic name {name:?} may have been interned by a map"));
@@ -1719,11 +1742,14 @@ fn link_unit_module(
         }
     };
     let (data_start, end) = arena_bounds(caller, runtime)?;
-    set_arena(caller, runtime, data_start + ((unit.data.len() as u32 + 3) & !3), end)?;
+    set_arena(caller, runtime, data_start + ((data.len() as u32 + 3) & !3), end)?;
     memory
-        .write(&mut *caller, data_start as usize, &unit.data)
+        .write(&mut *caller, data_start as usize, data)
         .map_err(|error| Failure::Trap(error.into()))?;
-    register_names(caller, runtime, memory, names.as_deref().unwrap_or(&unit.names))?;
+    match filtered {
+        Some(ref filtered) => register_names(caller, runtime, memory, filtered.iter().copied())?,
+        None => register_names(caller, runtime, memory, names)?,
+    }
     let mut imports = Vec::with_capacity(module.imports().len());
     for import in module.imports() {
         imports.push(
@@ -1855,7 +1881,10 @@ pub fn link_script_unit(
     // and for run-time names.
     let end = data_start + u32::try_from(pages * 65_536)?;
     set_arena(store, runtime, (data_start + unit.data.len() as u32 + 3) & !3, end)?;
-    register_names(store, runtime, memory, names.as_deref().unwrap_or(&unit.names))?;
+    match names {
+        Some(ref names) => register_names(store, runtime, memory, names.iter().copied())?,
+        None => register_names(store, runtime, memory, borrowed_names(&unit.names))?,
+    }
     let instance =
         wasmtime::Instance::new(&mut *store, module, &imports).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     // Its functions join the code tables now, before the next unit links.
@@ -2298,14 +2327,13 @@ struct CanonicalNames<'a> {
 }
 
 impl CanonicalNames<'_> {
-    fn find(&self, text: &[u8]) -> Result<Option<u32>> {
+    fn find(&self, text: &[u8], hash: u32) -> Result<Option<u32>> {
         let matches = |offset: u32, length: u32| -> Result<bool> {
             if length as usize != text.len() / 2 { return Ok(false); }
             let start = offset as usize;
             Ok(self.data.get(start..start + text.len()).context("canonical name out of bounds")? == text)
         };
         if self.slots != 0 {
-            let hash = fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])));
             let mut slot = crate::lookups::index_slot(hash, self.slots);
             for _ in 0..self.slots {
                 let at = self.index + slot * 8;
@@ -2327,12 +2355,12 @@ impl CanonicalNames<'_> {
 
 /// Validate before native deserialization or changing the arena cursor, data,
 /// names or code table. No host name list is materialized on this path.
-fn validate_native_names(
+fn validate_native_names<'a>(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
-    unit: &crate::units::DynamicUnit,
-    dependencies: &[(u32, Vec<u8>)],
+    names: impl Iterator<Item = (u32, &'a [u8])>,
+    dependencies: impl Iterator<Item = (u32, &'a [u8])>,
 ) -> Result<bool> {
     let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
     let static_index = global_i32(caller, runtime, "fs_string_index_offset")? as usize;
@@ -2347,19 +2375,22 @@ fn validate_native_names(
     let linked = CanonicalNames { data, table: table as usize, count: count as usize, index,
         slots: if indexed == count { slots } else { 0 } };
     let find = |text: &[u8]| -> Result<Option<u32>> {
-        Ok(match baseline.find(text)? { Some(offset) => Some(offset), None => linked.find(text)? })
+        let hash = if baseline.slots != 0 || linked.slots != 0 {
+            fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
+        } else { 0 };
+        Ok(match baseline.find(text, hash)? { Some(offset) => Some(offset), None => linked.find(text, hash)? })
     };
     // Runtime-static dependencies are immutable under the build/runtime key.
     // Recorded dependencies are precisely the store layer's positive lookups,
     // including Program.free keys that bypass the translator's data lookup.
     for (offset, text) in dependencies {
-        if find(text)? != Some(*offset) { return Ok(false); }
+        if find(text)? != Some(offset) { return Ok(false); }
     }
     // A previous negative lookup emitted this new segment. If its text became
     // canonical meanwhile, fresh translation would use that different offset.
     // Check value-only names too; linking may exclude them via the map-local
     // filter, but treating a new canonical collision as a miss is always safe.
-    for (_, text) in &unit.names {
+    for (_, text) in names {
         if find(text)?.is_some() { return Ok(false); }
     }
     Ok(true)
@@ -2404,13 +2435,13 @@ fn names_digest(
 /// Add a unit's new names to the linked-unit name table and hash index. Both
 /// move to the arena on first use, then grow geometrically, so the total
 /// space stays proportional to the number of names.
-fn register_names(
+fn register_names<'a>(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
-    names: &[(u32, Vec<u8>)],
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
 ) -> Result<()> {
-    if names.is_empty() {
+    if names.len() == 0 {
         return Ok(());
     }
     let (table, first) = name_table(caller, runtime, memory)?;
@@ -2425,11 +2456,11 @@ fn register_names(
     } else { None };
     let count = first + names.len();
     if global_i32(caller, runtime, "fs_unit_data_start")? == 0 {
-        set_global_i32(caller, runtime, "fs_unit_data_start", names[0].0)?;
+        set_global_i32(caller, runtime, "fs_unit_data_start", names.clone().next().unwrap().0)?;
     }
     if first != 0 {
         let last = read_u32(memory.data(&*caller), table + 4 + (first - 1) * 8)?;
-        ensure!(names.iter().all(|(offset, _)| *offset > last), "names out of order");
+        ensure!(names.clone().all(|(offset, _)| offset > last), "names out of order");
     }
     // The ordered table: count, then (offset, length) pairs by offset.
     let capacity = global_i32(caller, runtime, "fs_unit_names_capacity")? as usize;
@@ -2450,13 +2481,13 @@ fn register_names(
     {
         let data = memory.data_mut(&mut *caller);
         let entries = data.get_mut(table + 4 + first * 8..table + 4 + count * 8).context("name table out of bounds")?;
-        for (entry, (offset, name)) in entries.chunks_exact_mut(8).zip(names) {
+        for (entry, (offset, name)) in entries.chunks_exact_mut(8).zip(names.clone()) {
             entry[..4].copy_from_slice(&offset.to_le_bytes());
             entry[4..].copy_from_slice(&(name.len() as u32 / 2).to_le_bytes());
         }
         data.get_mut(table..table + 4).context("name table out of bounds")?.copy_from_slice(&(count as u32).to_le_bytes());
     }
-    if let Some(existing) = &mut existing { existing.extend(names.iter().cloned()); }
+    if let Some(existing) = &mut existing { existing.extend(names.clone().map(|(offset, text)| (offset, text.to_vec()))); }
     caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names =
         existing.map(|existing| (table as u32, count as u32, std::sync::Arc::new(existing)));
     // The hash index exists when the runtime looks names up by hash.
@@ -2489,17 +2520,17 @@ fn register_names(
     Ok(())
 }
 
-fn insert(
+fn insert<'a>(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     memory: wasmtime::Memory,
     index: usize,
     size: usize,
-    names: &[(u32, Vec<u8>)],
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
 ) -> Result<()> {
     let data = memory.data_mut(&mut *caller);
     for (offset, name) in names {
         let hash = fnv(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-        insert_name(data, index, size, *offset, name.len() as u32 / 2, hash)?;
+        insert_name(data, index, size, offset, name.len() as u32 / 2, hash)?;
     }
     Ok(())
 }
@@ -2536,6 +2567,26 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lazy_native_borrowed_name_filter_preserves_values_and_order() {
+        let names: Vec<_> = ["before", "map-local-value", "after"].into_iter().enumerate()
+            .map(|(i, text)| (100 + i as u32 * 32, text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())).collect();
+        let mut filter = vec![0_u8; 8192];
+        assert!(super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |_| panic!("empty filter")).unwrap().is_none());
+        let hash = super::fnv(names[1].1.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])));
+        for bit in [hash & 0xffff, hash >> 16] { filter[bit as usize >> 3] |= 1 << (bit & 7); }
+        let mut tested = Vec::new();
+        let kept = super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |offset| {
+            tested.push(offset);
+            offset == names[1].0
+        }).unwrap().unwrap();
+        assert_eq!(tested, [names[1].0]);
+        assert_eq!(kept.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [names[0].0, names[2].0]);
+        assert_eq!(kept[0].1.as_ptr(), names[0].1.as_ptr());
+        assert_eq!(kept[1].1.as_ptr(), names[2].1.as_ptr());
+        assert_eq!(super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |_| false).unwrap_err(), "map-local-value");
+    }
+
+    #[test]
     fn lazy_native_initial_name_index_and_runtime_growth() {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
@@ -2560,14 +2611,14 @@ mod tests {
                     let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
                     let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize).unwrap();
                     let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index, slots };
-                    for (offset, text) in &names { assert_eq!(view.find(text).unwrap(), Some(*offset)); }
+                    for (offset, text) in &names { assert_eq!(view.find(text, super::fnv(text.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])))).unwrap(), Some(*offset)); }
                     // A stale marker must still force the correct linear
                     // fallback: deliberately empty the index during validation.
                     let saved = memory.data(&store)[index..index + slots * 8].to_vec();
                     memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
                     let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new() };
-                    assert!(super::validate_native_names(&mut store, runtime, memory, &empty, &names).unwrap());
+                    assert!(super::validate_native_names(&mut store, runtime, memory, super::borrowed_names(&empty.names), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
                 }
@@ -2620,7 +2671,7 @@ mod tests {
                     let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
                     let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
                     memory.write(&mut store, offset as usize, &bytes).unwrap();
-                    super::register_names(&mut store, runtime, memory, &[(offset, bytes)]).unwrap();
+                    super::register_names(&mut store, runtime, memory, [(offset, bytes.as_slice())].into_iter()).unwrap();
                 }
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, b"native-value-abc\nnative-value-abc\n");
