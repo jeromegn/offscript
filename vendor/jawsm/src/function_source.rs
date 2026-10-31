@@ -49,6 +49,13 @@ pub fn script_identity(source: &str) -> (u64, u32) {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash = OFFSET;
+    // ASCII text is its own UTF-16 units: no decoding.
+    if source.is_ascii() {
+        for &byte in source.as_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
+        }
+        return (hash, source.len() as u32);
+    }
     let mut units = 0_u32;
     for unit in source.encode_utf16() {
         hash = (hash ^ u64::from(unit)).wrapping_mul(PRIME);
@@ -165,6 +172,17 @@ struct Offsets {
 impl Offsets {
     fn new(source: &str) -> Self {
         let mut line_starts = vec![0];
+        // ASCII text: a code point per byte, and only \n and \r end lines.
+        if source.is_ascii() {
+            let bytes = source.as_bytes();
+            let mut at = 0;
+            while let Some(found) = bytes[at..].iter().position(|&byte| byte == b'\n' || byte == b'\r') {
+                let end = at + found;
+                at = end + if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
+                line_starts.push(at as u32);
+            }
+            return Self { line_starts, astral: Vec::new() };
+        }
         let mut astral = Vec::new();
         let mut chars = source.chars().peekable();
         let mut index = 0_u32;

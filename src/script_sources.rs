@@ -63,6 +63,11 @@ struct Registry {
     /// The identities of the scripts `register_owned` kept, by the address
     /// of their text; `register` checks the registry still holds that text.
     owned: Vec<(usize, (u64, u32))>,
+    /// Text registered without its identity (`register_unhashed`), with its
+    /// length in UTF-16 units: a lookup that misses hashes the ones of its
+    /// length. A cached visit registers every script, and few print a
+    /// function from more than one of them.
+    pending: Vec<(Box<str>, u32)>,
     bytes: usize,
     clock: u64,
 }
@@ -77,22 +82,29 @@ fn registry() -> &'static Mutex<Registry> {
 pub fn register(text: &str) -> (u64, u32) {
     // Text that `register_owned` keeps is found by address, without hashing
     // it again.
-    {
-        let registry = registry().lock().unwrap_or_else(|e| e.into_inner());
-        let address = text.as_ptr() as usize;
-        if let Some(&(_, identity)) = registry.owned.iter().find(|(owned, identity)| {
+    if let Some(identity) = owned_identity(&registry().lock().unwrap_or_else(|e| e.into_inner()), text) {
+        return identity;
+    }
+    let identity = jawsm::script_identity(text);
+    insert(identity, text);
+    identity
+}
+
+/// The identity of `text` when it is the text of a script `register_owned`
+/// keeps.
+fn owned_identity(registry: &Registry, text: &str) -> Option<(u64, u32)> {
+    let address = text.as_ptr() as usize;
+    registry
+        .owned
+        .iter()
+        .find(|(owned, identity)| {
             *owned == address
                 && registry
                     .scripts
                     .get(identity)
                     .is_some_and(|script| std::ptr::eq(script.text.as_ref(), text))
-        }) {
-            return identity;
-        }
-    }
-    let identity = jawsm::script_identity(text);
-    insert(identity, text);
-    identity
+        })
+        .map(|&(_, identity)| identity)
 }
 
 /// `register` for text whose identity the compiler already computed.
@@ -135,6 +147,38 @@ pub fn register_owned(text: String) -> Registered {
     Registered(script)
 }
 
+/// `register` without computing the identity now (about 4 cycles per UTF-16
+/// unit, 2.5 ms for a 2.6 MB script): the first lookup that misses computes
+/// the identities of all text registered this way.
+pub(crate) fn register_unhashed(text: &str) {
+    let units = if text.is_ascii() { text.len() } else { text.encode_utf16().count() };
+    let Ok(units) = u32::try_from(units) else {
+        return register_identified(jawsm::script_identity(text), text);
+    };
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    // Already kept by `register_owned`.
+    if owned_identity(&registry, text).is_some() {
+        return;
+    }
+    registry.bytes += text.len();
+    registry.pending.push((text.into(), units));
+    if registry.bytes > CAPACITY {
+        hash_pending(&mut registry, None);
+    }
+}
+
+/// Identify the pending text of `units` UTF-16 units, or all of it.
+fn hash_pending(registry: &mut Registry, units: Option<u32>) {
+    let (hash, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut registry.pending)
+        .into_iter()
+        .partition(|(_, length)| units.is_none_or(|units| units == *length));
+    registry.pending = keep;
+    for (text, _) in hash {
+        registry.bytes -= text.len();
+        insert_into(registry, jawsm::script_identity(&text), text);
+    }
+}
+
 fn insert(identity: (u64, u32), text: &str) {
     {
         let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -150,6 +194,10 @@ fn insert(identity: (u64, u32), text: &str) {
 
 fn insert_script(identity: (u64, u32), text: Box<str>) -> Arc<Script> {
     let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    insert_into(&mut registry, identity, text)
+}
+
+fn insert_into(registry: &mut Registry, identity: (u64, u32), text: Box<str>) -> Arc<Script> {
     registry.clock += 1;
     let clock = registry.clock;
     if let Some(script) = registry.scripts.get(&identity) {
@@ -183,6 +231,9 @@ fn insert_script(identity: (u64, u32), text: Box<str>) -> Arc<Script> {
 
 fn lookup(identity: (u64, u32)) -> Option<Arc<Script>> {
     let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    if !registry.scripts.contains_key(&identity) && !registry.pending.is_empty() {
+        hash_pending(&mut registry, Some(identity.1));
+    }
     registry.clock += 1;
     let clock = registry.clock;
     let script = registry.scripts.get(&identity)?;

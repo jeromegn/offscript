@@ -183,7 +183,7 @@ fn register_js_intrinsics(module: &mut WatModule) -> Result<()> {
     let mut body = String::new();
     for name in JS_INTRINSICS {
         let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let Some(offset) = module.data_offsets.get(&bytes) else { continue };
+        let Some(offset) = module.data_offset_of(&bytes) else { continue };
         body.push_str(&format!(
             "global.get $global_this i32.const {offset} call $get_property_value \
              call $fs_register_js_intrinsic "

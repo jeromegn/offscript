@@ -286,24 +286,74 @@ the inline scripts is small; our side and what it drives dominated
 Shim plus the three inline scripts, cached: 991 M to 634 M instructions
 (-36%), 338 M to 216 M cycles.
 
+### Inline scripts and dynamic compiles, second round (lane load-compile-2)
+
+Release builds, trunk `91d72761` against this branch; instructions are
+`perf stat -e instructions:u` (cycles and wall times on the loaded host
+varied by up to 2x between series). `scripts/bench.py page`, one core:
+
+| | trunk `91d72761` | now |
+| --- | ---: | ---: |
+| full cached visit, instructions | 2.89 G | 2.58 G |
+| of which the three inline scripts (full page minus external scripts only) | 0.67 G | 0.42 G |
+| external scripts only | 2.22 G | 2.16 G |
+| peak RSS; anonymous MiB after the scripts | 131; 61 | 123; 55 |
+
+Shim plus the inline scripts alone: 641 M to 494 M instructions. A unit
+compile (`print(1)`, runtime cached) 123.5 M to 109.7 M; a script with six
+`eval`/`Function` units 420 M to 371 M and 75 to 70 MiB peak.
+
+- **The store's canonical names.** Each dynamic compile read every name
+  earlier units had made canonical out of the store's memory (one
+  allocation each), cloned the list into its request, and inserted every
+  one into the fork's `data_offsets`; registering the unit's names read
+  them all again. On the YouTube page that is 22,900 names per inline
+  script. The store now keeps the list (`State::names`, checked against
+  the table's address and count), requests share it, and the compiler
+  thread keeps each store's names as a shared offsets layer that grows by
+  the names linked since (`units::store_names`).
+- **Shared offsets layers.** `WatModule::shared_data_offsets` holds maps of
+  data placed by other modules, read after the module's own
+  (`data_offset_of`): the runtime's names in a view, so forking it for a
+  unit no longer copies them, and a store's names. `data_offsets` hash with
+  foldhash instead of SipHash: a large literal's JSON text (1.25 MB for
+  `inline0.js`) is a key, hashed for every lookup and layer, and
+  `_add_data_raw` copied it twice.
+- **Source copies and hashes.** The store's reuse key for dynamic units is
+  hashed once and compared in full instead of copying the source twice
+  and hashing it twice; the request takes the source instead of a copy;
+  eval and inline sources are not copied again before parsing; ASCII
+  sources are decoded from memory, written into it and hashed for
+  `Function.prototype.toString` without UTF-16 iterators.
+- **Script identities on cached visits.** Mapping a cached unit registered
+  its scripts' text by computing their identity (FNV-1a over UTF-16, about
+  2.5 ms for `base.js`); it is now computed when `script_source` asks for a
+  script of that length.
+- **Boa.** String literals take runs of plain ASCII characters from the
+  input buffer in one step (`vendor/boa-parser/FERROSCRIPT.md`).
+- **Compiler threads.** `compile_script` and the other library entries ran
+  each compile on a new thread, which rebuilt the runtime view (about 35 M
+  instructions) and dropped it; `eval`/`Function` had a thread of its own
+  with a second view. Compiles now run on a pool that keeps up to two idle
+  threads with their views (`units::on_compiler_thread`), shared by both;
+  the view's fingerprint is hashed without building its text (same value).
+
+Octane CodeLoad is unchanged (7.28 G to 7.27 G instructions per iteration):
+it is Cranelift's compile of the jQuery unit and our passes over it
+(`numeric_locals`, instruction clones), not names or sources.
+
 ## What is left
 
 In expected order of benefit for load-time compiles:
 
-1. Inline scripts: boa's parse (about half of what remains of their
-   compile; string literals are lexed a code point at a time into a
-   `Vec<u16>`), JSON-literal text generation, and the copies around a
-   dynamic request: the host decodes the script's UTF-16 from memory, and
-   the source is cloned for the request, for the store's reuse key (hashed
-   with SipHash) and for `Function.prototype.toString` offsets.
-2. Each dynamic compile reads every name earlier units made canonical
-   (`link_names`, one allocation per name) and inserts them into the fork's
-   `data_offsets`; on a page with many `eval`s this grows with the page.
-3. The runtime view on the dynamic compiler thread (about 30 MiB resident,
-   10-14 ms on first use): the manifest's JSON, the regenerated baseline
-   and its fingerprint. Library callers that compile on fresh threads
-   (`compile_script` spawns one per call) rebuild it per call (about 35 M
-   instructions); a persistent compiler thread would keep it.
+1. Inline scripts: boa's parse (about 80 M instructions for the three
+   YouTube inline scripts, a third of their compile), JSON-literal text
+   generation and the runtime's `JSON.parse` of it.
+2. The runtime view on first use per process (13-18 ms): reading the
+   manifest's JSON (3-4 ms), regenerating the declarations (3.5 ms, about
+   20 MiB resident including code pages) and installing the prelude.
+3. Large dynamic units (Octane CodeLoad's jQuery): Cranelift, and our
+   passes' instruction clones.
 4. Cursor iteration clones every instruction (`InstructionsCursor::next`):
    `String` names allocate on every clone. Interned names or a borrowing
    iteration API for the hot passes.
