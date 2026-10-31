@@ -1359,6 +1359,9 @@ pub struct WatModule {
     /// `data_offsets`, then these in order, so a module that only adds to
     /// them need not copy them.
     pub shared_data_offsets: Vec<Rc<DataOffsets>>,
+    /// Optional per-unit dependency collection. Forked/cloned modules share
+    /// the collector so later lowering cannot lose a canonical data lookup.
+    data_lookups: Option<Rc<std::cell::RefCell<std::collections::HashSet<usize>>>>,
     pub memories: HashMap<String, (i32, Option<i32>)>,
     pub function_tables: IndexMap<String, StaticFunctionTable>,
     /// Declare function tables without a maximum, so that separately
@@ -1379,6 +1382,7 @@ impl WatModule {
             data_offset: 100,
             data_offsets: DataOffsets::default(),
             shared_data_offsets: Vec::new(),
+            data_lookups: None,
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             growable_tables: false,
@@ -1540,10 +1544,25 @@ impl WatModule {
     /// The offset at which `content` is placed: by this module, or by one
     /// whose offsets it shares (`shared_data_offsets`).
     pub fn data_offset_of(&self, content: &[u8]) -> Option<usize> {
-        self.data_offsets
+        let offset = self.data_offsets
             .get(content)
             .or_else(|| self.shared_data_offsets.iter().find_map(|offsets| offsets.get(content)))
-            .copied()
+            .copied();
+        if let (Some(lookups), Some(offset)) = (&self.data_lookups, offset) {
+            lookups.borrow_mut().insert(offset);
+        }
+        offset
+    }
+
+    /// Track successful data lookups across this unit and its clones. The
+    /// caller distinguishes its own data from external canonical names.
+    /// Failed add_data lookups emit new segments, whose collisions a loader
+    /// must validate separately. Query-only negative lookups need their own
+    /// dependency representation if they ever influence unit generation.
+    pub fn track_data_lookups(&mut self) -> Rc<std::cell::RefCell<std::collections::HashSet<usize>>> {
+        let lookups = Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
+        self.data_lookups = Some(lookups.clone());
+        lookups
     }
 
     pub fn _add_data_raw(&mut self, offset: usize, content: Vec<u8>) -> (usize, usize) {

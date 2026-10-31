@@ -1089,10 +1089,23 @@ fn interned_names(
     names: &[(u32, Vec<u8>)],
     wasm: &[u8],
 ) -> std::result::Result<Option<Vec<(u32, Vec<u8>)>>, String> {
+    interned_names_with_values(data, filter, names, || {
+        let offsets: Vec<u32> = names.iter().map(|(offset, _)| *offset).collect();
+        crate::units::value_names(wasm, &offsets)
+    })
+}
+
+fn interned_names_with_values(
+    data: &[u8],
+    filter: usize,
+    names: &[(u32, Vec<u8>)],
+    value_names: impl FnOnce() -> Vec<u32>,
+) -> std::result::Result<Option<Vec<(u32, Vec<u8>)>>, String> {
     let units = |bytes: &[u8]| bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
     let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
     let mut kept: Option<Vec<(u32, Vec<u8>)>> = None;
     let mut values: Option<Vec<u32>> = None;
+    let mut value_names = Some(value_names);
     for (index, (offset, bytes)) in names.iter().enumerate() {
         let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
         if !(set(hash & 0xffff) && set(hash >> 16)) {
@@ -1101,10 +1114,7 @@ fn interned_names(
             }
             continue;
         }
-        let values = values.get_or_insert_with(|| {
-            let offsets: Vec<u32> = names.iter().map(|(offset, _)| *offset).collect();
-            crate::units::value_names(wasm, &offsets)
-        });
+        let values = values.get_or_insert_with(|| value_names.take().unwrap()());
         if values.binary_search(offset).is_err() {
             return Err(String::from_utf16_lossy(&units(bytes)));
         }
@@ -1150,6 +1160,10 @@ pub(crate) struct State {
     /// The lazily compiled program linked into this store (lazy.rs), found
     /// and pinned at instantiation, before its first lazy call.
     lazy: Option<std::sync::Arc<crate::lazy::Program>>,
+    #[cfg(test)]
+    pub(crate) lazy_native_hits: usize,
+    #[cfg(test)]
+    pub(crate) lazy_translation_attempts: usize,
 }
 
 impl State {
@@ -1174,6 +1188,10 @@ impl State {
             digest_read: 0,
             modules: Default::default(),
             lazy: None,
+            #[cfg(test)]
+            lazy_native_hits: 0,
+            #[cfg(test)]
+            lazy_translation_attempts: 0,
         }
     }
 }
@@ -1533,31 +1551,69 @@ fn compile_lazy(
             (candidate.end - candidate.start) as usize
         })
         .sum();
-    let names = link_names(caller, runtime, memory)?;
-    let names_key = {
-        let state = caller.data().dynamic.as_ref().unwrap();
-        (state.id, state.names_generation)
-    };
     let table_length = runtime
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*caller) as usize);
     let mut reserve = 16 * 1024 + 3 * text;
-    let mut request = crate::lazy::LazyRequest {
-        program: program.clone(),
-        batch,
-        names,
-        names_key,
-        data_start: 0,
-        table_length,
-    };
+    // Probe before materializing compiler names or a compiler RuntimeView.
+    // The candidate validates only names its code actually depends on.
+    let mut request = None;
+    let mut cache;
+    let mut lookup_time = std::time::Duration::ZERO;
+    let mut translation_time = std::time::Duration::ZERO;
+    let mut attempts = 0;
     let compiling = std::time::Instant::now();
     let unit = loop {
-        request.data_start = arena(caller, memory, reserve)?;
+        let data_start = arena(caller, memory, reserve)?;
+        let lookup = std::time::Instant::now();
+        cache = crate::units::lazy_native_cache::Cache::new(
+            caller.engine(), variant, options, &program, batch, data_start, table_length,
+        );
+        if crate::lazy::stats() {
+            eprintln!("ferroscript-lazy-state: store {} program {key:016x} batch {batch} data {data_start} table {table_length} native {}",
+                caller.data().dynamic.as_ref().unwrap().id, cache.as_ref().map_or("disabled", |cache| cache.state_key()));
+        }
+        if let Some(cached) = cache.as_ref().and_then(|cache| {
+            let available = arena_bounds(caller, runtime).ok()?.1 - data_start;
+            let engine = caller.engine().clone();
+            cache.load(&engine, available as usize, |unit, dependencies| {
+                validate_native_names(caller, runtime, memory, unit, dependencies).unwrap_or(false)
+            })
+        }) {
+            lookup_time += lookup.elapsed();
+            #[cfg(test)]
+            { caller.data_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
+            let linking = std::time::Instant::now();
+            let entry = link_unit_module(caller, runtime, memory, &cached.unit, &cached.module, Some(&cached.values))?;
+            if crate::lazy::stats() {
+                eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
+                    program.batches[batch as usize].len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
+                    started.elapsed().as_secs_f64() * 1e3, cached.wasm_bytes,
+                    lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
+                    cached.unit.data.len(), cached.unit.names.len());
+            }
+            return Ok(entry);
+        }
+        lookup_time += lookup.elapsed();
+        if request.is_none() {
+            let names = link_names(caller, runtime, memory)?;
+            let state = caller.data().dynamic.as_ref().unwrap();
+            request = Some(crate::lazy::LazyRequest { program: program.clone(), batch, names,
+                names_key: (state.id, state.names_generation), data_start, table_length });
+        }
+        let request = request.as_mut().unwrap();
+        request.data_start = data_start;
+        let translation = std::time::Instant::now();
+        attempts += 1;
+        #[cfg(test)]
+        { caller.data_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
         let reply = crate::timings::time("lazy batch", || {
             crate::units::on_compiler_thread(|| {
-                crate::units::runtime(variant, options).map(|runtime| runtime.compile_lazy(&request))
+                crate::timings::time("lazy compiler runtime", || crate::units::runtime(variant, options))
+                    .map(|runtime| runtime.compile_lazy_for_cache(request, cache.is_some()))
             })
         })?;
+        translation_time += translation.elapsed();
         let unit = match reply {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message) | DynamicError::Unsupported(message)) => {
@@ -1569,23 +1625,34 @@ fn compile_lazy(
             }
         };
         let (start, end) = arena_bounds(caller, runtime)?;
-        if unit.data.len() as u64 <= u64::from(end - start) {
+        if unit.unit.data.len() as u64 <= u64::from(end - start) {
             break unit;
         }
-        reserve = unit.data.len() + 4096;
+        reserve = unit.unit.data.len() + 4096;
     };
+    let crate::units::CompiledLazyUnit { unit, dependencies } = unit;
     let compiled = compiling.elapsed();
     drop(request);
+    let native = std::time::Instant::now();
+    let module = compile_unit_module(caller.engine(), &unit, crate::lazy::full_tier())?;
+    let native_time = native.elapsed();
     let linking = std::time::Instant::now();
-    let entry = link_unit_tier(caller, runtime, memory, &unit, crate::lazy::full_tier())?;
+    let entry = link_unit_module(caller, runtime, memory, &unit, &module, None)?;
+    let link_time = linking.elapsed();
+    let persist = std::time::Instant::now();
+    if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
+    let persist_time = persist.elapsed();
     if crate::lazy::stats() {
         eprintln!(
-            "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes",
+            "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache miss, lookup {:.3} ms, native {:.3} ms, link {:.3} ms, persist {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
             program.batches[batch as usize].len(),
             compiled.as_secs_f64() * 1e3,
-            linking.elapsed().as_secs_f64() * 1e3,
+            (native_time + link_time).as_secs_f64() * 1e3,
             started.elapsed().as_secs_f64() * 1e3,
             unit.wasm.len(),
+            lookup_time.as_secs_f64() * 1e3, native_time.as_secs_f64() * 1e3,
+            link_time.as_secs_f64() * 1e3, persist_time.as_secs_f64() * 1e3,
+            unit.data.len(), unit.names.len(),
         );
     }
     Ok(entry)
@@ -1611,31 +1678,53 @@ fn link_unit_tier(
     unit: &crate::units::DynamicUnit,
     full: bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
+    let module = compile_unit_module(caller.engine(), unit, full)?;
+    link_unit_module(caller, runtime, memory, unit, &module, None)
+}
+
+fn compile_unit_module(
+    engine: &wasmtime::Engine,
+    unit: &crate::units::DynamicUnit,
+    full: bool,
+) -> std::result::Result<wasmtime::Module, Failure> {
+    crate::timings::time("dynamic unit: Wasmtime compile", || {
+        if full {
+            wasmtime::Module::new(engine, &unit.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+        } else {
+            crate::units::quick_module(engine, &unit.wasm)
+        }
+    }).map_err(Failure::Trap)
+}
+
+fn link_unit_module(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    unit: &crate::units::DynamicUnit,
+    module: &wasmtime::Module,
+    values: Option<&[u32]>,
+) -> std::result::Result<wasmtime::Func, Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
-    let names = match interned_names(memory.data(&*caller), filter, &unit.names, &unit.wasm) {
+    let checked = match values {
+        Some(values) => interned_names_with_values(memory.data(&*caller), filter, &unit.names, || values.to_vec()),
+        None => interned_names(memory.data(&*caller), filter, &unit.names, &unit.wasm),
+    };
+    let names = match checked {
         Ok(names) => names,
         Err(name) => {
             crate::units::report(&anyhow::anyhow!("dynamic name {name:?} may have been interned by a map"));
             return Err(Failure::Report(UNSUPPORTED));
         }
     };
-    let module = crate::timings::time("dynamic unit: Wasmtime compile", || {
-        if full {
-            wasmtime::Module::new(caller.engine(), &unit.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
-        } else {
-            crate::units::quick_module(caller.engine(), &unit.wasm)
-        }
-    })
-    .map_err(Failure::Trap)?;
     let (data_start, end) = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, data_start + ((unit.data.len() as u32 + 3) & !3), end)?;
     memory
         .write(&mut *caller, data_start as usize, &unit.data)
         .map_err(|error| Failure::Trap(error.into()))?;
     register_names(caller, runtime, memory, names.as_deref().unwrap_or(&unit.names))?;
-    let mut imports = Vec::new();
+    let mut imports = Vec::with_capacity(module.imports().len());
     for import in module.imports() {
         imports.push(
             runtime
@@ -1643,7 +1732,7 @@ fn link_unit_tier(
                 .with_context(|| format!("runtime lacks {}", import.name()))?,
         );
     }
-    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, &module, &imports))
+    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports))
         .map_err(convert)?;
     let entry = instance
         .get_func(&mut *caller, "ferroscript.dynamic")
@@ -2198,8 +2287,86 @@ fn link_names(
     Ok(names)
 }
 
-/// The digest of the linked-unit name table (`State::names_digest`), hashing
-/// only the entries added since the last call, from memory in place.
+/// A read-only view of one canonical-name table. An optimized runtime has
+/// a hash index; the unoptimized configuration uses the same ordered table.
+struct CanonicalNames<'a> {
+    data: &'a [u8],
+    table: usize,
+    count: usize,
+    index: usize,
+    slots: usize,
+}
+
+impl CanonicalNames<'_> {
+    fn find(&self, text: &[u8]) -> Result<Option<u32>> {
+        let matches = |offset: u32, length: u32| -> Result<bool> {
+            if length as usize != text.len() / 2 { return Ok(false); }
+            let start = offset as usize;
+            Ok(self.data.get(start..start + text.len()).context("canonical name out of bounds")? == text)
+        };
+        if self.slots != 0 {
+            let hash = fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])));
+            let mut slot = crate::lookups::index_slot(hash, self.slots);
+            for _ in 0..self.slots {
+                let at = self.index + slot * 8;
+                let offset = read_u32(self.data, at)?;
+                if offset == 0 { return Ok(None); }
+                if matches(offset, read_u32(self.data, at + 4)?)? { return Ok(Some(offset)); }
+                slot = if slot + 1 == self.slots { 0 } else { slot + 1 };
+            }
+            anyhow::bail!("canonical name index has no empty slot");
+        }
+        for i in 0..self.count {
+            let at = self.table + 4 + i * 8;
+            let offset = read_u32(self.data, at)?;
+            if matches(offset, read_u32(self.data, at + 4)?)? { return Ok(Some(offset)); }
+        }
+        Ok(None)
+    }
+}
+
+/// Validate before native deserialization or changing the arena cursor, data,
+/// names or code table. No host name list is materialized on this path.
+fn validate_native_names(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    unit: &crate::units::DynamicUnit,
+    dependencies: &[(u32, Vec<u8>)],
+) -> Result<bool> {
+    let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
+    let static_index = global_i32(caller, runtime, "fs_string_index_offset")? as usize;
+    let static_slots = global_i32(caller, runtime, "fs_string_index_size")? as usize;
+    let (table, count) = name_table(caller, runtime, memory)?;
+    let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
+    let slots = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
+    let indexed = global_i32(caller, runtime, "fs_unit_index_count")? as u32;
+    let data = memory.data(&*caller);
+    let baseline = CanonicalNames { data, table: static_table,
+        count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
+    let linked = CanonicalNames { data, table: table as usize, count: count as usize, index,
+        slots: if indexed == count { slots } else { 0 } };
+    let find = |text: &[u8]| -> Result<Option<u32>> {
+        Ok(match baseline.find(text)? { Some(offset) => Some(offset), None => linked.find(text)? })
+    };
+    // Runtime-static dependencies are immutable under the build/runtime key.
+    // Recorded dependencies are precisely the store layer's positive lookups,
+    // including Program.free keys that bypass the translator's data lookup.
+    for (offset, text) in dependencies {
+        if find(text)? != Some(*offset) { return Ok(false); }
+    }
+    // A previous negative lookup emitted this new segment. If its text became
+    // canonical meanwhile, fresh translation would use that different offset.
+    // Check value-only names too; linking may exclude them via the map-local
+    // filter, but treating a new canonical collision as a miss is always safe.
+    for (_, text) in &unit.names {
+        if find(text)?.is_some() { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// The linked-script digest; observation boundaries follow the pre-execution
+/// link chain. Lazy batches instead validate actual canonical dependencies.
 fn names_digest(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
@@ -2246,19 +2413,23 @@ fn register_names(
     if names.is_empty() {
         return Ok(());
     }
-    let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
-    // The store's list, brought up to date and owned, so that the names can
-    // be appended to it in place below.
-    let existing = link_names(caller, runtime, memory)?;
-    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names = None;
-    let mut existing = std::sync::Arc::try_unwrap(existing).unwrap_or_else(|shared| (*shared).clone());
-    let first = existing.len();
+    let (table, first) = name_table(caller, runtime, memory)?;
+    let (table, first) = (table as usize, first as usize);
+    // Keep a previously materialized compiler view current, but native-only
+    // visits need no host copy of every canonical string. Rebuilding the
+    // guest index below reads the ordered guest table directly.
+    let mut existing = if caller.as_context().data().dynamic.as_ref().unwrap().names.is_some() {
+        let existing = link_names(caller, runtime, memory)?;
+        caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names = None;
+        Some(std::sync::Arc::try_unwrap(existing).unwrap_or_else(|shared| (*shared).clone()))
+    } else { None };
     let count = first + names.len();
     if global_i32(caller, runtime, "fs_unit_data_start")? == 0 {
         set_global_i32(caller, runtime, "fs_unit_data_start", names[0].0)?;
     }
-    if let Some((last, _)) = existing.last() {
-        ensure!(names.iter().all(|(offset, _)| offset > last), "names out of order");
+    if first != 0 {
+        let last = read_u32(memory.data(&*caller), table + 4 + (first - 1) * 8)?;
+        ensure!(names.iter().all(|(offset, _)| *offset > last), "names out of order");
     }
     // The ordered table: count, then (offset, length) pairs by offset.
     let capacity = global_i32(caller, runtime, "fs_unit_names_capacity")? as usize;
@@ -2269,29 +2440,25 @@ fn register_names(
         let moved = allocate(caller, memory, 4 + capacity * 8)? as usize;
         set_global_i32(caller, runtime, "fs_unit_names_capacity", capacity as u32)?;
         if first != 0 {
-            let entries = memory.data(&*caller)[table + 4..table + 4 + first * 8].to_vec();
-            memory
-                .write(&mut *caller, moved + 4, &entries)
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let data = memory.data_mut(&mut *caller);
+            ensure!(table + 4 + first * 8 <= data.len() && moved + 4 + first * 8 <= data.len(), "name table out of bounds");
+            data.copy_within(table + 4..table + 4 + first * 8, moved + 4);
         }
         set_global_i32(caller, runtime, "fs_unit_names", moved as u32)?;
         moved
     };
-    let mut entries = Vec::with_capacity(names.len() * 8);
-    for (offset, name) in names {
-        entries.extend(offset.to_le_bytes());
-        entries.extend((name.len() as u32 / 2).to_le_bytes());
+    {
+        let data = memory.data_mut(&mut *caller);
+        let entries = data.get_mut(table + 4 + first * 8..table + 4 + count * 8).context("name table out of bounds")?;
+        for (entry, (offset, name)) in entries.chunks_exact_mut(8).zip(names) {
+            entry[..4].copy_from_slice(&offset.to_le_bytes());
+            entry[4..].copy_from_slice(&(name.len() as u32 / 2).to_le_bytes());
+        }
+        data.get_mut(table..table + 4).context("name table out of bounds")?.copy_from_slice(&(count as u32).to_le_bytes());
     }
-    memory
-        .write(&mut *caller, table + 4 + first * 8, &entries)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    memory
-        .write(&mut *caller, table, &(count as u32).to_le_bytes())
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    existing.extend(names.iter().cloned());
-    let existing = std::sync::Arc::new(existing);
+    if let Some(existing) = &mut existing { existing.extend(names.iter().cloned()); }
     caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names =
-        Some((table as u32, count as u32, existing.clone()));
+        existing.map(|existing| (table as u32, count as u32, std::sync::Arc::new(existing)));
     // The hash index exists when the runtime looks names up by hash.
     let size = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
     if size == 0 {
@@ -2305,12 +2472,18 @@ fn register_names(
         // Rebuild with every name at a load of at most one quarter.
         let slots = count * 4;
         let index = allocate(caller, memory, slots * 8)? as usize;
-        memory
-            .write(&mut *caller, index, &vec![0; slots * 8])
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        memory.data_mut(&mut *caller).get_mut(index..index + slots * 8).context("name index out of bounds")?.fill(0);
         set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
         set_global_i32(caller, runtime, "fs_unit_index_size", slots as u32)?;
-        insert(caller, memory, index, slots, &existing)?;
+        let data = memory.data_mut(&mut *caller);
+        for i in 0..count {
+            let offset = read_u32(data, table + 4 + i * 8)?;
+            let length = read_u32(data, table + 8 + i * 8)?;
+            let start = offset as usize;
+            let bytes = data.get(start..start + length as usize * 2).context("name out of bounds")?;
+            let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+            insert_name(data, index, slots, offset, length, hash)?;
+        }
     }
     set_global_i32(caller, runtime, "fs_unit_index_count", count as u32)?;
     Ok(())
@@ -2326,19 +2499,23 @@ fn insert(
     let data = memory.data_mut(&mut *caller);
     for (offset, name) in names {
         let hash = fnv(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-        let mut slot = crate::lookups::index_slot(hash, size);
-        loop {
-            let at = index + slot * 8;
-            let entry = data.get_mut(at..at + 8).context("index out of bounds")?;
-            if entry[..4] == [0; 4] {
-                entry[..4].copy_from_slice(&offset.to_le_bytes());
-                entry[4..].copy_from_slice(&(name.len() as u32 / 2).to_le_bytes());
-                break;
-            }
-            slot = if slot + 1 == size { 0 } else { slot + 1 };
-        }
+        insert_name(data, index, size, *offset, name.len() as u32 / 2, hash)?;
     }
     Ok(())
+}
+
+fn insert_name(data: &mut [u8], index: usize, size: usize, offset: u32, length: u32, hash: u32) -> Result<()> {
+    let mut slot = crate::lookups::index_slot(hash, size);
+    loop {
+        let at = index + slot * 8;
+        let entry = data.get_mut(at..at + 8).context("index out of bounds")?;
+        if entry[..4] == [0; 4] {
+            entry[..4].copy_from_slice(&offset.to_le_bytes());
+            entry[4..].copy_from_slice(&length.to_le_bytes());
+            return Ok(());
+        }
+        slot = if slot + 1 == size { 0 } else { slot + 1 };
+    }
 }
 
 type Reply = std::result::Result<crate::units::DynamicUnit, DynamicError>;
@@ -2358,6 +2535,102 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lazy_native_initial_name_index_and_runtime_growth() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let fields = (0..128).map(|i| format!("nativeIndexField{i}:{i}")).collect::<Vec<_>>().join(",");
+            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            for visit in 0..3 {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
+                assert!(initial_count >= 128);
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
+                    if options.optimize_lookups { initial_count } else { 0 }, "initial index, {options:?}");
+                if options.optimize_lookups {
+                    // Every entry in the published initial index must agree
+                    // with the table whose count authorizes indexed lookup.
+                    let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
+                    let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                    let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize).unwrap();
+                    let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index, slots };
+                    for (offset, text) in &names { assert_eq!(view.find(text).unwrap(), Some(*offset)); }
+                    // A stale marker must still force the correct linear
+                    // fallback: deliberately empty the index during validation.
+                    let saved = memory.data(&store)[index..index + slots * 8].to_vec();
+                    memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
+                    super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
+                    let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new() };
+                    assert!(super::validate_native_names(&mut store, runtime, memory, &empty, &names).unwrap());
+                    memory.write(&mut store, index, &saved).unwrap();
+                    super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                }
+                let driver = super::compile_script_unit(&mut store,
+                    "for(var i=0;i<260;i++) nativeIndexObject['runtime-native-index-'+i]=i; print(nativeIndexBody()); print(nativeIndexObject['runtime-native-index-'+259]);").unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &driver.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &driver, &module).unwrap();
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"42\n259\n");
+                assert!(super::global_i32(&mut store, runtime, "fs_runtime_name_count").unwrap() >= 260);
+                let (_, grown_count) = super::name_table(&mut store, runtime, memory).unwrap();
+                assert!(grown_count >= initial_count + 260);
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
+                    if options.optimize_lookups { grown_count } else { 0 });
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, usize::from(visit != 0));
+                assert_eq!(state.lazy_translation_attempts, usize::from(visit == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_native_dependencies_ignore_unrelated_names_and_reject_collisions() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let source = format!("// native dependency process {}\nfunction nativeDependency() {{ return 'native-value-abc'; }}", std::process::id());
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+            // Equal-length run-time names keep the arena/table layout fixed.
+            // First ignore irrelevant changes, then force both a formerly
+            // negative lookup to collide and a positive dependency to vanish.
+            for (names, hit) in [(["native-other-aaa", "native-other-bbb"], false),
+                (["native-other-bbb", "native-other-aaa"], true),
+                (["native-value-abc", "native-other-bbb"], false),
+                (["native-value-abc", "native-other-aaa"], true),
+                (["native-other-aaa", "native-value-abc"], false),
+                (["native-other-bbb", "native-value-abc"], true),
+                (["native-other-aaa", "native-other-bbb"], false),
+                (["native-other-bbb", "native-other-aaa"], true)] {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let driver = super::compile_script_unit(&mut store, "print(nativeDependency()); print(nativeDependency());").unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &driver.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &driver, &module).unwrap();
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                for name in names {
+                    let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                    memory.write(&mut store, offset as usize, &bytes).unwrap();
+                    super::register_names(&mut store, runtime, memory, &[(offset, bytes)]).unwrap();
+                }
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"native-value-abc\nnative-value-abc\n");
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, usize::from(hit), "names={names:?}, hit={hit}, options={options:?}");
+                assert_eq!(state.lazy_translation_attempts, usize::from(!hit), "names={names:?}, hit={hit}, options={options:?}");
+            }
+        }
+    }
+
     /// Two scripts in one store: eval's global var and function bindings are
     /// configurable and not script declarations, so the second script may
     /// declare them with `let`; eval's new bindings in a function are

@@ -728,6 +728,15 @@ impl Engine {
         self.inner.quick_compiler.is_some()
     }
 
+    /// Ferroscript: the resolved quick compiler settings, which deliberately
+    /// do not participate in `precompile_compatibility_hash`. An embedder
+    /// caching quick native modules must distinguish these settings itself.
+    pub fn ferroscript_quick_compiler_settings(
+        &self,
+    ) -> Option<(crate::OptLevel, crate::RegallocAlgorithm)> {
+        self.inner.config.quick_compiler
+    }
+
     /// Ahead-of-time (AOT) compiles a WebAssembly module.
     ///
     /// The `bytes` provided must be in one of two formats:

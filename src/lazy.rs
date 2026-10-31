@@ -700,9 +700,24 @@ pub struct Program {
     /// and where it resolves.
     pub(crate) free: Vec<(i32, Placed)>,
     pub(crate) batches: Vec<Vec<u32>>,
+    /// Strong identity for native batches, computed once without retaining
+    /// an additional source/descriptor representation.
+    pub(crate) native_digest: OnceLock<[u8; 32]>,
 }
 
 impl Program {
+    pub(crate) fn native_digest(&self) -> [u8; 32] {
+        *self.native_digest.get_or_init(|| {
+            use sha2::Digest;
+            let mut digest = sha2::Sha256::new();
+            digest.update(encode(self));
+            for script in &self.scripts {
+                digest.update((script.text.len() as u64).to_le_bytes());
+                digest.update(script.text.as_bytes());
+            }
+            digest.finalize().into()
+        })
+    }
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
@@ -929,7 +944,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
                 && scripts[function.candidate.script as usize].text.get(function.candidate.start as usize..function.candidate.end as usize).is_some()
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
-    valid.then_some(Program { key, scripts, functions, free, batches })
+    valid.then_some(Program { key, scripts, functions, free, batches, native_digest: OnceLock::new() })
 }
 
 /// The text a batch parses for one function, and the UTF-16 units of
@@ -1142,6 +1157,40 @@ mod tests {
         stdout
     }
 
+    /// Keep program identity fixed while independently changing the order
+    /// in which two batches first link. Each learned order must reuse native
+    /// artifacts in another store, and repeated calls must not request them
+    /// again. Actual translation/hit counters avoid accepting eager fallback.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn native_batches_reuse_exact_state_across_stores_and_call_order() {
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let source = format!("// native-cache test process {}\nfunction lazyNativeA(x) {{ return ({{value:x}}).value+1; }}\nfunction lazyNativeB(x) {{ return ({{value:x}}).value*2; }}", std::process::id());
+            let lazy = super::LazyOptions { batch_bytes: 1, ..Default::default() };
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[&source, "__fsDrain();"], &lazy)
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 2);
+            for (reverse, learned) in [(false, false), (false, true), (true, false), (true, true), (false, true)] {
+                let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let driver = if reverse {
+                    "print(lazyNativeB(21)); print(lazyNativeA(40)); print(lazyNativeB(3)); print(lazyNativeA(5));"
+                } else {
+                    "print(lazyNativeA(40)); print(lazyNativeB(21)); print(lazyNativeA(5)); print(lazyNativeB(3));"
+                };
+                let unit = crate::dynamic::compile_script_unit(&mut store, driver).unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, if reverse { b"42\n41\n6\n6\n" } else { b"41\n42\n6\n6\n" });
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, if learned { 2 } else { 0 }, "reverse={reverse}, learned={learned}");
+                assert_eq!(state.lazy_translation_attempts, if learned { 0 } else { 2 }, "reverse={reverse}, learned={learned}");
+            }
+        }
+    }
+
     #[test]
     fn recovery_fixtures_match_eager_with_real_stubs() {
         let fixtures = [
@@ -1183,7 +1232,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));
