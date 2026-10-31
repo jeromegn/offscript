@@ -1544,6 +1544,11 @@ pub struct WasmTranslator {
     pub tagged_template_source: u64,
     // Each regular expression literal site caches its compiled record in a global.
     pub regexp_literal_sites: usize,
+    /// `new` sites created so far; names their `NewSite` globals.
+    pub new_sites: usize,
+    /// Lowering the runtime's JavaScript preludes, whose `new` sites (nearly
+    /// all errors) stay uncached and small.
+    pub prelude: bool,
     tagged_template_sites: HashMap<(u64, u64), String>,
     /// Template sites created so far; names a module's site globals.
     pub tagged_template_site_count: usize,
@@ -1663,6 +1668,8 @@ impl WasmTranslator {
             static_initialization_frame: 0,
             tagged_template_namespace: "module".to_owned(),
             regexp_literal_sites: 0,
+            new_sites: 0,
+            prelude: false,
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
             tagged_template_site_count: 0,
@@ -1715,6 +1722,8 @@ impl WasmTranslator {
         unit.tagged_template_namespace = self.tagged_template_namespace.clone();
         unit.tagged_template_source = self.tagged_template_source;
         unit.tagged_template_site_count = self.tagged_template_site_count;
+        // The runtime's own sites keep their globals.
+        unit.new_sites = self.new_sites;
         unit.has_async_iteration = false;
         unit
     }
@@ -7888,15 +7897,124 @@ impl WasmTranslator {
             "$metadata",
             WasmType::Ref("$FunctionMetadata".into(), Nullable::True),
         );
-        let prototype_local = self
-            .current_function()
-            .add_local("$prototype", WasmType::Anyref);
         let constructor = self.current_function().add_local(
             "$constructor",
             WasmType::Ref("$Function".to_string(), Nullable::True),
         );
         let defer_receiver = self.current_function().add_local("$defer_receiver", WasmType::I32);
 
+        if self.prelude {
+            return self.translate_uncached_new(new, will_use_return, new_instance, metadata, constructor, defer_receiver);
+        }
+        // An ordinary construction takes the prototype and the metadata from
+        // the site's cache (`fs_new_instance`); a derived or Proxy
+        // constructor creates its receiver itself.
+        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
+        self.new_sites += 1;
+        self.module.globals.insert(site.clone(), Global {
+            name: site.clone(),
+            ty: WasmType::ref_null("$NewSite"),
+            init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
+            mutable: true,
+        });
+        let site_local = self.current_function().add_local("$new_site", WasmType::ref_null("$NewSite"));
+        let instance_ref_cast = vec![W::ref_cast(WasmType::r#ref("$Object"))];
+        // The hit for a constructor whose prototype never changes (a class's)
+        // is inline: compare the constructor, allocate, set the prototype.
+        let prototype_instructions = vec![
+            W::call("$fs_require_constructor"),
+            W::local_tee(&constructor),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::call("$fs_should_defer_receiver_allocation"),
+            W::local_set(&defer_receiver),
+            W::local_get(&defer_receiver),
+            W::I32Eqz,
+            W::r#if(
+                vec![
+                    W::global_get(&site),
+                    W::ref_test(WasmType::r#ref("$NewSite")),
+                    W::I32Eqz,
+                    W::r#if(vec![W::call("$fs_new_site"), W::global_set(&site)], None),
+                    W::global_get(&site),
+                    W::local_tee(&site_local),
+                    W::struct_get("$NewSite", "$fast"),
+                    W::local_get(&constructor),
+                    W::RefEq,
+                    W::r#if(
+                        vec![
+                            W::call("$create_object"),
+                            W::local_tee(&new_instance),
+                            W::local_get(&site_local),
+                            W::struct_get("$NewSite", "$prototype"),
+                            W::struct_set("$Object", "$own_prototype"),
+                        ],
+                        Some(vec![
+                            W::local_get(&site_local),
+                            W::local_get(&constructor),
+                            W::call("$fs_new_instance"),
+                            W::local_set(&new_instance),
+                        ]),
+                    ),
+                    W::local_get(&site_local),
+                    W::struct_get("$NewSite", "$metadata"),
+                    W::local_set(&metadata),
+                ],
+                Some(vec![
+                    W::ref_null(WasmType::ref_null("$Object")),
+                    W::local_set(&new_instance),
+                    W::local_get(&constructor),
+                    W::ref_cast(WasmType::r#ref("$Function")),
+                    W::call("$fs_create_constructor_metadata"),
+                    W::local_set(&metadata),
+                ]),
+            ),
+        ];
+        let returned = self
+            .current_function()
+            .add_local("$new_constructor_result", WasmType::Anyref);
+        let mut result = vec![
+            ..self.translate_call(
+                new.call(),
+                W::local_get(&new_instance),
+                W::local_get(&metadata),
+                Some(prototype_instructions),
+                true,
+                None,
+            ),
+            W::local_set(&returned),
+            W::local_get(&defer_receiver),
+            W::r#if(
+                vec![],
+                Some(vec![
+                    W::local_get(&returned),
+                    W::local_get(&new_instance),
+                    ..instance_ref_cast,
+                    W::call("$constructor_result"),
+                    W::local_set(&returned),
+                ]),
+            ),
+            W::local_get(&returned),
+        ];
+
+        if !will_use_return {
+            result.push(W::Drop)
+        }
+
+        result
+    }
+
+    /// `new` without a site cache: the prototype looked up and the metadata
+    /// allocated per construction.
+    fn translate_uncached_new(
+        &mut self,
+        new: &New,
+        will_use_return: bool,
+        new_instance: String,
+        metadata: String,
+        constructor: String,
+        defer_receiver: String,
+    ) -> InstructionsList {
+        let prototype_local = self.current_function().add_local("$prototype", WasmType::Anyref);
         let instance_ref_cast = vec![W::ref_cast(WasmType::r#ref("$Object"))];
         let prototype_instructions = vec![
             W::call("$fs_require_constructor"),
@@ -7929,10 +8047,7 @@ impl WasmTranslator {
             W::call("$fs_create_constructor_metadata"),
             W::local_set(&metadata),
         ];
-
-        let returned = self
-            .current_function()
-            .add_local("$new_constructor_result", WasmType::Anyref);
+        let returned = self.current_function().add_local("$new_constructor_result", WasmType::Anyref);
         let mut result = vec![
             ..self.translate_call(
                 new.call(),
@@ -7956,11 +8071,9 @@ impl WasmTranslator {
             ),
             W::local_get(&returned),
         ];
-
         if !will_use_return {
             result.push(W::Drop)
         }
-
         result
     }
 
