@@ -111,6 +111,12 @@ settings are cleared. Normal trials require at least three repetitions and
 rotate engine order. Output digests, milestone value/order, and unmarked output
 must match across engines. Markers' clocks are excluded from semantic equality.
 
+Bounded batch-size screening can use `--exploratory --reps 1`; the plan and
+summary label it a single observation, not a repeated median. This does not
+change the normal minimum of three interleaved repetitions. Screen source-cold
+`runtime_only` costs before committing to full repeated cold comparisons of
+every suboptimal configuration; repeat the selected configuration normally.
+
 ## Invocation
 
 Prepare immutable inputs without running an engine:

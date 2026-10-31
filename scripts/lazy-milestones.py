@@ -499,6 +499,7 @@ def measure(args):
             rows=[r for r in functional['records'] if r['case']==case['case'] and r['engine']==engine['name']]
             if len(rows)!=1 or rows[0]['source_sha256']!=case['sha256']:raise RuntimeError('case not functionally verified')
     plan=dict(schema='lazy milestones plan v1', engines=ee, cases=selected, states=args.states,reps=args.reps,
+              exploratory=args.exploratory,
               cpu=args.cpu, controller_cpu=args.controller_cpu,memory=args.memory,timeout=args.timeout,
               harness_sha256=sha(__file__),input_manifest_sha256=sha(args.inputs),rsswrap_sha256=sha(args.rsswrap),
               flush_proof=dict(path=str(args.flush_proof),sha256=sha(args.flush_proof)),
@@ -512,7 +513,9 @@ def measure(args):
                            'RSS is process HWM, cache bytes logical contents, neither is guest live heap.'])
     if not args.execute:
         print(json.dumps(plan,indent=2));return
-    if not 3<=args.reps<=9:raise RuntimeError('normal measurements require at least3 interleaved repetitions')
+    if not (3<=args.reps<=9 or (args.exploratory and args.reps==1)):
+        raise RuntimeError('use3–9 repetitions, or explicit --exploratory --reps1 for screening only')
+    if args.exploratory and args.reps!=1:raise RuntimeError('exploratory screening is a single observation')
     if args.cpu==args.controller_cpu or args.cpu in {2,3,18,19} or args.controller_cpu in {2,3,18,19}:
         raise RuntimeError('use separate controller/engine CPUs outside the reserved gate cores')
     if args.output.exists():raise RuntimeError('new output directory required')
@@ -645,6 +648,7 @@ def summarize(args):
     rows=[]
     for (case,state,engine),rr in sorted(groups.items()):
         row=dict(case=case,state=state,engine=engine,samples=len(rr),result=rr[0]['result'],
+                 statistic='single exploratory observation, not a repeated median' if doc['plan'].get('exploratory') else 'repeated-sample median/range',
                  engine_cache_state=rr[0]['engine_cache_state'],
                  native_hits=[r['native_hits'] for r in rr],compiler_attempts=[r['compiler_attempts'] for r in rr],
                  contended_samples=sum(bool(r['active_builds_start']) for r in rr),milestones={})
@@ -686,6 +690,7 @@ def main():
             a.add_argument('--flush-proof',type=Path,required=True);a.add_argument('--functional-proof',type=Path,required=True)
             a.add_argument('--states',nargs='+',choices=['all_empty','runtime_only','learned'],default=['learned'])
             a.add_argument('--reps',type=int,default=3);a.add_argument('--execute',action='store_true')
+            a.add_argument('--exploratory',action='store_true')
     args=p.parse_args()
     if args.action=='freeze':freeze(args)
     elif args.action=='summarize':summarize(args)
