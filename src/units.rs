@@ -78,6 +78,10 @@ pub struct Manifest {
     pub template_sites: usize,
     /// Hash of the runtime Wasm; part of every unit's import namespace.
     pub id: String,
+    /// The Wasm's `wasm_check`, which a load compares instead of `id`:
+    /// hashing 1.4 MB with FNV took a millisecond of every process's first
+    /// unit.
+    pub wasm_check: u64,
     /// Final type definitions in order: the names each defines, and its text.
     pub types: Vec<(Vec<String>, String)>,
     /// Code tables: element signature and entries, which units extend.
@@ -202,6 +206,13 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// A fast check that stored Wasm is the Wasm a manifest describes
+/// (`Manifest::wasm_check`).
+fn wasm_check(wasm: &[u8]) -> u64 {
+    use std::hash::BuildHasher;
+    foldhash::fast::FixedState::with_seed(0x6665_7272_6f73_6372).hash_one(wasm)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -479,7 +490,8 @@ pub struct Runtime {
     pub variant: Variant,
     pub options: crate::JavascriptOptions,
     pub wasm: Vec<u8>,
-    pub manifest: Manifest,
+    /// Shared with the process's other compiler threads' views.
+    pub manifest: std::sync::Arc<Manifest>,
     baseline: WasmTranslator,
     /// The baseline's globals, which a unit does not define again.
     baseline_globals: HashSet<String>,
@@ -529,6 +541,7 @@ impl Runtime {
         let mut manifest = manifest.context("runtime manifest")?;
         dump("runtime", &artifact.wat);
         manifest.id = format!("{:016x}", fnv(&artifact.wasm));
+        manifest.wasm_check = wasm_check(&artifact.wasm);
         manifest.names = state
             .names
             .iter()
@@ -545,7 +558,7 @@ impl Runtime {
             variant,
             options,
             wasm: artifact.wasm,
-            manifest,
+            manifest: std::sync::Arc::new(manifest),
             baseline_globals: baseline.module.globals.keys().cloned().collect(),
             baseline,
             fingerprint,
@@ -751,6 +764,7 @@ fn describe(
         template_source: 0,
         template_sites: 0,
         id: String::new(),
+        wasm_check: 0,
         types,
         tables,
         functions: Entities::new(functions)?,
@@ -2594,7 +2608,7 @@ thread_local! {
 /// takes seconds and gigabytes.
 struct Built {
     wasm: Vec<u8>,
-    manifest: Manifest,
+    manifest: std::sync::Arc<Manifest>,
 }
 
 type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::sync::Arc<Built>, String>>>;
@@ -3009,11 +3023,12 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
     use crate::timings::time;
+    // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
     let manifest: Manifest = time("runtime manifest", || {
-        serde_json::from_slice(&store.read(&format!("{name}.json"), STORED_LIMIT)?).ok()
+        postcard::from_bytes(&store.read(&format!("{name}.manifest"), STORED_LIMIT)?).ok()
     })?;
     let wasm = store.read(&format!("{name}.wasm"), STORED_LIMIT)?;
-    if manifest.version != VERSION || manifest.id != format!("{:016x}", fnv(&wasm)) {
+    if manifest.version != VERSION || manifest.wasm_check != wasm_check(&wasm) {
         return None;
     }
     let baseline = time("runtime view", || unit_baseline(variant, options, &manifest)).ok()?;
@@ -3022,7 +3037,7 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
         variant,
         options,
         wasm,
-        manifest,
+        manifest: std::sync::Arc::new(manifest),
         baseline_globals: baseline.module.globals.keys().cloned().collect(),
         baseline,
         fingerprint,
@@ -3038,7 +3053,7 @@ fn save(runtime: &Runtime) {
     let name = &stored.name;
     // The manifest goes last: a reader checks the Wasm against its id.
     let saved = store.write(&format!("{name}.wasm"), &runtime.wasm).and_then(|()| {
-        store.write(&format!("{name}.json"), &serde_json::to_vec(&runtime.manifest)?)
+        store.write(&format!("{name}.manifest"), &postcard::to_allocvec(&*runtime.manifest)?)
     });
     if saved.is_ok() {
         store.retire(&stored.owner, &stored.current);
