@@ -5,9 +5,11 @@ Recovery note (2026-10-31): the implementation was ported onto `a0f159d9` in
 the preserved experiment, not measurements of the recovered implementation.
 Current ownership rules, correctness checks, conformance coverage and paired
 measurements are recorded in [lazy-recovery.md](lazy-recovery.md).
-The recovered candidate has not passed its performance gate: current Acorn
-steady parsing regresses substantially, so the historical within-5% result
-below does not apply to it.
+The initial recovery checkpoint failed Acorn steady parsing. The isolated
+property-site ordering fix restores repeated parsing to within 0.72% of eager
+instructions on that workload, while first-use compilation and peak memory
+remain higher. The historical within-5% result below is not evidence for the
+recovery; see the new paired measurements and pending final gates above.
 
 Status: the cache, page units (one unit per page, an entry per script,
 inline scripts compiled at load) and linked script units (one cached unit

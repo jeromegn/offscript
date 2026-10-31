@@ -5,10 +5,12 @@ runtime/store. Eager compilation remains the default. Pages, module graphs,
 TypeScript/native input and unsupported CLI configurations are rejected when
 `--lazy` is requested. Dynamic units and unsupported function forms stay eager.
 Batches are compiled per store and are not cached or relocatable across stores.
-The recovered feature has not passed its performance gate: the frozen
-`807a554d` Acorn run shows a substantial steady parsing regression. Passing
-the focused correctness checks does not make this candidate accepted for
-integration or default use.
+The initial `807a554d` checkpoint failed the Acorn steady parsing check. The
+reviewed property-site ordering fix `4d6e72f7` restores repeated parsing to
+within 0.72% of eager instruction cost in the isolated paired experiment.
+First-use compilation and peak memory remain materially higher. The combined
+candidate still awaits the integrator's final conformance and merge gates;
+this remains opt-in, with no default-use or browser-performance claim.
 
 ## Provenance
 
@@ -22,13 +24,22 @@ as `aaa40827`, then the snapshot as `e1a4d3bf`. The original worktree and WIP
 were not modified. The separate data-literal, parser/interner and held scalar
 candidates were not included.
 
-The production checkpoint is
+The first benchmark checkpoint is
 `807a554d9452ed1305d00ae01c9a564be4d734f3`. It includes artifact/store ownership
 `ae5dccef`, Test262 agent-worker dynamic support `153a6393` (root's original
 `ff5c7410`), explicit CLI guards `e109ad52`, and deferred-name canonicalization
 `3f785f59` through its original branch merge. Current runtime property-site
 placement, global-record handling, lexical exclusions and constructor-site
-metadata were preserved when porting.
+metadata were preserved in the initial unit. Deferred batches had a
+property-site pass-order defect, diagnosed and corrected below.
+
+The recovery branch subsequently includes source embedding fix
+`f4512e3698e4a473c9f99920a01b247a04ebc7eb` and merges the original property-site
+fix `4d6e72f70123f4560e9fefdcec27239c31345d75` through merge
+`52e0ebc36e8f2d48f72bb82ceb6dfd509e82735a`. The latter changes only
+`src/units.rs`: site installation order and two focused library tests. No
+tier, global-record, direct-target, batch-size or dynamic-unit changes were
+included.
 
 Exact production file hashes, resource limits and snapshot identities are in
 `/data/ferro-agents/recovery-20261031/evidence/lazy-recovery/implementation-provenance.json`.
@@ -146,8 +157,21 @@ Reports, exact wrapper commands, resource settings, source/binary identities
 and row/process analyses are in `semantics-review.md`,
 `test262-run-manifest.json`, `test262-sample-lazy/` and
 `test262-atomics-{lazy,eager}/` under the evidence directory. The runner and
-ledger were not changed. Broader conformance and paired release measurements
-are pending. The integrator schedules them separately.
+ledger were not changed.
+
+The broader optimized forced-lazy selection at `f76dbd3a` (embedding source
+fix `f4512e36`, before the property-site merge) completed **22,946 variants**:
+22,906 passed, 36 retained their inherited runtime failures, and four retained
+their inherited unsupported status. There were **zero exact ledger
+regressions**. All 688 batch processes had positive lazy selections; 687
+recorded runtime batch compilations, totaling 32,327 actual runtime batches.
+No runner fallback, lazy failure or truncated stderr capture was reported.
+This is broad coverage of the selected paths, not full Test262 or per-test
+deferred-body proof. Evidence and exact commands are in
+`test262-core-run-manifest.json`, `test262-core-lazy/`,
+`test262-core-lazy-analysis.json` and `test262-core-lazy-summary.json`. Its CLI
+SHA-256 is `d32193195d4ca0261d92a4efb7f9a9f8890fbc7eb16d127cab8d07f2fe04f224`.
+The combined property-site candidate needs the integrator's final gates.
 
 Normal Test262 batches first use
 `execute_units`, which can force lazy compilation; whole-batch fallback may be
@@ -233,5 +257,53 @@ still uses 5.543 G instructions per repeated parse (+57.8%): quick native
 optimization alone does not explain the regression. That control records
 external contention in some N0/N1 samples; instruction counts and the quiet
 guided N4 samples remain useful, while its timings need that qualification.
-Generated-code analysis is pending; the cause and a safe fix have not been
-established.
+These 194 original measurement samples remain valid evidence for `807a554d`,
+but its Acorn regression is superseded by the isolated fix below.
+
+## Property-site correction and paired Acorn result
+
+`call_arguments::lower` moves a function's sole implementation into
+`fs_scalar_body_*` and replaces the original body with an adapter. Deferred
+batches previously installed property-cache sites after that move, visiting
+the original names and missing operations in the scalar bodies. The normal
+initial-unit finisher already installed sites before the move. Fix
+`4d6e72f7` makes the batch ordering match, so the implementation retains its
+sites when moved. WAT inspection restores exactly 1,959 sites: generic named
+reads/method lookups/stores fall from 1,023/646/290 to zero, and cached counts
+match eager at 2,281/1,603/920. Direct-target guards are unchanged at 48.
+
+The restored sites reserve 47,016 bytes of zero-initialized data cells across
+three batches (24 bytes per site); they live with the store and are also
+present in the transient dynamic-unit data buffer copied during linking.
+Aggregate batch Wasm grows by 8,552 bytes, from 286,978 to 295,530 (+2.98%).
+The reorder introduces no new per-call allocation, decoding or host crossing.
+The existing guarded general miss path preserves property mutation behavior.
+Eight selected library tests passed, including scalar cached-import checks
+and four property mutation/invalidation fixtures under both compiler options
+and 64-KiB/one-byte batch settings. Independent review and static evidence are
+in `direct-targets-807/property-sites-validation.md`.
+
+The isolated release A/B used fix source
+`4d6e72f70123f4560e9fefdcec27239c31345d75`, binary SHA-256
+`960d2633e215f10d79c14060e2f204afae7e7dc87bed0ee25cb33f8ccbe2d23c`, against
+the frozen `807a554d` release. All 60 normal `TIMINGS=0` samples matched
+outputs, with no active builds. The same N0 training profile kept the same
+13 functions eager; profile acquisition is excluded as above. Exact inputs,
+commands, samples and summaries are in `runs/acorn-sites-4d6e/`.
+
+Repeated parsing, estimated as `(N4 − N1) / 3`, uses 3.537 G guided
+instructions versus 3.512 G eager (**+0.72%**), with cycles +1.25% and
+guest later-parse times about 201 versus 197 ms. Unprofiled lazy is similarly
+close at 3.536 G (+0.68%). Guided repeated instructions fall 36.5% from the
+failed `807a554d` result. This supports the pass-order diagnosis for this
+workload; it does not establish general browser or application parity.
+
+First work, estimated as `N1 − N0`, still costs 12.173 G guided instructions
+versus 7.656 G eager (**+59%**); the guest first parse takes about 610 versus
+242 ms. Three batches compile on first use in each new store. N4 peak RSS is
+267.3 MiB versus 213.0 MiB (**+25.5%**). These costs remain despite the steady
+repair: lazy bodies and compiler work are materialized on demand, retained
+for the store, and batches have no native cache across stores. The choice to
+defer bodies trades load work for first-use latency and memory; a load-only
+profile does not predict a later parsing workload. Further memory diagnostics
+and the combined candidate's normal merge gates remain the integrator's work.
