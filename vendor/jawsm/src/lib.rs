@@ -282,6 +282,7 @@ mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
+pub mod lazy;
 pub mod object_environments;
 pub mod tail_call_transformer;
 pub mod type_hints;
@@ -1604,6 +1605,12 @@ pub struct WasmTranslator {
     /// The descriptors handed out to functions so far, placed by
     /// `resolve_function_sources` when the module's data is final.
     pub source_table: SourceTable,
+    /// Functions to defer (lazy.rs), keyed by the address of their parsed
+    /// body, and the stubs emitted for them.
+    pub lazy_candidates: HashMap<usize, lazy::LazyCandidate>,
+    pub lazy_stubs: Vec<lazy::LazyStub>,
+    /// Candidates kept eager by the translation context, by reason.
+    pub lazy_blocked: std::collections::BTreeMap<&'static str, usize>,
 }
 
 /// A JavaScript name as part of a generated WAT identifier. WAT identifiers
@@ -1710,6 +1717,9 @@ impl WasmTranslator {
             function_sources: None,
             source_override: None,
             source_table,
+            lazy_candidates: HashMap::new(),
+            lazy_stubs: Vec::new(),
+            lazy_blocked: Default::default(),
         }
     }
 
@@ -3519,6 +3529,11 @@ impl WasmTranslator {
         generator_boundary: bool,
         named_expression: bool,
     ) -> InstructionsList {
+        if !async_boundary && !generator_boundary {
+            if let Some(creation) = self.translate_lazy_stub(name.clone(), params, body) {
+                return creation;
+            }
+        }
         // ExpectedArgumentCount ends before the first default or rest
         // parameter. Destructuring without a default counts as one parameter.
         let expected_arguments = params.as_ref().iter()

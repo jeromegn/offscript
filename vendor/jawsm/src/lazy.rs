@@ -1,0 +1,254 @@
+//! Lazy compilation (docs/lazy-compilation.md): a deferred function keeps
+//! its creation in the code that creates it, and its body becomes a stub
+//! that compiles the batch holding the real body on first call.
+//!
+//! The host chooses the functions to defer before translation
+//! (`lazy_candidates`, keyed by the address of the parsed body) and records
+//! what each needs to be compiled later. The translator emits the stub and
+//! the creation sequence the function would have had, and records the stub
+//! (`lazy_stubs`). Later, a batch compile translates the real bodies from
+//! their source text with `translate_lazy_body`.
+
+use std::collections::HashSet;
+
+use boa_ast::{
+    function::{FormalParameterList, FunctionBody},
+    scope::FunctionScopes,
+    Script,
+};
+use boa_interner::{Interner, Sym, ToInternedString};
+use tarnik_ast::{WasmType, WatFunction, WatInstruction as W};
+
+use crate::{function_source::FunctionSources, Identifier, Nullable, WasmTranslator};
+
+/// Where a deferred function's text, as parsed for its batch, lies: the
+/// parsed `text` is `prefix_units` UTF-16 units of wrapper followed by the
+/// function, which starts `base_unit` units into the script `identity`.
+#[derive(Clone, Copy)]
+pub struct LazySource<'a> {
+    pub text: &'a str,
+    pub prefix_units: u32,
+    pub base_unit: u32,
+    pub identity: (u64, u32),
+}
+
+/// The runtime helper a stub calls (`lazy::install` in Ferroscript): it
+/// returns the installed body, compiling its batch first if needed, heals
+/// the closure being called and calls the body.
+pub const LAZY_ENTER: &str = "$fs_lazy_enter";
+
+/// The code index a stub passes before the host knows it; the host patches
+/// it once code indices are final (`-1`: the closure is not healed).
+pub const LAZY_CODE_PLACEHOLDER: i32 = -1;
+
+/// How a deferred function's body is translated, as its creation does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyKind {
+    /// A function declaration (`translate_function_generic`, not a named
+    /// expression).
+    Declaration,
+    /// A function expression (`translate_function`).
+    Expression,
+    /// An arrow function (`translate_arrow_function`).
+    Arrow,
+    /// An object literal or class method, getter or setter.
+    Method,
+}
+
+/// A function the host chose to defer.
+#[derive(Clone, Debug)]
+pub struct LazyCandidate {
+    /// The host's index of the candidate.
+    pub candidate: u32,
+    /// The names its body (with its nested functions) may resolve beyond
+    /// itself, which must stay in Scope storage under their keys.
+    pub free: Vec<Sym>,
+}
+
+/// A stub the translator emitted for a deferred function.
+#[derive(Clone, Debug)]
+pub struct LazyStub {
+    /// The lazy id the stub passes (its index in `lazy_stubs`).
+    pub id: u32,
+    pub candidate: u32,
+    /// The stub's Wasm function, which closures of the function call.
+    pub function: String,
+    /// `LazyCandidate::free`, and their keys.
+    pub free: Vec<Sym>,
+    pub free_ids: Vec<i32>,
+    /// The strictness of the code around the function.
+    pub enclosing_strict: bool,
+    /// Whether the function itself is strict.
+    pub strict: bool,
+    /// ExpectedArgumentCount (the function's `length`).
+    pub expected_arguments: i32,
+}
+
+/// Whether reads of `undefined` in `script` may compile to the value itself,
+/// as `translate_script` decides it for the script's functions.
+#[must_use]
+pub fn undefined_is_constant(script: &Script, interner: &Interner) -> bool {
+    interner
+        .get("undefined")
+        .is_some_and(|undefined| !crate::may_rebind_undefined(script, undefined))
+}
+
+impl WasmTranslator {
+    /// The data offset of `name` as a binding key, adding it if needed.
+    pub fn name_key(&mut self, name: &str) -> i32 {
+        let sym = self.interner.get_or_intern(name);
+        self.add_symbol(sym)
+    }
+
+    /// Whether the function about to be translated may be deferred: the
+    /// host chose it, and nothing around it makes its body depend on
+    /// translation state a batch cannot reproduce.
+    fn lazy_candidate(&mut self, body: &FunctionBody) -> Option<LazyCandidate> {
+        if self.lazy_candidates.is_empty() {
+            return None;
+        }
+        let key = std::ptr::from_ref(body) as usize;
+        let candidate = self.lazy_candidates.get(&key)?;
+        let blocked = [
+            (self.pending_derived_constructor || self.pending_derived_super_cell, "derived constructor"),
+            (self.pending_derived_arrow_context, "derived arrow context"),
+            (self.source_override.is_some(), "class constructor"),
+            (self.with_depth > 0, "with"),
+            (self.in_field_initializer, "field initializer"),
+            (self.in_static_initialization, "static initialization"),
+            (self.eval_code || self.eval_environment.is_some(), "eval code"),
+            (self.module_code || self.module_wrapper, "module"),
+            (self.function_sources.is_none(), "no source"),
+            (self.function_hints.contains_key(&key), "type hints"),
+            (body.source_span().is_none(), "no span"),
+        ]
+        .into_iter()
+        .find(|(blocked, _)| *blocked);
+        if let Some((_, why)) = blocked {
+            *self.lazy_blocked.entry(why).or_default() += 1;
+            return None;
+        }
+        Some(candidate.clone())
+    }
+
+    /// The stub and creation sequence of a deferred function, if it is one.
+    /// Mirrors what `translate_function_body` does around the body for an
+    /// ordinary, non-suspending function.
+    pub(crate) fn translate_lazy_stub(
+        &mut self,
+        name: Option<Identifier>,
+        params: &FormalParameterList,
+        body: &FunctionBody,
+    ) -> Option<Vec<W>> {
+        let candidate = self.lazy_candidate(body)?;
+        let expected_arguments = params
+            .as_ref()
+            .iter()
+            .take_while(|parameter| !parameter.is_rest_param() && parameter.init().is_none())
+            .count();
+        let expected_arguments = i32::try_from(expected_arguments).ok()?;
+        // The pending scope belonged to this function; its body is not
+        // translated here.
+        self.pending_body_scope = None;
+        let source_span = body.source_span()?;
+        let enclosing_strict = self.strict;
+        let strict = enclosing_strict || body.strict();
+        let function_name =
+            self.gen_function_name(name.map(|identifier| identifier.to_interned_string(&self.interner)));
+        self.translated_functions.push(function_name.clone());
+        let id = u32::try_from(self.lazy_stubs.len()).ok()?;
+        let mut stub = WatFunction::new(function_name.clone());
+        stub.add_param("$parentScope".to_string(), &WasmType::Ref("$Scope".into(), Nullable::False));
+        stub.add_param("$this".to_string(), &WasmType::Anyref);
+        stub.add_param("$arguments".to_string(), &WasmType::Ref("$JSArgs".into(), Nullable::False));
+        stub.add_param("$meta".to_string(), &WasmType::Anyref);
+        stub.set_results(vec![WasmType::Anyref]);
+        // Reading $current_function makes the stub observe the call
+        // protocol, so its closures are never marked plain: the protocol sets
+        // the global to the closure being called, which the runtime then
+        // points at the real body (and marks plain when that body is).
+        stub.add_instructions(vec![
+            W::local_get("$parentScope"),
+            W::local_get("$this"),
+            W::local_get("$arguments"),
+            W::local_get("$meta"),
+            W::global_get("$current_function"),
+            W::i32_const(id as i32),
+            W::i32_const(LAZY_CODE_PLACEHOLDER),
+            W::call(LAZY_ENTER),
+        ]);
+        self.module.add_function(stub);
+        let free_ids = candidate.free.iter().map(|sym| self.add_symbol(*sym)).collect();
+        self.lazy_stubs.push(LazyStub {
+            id,
+            candidate: candidate.candidate,
+            function: function_name.clone(),
+            free: candidate.free,
+            free_ids,
+            enclosing_strict,
+            strict,
+            expected_arguments,
+        });
+        let strict = i32::from(strict);
+        let site = self
+            .function_sources
+            .as_mut()
+            .map(|sources| sources.placeholder(&mut self.source_table, source_span, expected_arguments));
+        let mut creation = vec![
+            W::local_get("$scope"),
+            W::ref_func(format!("${function_name}")),
+            W::ref_null_any(),
+            W::call("$new_function"),
+        ];
+        match site {
+            Some(site) => creation.extend([W::i32_const(strict), W::i32_const(site), W::call("$fs_function_with_site")]),
+            None => creation.extend([
+                W::i32_const(strict),
+                W::call("$fs_function_with_strict"),
+                W::i32_const(expected_arguments),
+                W::call("$fs_function_with_length"),
+            ]),
+        }
+        Some(creation)
+    }
+
+    /// Translate a deferred function's real body for a batch, as its
+    /// creation would have: `strict` is the strictness of the code around
+    /// it, `nested` the names that do not resolve globally from it, and
+    /// `sources` its text's place in its script. Returns the body's Wasm
+    /// function, which takes the same arguments as the stub.
+    #[allow(clippy::too_many_arguments)]
+    pub fn translate_lazy_body(
+        &mut self,
+        kind: LazyKind,
+        name: Option<Identifier>,
+        params: &FormalParameterList,
+        body: &FunctionBody,
+        scopes: &FunctionScopes,
+        strict: bool,
+        nested: Option<HashSet<Sym>>,
+        undefined_constant: bool,
+        source: LazySource<'_>,
+    ) -> String {
+        let sources = FunctionSources::fragment(source.text, source.prefix_units, source.base_unit, source.identity);
+        self.strict = strict;
+        self.nested_names = nested;
+        self.undefined_reads = self.interner.get("undefined").filter(|_| undefined_constant);
+        self.function_sources = Some(sources);
+        // Template sites are keyed by their parse: each body is its own.
+        self.tagged_template_source += 1;
+        self.set_pending_body_scope(params, scopes);
+        let first = self.translated_functions.len();
+        let (ordinary, own_arguments, named_expression) = match kind {
+            LazyKind::Declaration | LazyKind::Method => (true, true, false),
+            LazyKind::Expression => (true, true, true),
+            LazyKind::Arrow => (false, false, false),
+        };
+        // The creation sequence stays the stub's.
+        let _ = self.translate_function_body(name, params, body, ordinary, own_arguments, false, false, named_expression);
+        self.function_sources = None;
+        self.nested_names = None;
+        self.undefined_reads = None;
+        self.translated_functions[first].clone()
+    }
+}

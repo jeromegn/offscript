@@ -122,6 +122,10 @@ pub(crate) struct FunctionSources {
     shown: Option<(String, u32, u32)>,
     offsets: Option<Offsets>,
     script: Option<usize>,
+    /// For a function's text taken out of its script (lazy compilation):
+    /// the UTF-16 units of wrapper text before it, where it starts in its
+    /// script, and the script's identity.
+    fragment: Option<(u32, u32, (u64, u32))>,
 }
 
 impl FunctionSources {
@@ -131,6 +135,20 @@ impl FunctionSources {
             shown: shown.map(|shown| (shown.text.to_owned(), shown.at, shown.inserted)),
             offsets: None,
             script: None,
+            fragment: None,
+        }
+    }
+
+    /// The text of one function of a script, `prefix_units` UTF-16 units
+    /// into `text` (after wrapper text) and `base_unit` units into the
+    /// script `identity`: its functions report ranges of that script.
+    pub(crate) fn fragment(text: &str, prefix_units: u32, base_unit: u32, identity: (u64, u32)) -> Self {
+        Self {
+            source: text.to_owned(),
+            shown: None,
+            offsets: None,
+            script: None,
+            fragment: Some((prefix_units, base_unit, identity)),
         }
     }
 
@@ -143,10 +161,15 @@ impl FunctionSources {
     /// The placeholder operand for the function written at `span`, which takes
     /// `arity` parameters before the first default or rest parameter.
     pub(crate) fn placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32) -> i32 {
-        let script = *self.script.get_or_insert_with(|| {
-            table.script(script_identity(self.shown.as_ref().map_or(&self.source, |shown| &shown.0)))
+        let script = *self.script.get_or_insert_with(|| match self.fragment {
+            Some((_, _, identity)) => table.script(identity),
+            None => table.script(script_identity(self.shown.as_ref().map_or(&self.source, |shown| &shown.0))),
         });
         let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
+        if let Some((prefix, base, (_, length))) = self.fragment {
+            let at = |position| (base + offsets.unit(position).saturating_sub(prefix)).min(length);
+            return table.site(script, at(span.start()), at(span.end()), arity);
+        }
         // Offsets past an insertion move with the text that follows it.
         let shift = |unit: u32| match &self.shown {
             Some((_, at, inserted)) if unit >= *at => unit + inserted,

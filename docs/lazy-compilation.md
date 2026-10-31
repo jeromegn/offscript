@@ -3,11 +3,10 @@
 Status: the cache, page units (one unit per page, an entry per script,
 inline scripts compiled at load) and linked script units (one cached unit
 per external script, reused across pages) are implemented for the CLI and
-for hosts; full relocation and lazy compilation are designs. Lazy
-compilation is measured by simulation, not implemented. Order agreed: page
-units, then per-script units, then lazy stubs and batches (after the
-big-scripts lane's giant-function splitting, since both act on `base.js`'s
-1.24 MB top-level wrapper).
+for hosts; full relocation is a design. Lazy compilation is implemented as
+an opt-in experiment for single-script program units (`run --lazy`,
+"Lazy compilation" below); its batches are compiled at run time and not
+cached. The section "What runs at load" is the simulation that preceded it.
 
 ## Deployment model
 
@@ -398,99 +397,349 @@ inline script's text is likewise written by the host at the end of memory.
 
 ## Lazy compilation
 
-Goal: compile only a script's top level and the functions that run at
-load, compile the rest on first call, and keep per-store memory bounded.
+Status: an opt-in experiment, for one JavaScript script run as a program
+unit: `ferroscript run --lazy script.js`, `ferroscript compile --link
+runtime --lazy` (for measuring the compile; the output needs the cached
+descriptors below), and `units::compile_program_lazy` /
+`host::run_lazy_program` for hosts. `FERROSCRIPT_LAZY=1` compiles every
+program unit lazily that is compiled and run in the same process (the CLI's
+`run`, the Test262 batch executor, the library's tests): a test
+configuration. Pages, linked script units, modules and dynamic units stay
+eager. Code: `src/lazy.rs` (selection, descriptors, the runtime's helpers,
+the descriptor cache format), `vendor/jawsm/src/lazy.rs` (stubs, the batch
+translator's entry), `units::compile_lazy_unit` (a batch),
+`dynamic::compile_lazy` (the host side of a first call) and
+`bindings::optimize_lazy` (free names). Tests: `lazy::tests` (a semantics
+script, `src/lazy_semantics.js`, in both configurations, with 64 KB batches
+and with every function in a batch of its own), the Test262 runs below, and
+`tests/js` run both ways through the CLI.
 
-### Stubs
+### What is deferred
 
-The top-level compile keeps every function's creation as it is (the
-closure, its scope, `name`, `length`, `prototype`, its toString descriptor
-and its kind-specific wrapper for generators and async functions), and
-replaces only the body of a deferred function with a stub: the body's Wasm
-function becomes a call `fs_lazy_enter(id, $parentScope, $this,
-$arguments, $meta)`. On first entry the runtime asks the host to compile the
-batch containing `id`, which appends the batch's real bodies to the code
-table and records body `id`'s funcref in a per-store table; every later
-entry, from any closure of that function, calls the compiled body directly.
-The function object itself never changes, so identity, `===`, properties,
-WeakMap keys and `toString` (it reads the same source range) are preserved,
-and calls the optimizer turned into direct calls of the stub body still
-reach the real one. (With `function_tables`, `Function.func` is a code-table
-index and the stub's slot can be overwritten instead, removing the extra
-call.)
+`lazy::select` reads the parsed scripts before translation and picks the
+outermost functions that can be compiled from their own text later:
+function declarations and expressions, arrows, and object literal and
+class methods, getters and setters (not generators or async functions in
+this version, nor class constructors and field initializers). A function
+stays eager when
 
-What stays eager: the top level of each script, functions that contain
-direct `eval` or `with` (and their enclosing functions' bindings, which are
-opaque already), class constructors and field initializers in the first
-version, and functions a profile says run at load.
+- it contains a direct `eval` or `with` anywhere, nested functions
+  included: either can name any binding around it, which makes the binding
+  optimizer keep every enclosing binding by name;
+- it uses `super`, a private name of an enclosing class, or (an arrow)
+  `new.target`, whose lowering depends on the class or function around it;
+- it is called where it is created: `(function () {})()`, `!function
+  () {}()`, `(() => {})()`, `(function () {}).call(...)`, and a function
+  expression passed to one (UMD's factory);
+- it is a method whose computed name contains `yield`, `await`, `super`,
+  `new.target` or a private name (the name is part of the method's text);
+- a profile says it ran at load (`FERROSCRIPT_LAZY_EAGER=<file>`, `line
+  column` per function, from a `FERROSCRIPT_PROBE_FUNCTIONS` run by
+  `scripts/lazy-eager-list.py`), or it is shorter than
+  `FERROSCRIPT_LAZY_MIN_BYTES` (0 by default);
+- or the translator finds it inside a context a batch cannot reproduce:
+  an arrow capturing a derived constructor's `this` (base.js: 502), `with`,
+  a field initializer or static block, eval code, modules, type hints
+  (`jawsm::lazy`, `lazy_candidate`).
 
-### Free variables
+Functions nested in a deferred one are compiled with it. Each deferred
+function records its free names: every identifier in its parameters and
+body, nested functions included, less its parameters and (without
+parameter expressions) its own `var` and lexical declarations, and less the
+names the script binds nowhere below its top level, which resolve globally
+(docs/global-reads.md); `arguments` only for an arrow that uses it.
+Selection takes 66 ms of base.js's 5 s compile.
 
-Uncaptured bindings live in Wasm locals (`src/bindings.rs`), so the
-top-level compile must know what each deferred body references. It records
-every identifier a deferred body (including its nested functions) refers to
-and treats them as captured by a child, so those bindings get Scope slots
-with their names, as they would if the body were compiled. Over-approximating
-(a name the body also declares itself) only captures a binding that did not
-need it.
+### Stubs and healing
 
-The deferred body is compiled later as a dynamic unit in its closure's scope
-context, the way direct eval code is compiled against the caller's scope:
-its own bindings are optimized as usual, and its free variables resolve
-through the Scope chain by name. Name lookup in a Scope is a 512-entry cache
-then a linear scan, too slow for `base.js`'s IIFE scope with thousands of
-bindings, so each free-variable site keeps a cache of (hops, slot), checked
-against the slot's key on use, and falls back to the full lookup on a miss.
-Slot layouts are fixed per owning function, so the cache is exact unless an
-enclosing scope can gain bindings at run time (sloppy direct eval, `with`),
-in which case the site always looks up by name. A later step can compile the
-body with the owning functions' slot layouts recorded by the top-level
-compile, giving the same code as eager compilation.
+`translate_function_body` emits the function's creation sequence as it
+would (closure, scope, `name`, `length`, `prototype`, the source descriptor
+for `toString`, the arrow's bound `this` and home object) and replaces its
+body with a stub that calls the runtime's `fs_lazy_enter(scope, this,
+arguments, meta, current_function, id, code)`. The function object never
+changes, so identity, properties, WeakMap keys and `toString` are as eager.
+
+The stub reads `$current_function`, which makes it observe the call
+protocol (docs/call-protocol.md), so its closures are never marked plain:
+every call of a closure that still has the stub's code runs the protocol,
+which sets `$current_function` to that closure. `fs_lazy_enter` gets the
+real body (compiling its batch on the first call of any function in it),
+then *heals* the closure: if its code is still the stub's (`code`, patched
+into the stub once code indices are final), the closure takes the body's
+code index and, when the body is plain, the plain mark. Later calls of that
+closure go straight to the body, with or without the protocol as eager code
+would; another closure of the same function heals on its own first call.
+The body comes from the batch as a `Function` created with the ordinary
+creation sequence, so the batch's call-protocol pass marks it plain (and
+makes it count its own calls and convert a sloppy receiver) exactly when
+eager compilation would have; a plain body's own count would count the
+stub's protocol call twice, so `fs_lazy_enter` gives that level back
+(docs/stack-overflow.md: `tests/js/stack-overflow-*` and
+`call-protocol-direct-calls` measure the same depths). Without code tables
+(the unoptimized configuration) there are no plain marks; the stub passes
+-1 and every call goes stub, `fs_lazy_enter`, body.
+
+What a healed call does not get: direct calls (`fs_direct_target`) from the
+top-level unit to a deferred function, and inlining across the unit
+boundary. Calls within a batch (to its own nested functions, and a
+deferred function's recursion once its closure has healed) get them as
+eager code does.
+
+### Free names and slots
+
+Uncaptured bindings live in Wasm locals (`src/bindings.rs`) and captured
+ones at fixed slots (`src/environments.rs`), so the unit that creates a
+deferred function must keep what its body will name, where it will look.
+`bindings::optimize_lazy` takes each stub's free names as the stub's own
+uses, as if the body were there: the enclosing functions keep those
+bindings in Scope storage at fixed slots, with their keys. After the
+analysis it reports, for each stub and name, `resolve_outer` from the
+stub's `$parentScope`: a slot (`depth`, `slot`, the binding's flags and
+TDZ, whether the environment's entries are fixed) or a name lookup starting
+`depth` environments up. A batch hands the same table to its binding
+optimizer for the real body (`Function::lazy_outer`, read by `resolve_outer`
+when a walk reaches the body), so the body and the functions nested in it
+read free names from the same slots, with the same checks, as eager
+compilation would. Keys are the canonical names' offsets, which the batch's
+names resolve to (`store_names`). base.js has 19,950 free names over its
+11,470 deferred functions, all placed in slots.
 
 ### Batches
 
-Each unit costs about 5 ms to compile and keeps about 50 KiB of Wasmtime
-metadata for the store's life (`docs/runtime-split.md`), so per-function
-units would cost `base.js` 14,000 × 50 KiB = 700 MiB. Deferred functions are
-therefore compiled in batches: all deferred functions whose source lies in
-one region of about 64 KB of function text, compiled together on the first
-call to any of them. For `base.js`'s 1.4 MB of deferred text that is about
-22 batches, at most about 1.1 MiB of unit overhead, and each batch's compile
-peak is bounded by its size instead of the script's. A batch is instantiated
-only when one of its functions is first called, so a page also does not pay
-the instance, table and data costs of code that never runs.
+Deferred functions are grouped in source order, about 64 KB of text per
+batch (`FERROSCRIPT_LAZY_BATCH_BYTES`). The first call of any function in
+a batch compiles the batch as a dynamic unit against the running store
+(`dynamic::compile_lazy` on the host, `units::compile_lazy_unit`): each
+function's text, read from the registered script text, wrapped as `(…)` or
+`({…})` and parsed with its context's strictness, then translated by
+`translate_lazy_body` with its strictness, its nested-name set (its own
+names and its free names; a function declared at the script's top level
+reads its own name globally, as there), the script's `undefined` constant,
+its place in the script for the descriptors of the functions nested in it
+(`FunctionSources::fragment`), and a template-site key of its own. The
+unit's top level creates a `Function` for each body and installs it
+(`fs_lazy_install`); the unit runs a program unit's late passes too
+(function splitting, cleanup, landing pads, so plain bodies count their
+calls). It is compiled with Wasmtime's quick tier, as code a program waits
+for is (`FERROSCRIPT_LAZY_TIER=full` for the full one).
 
-The QuickJS run of a page's first visit knows which functions ran at load;
-the background compiler can compile those eagerly with the top level and
-put the rest in batches.
+### Descriptors and the cache
 
-### With the cache
-
-Batches are compiled by the background compiler too and stored under (script
-hash, batch index, compiler build): a cached visit maps every batch and
-instantiates each on first use, so it compiles nothing. That needs
-relocatable units (above), since batches are linked into a store in call
-order. Without them, deferred batches can only be compiled at run time and
-not cached, which trades the visit's latency for its memory.
+A lazily compiled unit's descriptors (`lazy::Program`): per function its
+script, byte range and UTF-16 start, kind, strictness, flags, batch and the
+range of its free names; per free name its key and an 8-byte placement.
+base.js: 738 KB for 11,361 functions. They are registered in the process
+under a key (SHA-256 of the unit format version, the options, the lazy
+configuration and the sources), which the unit stores in `$fs_lazy_key`
+when it links; a store's first batch compile looks the program up there
+(the registry keeps the last 256 programs registered, and a store keeps its
+own), or in the private cache. `run --lazy` keeps the top-level unit's
+native code and the descriptors (`unit-…-L<key>.lazy`) in the private
+cache: a later visit maps both, compiles nothing before the program runs,
+and compiles each batch when one of its functions is first called. Batches
+themselves are not cached.
 
 ### Semantics
 
-- **Identity, properties, closures**: unchanged objects and scopes (above).
-- **`toString`**: the function's descriptor is created eagerly and keeps the
-  source range; the batch's functions carry the same ranges.
-- **Strictness**: a deferred body is compiled strict if its function was;
-  `"use strict"` in the body applies as usual.
-- **`this`, `arguments`, `new.target`, `super`**: passed to the body by the
-  stub exactly as the call passed them, and read from the current function
-  (home object) as compiled bodies already do.
+- **Identity, properties, closures, `toString`**: the creation sequence is
+  unchanged; nested functions in a batch report ranges of the original
+  script.
+- **Strictness, `this`, `arguments`, `new.target`**: the body is translated
+  with its context's strictness and gets the call's arguments as the stub
+  got them; a sloppy body converts its receiver where the protocol or its
+  own prologue would; an arrow's `arguments` is a free name.
+- **Bindings**: the same slots, TDZ checks and const errors as eager code;
+  names the script binds below its top level are looked up where eager
+  code would look, the others globally.
+- **Call depth**: one level per call on every path (above).
 - **Realms**: the body runs in its function's realm through the same call
-  path (`fs_call_explicit` switches realms by the function, not the code).
-- **Eval**: functions containing direct eval stay eager; a deferred body
-  that an eval elsewhere could observe is unaffected, since eval sees
-  bindings, not code. Syntax errors are found by the top-level parse, before
-  anything runs, as now.
-- **Debugging**: backtraces name the batch's functions as they would be
-  named eagerly; the stub frame appears only on the first call.
+  path; a batch's code is realm-independent.
+- **Syntax errors**: the whole script is parsed and checked before anything
+  runs, as before; a batch only parses text that parsed already.
+- **Template objects, regular expressions**: one template object per site
+  (per store), a new RegExp per evaluation.
+- **Failure**: a batch that cannot be compiled (a name a map interned under
+  a local key, docs/runtime-split.md, or a bug) throws a TypeError at the
+  call ("Lazy compilation of this function failed"); `FERROSCRIPT_LAZY_STATS=1`
+  reports the reason.
+
+Two bugs this found on trunk: a concise arrow body ending in a regular
+expression or a template with substitutions had its text cut short for
+`toString` (`a => /x/` printed `a => /`); fixed in the vendored parser
+(`vendor/boa-parser/FERROSCRIPT.md`, `tests/js/function-tostring-concise-arrows.js`).
+And dynamic units (eval, `Function`) never run the landing-pad pass, so a
+plain function they create does not count its calls: unbounded recursion in
+eval code traps with "call stack exhausted" instead of throwing a
+RangeError (`eval("function f(n){return f(n+1)} f(0)")`). Batches run the
+pass; eval units still do not (not changed here).
+
+### Results
+
+Release builds of this branch (`--lazy` against the same binary eager),
+shared host under load (Test262 runs alongside), Wasmtime on 8 CPUs
+(`taskset -c 20-27`). Instructions are `perf stat -e instructions:u` of the
+whole process and repeat within 0.1%; times and peaks are one run each, so
+read them as indicative. Scripts are run after the DOM shim
+(`cat dom-shim.js X.js`), as above; webcomponents-sd.js stops partway with
+the same error eager and lazy. "Profile" defers everything but the
+functions a `FERROSCRIPT_PROBE_FUNCTIONS` run saw run at load.
+
+First visit (cold: nothing cached; our compiler, then Wasmtime, then the
+top level, which compiles batches as their functions are first called):
+
+| Script | Mode | Ours | Wasmtime | Top level | Load done | Peak RSS | Instructions | Batches at load |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| base.js | eager | 13.8 s | 7.9 s | 0.35 s | 22.1 s | 1,195 MiB | 272 G | — |
+| | lazy | 5.7 s | 2.3 s | 5.8 s | 13.8 s | 762 MiB | 171 G | 12 of 29, max 653 ms |
+| | profile | 6.4 s | 2.4 s | 0.02 s | 8.8 s | 728 MiB | 104 G | 0 |
+| webcomponents-sd.js | eager | 360 ms | 235 ms | 4 ms | 603 ms | 192 MiB | 6.61 G | — |
+| | lazy | 66 ms | 145 ms | 307 ms | 520 ms | 167 MiB | 6.20 G | 1 of 2 |
+| | profile | 97 ms | 157 ms | 3 ms | 260 ms | 123 MiB | 2.03 G | 0 |
+| spf.js | eager | 157 ms | 148 ms | 2 ms | 310 ms | 151 MiB | 4.78 G | — |
+| | lazy | 63 ms | 106 ms | 213 ms | 385 ms | 144 MiB | 4.65 G | 1 of 1 |
+| | profile | 74 ms | 129 ms | 3 ms | 210 ms | 111 MiB | 1.45 G | 0 |
+| network.js | eager | 97 ms | 79 ms | 3 ms | 186 ms | 115 MiB | 2.05 G | — |
+| | lazy | 34 ms | 51 ms | 105 ms | 194 ms | 112 MiB | 2.09 G | 1 of 1 |
+| | profile | 41 ms | 50 ms | 3 ms | 97 ms | 92 MiB | 0.85 G | 0 |
+
+base.js's unit shrinks from 11.5 MB of Wasm and 66.5 MB of native code to
+5.1 MB and 26.3 MB (profile). What the compiler still does for it is the
+1.24 MB top-level wrapper and the 1,353 class bodies in it (constructors
+stay eager), 0.8 MB of text, at the rate eager compilation has (about 100 k
+instructions per byte of source, ours and Wasmtime's together).
+
+Batch size, base.js without a profile (cold; batches compiled before the
+top level finishes):
+
+| Batch | Batches at load | Their compile | Longest | Instructions |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 KB | 54 | 2.43 s | 111 ms | 128 G |
+| 16 KB | 31 | 2.56 s | 157 ms | 150 G |
+| 64 KB | 12 | 4.07 s | 440 ms | 172 G |
+| 256 KB | 6 | 7.53 s | 1,501 ms | 229 G |
+
+A 4 KB batch costs about 13 ms of our compile and 8 ms of Wasmtime's
+(146 KB of quick-tier native code); the functions that run at load are
+spread over the whole script, so without a profile small batches compile
+less of what never runs.
+
+Cached visit (the unit's native code mapped; lazy also maps its
+descriptors and compiles batches as functions are first called; median of
+three runs after a first one):
+
+| Script | Mode | Load done | Instructions | Anonymous at end | Peak RSS | Batches |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| base.js | eager | 30–48 ms | 312 M | 17.1 MiB | 56 MiB | — |
+| | lazy | 4.7–5.4 s | 69.0 G | 193–200 MiB | 270 MiB | 12, every visit |
+| | profile | 43–47 ms | 288 M | 15.8 MiB | 50–59 MiB | 0 |
+| spf.js | eager | 7–8 ms | 54.0 M | 4.3 MiB | 26 MiB | — |
+| | lazy | 227–280 ms | 3.47 G | 83–86 MiB | 135 MiB | 1 |
+| | profile | 8 ms | 53.4 M | 4.3 MiB | 25 MiB | 0 |
+| network.js | eager | 6–11 ms | 52.9 M | 4.2 MiB | 25 MiB | — |
+| | lazy | 125–137 ms | 1.46 G | 53–55 MiB | 103 MiB | 1 |
+| | profile | 8 ms | 52.5 M | 4.2 MiB | 24 MiB | 0 |
+
+Per page (`FERROSCRIPT_LOAD_PAGES=8`, cached, base.js): each further store
+costs 8.8 MiB of anonymous memory eager and 7.45 MiB with the profile
+(file-backed native code 55 against 41 MiB, shared), and about 26 ms either
+way. A lazy store without a profile pays its batches again: 3.2 s and about
+30 MiB per page.
+
+Tooling workloads (`scripts/bench.py` scripts, cached top-level unit,
+instructions; "per iteration" is (N=4 − N=1) / 3, "first" is N=1 − N=0
+and includes the batches compiled during it):
+
+| Workload | Mode | Load (N=0) | First iteration | Per iteration | Batches |
+| --- | --- | ---: | ---: | ---: | ---: |
+| acorn | eager | 0.28 G | 19.4 G | 10.75 G | — |
+| | lazy | 3.49 G | 21.0 G | 10.89 G | 2 at load, 3 in all |
+| | profile | 0.27 G | 23.4 G | 10.18 G | 0 at load, 3 |
+| babel-parser | eager | 0.11 G | 35.1 G | 23.26 G | — |
+| | lazy | 4.47 G | 42.9 G | 22.27 G | 2 at load, 6 |
+| | profile | 0.10 G | 47.5 G | 22.71 G | 0 at load, 6 |
+
+Their first visits (cold, N=0) drop as the YouTube scripts' do: acorn
+from 9.14 G instructions eager to 4.31 G with the profile, babel-parser
+from 18.3 G to 4.41 G (its compile from 781 ms of ours and 504 ms of
+Wasmtime's to 239 and 136 ms).
+
+The quick tier costs nothing measurable there: with the full tier
+(`FERROSCRIPT_LAZY_TIER=full`) acorn's iteration is 10.85 G and
+babel-parser's 22.24 G, while its batches take 30–60% longer to compile.
+Wall times on the loaded host moved by up to 2x between runs of the same
+binary; instructions did not.
+
+tooling-typescript-transpile (9.2 MB) shows what lazy compilation does not
+touch: our compile drops from 12.4 s to 4.0 s, but Wasmtime's compile of
+the top-level unit, one CPU busy on a giant function, took 361 s eager and
+559 s lazy (about 5 T instructions either way; the big-scripts lane's
+problem), and a cached lazy visit compiled 45 of 71 batches in its first
+iteration (34.7 s, the longest 10.2 s, again one giant function).
+
+### Test262
+
+TEST262-RESULTS
+
+### Where lazy compilation wins, and what it costs
+
+- **The first visit of a library script, with a profile**: base.js's
+  background compile drops from 22 s, 1.2 GiB peak and 272 G instructions
+  to 8.8 s, 0.73 GiB and 104 G; the smaller libraries' by 50–70% of their
+  instructions. A first visit runs on QuickJS-NG, which knows which
+  functions ran at load: that profile is free in the deployment model.
+- **A cached visit, with a profile**: the same latency, 8% fewer
+  instructions for base.js's top level, 1.3 MiB less anonymous memory per
+  store and 14 MiB less native code mapped. The simulation above, on an
+  older trunk that started at 19.0 MiB, measured 13.4 MiB; the 15.8 MiB
+  here include the 0.7 MB of descriptors, and each deferred function keeps
+  its closure, code-table entry and creation code, as eager ones do.
+- **Without a profile it loses on every cached visit**: whatever the top
+  level calls is compiled at load on every visit, in every store (base.js:
+  12 batches, 4.7–5.4 s, about 190 MiB of compiler memory). Smaller
+  batches help (4 KB: 2.4 s) but do not fix it. Batches must be cached, or
+  chosen by a profile, before lazy compilation can be the default.
+- **Code that runs most of its functions** (the tooling workloads): the
+  compile moves into the first iteration and costs about what it saved at
+  load (babel-parser: 9.8 G fewer instructions before the top level runs,
+  7.8 G more in the first iteration); steady-state instructions are within
+  5% (lower in both measured cases).
+- **Costs**: deferred functions lose direct calls from the unit that
+  creates them; a stub's closures pay the protocol on their first call;
+  0.7 MB of descriptors for base.js in the host; each batch is a Wasmtime
+  module (tens of KiB of metadata per store) and our compiler's runtime view
+  (about 30 MiB on the compiler thread) must exist in a process that
+  compiles batches.
+
+### What caching batches would need
+
+A batch's unit depends on the store's link state as any dynamic unit does:
+its data placement (the arena), the code tables' length and the canonical
+names, all embedded as constants, and its install code names lazy ids.
+Batches are compiled in call order, which differs between visits, so a
+cached batch cannot assume the state it was compiled in. Options:
+
+1. **Relocatable batch units** (the full relocation above, for batches
+   only): data addressed from an imported base, code-table indices from an
+   imported base, names resolved at link time. Batches are the easy case
+   for it: they create no global declarations, and every name they use is
+   either one of the program unit's (canonical at a fixed offset once the
+   program unit is linked, so constant across visits) or new.
+2. **Batches that need no link state**: compile each batch against the
+   program unit's own link state only (data in a region reserved per
+   batch, table slots reserved per batch at the program unit's link, names
+   limited to the program unit's and the batch's own, made canonical when
+   the batch links), so a batch's native code is valid in any store that
+   linked the same program unit. That needs the reservations in the
+   program unit (a table range and a data range per batch, sized at
+   compile time) and a store-independent way to add the batch's new names.
+3. **Profile-chosen eager sets** (what this experiment measures): the
+   background compile, which has the first visit's profile, compiles the
+   load-time functions eagerly and caches only the top-level unit; batches
+   are compiled at run time only for code the profile did not see.
+
+The background compiler can produce every batch ahead of time either way;
+the cache entry would be (program key, batch index, compiler build,
+engine), mapped and instantiated on first use as script units are now.
 
 ## Next steps
 
@@ -501,6 +750,12 @@ not cached, which trades the visit's latency for its memory.
    about 100 MiB for YouTube's three). Faster compilation of straight-line
    top-level code and data literals, and releasing the run-time compiler's
    memory after load, are the levers.
-4. After the big-scripts lane's giant-function splitting: the stub, the
-   free-variable capture analysis and batch compilation, then cached
-   batches, linked like script units.
+4. Lazy compilation (experiment above): to make it the default, a
+   profile-chosen eager set from the first visit's QuickJS run (the host
+   passes the start positions of the functions that ran) and, for code the
+   profile did not see, cached batches ("What caching batches would
+   need"). Then: deferral inside batches (a deferred function's own nested
+   functions, so a 248 KB UMD factory like acorn's or a webpack module
+   table is not one batch), generators, async functions and class
+   constructors, linked script units and pages, and direct calls from the
+   creating unit to a healed closure's code.

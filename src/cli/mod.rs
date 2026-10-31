@@ -16,6 +16,7 @@ Usage:
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
                     [--no-type-hints]
   ferroscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
+  ferroscript run SCRIPT.js --lazy
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
                       [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--embed-source]
                       [--no-type-hints]
@@ -64,6 +65,10 @@ provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
 --normalizer works the same for the Unicode normalizer behind
 String.prototype.normalize and localeCompare.
+--lazy (run and compile --link runtime, one .js script; experimental) compiles the
+script's top level and the functions that may run at load, and every other
+function on its first call, in batches compiled while the program runs
+(docs/lazy-compilation.md). The unit is compiled on every run.
 Compiled modules hold only the position of each function in its script: the host
 supplies the text for Function.prototype.toString, and run does when it compiles
 the source itself. --embed-source adds the scripts' text to the Wasm file as a
@@ -132,6 +137,9 @@ struct Options {
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
     type_hints: bool,
+    /// Compile functions that need not run at load on their first call
+    /// (docs/lazy-compilation.md); a linked JavaScript script only.
+    lazy: bool,
     heap: u64,
     fuel: Option<u64>,
     microtask_budget: u32,
@@ -168,6 +176,7 @@ impl Options {
             normalizer: None,
             embed_source: false,
             type_hints: true,
+            lazy: false,
             // Pages are committed as they are touched: a program that never
             // fills the first semi-space keeps the same floor, and one that
             // allocates holds 2 MiB more than at 2 MiB for 1-10% fewer
@@ -300,6 +309,7 @@ impl Options {
                     ensure!(args.next().is_none(), "expected one input file");
                 }
                 "--inline" if command == "run" => result.page.push((value()?.into(), true)),
+                "--lazy" if command == "run" || command == "compile" => result.lazy = true,
                 _ if !arg.starts_with('-') && result.input.is_none() && command != "repl" => {
                     result.input = Some(arg.clone().into());
                     result.page.push((arg.into(), false));
@@ -355,6 +365,20 @@ impl Options {
         let path = self.input.as_ref().context("missing input")?;
         Ok(Some(fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?))
     }
+    /// Whether `run --lazy` takes the lazily compiled script path: a plain
+    /// JavaScript file linked against the runtime, as `cacheable_script`.
+    fn cacheable_script_lazy(&self) -> Result<bool> {
+        Ok(self.run
+            && !self.is_wasm()
+            && !self.is_module()
+            && self.language()? == Language::Js
+            && !self.link_explicit
+            && self.regexp_engine.is_none()
+            && self.normalizer.is_none()
+            && self.mode.is_none_or(|mode| mode == Mode::Js)
+            && self.runtime == Runtime::Script)
+    }
+
     fn is_wasm(&self) -> bool {
         self.input
             .as_ref()
@@ -503,6 +527,11 @@ impl Options {
                 bail!("HTTP requires building ferroscript with --features http");
             }
         }
+        if link && self.lazy {
+            ensure!(language == Language::Js, "--lazy applies to JavaScript scripts");
+            let lazy = ferroscript::lazy::LazyOptions::from_env()?;
+            return ferroscript::units::compile_program_lazy(&javascript, Default::default(), &lazy);
+        }
         if link {
             // run keeps the unit by source hash; compile always compiles.
             if self.run {
@@ -581,8 +610,10 @@ pub fn run() -> Result<()> {
                 let request =
                     serde_json::from_slice::<ferroscript::conformance::Request>(&fs::read(input)?)?;
                 // The module is run by another process, which has no other
-                // copy of the test's text for Function.prototype.toString.
+                // copy of the test's text for Function.prototype.toString,
+                // nor a lazily compiled unit's descriptors.
                 ferroscript::script_sources::set_embedding(true);
+                ferroscript::lazy::set_out_of_process();
                 match ferroscript::conformance::compile(&request) {
                     Ok(Ok(artifact)) => {
                         fs::write(output, artifact.wasm)?;
@@ -698,7 +729,22 @@ pub fn run() -> Result<()> {
             // A cached visit: the script's native code is mapped by its text.
             // The registry for Function.prototype.toString keeps the text read
             // here rather than a second copy.
-            let source = options.cacheable_script()?.map(ferroscript::script_sources::register_owned);
+            // A lazily compiled script: its unit and descriptors are kept by
+            // its text and the lazy configuration.
+            if options.lazy && options.cacheable_script_lazy()? {
+                let text = fs::read_to_string(options.input.as_ref().unwrap())?;
+                let source = ferroscript::script_sources::register_owned(text);
+                let lazy = ferroscript::lazy::LazyOptions::from_env()?;
+                ferroscript::run_lazy_program(&source, &lazy, run_options())?;
+                return Ok(());
+            }
+            // A program compiled lazily otherwise runs only in this process:
+            // its unit is not kept by source.
+            let source = if options.lazy || ferroscript::lazy::forced() {
+                None
+            } else {
+                options.cacheable_script()?.map(ferroscript::script_sources::register_owned)
+            };
             if let Some(source) = &source {
                 if ferroscript::run_cached_program(&[source], Default::default(), run_options())?.is_some() {
                     return Ok(());
@@ -716,6 +762,9 @@ pub fn run() -> Result<()> {
             Ok(())
         }
         "compile" => {
+            if !options.lazy {
+                ferroscript::lazy::set_out_of_process();
+            }
             let input = options.input.as_ref().unwrap();
             let output = options
                 .output

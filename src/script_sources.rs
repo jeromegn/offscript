@@ -122,6 +122,11 @@ impl std::ops::Deref for Registered {
     }
 }
 
+/// The registered script with this identity, shared with the registry.
+pub(crate) fn retain(identity: (u64, u32)) -> Option<Registered> {
+    lookup(identity).map(Registered)
+}
+
 /// `register` that keeps `text` itself rather than a copy, and returns it:
 /// a host that reads a script to run it then holds the text once.
 pub fn register_owned(text: String) -> Registered {

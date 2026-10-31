@@ -64,6 +64,10 @@ struct Function {
     /// Keys its own environment declares that no reference of it or its
     /// descendants resolves beyond it.
     sealed: BTreeSet<i32>,
+    /// A lazily compiled body (lazy.rs): where its references beyond itself
+    /// resolve from its `$parentScope`, as its stub's did in the unit that
+    /// creates it. Keys it lacks are found by name from there.
+    lazy_outer: Option<BTreeMap<i32, OuterBinding>>,
 }
 
 impl Function {
@@ -390,6 +394,15 @@ fn resolve_outer(name: &str, id: i32, functions: &BTreeMap<String, Function>) ->
         let Some(info) = functions.get(current) else {
             return OuterBinding::Dynamic { depth };
         };
+        if let Some(outer) = &info.lazy_outer {
+            return match outer.get(&id).copied() {
+                Some(OuterBinding::Slot { depth: at, slot, binding, fixed }) => {
+                    OuterBinding::Slot { depth: depth + at, slot, binding, fixed }
+                }
+                Some(OuterBinding::Dynamic { depth: at }) => OuterBinding::Dynamic { depth: depth + at },
+                None => OuterBinding::Dynamic { depth },
+            };
+        }
         let (1, Some(parent)) = (info.parents.len(), info.parents.iter().next()) else {
             return OuterBinding::Dynamic { depth };
         };
@@ -611,6 +624,29 @@ pub(crate) fn optimize(
     names: &[String],
     suspended: &BTreeSet<String>,
 ) -> Stats {
+    optimize_lazy(module, names, suspended, &Lazy::default()).0
+}
+
+/// What lazy compilation (lazy.rs) tells the binding optimizer.
+#[derive(Default)]
+pub(crate) struct Lazy {
+    /// Stubs of deferred functions, with the keys their bodies may resolve
+    /// beyond themselves: kept in Scope storage as a child's would be.
+    pub stubs: BTreeMap<String, BTreeSet<i32>>,
+    /// Lazily compiled bodies, with where their references beyond
+    /// themselves resolve from their `$parentScope`.
+    pub outer: BTreeMap<String, BTreeMap<i32, OuterBinding>>,
+}
+
+/// `optimize`, which also reports where each stub's keys resolve from the
+/// stub's `$parentScope` (all of them by name when the module was left as
+/// it was).
+pub(crate) fn optimize_lazy(
+    module: &mut WatModule,
+    names: &[String],
+    suspended: &BTreeSet<String>,
+    lazy: &Lazy,
+) -> (Stats, crate::lazy::Resolved) {
     let arguments: Vec<_> = "arguments"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
@@ -667,6 +703,17 @@ pub(crate) fn optimize(
                     info.root_bindings.insert(id);
                 }
             }
+            if let Some(ids) = lazy.stubs.get(name) {
+                // A stub's body only forwards its call; what the deferred body
+                // will name stays where a child's references would keep it.
+                info.uses = ids.clone();
+                info.eligible = false;
+                info.ordinary_entry = false;
+                info.opaque = false;
+                info.opaque_why = None;
+                info.why = Some("lazy stub");
+            }
+            info.lazy_outer = lazy.outer.get(name).cloned();
             info.free = info.uses.clone();
             functions.insert(name.into(), info);
         }
@@ -801,9 +848,14 @@ pub(crate) fn optimize(
         // functions on the original path instead of truncating their layout.
         // (Checked below before any function is rewritten.)
         if info.eligible && info.captures.len() > u16::MAX as usize / 2 {
-            return Stats::default();
+            return (Stats::default(), Default::default());
         }
     }
+    let lazy_resolved: crate::lazy::Resolved = lazy
+        .stubs
+        .iter()
+        .map(|(stub, ids)| (stub.clone(), ids.iter().map(|&id| (id, resolve_outer(stub, id, &functions))).collect()))
+        .collect();
     for (name, info) in &functions {
         if !info.eligible {
             continue;
@@ -1061,7 +1113,7 @@ pub(crate) fn optimize(
             crate::binding_report::record_function(name, info.parents.iter().next(), status);
         }
     }
-    stats
+    (stats, lazy_resolved)
 }
 
 /// Keep lexical/exception scopes intact. Uncaptured, unshadowed function-level
