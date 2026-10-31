@@ -46,6 +46,37 @@ use crate::environments::OuterBinding;
 
 /// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
 pub(crate) const LAZY_KIND: i32 = 10;
+pub(crate) const KEY_EXPORT: &str = "ferroscript.lazy.key";
+
+/// Transfer ownership to the runtime before any user code or lazy call.
+/// The externref root lasts with the store, including stores with generic
+/// host data; one runtime accepts only one lazy program namespace.
+pub(crate) fn pin<T: 'static>(
+    store: &mut wasmtime::Store<T>,
+    runtime: &wasmtime::Instance,
+    unit: &wasmtime::Instance,
+) -> wasmtime::Result<()> {
+    let Some(key) = unit.get_global(&mut *store, KEY_EXPORT) else { return Ok(()) };
+    let key = key.get(&mut *store).i64().ok_or_else(|| wasmtime::format_err!("lazy program key type"))? as u64;
+    if let Some(previous) = pinned(store, runtime)? {
+        wasmtime::ensure!(previous.key == key, "a runtime supports only one lazy program");
+        return Ok(());
+    }
+    let program = lookup(key).ok_or_else(|| wasmtime::format_err!("lazy descriptors unavailable; retain the compiling Artifact until instantiation"))?;
+    let root = runtime.get_global(&mut *store, "global/fs_lazy_program").ok_or_else(|| wasmtime::format_err!("runtime without lazy descriptor root"))?;
+    let reference = wasmtime::ExternRef::new(&mut *store, program)?;
+    root.set(store, wasmtime::Val::ExternRef(Some(reference)))
+}
+
+pub(crate) fn pinned<T: 'static>(
+    store: &mut wasmtime::Store<T>,
+    runtime: &wasmtime::Instance,
+) -> wasmtime::Result<Option<Arc<Program>>> {
+    let Some(root) = runtime.get_global(&mut *store, "global/fs_lazy_program") else { return Ok(None) };
+    let value = root.get(&mut *store);
+    let Some(Some(reference)) = value.externref() else { return Ok(None) };
+    Ok(reference.data(&*store)?.and_then(|data| data.downcast_ref::<Arc<Program>>()).cloned())
+}
 
 /// What a host may tune; `from_env` reads the experiment's variables.
 #[derive(Clone, Debug)]
@@ -624,6 +655,15 @@ pub struct Program {
 }
 
 impl Program {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
+            + self.scripts.iter().map(|script| script.text.retained_bytes()).sum::<usize>()
+            + self.functions.capacity() * std::mem::size_of::<Function>()
+            + self.free.capacity() * std::mem::size_of::<(i32, Placed)>()
+            + self.batches.capacity() * std::mem::size_of::<Vec<u32>>()
+            + self.batches.iter().map(|batch| batch.capacity() * std::mem::size_of::<u32>()).sum::<usize>()
+    }
     pub fn functions(&self) -> usize {
         self.functions.len()
     }
@@ -664,28 +704,47 @@ pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>>
     batches
 }
 
-/// Programs registered in this process, oldest first. A store keeps the
-/// program it found (`dynamic::State`), so the registry only has to keep a
-/// program until its store compiles its first batch: it keeps the last
-/// `PROGRAMS` registered.
-fn programs() -> &'static Mutex<std::collections::VecDeque<Arc<Program>>> {
-    static PROGRAMS: OnceLock<Mutex<std::collections::VecDeque<Arc<Program>>>> = OnceLock::new();
+#[derive(Default)]
+struct Programs {
+    live: HashMap<u64, std::sync::Weak<Program>>,
+    recent: std::collections::VecDeque<Arc<Program>>,
+    recent_bytes: usize,
+}
+
+/// Weak lookup for live artifact/store owners, plus a bounded convenience
+/// cache. Evicting the cache never makes a live artifact undiscoverable.
+fn programs() -> &'static Mutex<Programs> {
+    static PROGRAMS: OnceLock<Mutex<Programs>> = OnceLock::new();
     PROGRAMS.get_or_init(Mutex::default)
 }
 
 const PROGRAMS: usize = 256;
+const PROGRAM_BYTES: usize = 64 << 20;
 
 /// Keep a compiled program's descriptors for the stores that run it; its
 /// unit names `key` when it links (`$fs_lazy_key`). A key is a hash of the
 /// unit's sources and configuration, so programs with one key are the same.
 pub(crate) fn register(program: Program) -> Arc<Program> {
-    let program = Arc::new(program);
     let mut programs = programs().lock().unwrap_or_else(|error| error.into_inner());
-    programs.retain(|known| known.key != program.key);
-    if programs.len() == PROGRAMS {
-        programs.pop_front();
+    programs.live.retain(|_, known| known.strong_count() != 0);
+    // Repeated compilation of the same deterministic key shares the live
+    // owner; replacing its weak entry could strand an older live artifact.
+    let program = programs.live.get(&program.key).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| Arc::new(program));
+    if programs.live.capacity() > 4 * programs.live.len().max(PROGRAMS) {
+        let capacity = programs.live.len().max(PROGRAMS);
+        programs.live.shrink_to(capacity);
     }
-    programs.push_back(program.clone());
+    if let Some(position) = programs.recent.iter().position(|known| known.key == program.key) {
+        let old = programs.recent.remove(position).unwrap();
+        programs.recent_bytes -= old.retained_bytes();
+    }
+    programs.live.insert(program.key, Arc::downgrade(&program));
+    programs.recent_bytes += program.retained_bytes();
+    programs.recent.push_back(program.clone());
+    while programs.recent.len() > PROGRAMS || programs.recent_bytes > PROGRAM_BYTES {
+        let old = programs.recent.pop_front().unwrap();
+        programs.recent_bytes -= old.retained_bytes();
+    }
     program
 }
 
@@ -693,7 +752,7 @@ pub(crate) fn register(program: Program) -> Arc<Program> {
 /// cache keeps under it (`units::compile_program_lazy`), whose scripts'
 /// text must be registered (a unit run from a file with embedded sources).
 pub(crate) fn lookup(key: u64) -> Option<Arc<Program>> {
-    let found = programs().lock().unwrap_or_else(|error| error.into_inner()).iter().find(|program| program.key == key).cloned();
+    let found = programs().lock().unwrap_or_else(|error| error.into_inner()).live.get(&key).and_then(std::sync::Weak::upgrade);
     found.or_else(|| crate::units::cached_lazy_program(key).map(register))
 }
 
@@ -841,6 +900,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     for (name, ty, init) in [
         ("$fs_lazy_bodies", T::Anyref, W::ref_null_any()),
         ("$fs_lazy_key", T::I64, W::I64Const(0)),
+        ("$fs_lazy_program", T::Ref("extern".into(), tarnik_ast::Nullable::True), W::ref_null(T::Ref("extern".into(), tarnik_ast::Nullable::True))),
     ] {
         module.globals.insert(name.into(), Global { name: name.into(), ty, mutable: true, init: vec![init] });
     }
@@ -1010,15 +1070,68 @@ mod tests {
     /// Compile `source` lazily against the runtime of `options` and run it
     /// in a fresh store that can compile batches; its output.
     fn run_lazy(options: crate::JavascriptOptions, source: &str, lazy: &super::LazyOptions) -> String {
-        let unit = crate::units::on_compiler_thread(|| {
+        let artifact = crate::units::on_compiler_thread(|| {
             crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], lazy)
         })
-        .expect("lazy unit")
-        .wasm;
-        let (store, _, result) = testing::start(options, &unit, true);
+        .expect("lazy unit");
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
         let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
         assert!(matches!(result, Ok(0)), "lazy unit failed: {result:?}; output: {stdout}");
         stdout
+    }
+
+    #[test]
+    fn artifacts_and_stores_own_descriptors_past_registry_eviction() {
+        let options = crate::JavascriptOptions::default();
+        let compile = || crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                &["var lazyLifetimeBase = 41; function lazyLifetimeDeferred() { return lazyLifetimeBase + 1; }", "__fsDrain();"],
+                &super::LazyOptions::default(),
+            )
+        }).unwrap();
+        let artifact = compile();
+        let program = artifact.lazy_program.as_ref().unwrap();
+        assert!(program.functions() > 0, "the test must actually defer a function");
+        let weak = std::sync::Arc::downgrade(program);
+        let repeated = compile();
+        assert!(std::sync::Arc::ptr_eq(program, repeated.lazy_program.as_ref().unwrap()));
+        drop(repeated);
+        let key = program.key;
+        for number in 1..=super::PROGRAMS + 1 {
+            super::register(super::Program {
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
+            });
+        }
+        assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));
+        let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        assert!(std::sync::Arc::ptr_eq(program, &super::pinned(&mut store, &runtime).unwrap().unwrap()));
+        drop(artifact);
+        assert!(weak.upgrade().is_some(), "the store owns descriptors before the first call");
+        let unit = crate::dynamic::compile_script_unit(&mut store, "print(lazyLifetimeDeferred());").unwrap();
+        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        assert_eq!(store.data().stdout, b"42\n");
+        drop(store);
+        assert!(weak.upgrade().is_none(), "dropping the store releases its descriptor roots");
+    }
+
+    #[test]
+    fn program_keys_separate_runtime_variants_and_empty_selections_are_owned() {
+        let options = crate::JavascriptOptions::default();
+        let lazy = super::LazyOptions::default();
+        let script = crate::units::lazy_key(Variant::Script, &["print(1);"], options, &lazy);
+        let test262 = crate::units::lazy_key(Variant::Test262, &["print(1);"], options, &lazy);
+        assert_ne!(script, test262);
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&["print(1);"], &lazy)
+        }).unwrap();
+        let program = artifact.lazy_program.as_ref().expect("zero-deferral cache sentinel");
+        assert_eq!(program.functions(), 0);
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(store.data().stdout, b"1\n");
     }
 
     /// Deferred functions behave as eager ones, in both configurations and

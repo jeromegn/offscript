@@ -1171,12 +1171,18 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names)
         });
     }
-    let lazy_key = match lazy {
-        Some(lazy) if !stubs.is_empty() => Some(crate::timings::time("lazy program", || {
+    let lazy_program = match lazy {
+        Some(lazy) => Some(crate::timings::time("lazy program", || {
             lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources)
         })?),
         _ => None,
     };
+    let lazy_key = lazy_program.as_ref().map(|program| program.key as i64);
+    if let Some(key) = lazy_key {
+        module.globals.insert("$fs_unit_lazy_key".into(), Global {
+            name: "$fs_unit_lazy_key".into(), ty: T::I64, mutable: false, init: vec![W::I64Const(key)],
+        });
+    }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // Units of a runtime that marks calls (it then has the counting helpers).
@@ -1258,15 +1264,16 @@ fn finish_unit(
         legacy_wat: String::new(),
         wat,
         wasm,
+        lazy_program,
     })
 }
 
 /// The key of a lazily compiled program (lazy.rs): what its unit and its
 /// descriptors are a function of. Two compiles with one key are the same.
-pub(crate) fn lazy_key(sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> i64 {
+pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> i64 {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
-    digest.update(format!("ferroscript lazy {VERSION} {:03x} {} {}", option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(eager) = &lazy.eager {
         let mut eager: Vec<_> = eager.iter().copied().collect();
         eager.sort_unstable();
@@ -1295,7 +1302,7 @@ fn lazy_program(
     runtime: &Runtime,
     base: usize,
     sources: &[&str],
-) -> Result<i64> {
+) -> Result<std::sync::Arc<crate::lazy::Program>> {
     // A stub heals the closure it was called for when the closure's code is
     // still the stub's: its own code index, known now.
     if runtime.options.optimize_function_tables {
@@ -1359,7 +1366,7 @@ fn lazy_program(
     }
     let batches = crate::lazy::batches(&mut functions, options.batch_bytes);
     // The key: what the descriptors are a function of.
-    let key = lazy_key(sources, runtime.options, options);
+    let key = lazy_key(runtime.variant, sources, runtime.options, options);
     if crate::lazy::stats() {
         let stats = &selection.stats;
         let deferred: usize = functions.iter().map(|function| (function.candidate.end - function.candidate.start) as usize).sum();
@@ -1384,8 +1391,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    crate::lazy::register(crate::lazy::Program { key: key as u64, scripts, functions, free, batches });
-    Ok(key)
+    Ok(crate::lazy::register(crate::lazy::Program { key: key as u64, scripts, functions, free, batches }))
 }
 
 /// A program unit's data of at least this many bytes is not printed.
@@ -2038,6 +2044,9 @@ fn print_unit<'m>(
         Some(variant) => {
             exports.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
             exports.push_str("(export \"memory\" (memory $memory))\n");
+            if module.globals.contains_key("$fs_unit_lazy_key") {
+                let _ = writeln!(exports, "(export \"{}\" (global $fs_unit_lazy_key))", crate::lazy::KEY_EXPORT);
+            }
             if module.get_function("fs_page_start").is_some() {
                 for (export, item) in [
                     (PAGE_START, "func $fs_page_start"),
@@ -2988,7 +2997,7 @@ pub fn report(error: &anyhow::Error) {
 }
 
 /// Instantiate a runtime and a unit in one store; returns both instances.
-pub fn instantiate<T>(
+pub fn instantiate<T: 'static>(
     store: &mut wasmtime::Store<T>,
     linker: &wasmtime::Linker<T>,
     runtime: &wasmtime::Module,
@@ -3009,7 +3018,9 @@ pub fn instantiate<T>(
                 .ok_or_else(|| wasmtime::format_err!("runtime lacks {}", import.name()))?,
         );
     }
-    Ok((instance, wasmtime::Instance::new(store, unit, &imports)?))
+    let unit = wasmtime::Instance::new(&mut *store, unit, &imports)?;
+    crate::lazy::pin(store, &instance, &unit)?;
+    Ok((instance, unit))
 }
 
 thread_local! {
@@ -3359,7 +3370,7 @@ pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOption
                 crate::script_sources::register_unhashed(source);
             }
             crate::load_timings::note("unit: loaded from the cache");
-            return Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm });
+            return Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm, lazy_program: None });
         }
     }
     let artifact = match sources {
@@ -3527,17 +3538,22 @@ pub fn compile_program_lazy(
         crate::timings::time("compile unit", || runtime.compile_lazy_program(&[source, LAZY_DRAIN], lazy))
     })?;
     // Its descriptors, for a later visit that maps its native code.
-    let key = lazy_key(&[source, LAZY_DRAIN], options, lazy);
-    if let (Some(store), Some(name), Some(program)) =
-        (FileStore::open(), lazy_cache_name(key, None), crate::lazy::lookup(key as u64))
+    if let Some(program) = &artifact.lazy_program {
+        if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(program.key as i64, None))
     {
-        let _ = store.write(&name, &crate::lazy::encode(&program));
+            let descriptors = crate::lazy::encode(program);
+            if descriptors.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
+                let _ = store.write(&name, &descriptors);
+            }
+        }
     }
     Ok(artifact)
 }
 
 /// The script after a lazily compiled program's own: the microtask drain.
 const LAZY_DRAIN: &str = "__fsDrain();";
+/// Descriptor files have their own bound, independent of native code.
+const LAZY_DESCRIPTOR_LIMIT: u64 = 64 << 20;
 
 /// The cache name of a lazily compiled program's descriptors, or with an
 /// engine, of its native code.
@@ -3551,7 +3567,7 @@ fn lazy_cache_name(key: i64, engine: Option<&wasmtime::Engine>) -> Option<String
 
 /// A lazily compiled program's descriptors from the private cache.
 pub(crate) fn cached_lazy_program(key: u64) -> Option<crate::lazy::Program> {
-    let bytes = FileStore::open()?.read(&lazy_cache_name(key as i64, None)?, NATIVE_LIMIT)?;
+    let bytes = FileStore::open()?.read(&lazy_cache_name(key as i64, None)?, LAZY_DESCRIPTOR_LIMIT)?;
     crate::lazy::decode(&bytes).filter(|program| program.key == key)
 }
 
@@ -3563,18 +3579,18 @@ pub fn cached_lazy_module(
     source: &str,
     options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
-) -> Option<wasmtime::Module> {
+) -> Option<(wasmtime::Module, std::sync::Arc<crate::lazy::Program>)> {
     let store = FileStore::open()?;
-    let key = lazy_key(&[source, LAZY_DRAIN], options, lazy);
-    let descriptors = store.read(&lazy_cache_name(key, None)?, NATIVE_LIMIT)?;
+    let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
+    let descriptors = store.read(&lazy_cache_name(key, None)?, LAZY_DESCRIPTOR_LIMIT)?;
     let module = map_native(engine, &store, &lazy_cache_name(key, Some(engine))?)?;
     for source in [source, LAZY_DRAIN] {
         crate::script_sources::register(source);
     }
     let program = crate::lazy::decode(&descriptors)?;
-    (program.key == key as u64).then(|| crate::lazy::register(program))?;
+    let program = (program.key == key as u64).then(|| crate::lazy::register(program))?;
     crate::load_timings::note("lazy unit: mapped from the cache");
-    Some(module)
+    Some((module, program))
 }
 
 /// A lazily compiled program's module, its native code stored for
@@ -3588,7 +3604,7 @@ pub fn cached_lazy_module_for(
 ) -> Result<wasmtime::Module> {
     let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    let key = lazy_key(&[source, LAZY_DRAIN], options, lazy);
+    let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
     if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(key, Some(engine))) {
         if let Ok(bytes) = module.serialize() {
             if (bytes.len() as u64) <= NATIVE_LIMIT {

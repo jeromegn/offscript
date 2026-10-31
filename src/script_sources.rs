@@ -115,6 +115,12 @@ pub(crate) fn register_identified(identity: (u64, u32), text: &str) {
 /// A registered script's text, shared with the registry.
 pub struct Registered(Arc<Script>);
 
+impl Registered {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.0.weight()
+    }
+}
+
 impl std::ops::Deref for Registered {
     type Target = str;
     fn deref(&self) -> &str {

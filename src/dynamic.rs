@@ -1148,7 +1148,7 @@ pub(crate) struct State {
     /// compiled once, and later imports get its key.
     modules: std::collections::HashSet<String>,
     /// The lazily compiled program linked into this store (lazy.rs), found
-    /// by the key its unit set when its first batch is compiled.
+    /// and pinned at instantiation, before its first lazy call.
     lazy: Option<std::sync::Arc<crate::lazy::Program>>,
 }
 
@@ -1195,7 +1195,10 @@ pub(crate) fn enable(
     options: crate::JavascriptOptions,
 ) -> Result<()> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    store.data_mut().dynamic = Some(Box::new(State::new(runtime, variant, options)));
+    let lazy = crate::lazy::pinned(store, &runtime).map_err(convert)?;
+    let mut state = State::new(runtime, variant, options);
+    state.lazy = lazy;
+    store.data_mut().dynamic = Some(Box::new(state));
     let compiler = wasmtime::Func::wrap(
         &mut *store,
         |mut caller: wasmtime::Caller<'_, crate::host::Host>,

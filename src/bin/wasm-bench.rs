@@ -34,6 +34,7 @@ fn run() -> Result<()> {
         wasm: fs::read(&input)?,
         wat: fs::read_to_string(input.with_extension("wat"))?,
         legacy_wat: String::new(),
+        lazy_program: None,
     };
     let expected: Vec<StateSnapshot> = serde_json::from_slice(&fs::read(snapshots)?)?;
     ensure!(

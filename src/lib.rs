@@ -104,6 +104,9 @@ pub struct Artifact {
     pub legacy_wat: String,
     pub wat: String,
     pub wasm: Vec<u8>,
+    /// Deferred-body descriptors owned by a lazy artifact. Keep this handle
+    /// until the unit is instantiated; serialized Wasm alone has no owner.
+    pub lazy_program: Option<std::sync::Arc<lazy::Program>>,
 }
 
 static WAT_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);

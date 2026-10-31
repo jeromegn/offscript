@@ -236,16 +236,16 @@ pub fn run_lazy_program(
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
-        let module = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
-            Some(module) => module,
+        let (module, _program) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
+            Some(cached) => cached,
             None => {
-                let wasm = crate::timings::time("compile", || crate::units::compile_program_lazy(source, js, lazy))
-                    .map_err(|error| wasmtime::format_err!("{error:#}"))?
-                    .wasm;
+                let artifact = crate::timings::time("compile", || crate::units::compile_program_lazy(source, js, lazy))
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                 crate::load_timings::mark("ferroscript");
-                crate::units::cached_lazy_module_for(&engine, &wasm, source, js, lazy)
+                let module = crate::units::cached_lazy_module_for(&engine, &artifact.wasm, source, js, lazy)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))
-                    .context("Wasmtime validation/compilation")?
+                    .context("Wasmtime validation/compilation")?;
+                (module, artifact.lazy_program.context("lazy artifact descriptors")?)
             }
         };
         crate::load_timings::mark("program native");

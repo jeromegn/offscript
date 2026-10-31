@@ -1045,6 +1045,7 @@ pub(crate) fn finish_with_partition(
         legacy_wat,
         wat,
         wasm,
+        lazy_program: None,
     })
 }
 
