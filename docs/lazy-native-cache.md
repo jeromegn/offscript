@@ -397,3 +397,60 @@ stores in both configurations. The focused lazy suite passes 12/12, and
 the existing runtime-name ordering/budget/later-unit test passes in both
 configurations (including 20,000 names, map-local overflow and eval). New
 release measurements are required to quantify the correction's benefit.
+
+
+## Measured index correction and remaining work
+
+Frozen `248cab4b` release (SHA-256
+`9b8937f6a7d408f1d393a0edb0dbc67251ad52bee9622f0a8083b8be4d14468d`)
+keeps all six workloads' expected native hits and zero compiler attempts
+across three new processes each. Detailed controls, spreads and reproduction
+commands are in the external
+`harness/FOLLOWUP-index-248cab4b.md`; the previous report is
+`harness/FOLLOWUP-4d4c2206.md` and remains unchanged.
+
+| Workload | Learned native instructions before → after, millions | After / same-candidate eager |
+| --- | ---: | ---: |
+| base | 421.580 → 335.792 | 1.1733× |
+| network | 58.776 → 58.162 | 1.0314× |
+| SPF | 63.142 → 60.133 | 1.0469× |
+| Acorn N0 | 281.137 → 277.010 | 1.0147× |
+| Acorn N1 | 8024.247 → 8020.100 | 1.0114× |
+| Acorn N4 | 18628.964 → 18624.811 | 1.0087× |
+
+Base's instruction count falls 20.35%; first-batch combined lookup falls
+from 5.588 to 2.024 ms (median), and total lookup from 10.289 to 6.896 ms.
+This supports removing the initial linear scan, not changing the hash
+algorithm. Base still costs 49.60 million extra instructions (+17.33%) and
+about 6.01 MiB extra peak RSS versus the same-candidate eager load
+(57.55 → 63.56 MiB). Smaller scripts are close but still above eager's
+instruction floor. Acorn N4 remains within 0.87% total instructions.
+
+Elapsed times are noisy: the three first-batch lookups are
+1.996/2.024/11.622 ms, and eager LOAD rises to 39.4–41.8 ms despite nearly
+unchanged instructions. The reported native/eager median wall ordering is
+therefore not a cached-startup win. Normal process peaks retain the kernel
+high-water mark. A separate TIMINGS diagnostic has a single 8.8 ms read
+excursion; its phase totals (read 9.3, decode 1.2, map 3.8 ms) cannot be
+subtracted from normal lookup or interpreted as physical disk latency.
+
+Read-only assessment identifies work still inside lookup. The first batch
+re-encodes 663,806 descriptor bytes and hashes them plus the complete source
+for `Program::native_digest`; later batches reuse its 32-byte result. Across
+12 base records, decoding materializes 11,496 dependency strings and 2,212
+new-name strings (406,938 bytes total), plus 1,024,096 data bytes. Native
+mapping also decodes Wasmtime metadata and registers types; linking creates
+12 module instances and their imports/data/names. Those are real costs,
+while their share of the remaining instructions is not yet profiled.
+
+The assessment and byte census are saved externally as
+`remaining-startup-assessment.md` and `remaining-native-metadata-census.json`.
+A future identity optimization could carry the full SHA-256 already computed
+by `lazy_key` and combine it with a digest of the actual descriptor bytes,
+avoiding re-encoding and a second source hash. It must preserve source/order
+matching, descriptor integrity, cache-domain invalidation, same-owner reuse
+and the full-text fallback for descriptor-only recovery. It must also count
+any work moved earlier on visits that use no deferred bodies. This is a
+proposal, not part of the tested runtime checkpoint. No hash-function change,
+metadata representation change, or 4/16 KiB granularity experiment has run.
+Broader conformance and ordinary merge gates remain the integrator's task.
