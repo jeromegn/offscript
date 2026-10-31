@@ -68,7 +68,7 @@ String.prototype.normalize and localeCompare.
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
 function on its first call, in batches compiled while the program runs
-(docs/lazy-compilation.md). The unit is compiled on every run.
+(docs/lazy-compilation.md). Top-level units can be cached; batches compile per store.
 Compiled modules hold only the position of each function in its script: the host
 supplies the text for Function.prototype.toString, and run does when it compiles
 the source itself. --embed-source adds the scripts' text to the Wasm file as a
@@ -337,6 +337,16 @@ impl Options {
                     && result.runtime == Runtime::Script,
             "several inputs are a page: classic .js scripts linked against the runtime"
         );
+        if result.lazy {
+            ensure!(result.page.is_empty() && !result.is_wasm() && !result.is_module()
+                && result.language()? == Language::Js && result.runtime == Runtime::Script
+                && result.mode.is_none_or(|mode| mode == Mode::Js),
+                "--lazy supports one classic JavaScript source script");
+            ensure!(result.link_runtime || command == "run" && !result.link_explicit,
+                "--lazy requires linking against the runtime; use compile --link runtime");
+            ensure!(result.regexp_engine.is_none() && result.normalizer.is_none(),
+                "--lazy currently uses the default regexp engine and normalizer configuration");
+        }
         if result.is_wasm() {
             ensure!(
                 command != "compile",
@@ -372,7 +382,7 @@ impl Options {
             && !self.is_wasm()
             && !self.is_module()
             && self.language()? == Language::Js
-            && !self.link_explicit
+            && (!self.link_explicit || self.link_runtime)
             && self.regexp_engine.is_none()
             && self.normalizer.is_none()
             && self.mode.is_none_or(|mode| mode == Mode::Js)
@@ -471,6 +481,7 @@ impl Options {
         // ES modules, which run on the native module records.
         if self.runtime == Runtime::Script {
             if let Some((graph, sources)) = ferroscript::modules::bundle_native(path, language_of_bundle)? {
+                ensure!(!self.lazy, "--lazy does not support module graphs");
                 if let Some(output) = output.filter(|p| p.exists()) {
                     let output = fs::canonicalize(output)?;
                     ensure!(
