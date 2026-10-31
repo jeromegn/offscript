@@ -55,8 +55,11 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             init: vec![W::i32_const(0)],
         },
     );
-    // PropertyMap.identity shares its high bit with non-extensibility; object
-    // hashes use the low 31 bits and preserve that state when first assigned.
+    // PropertyMap.identity shares its high bits with non-extensibility and
+    // the watched flag (vendor/jawsm/src/wasm.rs, FS_MAP_WATCHED); object
+    // hashes use the low 30 bits and preserve both when first assigned. The
+    // numbers are unique while they fit, which watched prototype chains
+    // rely on: past that, fs_watch_disable stops them.
     raw(
         m,
         "fs_collection_hash",
@@ -112,18 +115,20 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
               local.get $key ref.cast (ref $Symbol) struct.get $Symbol $identity local.set $hash
               local.get $hash i32.eqz if
                 global.get $fs_collection_identity i32.const 1 i32.add local.tee $hash i32.eqz if i32.const 1 local.set $hash end
+                local.get $hash i32.const 1073741822 i32.ge_u if call $fs_watch_disable end
                 local.get $hash global.set $fs_collection_identity
                 local.get $key ref.cast (ref $Symbol) local.get $hash struct.set $Symbol $identity
               end
             else
               local.get $key call $fs_ensure_propertymap ref.as_non_null local.tee $map
-              struct.get $PropertyMap $identity i32.const 2147483647 i32.and local.set $hash
+              struct.get $PropertyMap $identity i32.const 1073741823 i32.and local.set $hash
               local.get $hash i32.eqz if
-                global.get $fs_collection_identity i32.const 1 i32.add i32.const 2147483647 i32.and
+                global.get $fs_collection_identity i32.const 1 i32.add i32.const 1073741823 i32.and
                 local.tee $hash i32.eqz if i32.const 1 local.set $hash end
+                local.get $hash i32.const 1073741822 i32.ge_u if call $fs_watch_disable end
                 local.get $hash global.set $fs_collection_identity
                 local.get $map local.get $map struct.get $PropertyMap $identity
-                i32.const -2147483648 i32.and local.get $hash i32.or struct.set $PropertyMap $identity
+                i32.const -1073741824 i32.and local.get $hash i32.or struct.set $PropertyMap $identity
               end
             end
           end

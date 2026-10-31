@@ -80,3 +80,101 @@ the empty loop (`t = i`) is 137-143:
 | `big.k40 = i` | 1,215 | 1,382 | 423 |
 
 (test262-profile build for this step; the Wasm code is the same as release.)
+
+## Prototype chains: watched maps and an epoch
+
+An inherited read was recorded only up to three levels and only through
+compact prototypes, whose shape ids prove the name absent there. Class and
+constructor prototypes are dictionaries (their methods and `constructor` are
+non-enumerable), so a method two or more classes up, a read through
+`F.prototype` to `Object.prototype` (`o.hasOwnProperty`), and every name the
+chain lacks took the complete lookup: a walk with a linear scan of each
+prototype's entries. In `@babel/parser` (a ten-class parser hierarchy) that
+was 272 M scanned entries per iteration and 31% of its samples in
+`propertymap_get`. Adding a property (`this.x = ...` in a constructor) walked
+the chain the same way on every store, to look for setters and read-only
+properties: about 1,400 instructions per added property.
+
+A site now records any chain of plain Objects (no Proxy or other exotic
+object, up to 64 levels), and the name's absence from it, by *watching* it:
+
+- `PropertyMap.identity` gives bit 30 to a watched flag and keeps bits 0-29
+  for the identity number that Map and Set already assign on first use
+  (`src/collections.rs` masks to 30 bits and preserves the flag).
+  `fs_watch_map` sets the flag and assigns a number if there is none.
+- A global epoch (`fs_watch_epoch`) advances when a watched map gains or loses
+  a key (`fs_compact_store`, `fs_compact_append`, `fs_compact_delete`,
+  `propertymap_set`, `propertymap_delete`) or a watched Object's prototype
+  changes (`set_own_prototype`, which every [[SetPrototypeOf]] reaches). Values
+  and attributes may change freely: a holder's entry is read and validated on
+  every hit, and absence does not depend on attributes.
+- The cell records the receiver's shape (the receiver lacks the name), the
+  identity number of its first prototype, the epoch, and a mode: 256 + the
+  holder's depth, or 512 + the number of levels when no level has the name.
+  While the epoch holds, the first prototype's identity fixes every later
+  level by induction: each watched level's keys and prototype are unchanged.
+  A hit checks the epoch and the identity, follows the prototype pointers to
+  the holder (`fs_read_inherited_at`) and validates its entry at the hint; a
+  getter there is called with the receiver. An absent name returns undefined
+  without walking. Direct-prototype and compact two- or three-level chains
+  keep their epoch-free records (modes 1-3).
+- Identity numbers are unique while fewer than 2^30 have been assigned; the
+  collection hash, symbol and watch paths disable watched records for good
+  (`fs_watch_disable`, epoch -1) before the counter gets there, and the
+  epoch disables them on reaching 2^31 - 1.
+
+**Adding a property** uses the same proof: a store site that added `name` to
+a compact Object records the shape it added to, with a watched chain that
+lacks `name` (mode 512 + levels). The next store to an extensible receiver of
+that shape whose chain still holds is the shape's transition by `name`
+(`fs_property_transition`, usually its last transition) and an append
+(`fs_compact_append`); no prototype can have a setter, a read-only property
+or a Proxy trap for it. Anything else takes `fs_set_named_after_own_miss` as
+before and records again (`fs_record_add`), or marks the shape as not
+recordable.
+
+**A shared chain cache.** Each site has one cell, so a site that sees
+receivers of one shape with different prototypes, as base-class code does
+for its subclasses' instances, would record and walk on every change. 1,024
+entries of 24 bytes after the other lookup caches (`fs_chain_entry`, keyed by
+receiver shape, first prototype identity and name, with the epoch, mode and
+hint) hold every recorded chain; a site that misses its cell copies a current
+entry (`fs_chain_lookup`) before recording. That cut `octane-typescript`'s
+chain recordings from 6.2 M to 1.3 M watched maps per iteration.
+
+The cache is bounded (24 KB of linear memory, entries overwritten by later
+ones), holds no references, and its entries die with the epoch. A program
+that keeps changing watched maps (adding methods to prototypes it also reads
+through, in a loop) invalidates every watched record each time and falls back
+to recording again, which costs about what the complete lookup did.
+
+Release builds, unit mode, instructions per iteration:
+
+| Workload | Trunk | Units with sites | Without the chain cache | This step |
+| --- | ---: | ---: | ---: | ---: |
+| `tooling-acorn` | 16.53 G | 10.17 G | 8.83 G (-47%) | 8.85 G (-46%) |
+| `tooling-babel-parser` | 28.41 G | 26.22 G | 10.94 G (-61%) | 10.99 G (-61%) |
+| `octane-typescript` (one iteration) | 62.33 G | | 37.61 G (-40%) | 34.62 G (-44%) |
+| `app-objects` | 2.613 G | 2.646 G | 2.542 G | 2.529 G (-3.2%) |
+| `micro-props` | 139.8 M | 114.3 M | 115.5 M | 116.8 M (-16%) |
+
+(The shared chain cache costs acorn and babel 0.2-0.4% and saves TypeScript
+8%.) The second step's dictionary, function and length reads are in all but
+the first column. The perf gate's Zoo
+drivers (whole modules, which had cells before): deltablue -6.5%
+instructions, raytrace -0.7%, richards +0.3%, splay +0.9%, crypto and
+navier-stokes unchanged; the minimal program's Wasm grows 0.4% (3.5 KB).
+
+Instructions per iteration minus the empty loop (unit mode, release):
+
+| Body | Trunk | Units with sites | This step |
+| --- | ---: | ---: | ---: |
+| `t = c.m1()`, nine classes up | 3,147 | 3,659 | 1,018 |
+| `t = c.m6()`, four classes up | 1,729 | 2,241 | 795 |
+| `t = o.hasOwnProperty` (`P.prototype`, `Object.prototype`) | 895 | 1,377 | 451 |
+| `t = new P(i, o)`, two added properties | 4,131 | 4,109 | 2,740 |
+| `t = new Q(i)`, six added properties | 10,098 | 10,106 | 4,984 |
+| `t = {}; t.a = i; t.b = i; t.c = i` | 4,635 | 4,619 | 2,158 |
+
+What remains in a deep read is the pointer walk to the holder, about 35
+instructions a level (two type checks per level in the generated code).
