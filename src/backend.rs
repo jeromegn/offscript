@@ -680,6 +680,9 @@ pub(crate) fn finish_with_partition(
             .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
+        if crate::binding_report::enabled() {
+            crate::binding_report::record_declarations(&mut module, &translator.translated_functions);
+        }
         crate::lexical_locals::promote(
             &mut module,
             &translator.localized_lexicals,
@@ -711,6 +714,10 @@ pub(crate) fn finish_with_partition(
     AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
     drop(suspending);
+    if options.optimize_bindings && crate::binding_report::enabled() {
+        let probe = matches!(partition, Partition::Whole);
+        crate::binding_report::report(&mut module, &translator.translated_functions, probe);
+    }
     let numbering = crate::timings::phase("numeric locals");
     let (number_stats, typed_entries) = options
         .optimize_numbers

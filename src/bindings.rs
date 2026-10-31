@@ -2,22 +2,27 @@
 //!
 //! Ordinary functions with var/parameter/function bindings use Wasm locals and
 //! indexed closure cells, including functions that need an arguments object.
-//! A second path promotes uncaptured function bindings in functions with lexical
-//! or exception scopes, and caches the remaining unshadowed mutable cells.
-//! Lexical/catch bindings and their scope lifetimes remain unchanged.
-//! Legacy suspension and unfamiliar scope operations keep the original path;
-//! native HTTP async lowering can spill promoted locals into its GC frame.
+//! Functions with lexical, catch, block, loop, class or parameter scopes keep
+//! their environments: `environments.rs` follows them and resolves each
+//! binding to a Wasm local or a fixed slot (docs/bindings-lexical.md). A third
+//! path, for functions whose environments it cannot follow, promotes uncaptured
+//! function bindings and caches the remaining unshadowed mutable cells.
+//! Legacy suspension, direct eval, `with` and unfamiliar scope operations keep
+//! the original path; native HTTP async lowering can spill promoted locals into
+//! its GC frame.
 //!
 //! Uncaptured values live in Wasm locals. Captured values occupy fixed slots in
-//! their owning Scope; descendants cache that owner at entry. Optimized and
-//! unoptimized descendants share the same packed storage. Globals keep their
-//! dynamic lookup semantics.
+//! their owning Scope; descendants load that owner's entries at entry, one
+//! local per distance (`resolve_outer`). Optimized and unoptimized descendants share the
+//! same packed storage. Globals keep their dynamic lookup semantics.
 use std::collections::{BTreeMap, BTreeSet};
 
 use tarnik_ast::{
     InstructionsList, InstructionsListWrapped, WasmType, WatFunction, WatInstruction as W,
     WatModule, cursor::InstructionsCursor,
 };
+
+use crate::environments::{OuterBinding, Resolved};
 
 #[derive(Default)]
 struct Function {
@@ -45,6 +50,35 @@ struct Function {
     known_scope_gets: usize,
     scope_sets: usize,
     known_scope_sets: usize,
+    /// Why the function keeps its Scope, and why it is opaque (the first
+    /// reason found; reported by binding_report).
+    why: Option<&'static str>,
+    opaque_why: Option<String>,
+    /// Calls that take the scope as an argument the pass does not model
+    /// (collected only for binding_report).
+    unfamiliar: BTreeSet<String>,
+    /// The function's environments, when it keeps them and they can be
+    /// followed (environments.rs).
+    env: Option<crate::environments::Analysis>,
+    env_failure: Option<String>,
+    /// Keys its own environment declares that no reference of it or its
+    /// descendants resolves beyond it.
+    sealed: BTreeSet<i32>,
+}
+
+impl Function {
+    /// The function keeps its own Scope and its lexical/catch environments.
+    fn ineligible(&mut self, why: &'static str) {
+        self.eligible = false;
+        self.why.get_or_insert(why);
+    }
+
+    /// Its bindings may be reached by name from code the pass cannot see.
+    fn make_opaque(&mut self, why: &'static str) {
+        self.ineligible(why);
+        self.opaque = true;
+        self.opaque_why.get_or_insert_with(|| why.to_owned());
+    }
 }
 
 #[derive(Default, Debug)]
@@ -62,6 +96,7 @@ pub(crate) struct Stats {
     pub fallback_locals: usize,
     pub elided_fallback_arguments: usize,
     pub skipped_scope_reads: usize,
+    pub env: crate::environments::Stats,
 }
 
 /// Visit every instruction with the cursor at it; `visit` also gets the
@@ -147,9 +182,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
             let list = cursor.current_instructions_list();
             if let Some(W::LocalSet(local) | W::LocalTee(local)) =
                 list.borrow().get(cursor.current_position() + 1)
-                && info.scope_snapshots.contains(local)
             {
-                info.known_scope_gets += 1;
+                if info.scope_snapshots.contains(local) {
+                    info.known_scope_gets += 1;
+                } else if crate::binding_report::enabled() {
+                    let base = local.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
+                    info.unfamiliar.insert(format!("snapshot {base}"));
+                }
             }
         }
         W::LocalSet(name) if name == "$scope" => {
@@ -164,14 +203,11 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 info.known_scope_sets += 1;
             }
         }
-        W::LocalTee(name) if name == "$scope" => {
-            info.eligible = false;
-            info.opaque = true;
-        }
+        W::LocalTee(name) if name == "$scope" => info.make_opaque("scope tee"),
         W::RefFunc(name) => {
             info.children.insert(name.trim_start_matches('$').into());
         }
-        W::Try { .. } => info.eligible = false,
+        W::Try { .. } => info.ineligible("try"),
         W::Call(name) => {
             // A predeclared lexical binding holds a private uninitialized
             // sentinel until its declaration runs. Like any lexical binding it
@@ -185,13 +221,10 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 match identifier(&args).filter(|_| scope_argument(&args)) {
                     Some(id) => {
                         info.known_scope_gets += 1;
-                        info.eligible = false;
+                        info.ineligible("lexical declaration");
                         info.shadowed.insert(id);
                     }
-                    None => {
-                        info.eligible = false;
-                        info.opaque = true;
-                    }
+                    None => info.make_opaque("dynamic lexical declaration"),
                 }
                 return;
             }
@@ -207,8 +240,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 || name == "$fs_module_environment"
                 || name.starts_with("$fs_with_")
             {
-                info.eligible = false;
-                info.opaque = true;
+                info.make_opaque(match name.as_str() {
+                    "$fs_predeclare_parameter" => "parameter TDZ",
+                    "$fs_predeclare_global_lexical" => "global lexical",
+                    "$fs_direct_eval" => "direct eval",
+                    "$fs_module_environment" => "module environment",
+                    _ => "with",
+                });
                 return;
             }
             let binding = matches!(
@@ -230,6 +268,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 info.owns_arguments = true;
             }
             if !binding && !scope_operation && !resolves_binding {
+                if crate::binding_report::enabled()
+                    && cursor
+                        .get_call_arguments()
+                        .is_some_and(|args| args.iter().any(|arg| arg == &[W::local_get("$scope")]))
+                {
+                    info.unfamiliar.insert(name.clone());
+                }
                 return;
             }
             let args = cursor.get_call_arguments().unwrap();
@@ -238,14 +283,12 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 // Track static IDs and keep those bindings scope backed. A
                 // dynamic ID or unfamiliar scope operand cannot be modeled.
                 if args.len() != 2 || !scope_argument(&args) {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("reference in another scope");
                     return;
                 }
                 info.known_scope_gets += 1;
                 let Some(id) = identifier(&args) else {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("dynamic reference");
                     return;
                 };
                 info.resolved_bindings.insert(id);
@@ -268,10 +311,15 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                         [W::LocalGet(scope), W::LocalTee(local)] | [W::LocalTee(local), W::LocalGet(scope)]
                             if scope == "$scope" && info.scope_snapshots.contains(local)));
                 if block_scope {
-                    info.eligible = false;
+                    info.ineligible("block scope");
+                } else if snapshot_scope {
+                    info.ineligible("snapshot scope");
                 } else if !entry_scope {
-                    info.eligible = false;
-                    info.opaque |= !snapshot_scope;
+                    info.make_opaque(if name == "$new_scope" {
+                        "unfamiliar new scope"
+                    } else {
+                        "binding operation on another scope"
+                    });
                 }
             }
             if name == "$new_scope" || name == "$extract_parent_scope" {
@@ -280,14 +328,12 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 {
                     info.known_scope_sets += 1;
                 } else {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("scope escapes");
                 }
             }
             if binding {
                 let Some(id) = identifier(&args) else {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("dynamic name");
                     return;
                 };
                 if name == "$declare_variable" {
@@ -300,10 +346,10 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                         }
                         // A parameter in a nested region is a catch binding.
                         if *flag == 8 && !cursor.is_in_top_level_block() {
-                            info.eligible = false;
+                            info.ineligible("catch parameter");
                         }
                     } else {
-                        info.eligible = false;
+                        info.ineligible("lexical initialization");
                         info.shadowed.insert(id);
                     }
                 } else {
@@ -315,57 +361,162 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
     }
 }
 
-/// The reference is relative to the captured parent environment, not the
-/// function's own environment. Empty lexical environments contribute no hop.
-fn outer_slot(
-    name: &str,
-    id: i32,
-    functions: &BTreeMap<String, Function>,
-) -> Option<(usize, usize)> {
+/// A var, parameter or function binding of an enclosing function, which a
+/// cached access may read and write without checks: (depth, slot).
+fn outer_slot(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> Option<(usize, usize)> {
+    match resolve_outer(name, id, functions) {
+        OuterBinding::Slot { depth, slot, binding, .. }
+            if !binding.tdz && binding.flags & (crate::environments::VARIABLE_CONST | crate::environments::VARIABLE_LET) == 0 =>
+        {
+            Some((depth, slot))
+        }
+        _ => None,
+    }
+}
+
+/// Where `id` is for `name`'s references beyond its own environments:
+/// through the enclosing functions' environments, each in the layout its
+/// rewrite gives it (one environment of captured bindings for a fully
+/// rewritten function, one per created node for one that keeps its
+/// environments), counting from `name`'s `$parentScope`.
+fn resolve_outer(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> OuterBinding {
     let mut current = name;
     let mut depth = 0;
     let mut visited = BTreeSet::new();
     loop {
         if !visited.insert(current) {
-            return None;
+            return OuterBinding::Dynamic { depth };
         }
-        let parent = functions.get(current)?.parents.iter().next()?;
-        let info = functions.get(parent)?;
-        if !info.eligible {
-            return None;
+        let Some(info) = functions.get(current) else {
+            return OuterBinding::Dynamic { depth };
+        };
+        let (1, Some(parent)) = (info.parents.len(), info.parents.iter().next()) else {
+            return OuterBinding::Dynamic { depth };
+        };
+        let Some(outer) = functions.get(parent) else {
+            return OuterBinding::Dynamic { depth };
+        };
+        if outer.eligible {
+            if let Some(&flags) = outer.declarations.get(&id) {
+                return match outer.captures.get(&id) {
+                    Some(&slot) => OuterBinding::Slot {
+                        depth,
+                        slot,
+                        binding: crate::environments::Binding { id, flags, tdz: false },
+                        fixed: true,
+                    },
+                    None => OuterBinding::Dynamic { depth },
+                };
+            }
+            depth += usize::from(!outer.captures.is_empty());
+        } else if let Some(env) = &outer.env {
+            let Some(value) = env.children.get(current) else {
+                return OuterBinding::Dynamic { depth };
+            };
+            match env.resolve(value, id) {
+                Resolved::Slot { node, hops, slot, binding } => {
+                    let fixed = env.nodes[node].late.is_empty() && !env.nodes[node].appended;
+                    return OuterBinding::Slot { depth: depth + hops, slot, binding, fixed };
+                }
+                Resolved::Dynamic { hops } => return OuterBinding::Dynamic { depth: depth + hops },
+                Resolved::Outer => match env.depth_to_outer(value) {
+                    Some(hops) => depth += hops,
+                    None => return OuterBinding::Dynamic { depth },
+                },
+                Resolved::Local | Resolved::Unknown => return OuterBinding::Dynamic { depth },
+            }
+        } else {
+            return OuterBinding::Dynamic { depth };
         }
-        if info.declarations.contains_key(&id) {
-            return info.captures.get(&id).map(|slot| (depth, *slot));
-        }
-        depth += usize::from(!info.captures.is_empty());
         current = parent;
     }
 }
 
-/// The number of captured environments between a function's parent scope
-/// and the scope its outermost eligible ancestor was created in, when no
-/// eligible ancestor declares `id`. Those environments hold exactly their
-/// owners' captured declarations, so a lookup of `id` that passes through
-/// them may start beyond them: at the global scope when that ancestor was
-/// created by top-level script code, where reads hit the global read cache.
-fn free_depth(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> Option<usize> {
-    let mut current = name;
-    let mut depth = 0;
-    let mut visited = BTreeSet::new();
-    loop {
-        if !visited.insert(current) {
-            return None;
+/// Settle each kept environment: which root bindings become Wasm locals
+/// (as the full rewrite's: not needed by a closure, not reachable by name),
+/// which environments are left without bindings and so not created, and
+/// which references are static.
+fn plan_environments(functions: &mut BTreeMap<String, Function>, arguments_id: Option<i32>) {
+    use crate::environments::{Kind, VARIABLE_FUNC, VARIABLE_PARAM, VARIABLE_VAR};
+    let names: Vec<String> = functions.iter().filter(|(_, info)| info.env.is_some()).map(|(name, _)| name.clone()).collect();
+    for name in &names {
+        let needed: BTreeSet<i32> = functions[name]
+            .children
+            .iter()
+            .filter_map(|child| functions.get(child))
+            .flat_map(|child| child.free.iter().copied())
+            .collect();
+        let info = functions.get_mut(name).unwrap();
+        let opaque = info.opaque;
+        let mapped = info.env.as_ref().unwrap().mapped;
+        // `delete arguments` and the like name it too.
+        let named = arguments_id.is_some_and(|id| info.env.as_ref().unwrap().ops.iter().any(|op| op.id == Some(id)));
+        if (opaque || mapped || named) && info.owns_arguments && arguments_id.is_some() {
+            info.needs_arguments = true;
         }
-        let parent = functions.get(current)?.parents.iter().next()?;
-        let info = functions.get(parent)?;
-        if !info.eligible {
-            return Some(depth);
+        let needs_arguments = info.needs_arguments;
+        let env = info.env.as_mut().unwrap();
+        env.set_arguments(if needs_arguments { arguments_id } else { None });
+        let root = env.root.unwrap();
+        let mut ids: BTreeSet<i32> = if opaque {
+            BTreeSet::new()
+        } else {
+            env.nodes[root]
+                .layout
+                .iter()
+                .filter(|binding| {
+                    !binding.tdz
+                        && matches!(binding.flags, VARIABLE_VAR | VARIABLE_PARAM | VARIABLE_FUNC)
+                        && !needed.contains(&binding.id)
+                        && !(mapped && binding.flags == VARIABLE_PARAM)
+                })
+                .map(|binding| binding.id)
+                .collect()
+        };
+        env.check_references(&|_| false);
+        for (index, op) in env.ops.iter().enumerate() {
+            let Some(id) = op.id.filter(|id| ids.contains(id)) else { continue };
+            let resolved = match op.kind {
+                Kind::Resolve | Kind::GetReference | Kind::PutReference => env.resolution(index),
+                _ => env.resolve(&op.value, id),
+            };
+            let keep = match resolved {
+                Resolved::Slot { node, .. } if node == root => !match op.kind {
+                    Kind::Read
+                    | Kind::Typeof
+                    | Kind::Write
+                    | Kind::Resolve
+                    | Kind::GetReference
+                    | Kind::PutReference
+                    | Kind::Arguments => true,
+                    Kind::Declare { flags } => matches!(flags, Some(1 | 2 | 4 | 8 | 16 | 17)),
+                    _ => false,
+                },
+                Resolved::Slot { .. } | Resolved::Outer => false,
+                _ => true,
+            };
+            if keep {
+                ids.remove(&id);
+            }
         }
-        if info.declarations.contains_key(&id) {
-            return None;
+        env.localize(&ids);
+        env.localized = ids;
+        env.elide();
+    }
+    for name in &names {
+        let env = functions[name].env.as_ref().unwrap();
+        let mut outer_static = BTreeSet::new();
+        for op in &env.ops {
+            if let Some(id) = op.id
+                && env.resolve(&op.value, id) == Resolved::Outer
+                && let OuterBinding::Slot { binding, .. } = resolve_outer(name, id, functions)
+                && crate::environments::writable(&binding)
+            {
+                outer_static.insert(id);
+            }
         }
-        depth += usize::from(!info.captures.is_empty());
-        current = parent;
+        let env = functions.get_mut(name).unwrap().env.as_mut().unwrap();
+        env.check_references(&|id| outer_static.contains(&id));
     }
 }
 
@@ -373,9 +524,9 @@ fn local(id: i32) -> String {
     format!("$fs_binding_{id}")
 }
 
-fn cell(id: i32) -> String {
-    format!("$fs_cell_{id}")
-}
+/// A fully rewritten function's own environment's entries.
+const OWN: &str = "$fs_own_entries";
+
 
 fn owner_load(scope: &str, depth: usize) -> InstructionsList {
     let mut code = vec![W::local_get(scope)];
@@ -388,12 +539,9 @@ fn owner_load(scope: &str, depth: usize) -> InstructionsList {
     code
 }
 
-fn value_address(owner: &str, slot: usize) -> InstructionsList {
-    vec![
-        W::local_get(owner),
-        W::struct_get("$Scope", "$entries"),
-        W::i32_const((slot * 2 + 1) as i32),
-    ]
+/// A slot's value, in its environment's entries.
+fn value_address(owner: &crate::environments::Owner, slot: usize) -> InstructionsList {
+    crate::environments::address(owner.clone(), slot)
 }
 
 fn environment(module: &mut WatModule, info: &Function) -> InstructionsList {
@@ -418,7 +566,7 @@ fn environment(module: &mut WatModule, info: &Function) -> InstructionsList {
     code
 }
 
-fn clean_scopes(list: &InstructionsListWrapped) {
+pub(crate) fn clean_scopes(list: &InstructionsListWrapped) {
     let mut instructions = list.borrow_mut();
     for instruction in instructions.iter() {
         match instruction {
@@ -492,14 +640,24 @@ pub(crate) fn optimize(
                 eligible: ordinary_entry,
                 ordinary_entry,
                 scope_snapshots,
+                why: (!ordinary_entry).then_some(if top.iter().any(|top| top == name) {
+                    "top level"
+                } else if suspended.contains(name) {
+                    "suspended"
+                } else {
+                    "entry"
+                }),
                 ..Function::default()
             };
             walk(&mut cursor, &mut |cursor, instruction| analyze(cursor, instruction, &mut info));
             if info.scope_gets != info.known_scope_gets || info.scope_sets != info.known_scope_sets
             {
-                info.eligible = false;
                 // An unfamiliar operation might expose bindings to dynamic code.
-                info.opaque = true;
+                info.make_opaque("unfamiliar scope use");
+                if !info.unfamiliar.is_empty() {
+                    let calls: Vec<_> = info.unfamiliar.iter().map(String::as_str).collect();
+                    info.opaque_why = Some(format!("scope passed to {}", calls.join(" ")));
+                }
             }
             if let Some(id) = arguments_id {
                 info.needs_arguments = info.owns_arguments
@@ -528,9 +686,29 @@ pub(crate) fn optimize(
     }
     for info in functions.values_mut() {
         if info.parents.len() != 1 {
-            info.eligible = false;
+            info.ineligible(if info.parents.is_empty() { "no parent" } else { "several parents" });
         }
     }
+    // Functions that keep their environments: follow them. Those this
+    // models expose no binding to code the pass cannot see.
+    // FERROSCRIPT_ENVIRONMENTS=0 leaves them as before, for comparisons.
+    let environments = std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0");
+    let analysis_phase = crate::timings::phase("environments: analysis");
+    for (name, info) in functions.iter_mut() {
+        if !environments || info.eligible || !info.ordinary_entry || suspended.contains(name) {
+            continue;
+        }
+        match crate::environments::analyze(module, name) {
+            Ok(analysis) => {
+                info.opaque = false;
+                info.opaque_why = None;
+                info.sealed = analysis.sealed_root_ids().unwrap_or_default();
+                info.env = Some(analysis);
+            }
+            Err(why) => info.env_failure = Some(why),
+        }
+    }
+    drop(analysis_phase);
     // Monotone fixed point also handles unfamiliar/shared function references
     // conservatively. Unoptimized functions do not hide potentially shadowed
     // names from their ancestors' capture analysis.
@@ -539,11 +717,15 @@ pub(crate) fn optimize(
         for (name, info) in &functions {
             let mut free = info.uses.clone();
             let mut opaque = info.opaque;
+            let mut opaque_why = None;
             let mut child_needs_arguments = false;
             for child in &info.children {
                 if let Some(child) = functions.get(child) {
                     free.extend(&child.free);
-                    opaque |= child.opaque;
+                    if child.opaque && !opaque {
+                        opaque = true;
+                        opaque_why = child.opaque_why.as_ref().map(|why| format!("inner: {why}"));
+                    }
                     if let Some(id) = arguments_id {
                         child_needs_arguments |= child.free.contains(&id);
                     }
@@ -551,6 +733,8 @@ pub(crate) fn optimize(
             }
             if info.eligible {
                 free.retain(|id| !info.declarations.contains_key(id));
+            } else if !info.sealed.is_empty() {
+                free.retain(|id| !info.sealed.contains(id));
             }
             if let Some(id) = arguments_id {
                 if info.owns_arguments {
@@ -560,16 +744,19 @@ pub(crate) fn optimize(
             let needs_arguments =
                 info.needs_arguments || (info.owns_arguments && child_needs_arguments);
             if free != info.free || opaque != info.opaque || needs_arguments != info.needs_arguments {
-                changes.push((name.clone(), free, opaque, needs_arguments));
+                changes.push((name.clone(), free, opaque, opaque_why, needs_arguments));
             }
         }
         if changes.is_empty() {
             break;
         }
-        for (name, free, opaque, needs_arguments) in changes {
+        for (name, free, opaque, opaque_why, needs_arguments) in changes {
             let info = functions.get_mut(&name).unwrap();
             info.free = free;
             info.opaque = opaque;
+            if info.opaque_why.is_none() {
+                info.opaque_why = opaque_why;
+            }
             info.needs_arguments = needs_arguments;
         }
     }
@@ -607,6 +794,7 @@ pub(crate) fn optimize(
         functions.get_mut(&name).unwrap().captures = captures;
     }
 
+    crate::timings::time("environments: plan", || plan_environments(&mut functions, arguments_id));
     let mut stats = Stats::default();
     for info in functions.values() {
         // array.new_fixed's AST representation uses u16. Leave very large
@@ -620,18 +808,32 @@ pub(crate) fn optimize(
         if !info.eligible {
             continue;
         }
-        let outer: BTreeMap<_, _> = info
+        let resolved: BTreeMap<_, _> = info
             .uses
             .iter()
             .filter(|id| !info.declarations.contains_key(id))
-            .filter_map(|id| outer_slot(name, *id, &functions).map(|slot| (*id, slot)))
+            .map(|id| (*id, resolve_outer(name, *id, &functions)))
+            .collect();
+        let outer: BTreeMap<_, _> = resolved
+            .iter()
+            .filter_map(|(id, outer)| match outer {
+                OuterBinding::Slot { depth, slot, binding, fixed } => Some((*id, (*depth, *slot, *binding, *fixed))),
+                _ => None,
+            })
+            .collect();
+        // A sloppy function's own name binding ignores writes: those keep
+        // the runtime's lookup, so its references do too.
+        let readonly: BTreeSet<i32> = outer
+            .iter()
+            .filter(|(_, (_, _, binding, _))| !crate::environments::writable(binding))
+            .map(|(id, _)| *id)
             .collect();
         let cells: BTreeSet<_> = info.captures.keys().chain(outer.keys()).copied().collect();
         let slots: BTreeMap<_, _> = info
             .captures
             .iter()
             .map(|(id, slot)| (*id, *slot))
-            .chain(outer.iter().map(|(id, (_, slot))| (*id, *slot)))
+            .chain(outer.iter().map(|(id, (_, slot, _, _))| (*id, *slot)))
             .collect();
         let locals: BTreeSet<_> = info
             .declarations
@@ -640,20 +842,39 @@ pub(crate) fn optimize(
             .copied()
             .collect();
         let mut prologue = environment(module, info);
-        for id in info.captures.keys() {
-            prologue.extend(owner_load("$scope", 0));
-            prologue.push(W::local_set(cell(*id)));
+        // The entries holding each slot, loaded once: the function's own
+        // environment's, which nothing appends to (`$scope` is also
+        // reassigned where scopes were saved and restored, which the code
+        // generator cannot see through), or an enclosing one's, one local
+        // per distance.
+        let owners: BTreeMap<i32, crate::environments::Owner> = info
+            .captures
+            .keys()
+            .map(|id| (*id, crate::environments::Owner::Entries(OWN.to_owned())))
+            .chain(outer.iter().map(|(id, (depth, _, _, fixed))| {
+                (*id, crate::environments::outer_slot_owner(*depth, *fixed))
+            }))
+            .collect();
+        if !info.captures.is_empty() {
+            prologue.extend([W::local_get("$scope"), W::struct_get("$Scope", "$entries"), W::local_set(OWN)]);
         }
-        for (id, (depth, _)) in &outer {
-            prologue.extend(owner_load("$parentScope", *depth));
-            prologue.push(W::local_set(cell(*id)));
-        }
+        let depths: BTreeSet<usize> =
+            outer.values().filter(|(_, _, _, fixed)| *fixed).map(|(depth, _, _, _)| *depth).collect();
+        prologue.extend(crate::environments::load_outer_entries(&depths));
         let function = module.get_function_mut(name).unwrap();
         for id in &locals {
             function.add_local_exact(local(*id), WasmType::Anyref);
         }
-        for id in &cells {
-            function.add_local_exact(cell(*id), WasmType::r#ref("$Scope"));
+        let checked = outer.values().any(|(_, _, binding, fixed)| binding.tdz || binding.flags & 1 != 0 || !fixed);
+        if checked {
+            function.add_local_exact("$fs_environment_value", WasmType::Anyref);
+            function.add_local_exact(crate::environments::CHECKED, WasmType::Anyref);
+        }
+        for depth in &depths {
+            function.add_local_exact(crate::environments::outer_entries(*depth), WasmType::r#ref("$EntriesArray"));
+        }
+        if !info.captures.is_empty() {
+            function.add_local_exact(OWN, WasmType::r#ref("$EntriesArray"));
         }
         function.body.borrow_mut().drain(..3); // Original function scope setup.
         let body = function.body.clone();
@@ -691,7 +912,7 @@ pub(crate) fn optimize(
                     let id = arguments_id.unwrap();
                     let mut code = Vec::new();
                     if cells.contains(&id) {
-                        code.extend(value_address(&cell(id), slots[&id]));
+                        code.extend(value_address(&owners[&id], slots[&id]));
                     }
                     code.extend([W::local_get("$arguments")]);
                     code.extend(call_args[2].clone());
@@ -721,12 +942,15 @@ pub(crate) fn optimize(
             }
             let args = rewriter.arguments(&instruction);
             let id = identifier(&args).unwrap();
+            if readonly.contains(&id) && !matches!(target.as_str(), "$get_variable" | "$get_variable_for_typeof") {
+                return Some(instruction);
+            }
             if !cells.contains(&id) && !locals.contains(&id) {
                 // Globals or a reference crossing an unoptimized scope. A read
                 // skips the environments that cannot hold the name.
                 if matches!(target.as_str(), "$get_variable" | "$get_variable_for_typeof")
                     && scope_argument(&args)
-                    && let Some(depth) = free_depth(name, id, &functions)
+                    && let Some(OuterBinding::Dynamic { depth }) = resolved.get(&id).copied()
                     && (depth > 0 || !info.captures.is_empty())
                 {
                     let mut code = owner_load("$parentScope", depth);
@@ -751,8 +975,23 @@ pub(crate) fn optimize(
             let code = if target == "$declare_variable" && args[3] == [W::i32_const(4)] {
                 // Hoisted vars start undefined. Cells and Wasm locals already do.
                 vec![W::Nop]
+            } else if let Some((_, slot, binding, fixed)) = outer.get(&id).filter(|(_, _, b, _)| b.tdz || b.flags & 1 != 0) {
+                // An enclosing function's lexical binding: check its marker,
+                // and a constant throws on assignment.
+                let mut env_stats = crate::environments::Stats::default();
+                let owner = owners[&id].clone();
+                if read {
+                    crate::environments::read(owner, *slot, binding, &mut env_stats)
+                } else {
+                    crate::environments::write(owner, *slot, binding, args[2].clone(), !fixed, &mut env_stats)
+                }
+            } else if let Some((_, slot, binding, false)) = outer.get(&id).filter(|_| !read) {
+                // An environment that can grow: its entries are found after
+                // the value, which may wait for a promise.
+                let mut env_stats = crate::environments::Stats::default();
+                crate::environments::write(owners[&id].clone(), *slot, binding, args[2].clone(), true, &mut env_stats)
             } else if cells.contains(&id) {
-                let mut code = value_address(&cell(id), slots[&id]);
+                let mut code = value_address(&owners[&id], slots[&id]);
                 if read {
                     code.push(W::ArrayGet("$EntriesArray".into()));
                 } else {
@@ -778,7 +1017,50 @@ pub(crate) fn optimize(
         stats.environments += usize::from(!info.captures.is_empty());
         stats.arguments_functions += usize::from(info.needs_arguments);
     }
+    let rewrite_phase = crate::timings::phase("environments: rewrite");
+    for (name, info) in &functions {
+        let Some(env) = &info.env else { continue };
+        let outer: BTreeMap<_, _> = env
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(index, op)| {
+                let id = op.id?;
+                (env.resolve(&op.value, id) == Resolved::Outer || env.resolution(index) == Resolved::Outer)
+                    .then(|| (id, resolve_outer(name, id, &functions)))
+            })
+            .collect();
+        let plan = crate::environments::Plan {
+            analysis: env,
+            outer: &outer,
+            needs_arguments: info.needs_arguments,
+            arguments_id,
+        };
+        crate::environments::rewrite(module, name, &plan, &mut stats.env);
+    }
+    drop(rewrite_phase);
     cache_fallback_bindings(module, &functions, arguments_id, &mut stats);
+    if crate::binding_report::enabled() {
+        eprintln!("binding-report: environments {:?}", stats.env);
+        for (name, info) in &functions {
+            let status = if info.eligible {
+                "optimized".to_owned()
+            } else if info.env.is_some() {
+                "environments".to_owned()
+            } else if info.ordinary_entry && !info.opaque && info.parents.len() == 1 {
+                format!("fallback: {} ({})", info.why.unwrap_or("?"), info.env_failure.as_deref().unwrap_or("-"))
+            } else if info.opaque {
+                format!(
+                    "opaque: {} ({})",
+                    info.opaque_why.as_deref().unwrap_or("?"),
+                    info.env_failure.as_deref().unwrap_or("-")
+                )
+            } else {
+                format!("kept: {}", info.why.unwrap_or("?"))
+            };
+            crate::binding_report::record_function(name, info.parents.iter().next(), status);
+        }
+    }
     stats
 }
 
@@ -799,7 +1081,7 @@ fn cache_fallback_bindings(
     let cache_slot = |id| format!("$fs_cached_slot_{id}");
     let mut installed = false;
     for (name, info) in functions {
-        if info.eligible || !info.ordinary_entry || info.opaque || info.parents.len() != 1 {
+        if info.eligible || info.env.is_some() || !info.ordinary_entry || info.opaque || info.parents.len() != 1 {
             continue;
         }
         // Resolved references to these unshadowed function-level bindings
