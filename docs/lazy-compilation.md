@@ -1,5 +1,14 @@
 # Compiled-code cache and lazy compilation
 
+Recovery note (2026-10-31): the implementation was ported onto `a0f159d9` in
+`agent/recovery-lazy-compile`. Measurements below are historical results from
+the preserved experiment, not measurements of the recovered implementation.
+Current ownership rules, correctness checks, conformance coverage and paired
+measurements are recorded in [lazy-recovery.md](lazy-recovery.md).
+The recovered candidate has not passed its performance gate: current Acorn
+steady parsing regresses substantially, so the historical within-5% result
+below does not apply to it.
+
 Status: the cache, page units (one unit per page, an entry per script,
 inline scripts compiled at load) and linked script units (one cached unit
 per external script, reused across pages) are implemented for the CLI and
@@ -678,7 +687,12 @@ iteration (34.7 s, the longest 10.2 s, again one giant function).
 
 ### Test262
 
-TEST262-RESULTS
+Current recovery conformance validation is in progress; no historical result
+is inferred from this placeholder. A forced-lazy run uses the normal batched
+executor's `execute_units` path, with actual lazy statistics checked. Its
+whole-batch fallback can be eager. A one-case out-of-process compile disables
+forced lazy compilation, so `--batch-size 1` is not lazy coverage. Exact
+reports and coverage limitations belong in [lazy-recovery.md](lazy-recovery.md).
 
 ### Where lazy compilation wins, and what it costs
 
