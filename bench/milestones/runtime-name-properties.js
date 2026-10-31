@@ -70,13 +70,14 @@ var __enum=enumerateRecords(__state,__rounds), __enum_end=Date.now();
 print('MILESTONE '+JSON.stringify({stage:'enumeration_done',internal_ms:Date.now()-__ms_t0,
     value:String(__enum),rounds:__rounds,key_visits:2*__name_count*__rounds,
     work_ms:__enum_end-__batch_start}));
+var __probe_start=Date.now();
 var __probe=probeRecords(__state,__rounds), __probe_end=Date.now();
 if(__enum!==__rounds*__name_count*(__name_count+1) || __probe!==4*__rounds*__name_count)
     throw new Error('repeated checksum');
 var __digest=__name_count+':'+__rounds+':'+__enum+':'+__probe;
 print('MILESTONE '+JSON.stringify({stage:'later_batch',internal_ms:Date.now()-__ms_t0,
     value:__digest,iterations:__rounds,batch_ms:__probe_end-__batch_start,
-    enum_ms:__enum_end-__batch_start,probe_ms:__probe_end-__enum_end,
+    enum_ms:__enum_end-__batch_start,probe_ms:__probe_end-__probe_start,
     absent_lookups:4*__name_count*__rounds}));
 print('RESULT '+JSON.stringify({workload:'runtime-name-properties',iterations:__rounds,digest:__digest}));
 print('MILESTONE '+JSON.stringify({stage:'program_done',internal_ms:Date.now()-__ms_t0,

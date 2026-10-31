@@ -28,7 +28,9 @@ part of the ordinary operations being compared.
 
 The first result is one enumeration/probe round; the repeated phases follow
 first_verified. `enumeration_done` separates enumeration from absent probes;
-later_batch records both phase durations plus the combined work clock. Every
+later_batch records both phase durations plus the combined work clock. Probe
+timing starts after the enumeration marker is serialized/flushed; the combined
+batch clock intentionally includes that common marker work. Every
 configuration executes identical source, iterations, milestones and digest.
 Record final actual runtime-name registration in a separate TIMINGS1 diagnostic
 after pure-hit proof; static source construction alone is not a runtime counter.
