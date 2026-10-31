@@ -134,11 +134,14 @@ impl Repl {
                     let name = trim.split_whitespace().nth(1).unwrap();
                     if (name.starts_with("$fs_template_site_")
                         || name.starts_with("$fs_regexp_site_")
+                        || name.starts_with("$fs_new_site_")
+                        || name.starts_with("$fs_field_shape_")
                         || name.starts_with(crate::global_records::RECORD_PREFIX))
                         && !self.shared.contains_key(name)
                     {
-                        // Each new cell owns its fresh template and regex literal
-                        // sites, and the global records of names it reads first.
+                        // Each new cell owns its fresh literal/construction
+                        // caches and the global records of names it reads first.
+                        // Older closures retain their defining instance's caches.
                         lines.push(line.to_owned());
                     } else {
                         skipped_depth = depth;
