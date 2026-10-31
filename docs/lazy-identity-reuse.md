@@ -18,7 +18,12 @@ encoding. No encoded descriptor buffer is retained.
 Descriptor-only recovery, including embedded-source recovery, retains a
 separate full-source/descriptor hashing fallback. A Program's identity family
 is fixed before registration. Reusing an existing live owner never changes
-that family or overwrites its initialized digest. Both new domains naturally
+that family or overwrites its initialized digest. Verified registration also
+checks any existing owner found through the short key: full input identities
+when both are available, semantic descriptor fields and exact source bytes.
+A mismatch leaves the old owner untouched and fails safely. Ordinary new
+process loads have no old owner and need no extra descriptor comparison.
+Both new domains naturally
 invalidate previously stored native batches; descriptor and top-level native
 cache formats are unchanged.
 

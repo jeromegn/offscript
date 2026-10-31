@@ -155,7 +155,7 @@ pub(crate) fn stats() -> bool {
 }
 
 /// A deferred function as selection found it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub script: u32,
     /// Its text: bytes of the script's source, and where it starts in
@@ -629,6 +629,7 @@ pub(crate) struct ProgramScript {
 }
 
 /// A deferred function, as its batch compiles it.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Function {
     pub candidate: Candidate,
     pub enclosing_strict: bool,
@@ -709,6 +710,18 @@ pub struct Program {
 }
 
 impl Program {
+    fn same_definition(&self, other: &Self) -> bool {
+        if matches!((self.input_identity, other.input_identity), (Some(left), Some(right)) if left != right) {
+            return false;
+        }
+        self.functions == other.functions && self.free == other.free && self.batches == other.batches
+            && self.scripts.len() == other.scripts.len()
+            && self.scripts.iter().zip(&other.scripts).all(|(left, right)| {
+                left.identity == right.identity && left.undefined_constant == right.undefined_constant && left.nested == right.nested
+                    && (std::ptr::eq::<str>(&*left.text, &*right.text) || *left.text == *right.text)
+            })
+    }
+
     pub(crate) fn matches_sources(&self, sources: &[&str]) -> bool {
         self.scripts.len() == sources.len() && self.scripts.iter().zip(sources).all(|(script, source)| {
             // Owned CLI source shares this allocation with the registry.
@@ -813,11 +826,29 @@ const PROGRAM_BYTES: usize = 64 << 20;
 /// unit names `key` when it links (`$fs_lazy_key`). A key is a hash of the
 /// unit's sources and configuration, so programs with one key are the same.
 pub(crate) fn register(program: Program) -> Arc<Program> {
+    register_inner(program, false).unwrap()
+}
+
+/// Full-input loading must not lose its verification when a live owner is
+/// found through the short registry key. A collision leaves that owner and
+/// all its live artifacts/stores untouched. Equal fallback owners may still
+/// be shared, keeping their original native-identity family.
+pub(crate) fn register_verified(program: Program) -> Option<Arc<Program>> {
+    register_inner(program, true)
+}
+
+fn register_inner(program: Program, verify: bool) -> Option<Arc<Program>> {
     let mut programs = programs().lock().unwrap_or_else(|error| error.into_inner());
     programs.live.retain(|_, known| known.strong_count() != 0);
     // Repeated compilation of the same deterministic key shares the live
     // owner; replacing its weak entry could strand an older live artifact.
-    let program = programs.live.get(&program.key).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| Arc::new(program));
+    let program = match programs.live.get(&program.key).and_then(std::sync::Weak::upgrade) {
+        Some(known) => {
+            if verify && !known.same_definition(&program) { return None; }
+            known
+        }
+        None => Arc::new(program),
+    };
     if programs.live.capacity() > 4 * programs.live.len().max(PROGRAMS) {
         let capacity = programs.live.len().max(PROGRAMS);
         programs.live.shrink_to(capacity);
@@ -833,7 +864,7 @@ pub(crate) fn register(program: Program) -> Arc<Program> {
         let old = programs.recent.pop_front().unwrap();
         programs.recent_bytes -= old.retained_bytes();
     }
-    program
+    Some(program)
 }
 
 /// The program registered under `key`, or else the descriptors the private
@@ -1226,7 +1257,7 @@ mod tests {
         let fallback_digest = fallback.native_digest();
         assert_ne!(fallback_digest, program.native_digest(), "fallback has a separate domain");
         let verified = super::decode_identified(&bytes, identity, &sources).unwrap();
-        let shared = super::register(verified);
+        let shared = super::register_verified(verified).unwrap();
         assert!(std::sync::Arc::ptr_eq(&fallback, &shared));
         shared.seed_native_digest(&bytes);
         assert!(shared.input_identity.is_none());
@@ -1240,6 +1271,28 @@ mod tests {
         let shared = super::register(super::decode(&bytes).unwrap());
         assert!(std::sync::Arc::ptr_eq(&program, &shared));
         assert_eq!(shared.native_digest(), program.native_digest());
+    }
+
+    #[test]
+    fn verified_registration_rejects_different_live_short_key_owners() {
+        let sources = ["var lazyIdentityCollisionOwner = 4;"];
+        let owner = super::register(identity_program(&sources));
+        let mut different_input = identity_program(&["var lazyIdentityCollisionOther = 5;"]);
+        different_input.key = owner.key;
+        assert!(super::register_verified(different_input).is_none());
+        let mut different_descriptors = identity_program(&sources);
+        different_descriptors.scripts[0].nested = true;
+        assert!(super::register_verified(different_descriptors).is_none());
+        // A descriptor-only owner has no full input digest to compare;
+        // semantic descriptor fields and actual source bytes are necessary.
+        let sources = ["var lazyIdentityFallbackCollisionOwner = 6;"];
+        let program = identity_program(&sources);
+        let fallback = super::register(super::decode(&super::encode(&program)).unwrap());
+        let mut different = identity_program(&sources);
+        different.scripts[0].undefined_constant = true;
+        assert!(super::register_verified(different).is_none());
+        assert!(std::sync::Arc::ptr_eq(&fallback, &super::lookup(fallback.key).unwrap()));
+        assert!(std::sync::Arc::ptr_eq(&owner, &super::lookup(owner.key).unwrap()));
     }
 
     /// Compile `source` lazily against the runtime of `options` and run it

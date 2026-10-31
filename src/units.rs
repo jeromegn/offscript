@@ -1444,7 +1444,7 @@ fn lazy_program(
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
     ensure!(program.matches_sources(sources), "lazy script source identity collision");
-    Ok(crate::lazy::register(program))
+    crate::lazy::register_verified(program).context("lazy program identity collision")
 }
 
 /// A program unit's data of at least this many bytes is not printed.
@@ -3678,7 +3678,7 @@ pub fn cached_lazy_module(
         crate::script_sources::register(source);
     }
     let program = crate::lazy::decode_identified(&descriptors, identity, &sources)?;
-    let program = crate::lazy::register(program);
+    let program = crate::lazy::register_verified(program)?;
     crate::load_timings::note("lazy unit: mapped from the cache");
     Some((module, program))
 }
