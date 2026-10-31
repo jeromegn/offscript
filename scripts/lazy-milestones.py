@@ -180,6 +180,8 @@ def environment(engine, cache):
                    FERROSCRIPT_LOAD_TIMINGS='1', FERROSCRIPT_LAZY_STATS='1')
         if engine.get('batch_bytes') is not None:
             env['FERROSCRIPT_LAZY_BATCH_BYTES'] = str(engine['batch_bytes'])
+        if engine.get('lazy_tier') is not None:
+            env['FERROSCRIPT_LAZY_TIER'] = engine['lazy_tier']
     return env
 
 
@@ -410,6 +412,9 @@ def engines(path):
         if e['kind']=='ferro' and (e.get('mode') not in {'eager','lazy'} or
                                   (e.get('batch_bytes') is not None and e['batch_bytes']<=0)):
             raise RuntimeError('invalid Ferro mode/batch size')
+        if e.get('lazy_tier') is not None and not (e['kind']=='ferro' and e.get('mode')=='lazy'
+                                                  and e['lazy_tier'] in {'quick','full'}):
+            raise RuntimeError('lazy_tier must be quick/full on a named Ferro lazy configuration')
         proof_path=Path(e['build']['provenance']);proof=json.loads(proof_path.read_text())
         if proof.get('sha256')!=e['sha256']:raise RuntimeError('engine build attestation hash mismatch')
         e['build']['provenance_sha256']=sha(proof_path)

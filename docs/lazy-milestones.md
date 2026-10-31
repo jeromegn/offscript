@@ -129,6 +129,14 @@ optional explicit `batch_bytes`. QuickJS-ng entries additionally have
 `version: "0.16.2"` and `standard_unpatched: true`. It is launched with
 `--script`. Engine names and paths are recorded in every result.
 
+A lazy configuration can explicitly set `lazy_tier` to `quick` or `full`.
+Other values, eager-tier fields and non-Ferro tier fields are rejected. The
+selected tier becomes only that process's `FERROSCRIPT_LAZY_TIER`; inherited
+Ferroscript flags are still cleared. Omitted tier retains the original default
+quick baseline. Full tier requires its own named configuration, private cache,
+population, functional/flush proof and successful learned-native proof. Full
+compilation cost must not be hidden inside a quick-tier or cold-source claim.
+
 ```sh
 # Root freezes this helper and records compiler flags/version and source hash.
 cc -O2 -Wall -Wextra -Werror -std=c11 -o /toolchain/exec-stamp \
