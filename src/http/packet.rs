@@ -178,10 +178,10 @@ pub(super) fn install(m: &mut WatModule) {
             local.get $at local.get $count i32.store local.get $at i32.const 4 i32.add local.set $at
             block $done loop $headers
                 local.get $i local.get $count i32.ge_u br_if $done
-                local.get $list struct.get $Array $array local.get $i array.get $AnyrefArray ref.cast (ref $Array) local.set $pair
+                local.get $list call $fs_array_cells local.get $i array.get $AnyrefArray ref.cast (ref $Array) local.set $pair
                 local.get $pair struct.get $Array $length i32.const 2 i32.ne if unreachable end
-                local.get $at local.get $limit local.get $pair struct.get $Array $array i32.const 0 array.get $AnyrefArray call $fs_packet_write_text local.set $at
-                local.get $at local.get $limit local.get $pair struct.get $Array $array i32.const 1 array.get $AnyrefArray call $fs_packet_write_text local.set $at
+                local.get $at local.get $limit local.get $pair call $fs_array_cells i32.const 0 array.get $AnyrefArray call $fs_packet_write_text local.set $at
+                local.get $at local.get $limit local.get $pair call $fs_array_cells i32.const 1 array.get $AnyrefArray call $fs_packet_write_text local.set $at
                 local.get $i i32.const 1 i32.add local.set $i br $headers
             end end
         end

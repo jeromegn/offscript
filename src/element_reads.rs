@@ -18,6 +18,9 @@ pub(crate) fn split_name(original: &str) -> Option<&'static str> {
     }
 }
 
+/// FS_ARRAY_HOLE in vendor/jawsm/src/wasm.rs: the bits of a numeric Array's hole.
+const ARRAY_HOLE: i64 = 0x7FF4_0000_0000_0001;
+
 pub(crate) fn function(name: &str) -> WatFunction {
     let index = name == "$fs_element_split_index";
     let mut function = WatFunction::new(name.trim_start_matches('$'));
@@ -28,6 +31,7 @@ pub(crate) fn function(name: &str) -> WatFunction {
     function.add_local_exact("$number", T::F64);
     function.add_local_exact("$value", T::Anyref);
     function.add_local_exact("$array", T::ref_null("$Array"));
+    function.add_local_exact("$numbers", T::ref_null("$F64Array"));
     let number = || {
         vec![
             W::local_get("$value"),
@@ -61,14 +65,42 @@ pub(crate) fn function(name: &str) -> WatFunction {
             W::F64Eq,
             W::r#if(
                 vec![
+                    // A numeric Array (Array.numbers): the f64 itself, unless
+                    // it is the hole (FS_ARRAY_HOLE), which the general read
+                    // resolves.
                     W::local_get("$array"),
-                    W::struct_get("$Array", "$array"),
-                    W::local_get("$index"),
-                    W::I32TruncF64S,
-                    W::array_get("$AnyrefArray"),
-                    W::local_tee("$value"),
-                    W::ref_test(T::r#ref("$Number")),
-                    W::r#if(number(), None),
+                    W::struct_get("$Array", "$numbers"),
+                    W::local_tee("$numbers"),
+                    W::ref_test(T::NullRef),
+                    W::I32Eqz,
+                    W::r#if(
+                        vec![
+                            // array.get takes the nullable reference: a
+                            // concrete cast would be a full subtype check.
+                            W::local_get("$numbers"),
+                            W::local_get("$index"),
+                            W::I32TruncF64S,
+                            W::array_get("$F64Array"),
+                            W::local_tee("$number"),
+                            W::I64ReinterpretF64,
+                            W::I64Const(ARRAY_HOLE),
+                            W::I64Ne,
+                            W::r#if(
+                                vec![W::local_get("$number"), W::ref_null_any(), W::Return],
+                                None,
+                            ),
+                        ],
+                        Some(vec![
+                            W::local_get("$array"),
+                            W::struct_get("$Array", "$array"),
+                            W::local_get("$index"),
+                            W::I32TruncF64S,
+                            W::array_get("$AnyrefArray"),
+                            W::local_tee("$value"),
+                            W::ref_test(T::r#ref("$Number")),
+                            W::r#if(number(), None),
+                        ]),
+                    ),
                 ],
                 None,
             ),

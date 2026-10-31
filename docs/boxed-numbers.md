@@ -174,7 +174,7 @@ are within 0.4% (`spf.js` -0.3%, `network.js` +0.2%, `inline0.js` +0.03%,
 gave +3.1% for `print(1)`, with output byte-identical to the
 `BTreeSet` version on every Zoo driver.
 
-## Next: Numbers stored in the heap (options, not implemented)
+## Next: Numbers stored in the heap (options; A is implemented, docs/numeric-arrays.md)
 
 After this branch, most boxes are Numbers written to Array elements and
 object fields. Per avoided box, crypto saved about 117 instructions at the
