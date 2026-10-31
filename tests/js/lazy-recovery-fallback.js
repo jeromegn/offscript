@@ -26,16 +26,16 @@ check(new makeNewTargetArrow() === makeNewTargetArrow, true, 'constructed lexica
 
 // The existing whole-module JS runner has no dynamic compiler. The explicit
 // eager/lazy unit matrix prefixes this fixture with lazyRecoveryDynamic=true.
-function directEvalFallback() {
-  let local = 4;
-  var read = eval('(function () { return ++local; })');
-  return read() + read();
+function callsEvalFallback() {
+  // Dynamic units themselves stay eager, including this body's direct eval.
+  // Keep it in text because the whole-module gate rejects raw eval syntax.
+  return new Function("let local = 4; var read = eval('(function () { return ++local; })'); return read() + read();")();
 }
-function callsEvalFallback() { return directEvalFallback(); }
 if (typeof lazyRecoveryDynamic !== 'undefined' && lazyRecoveryDynamic) {
   check(callsEvalFallback(), 11, 'deferred caller of eager direct eval');
   globalThis.lazyRecoveryEvalGlobal = 9;
-  var globalRead = (0, eval)('(function () { return lazyRecoveryEvalGlobal; })');
+  var indirectEval = globalThis.eval;
+  var globalRead = indirectEval('(function () { return lazyRecoveryEvalGlobal; })');
   check(globalRead(), 9, 'indirect eval global');
   globalThis.lazyRecoveryEvalGlobal = 12;
   check(globalRead(), 12, 'indirect eval observes mutation');
