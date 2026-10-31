@@ -273,23 +273,58 @@ fn global_text(global: &Global) -> String {
     )
 }
 
-/// Names, signatures and data of the regenerated pre-pass runtime.
+/// Names, signatures and data of the regenerated pre-pass runtime: FNV-1a of
+/// the functions' import text, the globals' text by name and the types' text,
+/// then of each data segment after the hash so far and its offset. Written
+/// straight into the hash, without building the text.
 fn fingerprint(module: &WatModule) -> String {
-    let mut text = String::new();
+    struct Fnv(u64);
+    impl Fnv {
+        fn bytes(&mut self, bytes: &[u8]) {
+            for byte in bytes {
+                self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    impl std::fmt::Write for Fnv {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.bytes(text.as_bytes());
+            Ok(())
+        }
+    }
+    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut text = Fnv(BASIS);
     for function in module.all_functions() {
-        text.push_str(&function_import(function));
+        // As `function_import`.
+        let _ = write!(text, "(func ${}", function.name);
+        for (_, ty) in &function.params {
+            let _ = write!(text, " (param {ty})");
+        }
+        for ty in &function.results {
+            let _ = write!(text, " (result {ty})");
+        }
+        text.bytes(b")");
     }
     let mut globals: Vec<_> = module.globals.values().collect();
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     for global in globals {
-        text.push_str(&global_text(global));
+        // As `global_text`.
+        let _ = write!(text, "(global {} {} ", global.name, global_type(global));
+        for (index, instruction) in global.init.iter().enumerate() {
+            let _ = write!(text, "{}{instruction}", if index == 0 { "" } else { " " });
+        }
+        text.bytes(b")");
     }
     for definition in &module.types {
-        text.push_str(&type_text(definition));
+        let _ = write!(text, "{definition}");
     }
-    let mut hash = fnv(text.as_bytes());
+    let mut hash = text.0;
     for (offset, bytes) in &module.data {
-        hash = fnv(&[hash.to_le_bytes().as_slice(), &offset.to_le_bytes(), bytes].concat());
+        let mut segment = Fnv(BASIS);
+        segment.bytes(&hash.to_le_bytes());
+        segment.bytes(&offset.to_le_bytes());
+        segment.bytes(bytes);
+        hash = segment.0;
     }
     format!("{hash:016x}")
 }
@@ -374,7 +409,9 @@ fn unit_baseline(
     options: crate::JavascriptOptions,
     manifest: &Manifest,
 ) -> Result<WasmTranslator> {
-    let module = tarnik_ast::with_body_filter(baseline_body, jawsm::wasm::generate_module);
+    let module = crate::timings::time("generate", || {
+        tarnik_ast::with_body_filter(baseline_body, jawsm::wasm::generate_module)
+    });
     unit_baseline_from(module, variant, options, manifest)
 }
 
@@ -399,7 +436,9 @@ fn unit_baseline_from(
     ensure!(at == bytes.len(), "name table");
     // Literals that the runtime already has keep its canonical offsets,
     // including the installers' own; new data follows the runtime's.
-    module.data_offsets = names.iter().map(|(o, b)| (b.clone(), *o)).collect();
+    // Shared, so that forking the view for each unit does not copy them.
+    module.data_offsets = Default::default();
+    module.shared_data_offsets = vec![std::rc::Rc::new(names.iter().map(|(o, b)| (b.clone(), *o)).collect())];
     module.data_offset = manifest.data_end as usize;
     let mut translator = WasmTranslator::new(Interner::default(), module);
     translator.optimize_argument_forwarding = forwarding;
@@ -409,7 +448,7 @@ fn unit_baseline_from(
     translator.native_async_locals = forwarding;
     translator.optimize_scalar_arguments = scalar;
     translator.legacy_timers = true;
-    install(&mut translator, variant)?;
+    crate::timings::time("install", || install(&mut translator, variant))?;
     let data_end = manifest.data_end as usize;
     ensure!(
         translator.module.data.iter().all(|(offset, _)| *offset < data_end),
@@ -568,13 +607,21 @@ pub(crate) fn run_inline_script(
     let memory = runtime
         .get_memory(&mut *store, "memory")
         .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
-    let units = source.encode_utf16().count();
+    let ascii = source.is_ascii();
+    let units = if ascii { source.len() } else { source.encode_utf16().count() };
     let at = memory.data_size(&*store);
     memory.grow(&mut *store, (units as u64 * 2).div_ceil(65_536).max(1))?;
     // Encoded in place: no intermediate copy of the script.
     let text = &mut memory.data_mut(&mut *store)[at..at + units * 2];
-    for (unit, bytes) in source.encode_utf16().zip(text.chunks_exact_mut(2)) {
-        bytes.copy_from_slice(&unit.to_le_bytes());
+    if ascii {
+        for (&byte, bytes) in source.as_bytes().iter().zip(text.chunks_exact_mut(2)) {
+            bytes[0] = byte;
+            bytes[1] = 0;
+        }
+    } else {
+        for (unit, bytes) in source.encode_utf16().zip(text.chunks_exact_mut(2)) {
+            bytes.copy_from_slice(&unit.to_le_bytes());
+        }
     }
     let inline = page.get_typed_func::<(i32, i32), i32>(&mut *store, PAGE_INLINE)?;
     let length = i32::try_from(units).map_err(|_| wasmtime::format_err!("inline script too long"))?;
@@ -1972,8 +2019,12 @@ pub struct DynamicRequest {
     pub parameters: String,
     pub body: String,
     /// Names the program has already made canonical: its units' and earlier
-    /// dynamic units'. The runtime's own come from the manifest.
-    pub names: Vec<(u32, Vec<u8>)>,
+    /// dynamic units'. The runtime's own come from the manifest. Shared with
+    /// the store's cache of them (`dynamic::link_names`).
+    pub names: std::sync::Arc<Vec<(u32, Vec<u8>)>>,
+    /// Which store's names these are, and the generation of its name list:
+    /// within one generation a list only grows (`store_names`).
+    pub names_key: (u64, u64),
     /// Where the unit's data will be placed.
     pub data_start: u32,
     /// The code tables' current length.
@@ -2212,8 +2263,8 @@ impl Runtime {
             let text = Text { parsed: &request.body, shown: None };
             return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner).map_err(unsupported);
         }
-        let source = match request.kind {
-            DynamicKind::Eval | DynamicKind::Script => request.body.clone(),
+        let source: std::borrow::Cow<'_, str> = match request.kind {
+            DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
             kind => {
                 let prefix = kind.prefix();
                 // A scoped function is checked as a plain function.
@@ -2222,7 +2273,7 @@ impl Runtime {
                 check_function_text(kind, &format!("({prefix} () {{\n{}\n}})", request.body))?;
                 let source = format!("({prefix} ({}\n) {{\n{}\n}})", request.parameters, request.body);
                 check_function_text(kind, &source)?;
-                source
+                source.into()
             }
         };
         let mut interner = Interner::default();
@@ -2268,6 +2319,39 @@ enum Unit<'a> {
     Module(&'a boa_ast::Module),
 }
 
+/// The data offsets of a store's canonical names (a request's `names`), kept
+/// on the compiler thread for its next requests: a store's list only grows
+/// within a generation, so a later request adds only the names linked since.
+/// A page whose external scripts made 22,900 names canonical copied and
+/// hashed every one for each inline script before.
+fn store_names(key: (u64, u64), names: &[(u32, Vec<u8>)]) -> std::rc::Rc<tarnik_ast::DataOffsets> {
+    type Layer = ((u64, u64), usize, std::rc::Rc<tarnik_ast::DataOffsets>);
+    thread_local! {
+        static LAYERS: std::cell::RefCell<Vec<Layer>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    /// Stores whose names a compiler thread keeps.
+    const STORES: usize = 4;
+    LAYERS.with(|layers| {
+        let mut layers = layers.borrow_mut();
+        let found = layers.iter().position(|(cached, count, _)| *cached == key && *count <= names.len());
+        let mut layer = match found {
+            Some(index) => layers.remove(index),
+            None => (key, 0, std::rc::Rc::new(tarnik_ast::DataOffsets::with_capacity_and_hasher(names.len(), Default::default()))),
+        };
+        if layer.1 < names.len() {
+            let map = std::rc::Rc::make_mut(&mut layer.2);
+            for (offset, bytes) in &names[layer.1..] {
+                map.insert(bytes.clone(), *offset as usize);
+            }
+            layer.1 = names.len();
+        }
+        let shared = layer.2.clone();
+        layers.insert(0, layer);
+        layers.truncate(STORES);
+        shared
+    })
+}
+
 fn compile_dynamic_unit(
     runtime: &Runtime,
     request: &DynamicRequest,
@@ -2284,9 +2368,8 @@ fn compile_dynamic_unit(
         detach_runtime_bodies(module);
         let start = request.data_start as usize;
         ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
-        for (offset, bytes) in &request.names {
-            module.data_offsets.insert(bytes.clone(), *offset as usize);
-        }
+        // In front of the runtime's names, which the store's follow.
+        module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
         module.data_offset = start;
         module.globals.insert(
             COMPLETION.into(),
@@ -2740,7 +2823,7 @@ pub fn cached_program_module(
 ) -> Option<wasmtime::Module> {
     let module = map_native(engine, &FileStore::open()?, &program_native_name(engine, sources, options)?)?;
     for source in sources {
-        crate::script_sources::register(source);
+        crate::script_sources::register_unhashed(source);
     }
     Some(module)
 }
@@ -2822,7 +2905,7 @@ pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOption
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(wasm) = store.read(name, NATIVE_LIMIT) {
             for source in sources {
-                crate::script_sources::register(source);
+                crate::script_sources::register_unhashed(source);
             }
             crate::load_timings::note("unit: loaded from the cache");
             return Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm });
@@ -2875,7 +2958,7 @@ pub fn linked_script(
         if let (Some(record), Some(module)) = (record, map_native(&engine, files, native)) {
             match crate::dynamic::link_script_unit(store, &record, &module) {
                 Ok(entry) => {
-                    crate::script_sources::register(source);
+                    crate::script_sources::register_unhashed(source);
                     crate::load_timings::note("script unit: mapped from the cache");
                     return Ok(entry);
                 }
@@ -2904,14 +2987,16 @@ pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Resu
 fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> {
     let store = FileStore::open()?;
     let name = stored_name(variant, options)?;
-    let manifest: Manifest =
-        serde_json::from_slice(&store.read(&format!("{name}.json"), STORED_LIMIT)?).ok()?;
+    use crate::timings::time;
+    let manifest: Manifest = time("runtime manifest", || {
+        serde_json::from_slice(&store.read(&format!("{name}.json"), STORED_LIMIT)?).ok()
+    })?;
     let wasm = store.read(&format!("{name}.wasm"), STORED_LIMIT)?;
     if manifest.version != VERSION || manifest.id != format!("{:016x}", fnv(&wasm)) {
         return None;
     }
-    let baseline = unit_baseline(variant, options, &manifest).ok()?;
-    let fingerprint = fingerprint(&baseline.module);
+    let baseline = time("runtime view", || unit_baseline(variant, options, &manifest)).ok()?;
+    let fingerprint = time("runtime fingerprint", || fingerprint(&baseline.module));
     (fingerprint == manifest.fingerprint).then(|| Runtime {
         variant,
         options,
@@ -3012,15 +3097,71 @@ pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasm
     })
 }
 
-fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Result<R> {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("ferroscript-unit".into())
-            .stack_size(16 * 1024 * 1024)
-            .spawn_scoped(scope, work)?
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+/// Run `work` on a compiler thread: the compiler's large stack, and a
+/// thread-local runtime view (`runtime`) that later compiles on the same
+/// thread reuse. Building a view costs about 35 M instructions and 30 MiB,
+/// so finished threads wait for the next compile; at most
+/// `IDLE_COMPILER_THREADS` stay (more run when compiles overlap, and exit
+/// when done).
+pub(crate) fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Result<R> {
+    use std::sync::mpsc;
+    let worker = match IDLE_COMPILERS.lock().unwrap_or_else(|error| error.into_inner()).pop() {
+        Some(worker) => worker,
+        None => compiler_thread()?,
+    };
+    let mut outcome: Option<std::thread::Result<Result<R>>> = None;
+    let (done, finished) = mpsc::channel::<()>();
+    {
+        let slot = &mut outcome;
+        let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+            *slot = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)));
+            let _ = done.send(());
+        });
+        // SAFETY: the job borrows `outcome` and whatever `work` borrows.
+        // This function returns only after the job has run to completion
+        // (`finished` receives its message) or has been dropped unrun (the
+        // thread ended, so its sender and the job are gone), so no borrow
+        // outlives its referent.
+        let job: CompilerJob = unsafe { std::mem::transmute(job) };
+        if worker.send(job).is_ok() {
+            let _ = finished.recv();
+        }
+    }
+    let returned = outcome.is_some();
+    if returned {
+        let mut idle = IDLE_COMPILERS.lock().unwrap_or_else(|error| error.into_inner());
+        if idle.len() < IDLE_COMPILER_THREADS {
+            idle.push(worker);
+        }
+    }
+    match outcome {
+        Some(Ok(result)) => result,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => bail!("compiler thread stopped"),
+    }
+}
+
+type CompilerJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Compiler threads kept for the next compile (`on_compiler_thread`).
+const IDLE_COMPILER_THREADS: usize = 2;
+
+static IDLE_COMPILERS: std::sync::Mutex<Vec<std::sync::mpsc::Sender<CompilerJob>>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
+    let (jobs, receiver) = std::sync::mpsc::channel::<CompilerJob>();
+    std::thread::Builder::new()
+        .name("ferroscript-unit".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            // A thread no longer in the idle list has no sender left: the
+            // loop ends and the thread exits with its runtime views.
+            for job in receiver {
+                job();
+            }
+        })?;
+    Ok(jobs)
 }
 
 /// What library tests share instead of building runtimes and compiling
@@ -3210,6 +3351,35 @@ mod tests {
             translator.tagged_template_source,
         );
         text
+    }
+
+    /// The fingerprint is FNV-1a of the text the helpers print, without
+    /// building it.
+    #[test]
+    fn fingerprint_hashes_the_text_it_describes() {
+        on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, Default::default())?;
+            let module = &runtime.baseline.module;
+            let mut text = String::new();
+            for function in module.all_functions() {
+                text.push_str(&function_import(function));
+            }
+            let mut globals: Vec<_> = module.globals.values().collect();
+            globals.sort_by(|a, b| a.name.cmp(&b.name));
+            for global in globals {
+                text.push_str(&global_text(global));
+            }
+            for definition in &module.types {
+                text.push_str(&type_text(definition));
+            }
+            let mut hash = fnv(text.as_bytes());
+            for (offset, bytes) in &module.data {
+                hash = fnv(&[hash.to_le_bytes().as_slice(), &offset.to_le_bytes(), bytes].concat());
+            }
+            assert_eq!(fingerprint(module), format!("{hash:016x}"));
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

@@ -142,6 +142,20 @@ pub trait ReadChar {
     ///
     /// Returns an error if the next input in the input is not a valid unicode code point.
     fn next_char(&mut self) -> io::Result<Option<u32>>;
+
+    /// FerroScript: consumes the ASCII characters that follow, up to the
+    /// first that is `stop`, a backslash, a line terminator or not ASCII (or
+    /// the input's end), appending each as one UTF-16 unit to `out`, and
+    /// returns how many it consumed. An input without a fast path consumes
+    /// none, and the caller reads characters one at a time.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input cannot be read.
+    fn take_ascii_run(&mut self, stop: u8, out: &mut Vec<u16>) -> io::Result<usize> {
+        let _ = (stop, out);
+        Ok(0)
+    }
 }
 
 #[cfg(test)]

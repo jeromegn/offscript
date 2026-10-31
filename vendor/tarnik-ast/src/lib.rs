@@ -39,6 +39,11 @@ pub fn keep_body(name: &str) -> bool {
     BODY_FILTER.with(|filter| filter.get().is_none_or(|keep| keep(name)))
 }
 
+/// Data contents' offsets (`WatModule::data_offsets`). The keys can be long
+/// (a large literal's JSON text, megabytes), and every lookup hashes them, so
+/// they use foldhash, which reads eight bytes a step, instead of SipHash.
+pub type DataOffsets = HashMap<Vec<u8>, usize, foldhash::fast::RandomState>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Nullable {
     True,
@@ -1343,7 +1348,12 @@ pub struct WatModule {
     pub globals: HashMap<String, Global>,
     pub data: Vec<(usize, Vec<u8>)>,
     pub data_offset: usize,
-    pub data_offsets: HashMap<Vec<u8>, usize>,
+    pub data_offsets: DataOffsets,
+    /// Offsets of data other modules placed (a runtime's names, a store's),
+    /// shared and never changed through this module: `data_offset_of` reads
+    /// `data_offsets`, then these in order, so a module that only adds to
+    /// them need not copy them.
+    pub shared_data_offsets: Vec<Rc<DataOffsets>>,
     pub memories: HashMap<String, (i32, Option<i32>)>,
     pub function_tables: IndexMap<String, StaticFunctionTable>,
     /// Declare function tables without a maximum, so that separately
@@ -1362,7 +1372,8 @@ impl WatModule {
             globals: HashMap::new(),
             data: Vec::new(),
             data_offset: 100,
-            data_offsets: HashMap::new(),
+            data_offsets: DataOffsets::default(),
+            shared_data_offsets: Vec::new(),
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             growable_tables: false,
@@ -1514,17 +1525,26 @@ impl WatModule {
     pub fn add_data(&mut self, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
         let offset = self.data_offset;
-        if let Some(offset) = self.data_offsets.get(&content) {
-            (*offset, len)
+        if let Some(offset) = self.data_offset_of(&content) {
+            (offset, len)
         } else {
             self._add_data_raw(offset, content)
         }
     }
 
+    /// The offset at which `content` is placed: by this module, or by one
+    /// whose offsets it shares (`shared_data_offsets`).
+    pub fn data_offset_of(&self, content: &[u8]) -> Option<usize> {
+        self.data_offsets
+            .get(content)
+            .or_else(|| self.shared_data_offsets.iter().find_map(|offsets| offsets.get(content)))
+            .copied()
+    }
+
     pub fn _add_data_raw(&mut self, offset: usize, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
-        self.data.push((offset, content.clone()));
         self.data_offsets.insert(content.clone(), offset);
+        self.data.push((offset, content));
         // Empty segments still need a unique aligned offset: the generated
         // data-offset table resolves strings by offset alone, so an empty
         // string must not share its offset with the next non-empty string.

@@ -958,7 +958,18 @@ pub(crate) struct State {
     /// Wasmtime frees instances only with their store, so forgetting an
     /// entry would free nothing and compile the source again: there is one
     /// entry per unit the store keeps, and its key is smaller than the unit.
-    linked: std::collections::HashMap<(i32, String, String), wasmtime::Func>,
+    /// Found by `linked_hasher`'s hash of the key, then compared in full, so
+    /// a lookup neither copies the source nor hashes it twice.
+    linked: std::collections::HashMap<u64, Vec<Linked>>,
+    linked_hasher: std::hash::RandomState,
+    /// The linked-unit name table as last read or written (`link_names`):
+    /// its address, its count, and its names, which requests share.
+    names: Option<(u32, u32, std::sync::Arc<Vec<(u32, Vec<u8>)>>)>,
+    /// This store, and the generation of `names`: a list read from memory
+    /// starts one; `register_names` only appends to it
+    /// (`DynamicRequest::names_key`).
+    id: u64,
+    names_generation: u64,
     /// Host keys of the modules compiled into this store; a module is
     /// compiled once, and later imports get its key.
     modules: std::collections::HashSet<String>,
@@ -978,9 +989,24 @@ impl State {
             table_capacity: 0,
             index_count: 0,
             linked: Default::default(),
+            linked_hasher: Default::default(),
+            names: None,
+            id: {
+                static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            names_generation: 0,
             modules: Default::default(),
         }
     }
+}
+
+/// A linked dynamic unit's entry and the key it was compiled from.
+struct Linked {
+    kind_and_flags: i32,
+    parameters: String,
+    body: String,
+    entry: wasmtime::Func,
 }
 
 /// Let `runtime` compile dynamic source by storing the host's compiler in its
@@ -1050,6 +1076,17 @@ fn read_units(memory: &[u8], at: usize, count: usize) -> Result<Vec<u16>> {
     Ok(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
 }
 
+/// The text of little-endian UTF-16 `bytes` (`String::from_utf16`), with
+/// ASCII text (most page scripts) narrowed directly, which compiles to
+/// vector code.
+fn utf16_string(bytes: &[u8]) -> Option<String> {
+    let pairs = bytes.chunks_exact(2);
+    if pairs.clone().all(|pair| pair[1] == 0 && pair[0] < 0x80) {
+        return String::from_utf8(pairs.map(|pair| pair[0]).collect()).ok();
+    }
+    String::from_utf16(&read_units(bytes, 0, bytes.len() / 2).ok()?).ok()
+}
+
 fn read_u32(memory: &[u8], at: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(
         memory.get(at..at + 4).context("table out of bounds")?.try_into().unwrap(),
@@ -1103,14 +1140,18 @@ fn compile(
     let (at, parameters, body) = (at as usize, parameters as usize, body as usize);
     let (parameters, body) = {
         let data = memory.data(&*caller);
-        (read_units(data, at, parameters)?, read_units(data, at + parameters * 2, body)?)
-    };
-    if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
-        if let Some((pattern, flags)) = regexp_literal(&body) {
-            return literal_entry(caller, runtime, Literal::RegExp(pattern.to_vec(), flags.to_vec()));
+        let parameters = data.get(at..at + parameters * 2).context("source out of bounds")?;
+        let body = data.get(at + parameters.len()..at + parameters.len() + body * 2).context("source out of bounds")?;
+        if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+            let units = read_units(body, 0, body.len() / 2)?;
+            if let Some((pattern, flags)) = regexp_literal(&units) {
+                let literal = Literal::RegExp(pattern.to_vec(), flags.to_vec());
+                return literal_entry(caller, runtime, literal);
+            }
         }
-    }
-    let (Ok(parameters), Ok(body)) = (String::from_utf16(&parameters), String::from_utf16(&body))
+        (utf16_string(parameters), utf16_string(body))
+    };
+    let (Some(parameters), Some(body)) = (parameters, body)
     else {
         // Boa reads UTF-8; a lone surrogate cannot reach it unchanged.
         return Err(Failure::Report(UNSUPPORTED));
@@ -1163,16 +1204,30 @@ fn compile(
         _ => (kind, kind_and_flags, parameters, body),
     };
     let reusable = kind != DynamicKind::Module;
-    let key = (kind_and_flags, parameters.clone(), body.clone());
-    if let Some(entry) = caller.data().dynamic.as_ref().unwrap().linked.get(&key).filter(|_| reusable) {
-        return Ok(*entry);
-    }
+    let key_hash = {
+        let state = caller.data().dynamic.as_ref().unwrap();
+        let hash = reusable.then(|| std::hash::BuildHasher::hash_one(&state.linked_hasher, (kind_and_flags, parameters.as_str(), body.as_str())));
+        let linked = hash.and_then(|hash| state.linked.get(&hash)).and_then(|entries| {
+            entries.iter().find(|linked| {
+                linked.kind_and_flags == kind_and_flags && linked.parameters == parameters && linked.body == body
+            })
+        });
+        if let Some(linked) = linked {
+            return Ok(linked.entry);
+        }
+        hash
+    };
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
             return literal_entry(caller, runtime, literal);
         }
     }
     let names = link_names(caller, runtime, memory)?;
+    crate::timings::size("dynamic request names", names.len());
+    let names_key = {
+        let state = caller.data().dynamic.as_ref().unwrap();
+        (state.id, state.names_generation)
+    };
     let table_length = runtime
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*caller) as usize);
@@ -1183,9 +1238,7 @@ fn compile(
     // leaves untouched cost no memory. A unit that does not fit is compiled
     // again for a larger region.
     let mut reserve = 16 * 1024 + 3 * body.len();
-    let unit = loop {
-        let data_start = arena(caller, memory, reserve)?;
-        let request = DynamicRequest {
+    let mut request = DynamicRequest {
             kind,
             strict_caller: flags & 1 != 0,
             in_function: flags & 2 != 0,
@@ -1197,20 +1250,23 @@ fn compile(
             in_class: flags & 128 != 0,
             in_with: flags & 256 != 0,
             in_parameter_expressions: flags & 512 != 0,
-            parameters: parameters.clone(),
-            body: body.clone(),
-            names: names.clone(),
-            data_start,
+            parameters,
+            body,
+            names,
+            names_key,
+            data_start: 0,
             table_length,
         };
-        let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, request))? {
+    let unit = loop {
+        request.data_start = arena(caller, memory, reserve)?;
+        let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request))? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
                 // The SyntaxError a script sees has no location; the CLI
                 // names the module and the parser's position.
                 if kind == DynamicKind::Module && variant == Variant::Script {
-                    eprintln!("ferroscript: {parameters}: {message}");
+                    eprintln!("ferroscript: {}: {message}", request.parameters);
                 }
                 return Err(Failure::Report(SYNTAX_ERROR));
             }
@@ -1226,6 +1282,10 @@ fn compile(
         }
         reserve = unit.data.len() + 4096;
     };
+    // The names go back to the store's cache, which `register_names` then
+    // extends in place.
+    let DynamicRequest { parameters, body, names, .. } = request;
+    drop(names);
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
     let names = match interned_names(memory.data(&*caller), filter, &unit.names, &unit.wasm) {
@@ -1262,8 +1322,8 @@ fn compile(
         .context("dynamic entry")
         .map_err(Failure::Trap)?;
     let state = caller.data_mut().dynamic.as_mut().unwrap();
-    if reusable {
-        state.linked.insert(key, entry);
+    if let Some(hash) = key_hash {
+        state.linked.entry(hash).or_default().push(Linked { kind_and_flags, parameters, body, entry });
     }
     Ok(entry)
 }
@@ -1288,7 +1348,7 @@ pub struct ScriptUnit {
 /// the placement does not depend on the data's size.
 fn link_state(
     store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
-) -> Result<(wasmtime::Instance, wasmtime::Memory, Vec<(u32, Vec<u8>)>, u32, u32)> {
+) -> Result<(wasmtime::Instance, wasmtime::Memory, std::sync::Arc<Vec<(u32, Vec<u8>)>>, u32, u32)> {
     let runtime = store.as_context().data().dynamic.as_ref().context("dynamic state")?.runtime;
     let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
     let names = link_names(store, runtime, memory)?;
@@ -1312,6 +1372,10 @@ pub fn compile_script_unit(
     {
         let (_, _, names, data_start, table_length) = link_state(store)?;
         let names_before = names.len() as u32;
+        let names_key = {
+            let state = store.as_context().data().dynamic.as_ref().context("dynamic state")?;
+            (state.id, state.names_generation)
+        };
         let request = DynamicRequest {
             kind: DynamicKind::Script,
             strict_caller: false,
@@ -1327,10 +1391,11 @@ pub fn compile_script_unit(
             parameters: String::new(),
             body: source.to_owned(),
             names,
+            names_key,
             data_start,
             table_length: table_length as usize,
         };
-        let unit = match compiler(variant, options, request)? {
+        let unit = match compiler(variant, options, &request)? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
             Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
@@ -1702,15 +1767,23 @@ fn link_names(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
-) -> Result<Vec<(u32, Vec<u8>)>> {
-    let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
+) -> Result<std::sync::Arc<Vec<(u32, Vec<u8>)>>> {
+    let table = global_i32(caller, runtime, "fs_unit_names")? as u32;
     if table == 0 {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let data = memory.data(&*caller);
-    let count = read_u32(data, table)? as usize;
-    let mut names = Vec::with_capacity(count);
-    for i in 0..count {
+    let count = read_u32(data, table as usize)?;
+    // The table only grows (`register_names`) or moves, so the same address
+    // and count mean the same names.
+    if let Some((at, cached, names)) = &caller.as_context().data().dynamic.as_ref().unwrap().names {
+        if *at == table && *cached == count {
+            return Ok(names.clone());
+        }
+    }
+    let table = table as usize;
+    let mut names = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
         let offset = read_u32(data, table + 4 + i * 8)?;
         let length = read_u32(data, table + 8 + i * 8)? as usize;
         let start = offset as usize;
@@ -1719,6 +1792,11 @@ fn link_names(
             data.get(start..start + length * 2).context("name out of bounds")?.to_vec(),
         ));
     }
+    let names = std::sync::Arc::new(names);
+    let mut context = caller.as_context_mut();
+    let state = context.data_mut().dynamic.as_mut().unwrap();
+    state.names = Some((table as u32, count, names.clone()));
+    state.names_generation += 1;
     Ok(names)
 }
 
@@ -1735,7 +1813,11 @@ fn register_names(
         return Ok(());
     }
     let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
-    let mut existing = link_names(caller, runtime, memory)?;
+    let existing = link_names(caller, runtime, memory)?;
+    // Owned, so that the names can be appended in place below: the store's
+    // cache is the only other holder once requests are done.
+    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names = None;
+    let mut existing = std::sync::Arc::try_unwrap(existing).unwrap_or_else(|shared| (*shared).clone());
     let count = existing.len() + names.len();
     if global_i32(caller, runtime, "fs_unit_data_start")? == 0 {
         set_global_i32(caller, runtime, "fs_unit_data_start", names[0].0)?;
@@ -1773,6 +1855,9 @@ fn register_names(
         .write(&mut *caller, table, &(count as u32).to_le_bytes())
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     existing.extend(names.iter().cloned());
+    let existing = std::sync::Arc::new(existing);
+    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names =
+        Some((table as u32, count as u32, existing.clone()));
     // The hash index exists when the runtime looks names up by hash.
     let size = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
     if size == 0 {
@@ -1826,41 +1911,18 @@ fn insert(
 }
 
 type Reply = std::result::Result<crate::units::DynamicUnit, DynamicError>;
-type Job = (Variant, crate::JavascriptOptions, DynamicRequest, std::sync::mpsc::Sender<Result<Reply>>);
 
-/// Compile on the process's dynamic compiler thread, which has the compiler's
-/// large stack and keeps its runtime between requests.
+/// Compile on a compiler thread (`units::on_compiler_thread`), which has the
+/// compiler's large stack and keeps its runtime view between requests,
+/// shared with the process's other compiles.
 fn compiler(
     variant: Variant,
     options: crate::JavascriptOptions,
-    request: DynamicRequest,
+    request: &DynamicRequest,
 ) -> Result<Reply> {
-    use std::sync::{Mutex, OnceLock, mpsc};
-    static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
-    let jobs = JOBS.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("ferroscript-dynamic".into())
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || {
-                for (variant, options, request, reply) in receiver {
-                    let result = crate::units::runtime(variant, options)
-                        .map(|runtime| runtime.compile_dynamic(&request));
-                    let _ = reply.send(result);
-                }
-            })
-            .expect("dynamic compiler thread");
-        Mutex::new(sender)
-    });
-    let (reply, result) = mpsc::channel();
-    jobs.lock()
-        .map_err(|_| anyhow::anyhow!("dynamic compiler poisoned"))?
-        .send((variant, options, request, reply))
-        .map_err(|_| anyhow::anyhow!("dynamic compiler stopped"))?;
-    match result.recv() {
-        Ok(result) => result,
-        Err(_) => bail!("dynamic compiler stopped"),
-    }
+    crate::units::on_compiler_thread(|| {
+        crate::units::runtime(variant, options).map(|runtime| runtime.compile_dynamic(request))
+    })
 }
 
 #[cfg(test)]

@@ -286,8 +286,10 @@ are byte-identical to before.
   Proxy targets, for-in) and `tests/cli.rs`
   `inline_scripts_read_keys_created_at_run_time`, match QuickJS-NG and
   apply to any fix.
-- **Compilation.** A process-wide compiler thread with the compiler's stack
-  keeps its runtime between requests. A unit's view of the runtime holds
+- **Compilation.** Compiler threads with the compiler's stack keep their
+  runtime views between requests (`units::on_compiler_thread`: a pool of
+  up to two idle threads, shared by dynamic units and the library's compile
+  entries). A unit's view of the runtime holds
   function signatures and the few bodies the passes read (`READ_BODIES`);
   the baseline drops every other body and its locals once, so forking a
   unit copies no runtime code, and the passes take the forked module rather

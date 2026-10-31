@@ -12,3 +12,9 @@ statement, which preserves directive-prologue boundaries and control flow.
 `UTF8Input` reads its input 8 KiB at a time instead of through
 `Read::bytes`, which made a `read` call for every byte; the characters it
 returns are unchanged.
+
+String literals take runs of plain ASCII characters (up to the closing
+quote, a backslash, a line end or a non-ASCII character) from the input's
+buffer in one step (`ReadChar::take_ascii_run`, implemented by `UTF8Input`);
+the literal's units and the cursor's position are the same as reading them
+one at a time.

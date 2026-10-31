@@ -3002,6 +3002,7 @@ name = "tarnik-ast"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "foldhash 0.2.0",
  "indexmap 2.14.2",
  "similar",
  "slotmap",
