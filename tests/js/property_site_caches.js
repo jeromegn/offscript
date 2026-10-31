@@ -236,4 +236,40 @@ check(hop.call(keyed, keyObject), true, 'hasOwnProperty object key');
 var threw2 = false;
 try { hop.call(null, 'x'); } catch (error) { threw2 = error instanceof TypeError; }
 check(threw2, true, 'hasOwnProperty on null');
+
+// Inherited reads on dictionary receivers (more than 64 keys).
+function Wide() { for (var w = 0; w < 70; w++) this['w' + w] = w; }
+Wide.prototype.method = function () { return 'Wide.method'; };
+Object.defineProperty(Wide.prototype, 'getterName', { get: function () { return 'got:' + this.w1; } });
+function callMethod(o) { return o.method(); }
+function readGetter(o) { return o.getterName; }
+function readAbsent(o) { return o.nowhere; }
+var wide = new Wide(), wide2 = new Wide();
+check(repeat(30, function () { return callMethod(wide); }), 'Wide.method', 'dictionary receiver, prototype method');
+check(repeat(30, function () { return readGetter(wide); }), 'got:1', 'dictionary receiver, prototype getter');
+check(repeat(30, function () { return readAbsent(wide); }), undefined, 'dictionary receiver, absent name');
+check(callMethod(wide2), 'Wide.method', 'another dictionary receiver');
+wide.method = function () { return 'own'; };
+check(callMethod(wide), 'own', 'dictionary receiver gains the name');
+check(callMethod(wide2), 'Wide.method', 'the other keeps the prototype method');
+Wide.prototype.nowhere = 'somewhere';
+check(readAbsent(wide2), 'somewhere', 'absent name added to the prototype');
+Object.setPrototypeOf(wide2, { method: function () { return 'swapped'; } });
+check(callMethod(wide2), 'swapped', 'dictionary receiver prototype replaced');
+check(readAbsent(wide2), undefined, 'absent on the new prototype');
+var wideNull = new Wide(); Object.setPrototypeOf(wideNull, null);
+check(readAbsent(wideNull), undefined, 'dictionary receiver without a prototype');
+
+// for-in over compact maps answers enumerability from the slot.
+function forInKeys(o) { var r = []; for (var k in o) r.push(k); return r.join(); }
+var enumerated = { a: 1, b: 2, c: 3 };
+check(forInKeys(enumerated), 'a,b,c', 'for-in compact');
+var enumChild = Object.create(enumerated); enumChild.d = 4; enumChild.a = 5;
+check(forInKeys(enumChild), 'd,a,b,c', 'for-in shadowing');
+var enumDeleted = { x: 1, y: 2 }, enumSeen = [];
+for (var ek in enumDeleted) { enumSeen.push(ek); if (ek === 'x') delete enumDeleted.y; }
+check(enumSeen.join(), 'x', 'for-in deletion during enumeration');
+var enumHidden = Object.create({ hidden: 1 });
+Object.defineProperty(enumHidden, 'hidden', { value: 2, enumerable: false });
+check(forInKeys(enumHidden), '', 'non-enumerable own shadows enumerable inherited');
 print('ok');

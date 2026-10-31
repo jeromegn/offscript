@@ -357,3 +357,35 @@ of watched maps to start an epoch too, and the runtime changes attributes in
 place in many places (literal accessors, `defineProperty`, freeze and seal);
 `octane-typescript` takes the general path for about 200 K adds per
 iteration, at most 0.7% of its instructions.
+
+## Dictionary receivers' inherited names
+
+A dictionary receiver (an instance with more than 64 keys, or any layout
+after the shape table filled) reading a name its prototypes hold, such as a
+method, took the complete lookup every time: the own lookup missed and
+`fs_read_named_property_slow` walked the chain. `fs_read_dictionary_at`'s
+own lookup is complete (`fs_dictionary_index`: the key filter, the global
+index, or a scan), so when it misses the receiver lacks the name exactly as
+a matched shape proves for a compact receiver. The inherited part now uses
+the compact receivers' records under one receiver word,
+`FS_DICTIONARY_RECEIVER` (-6, shared by every dictionary): the cell's
+modes, the watched chain from the receiver's first prototype, and the chain
+cache, which serves every dictionary receiver with that prototype.
+
+Since run-time names (object-model-2), `octane-typescript` fills the shape
+table's key words (262,119 of 262,144, at 14,532 shapes) in its first
+iteration: run-time-named tables stay compact up to 64 keys, and each shape
+copies its whole key list. Later layouts, among them the 19-key `Emitter`
+whose methods the emitter calls on itself, are dictionaries, and on trunk
+`cd2dd7ae` 1.08 M reads per iteration missed a dictionary receiver's own map
+and walked (test262-profile build: 27.97 G -> 27.12 G instructions per
+iteration, -3.0%). The shape budget is the object model's.
+
+## for-in's enumerability check
+
+for-in tests each key's enumerability as it reaches it
+(`fs_is_own_enumerable_string`), through `get_own_property`, which makes a
+`Property` record for a compact map's slot. A plain Object's compact map
+holds only enumerable data properties, so its slot answers directly: 226 K
+fewer records per `tooling-babel-parser` iteration (its harness walks the
+AST with for-in), -0.4% instructions.

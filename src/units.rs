@@ -3645,6 +3645,22 @@ print(eval("var local = read(10); local * 2"));"#;
         }
     }
 
+    /// Property sites and scalar adapters preserve behavior in linked scripts
+    /// and in code compiled after the runtime starts.
+    #[test]
+    fn inherited_reads_and_self_tail_calls_linked_and_dynamic() {
+        for (script, expected) in [
+            (include_str!("../tests/js/scalar-self-tail-calls.js"), "ok\n"),
+            (include_str!("../tests/js/dictionary-inherited-mutations.js"), ""),
+        ] {
+            let dynamic = format!("(0, eval)({});", serde_json::to_string(script).unwrap());
+            for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+                assert_eq!(run_units(options, &[script]), [expected]);
+                assert_eq!(run_units(options, &[&dynamic, "print(1);"]), [expected, "1\n"]);
+            }
+        }
+    }
+
     /// Escapes in string literals: hex digits only (`\u+041` is a
     /// SyntaxError, as the grammar's Hex4Digits requires), and literals that
     /// end an expression in arrays, objects and calls (Boa's shortcut).
