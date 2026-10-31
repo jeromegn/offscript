@@ -249,3 +249,30 @@ iteration (test262-profile build, instructions for the whole iteration):
 The cache now has 4,096 entries. It is linear memory of the runtime
 instance, untouched (and so not resident) until entries are written, at most
 96 KB per store.
+
+## Constructor first stores
+
+`function K(o) { this.o = o; }`: every `new K(o)` adds `o` to an empty
+object, so the store site's own slot never matches. The add (the third
+step's recorded shape and watched chain) is now on the raw store path too:
+the receiver's shape is the one the site added to, the record's epoch and
+first prototype hold, the shape's last transition is by the name, and the
+value goes into the next slot of the values array, which grows as
+`fs_compact_append` grows it (the first property allocates three slots).
+Anything else, including a transition that is not the shape's last one,
+misses to `set_property_value_miss`, which also consults the chain cache.
+
+Per `new` (unit mode, `t = new K(o)` minus `t = new E(o)` with an empty `E`,
+release): the first store costs 1,973 instructions on trunk; 667 with the
+third step's add cache and 415 with this path (test262-profile build), of
+which the values array's allocation is most. Per iteration, test262-profile
+build: `tooling-acorn` -1.5%, `tooling-babel-parser` -2.1%,
+`octane-typescript` -0.15%; `micro-props` +1.3% (its own stores pay for the
+longer function).
+
+Not cached: an add whose prototype has the name as a writable data property
+(`K.prototype.o = null; this.o = o` shadows it). That needs attribute changes
+of watched maps to start an epoch too, and the runtime changes attributes in
+place in many places (literal accessors, `defineProperty`, freeze and seal);
+`octane-typescript` takes the general path for about 200 K adds per
+iteration, at most 0.7% of its instructions.
