@@ -86,8 +86,8 @@ for source files with another extension.
 
 `serve` and `compile --runtime http` need the `http` Cargo feature. HTTP TypeScript
 requires `--mode js`; the native compiler does not yet lower those APIs. The
-general CLI defaults to a **2 MiB initial GC heap**, adjustable with
-`--gc-heap-mib`; this is not a memory cap. Existing library/benchmark defaults stay
+general CLI defaults to a **4 MiB initial GC heap** for `run` and `repl` (2 MiB
+for `serve`), adjustable with `--gc-heap-mib`; this is not a memory cap. Existing library/benchmark defaults stay
 at 8 MiB. `run --fuel N` optionally bounds guest execution. Server timeouts and
 concurrency can be set with `--timeout-ms`, `--max-requests`, and `--workers`.
 The existing `ferroscript-http` diagnostic tool retains isolated compiler-process

@@ -80,9 +80,9 @@ pub use benchmark::profile_workload;
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
 pub use deno::{DenoBenchmark, benchmark_deno};
 pub use host::{
-    Execution, GC_HEAP_GROWTH_TARGET_PERCENT, GUEST_THREAD_STACK_BYTES, MAX_CALL_DEPTH_EXPORT,
+    Execution, GC_HEAP_GROWTH_TARGET_PERCENT, GUEST_THREAD_STACK_BYTES, GcHeapPolicy, MAX_CALL_DEPTH_EXPORT,
     MICROTASK_BUDGET_EXPORT, RECOMMENDED_STACK_PER_CALL, RunOptions, WASM_STACK_BYTES,
-    configure_gc_heap, execute, execute_javascript, execute_javascript_module,
+    configure_gc_heap, configure_gc_heap_policy, execute, execute_javascript, execute_javascript_module,
     guest_thread_builder, run_cached_program, run_page, run_program, run_program_for,
     set_max_call_depth, set_microtask_budget, PageScript, runtime_config, with_guest_stack,
 };

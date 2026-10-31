@@ -9319,9 +9319,12 @@ pub fn generate_module() -> WatModule {
         }
         // Large fixed-length buffers keep their data in the runtime's linear
         // memory (LinearBytes, docs/memory.md). The free runs form a list
-        // sorted by address; a run's first two words are its page count and
-        // the next run's address (0 ends the list: page 0 holds the
-        // runtime's data and is never free).
+        // sorted by address; a run's first two words are its page count,
+        // with bit 30 set when the run holds data, and the next run's address
+        // (0 ends the list: page 0 holds the runtime's data and is never
+        // free). A clean run is zero but for its own first two words: the
+        // host discarded its pages when it reported the buffer dead, so they
+        // are not resident either.
         static mut fs_linear_threshold: i32 = 262144;
         static mut fs_linear_free_head: i32 = 0;
         // Pages taken since the last collection this allocator asked for:
@@ -9347,22 +9350,20 @@ pub fn generate_module() -> WatModule {
         fn fs_linear_bytes(length: i32) -> Nullable<LinearBytes> {
             let pages: i32 = ((length - 1) >> 16) + 1;
             fs_linear_reclaim();
-            let address: i32 = fs_linear_take(pages);
+            let address: i32 = fs_linear_take(pages, length);
             if address == 0 && fs_linear_pressure >= 1024 {
                 // 64 MiB of large buffers since the last such collection:
                 // find the dead ones before growing memory again.
                 fs_linear_pressure = 0;
                 fs_weak_collect();
                 fs_linear_reclaim();
-                address = fs_linear_take(pages);
+                address = fs_linear_take(pages, length);
             }
             if address == 0 {
                 let first: i32 = fs_linear_grow(pages);
                 // Addresses stay below 2 GiB, so they compare as signed i32.
                 if first < 0 || first > 32768 - pages { return null; }
                 address = first << 16;
-            } else {
-                fs_linear_fill(address, 0, length);
             }
             fs_linear_pressure += pages;
             let id: f64 = ((address >> 16) as f64) * 131072.0 + (pages as f64);
@@ -9370,20 +9371,24 @@ pub fn generate_module() -> WatModule {
         }
         // The first free run of at least `pages` pages, its head split off
         // and taken, or 0.
-        fn fs_linear_take(pages: i32) -> i32 {
+        fn fs_linear_take(pages: i32, length: i32) -> i32 {
             let previous: i32 = 0;
             let run: i32 = fs_linear_free_head;
             while run != 0 {
-                let size: i32 = memory::<i32>[run];
+                let word: i32 = memory::<i32>[run];
+                let size: i32 = word & 1073741823;
                 let next: i32 = memory::<i32>[run + 4];
                 if size >= pages {
                     let rest: i32 = next;
                     if size > pages {
                         rest = run + (pages << 16);
-                        memory::<i32>[rest] = size - pages;
+                        memory::<i32>[rest] = (size - pages) | (word & 1073741824);
                         memory::<i32>[rest + 4] = next;
                     }
                     if previous == 0 { fs_linear_free_head = rest; } else { memory::<i32>[previous + 4] = rest; }
+                    // The buffer must read as zero.
+                    if word & 1073741824 != 0 { fs_linear_fill(run, 0, length); }
+                    else { memory::<i32>[run] = 0; memory::<i32>[run + 4] = 0; }
                     return run;
                 }
                 previous = run;
@@ -9393,7 +9398,7 @@ pub fn generate_module() -> WatModule {
         }
         // Return a run to the list, merged with free neighbours. Its pages
         // stay resident until they are reused.
-        fn fs_linear_release(address: i32, pages: i32) {
+        fn fs_linear_release(address: i32, pages: i32, dirty: i32) {
             let previous: i32 = 0;
             let next: i32 = fs_linear_free_head;
             while next != 0 && next < address {
@@ -9402,27 +9407,40 @@ pub fn generate_module() -> WatModule {
             }
             let size: i32 = pages;
             if next != 0 && address + (pages << 16) == next {
-                size = size + memory::<i32>[next];
-                next = memory::<i32>[next + 4];
+                // Absorb the following run; its two words become data.
+                let following: i32 = memory::<i32>[next];
+                size = size + (following & 1073741823);
+                dirty = dirty | (following & 1073741824);
+                let after: i32 = memory::<i32>[next + 4];
+                memory::<i32>[next] = 0;
+                memory::<i32>[next + 4] = 0;
+                next = after;
             }
-            if previous != 0 && previous + (memory::<i32>[previous] << 16) == address {
-                memory::<i32>[previous] = memory::<i32>[previous] + size;
-                memory::<i32>[previous + 4] = next;
-                return;
+            if previous != 0 {
+                let preceding: i32 = memory::<i32>[previous];
+                if previous + ((preceding & 1073741823) << 16) == address {
+                    memory::<i32>[previous] = ((preceding & 1073741823) + size) | (preceding & 1073741824) | dirty;
+                    memory::<i32>[previous + 4] = next;
+                    return;
+                }
             }
-            memory::<i32>[address] = size;
+            memory::<i32>[address] = size | dirty;
             memory::<i32>[address + 4] = next;
             if previous == 0 { fs_linear_free_head = address; } else { memory::<i32>[previous + 4] = address; }
         }
         // Free the runs of the LinearBytes the collector found dead: their
         // sentinels' kind is -1 and their id the first page times 2^17 plus
         // the page count (docs/host-contract.md, `ferroscript:weak`).
+        // A host that discarded the run's pages (so they are zero and not
+        // resident) adds 2^40 to the id.
         fn fs_linear_reclaim() {
             let id: f64 = fs_weak_pop_cell(-1);
             while id >= 0.0 {
+                let dirty: i32 = 1073741824;
+                if id >= 1099511627776.0 { id = id - 1099511627776.0; dirty = 0; }
                 let quotient: f64 = id / 131072.0;
                 let page: i32 = floor!(quotient) as i32;
-                fs_linear_release(page << 16, (id - (page as f64) * 131072.0) as i32);
+                fs_linear_release(page << 16, (id - (page as f64) * 131072.0) as i32, dirty);
                 id = fs_weak_pop_cell(-1);
             }
         }

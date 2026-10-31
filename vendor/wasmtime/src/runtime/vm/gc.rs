@@ -141,6 +141,12 @@ impl GcStore {
             .capacity_required_for_live_bytes(self.last_post_gc_allocated_bytes.unwrap_or(0))
     }
 
+    /// Ferroscript: the heap capacity that `bytes` of new objects require,
+    /// with the collector's reserve (both semi-spaces for a copying heap).
+    pub fn capacity_required_for_bytes(&self, bytes: usize) -> usize {
+        self.gc_heap.capacity_required_for_live_bytes(bytes)
+    }
+
     /// Asynchronously perform garbage collection within this heap.
     pub async fn gc(
         &mut self,

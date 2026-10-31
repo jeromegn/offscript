@@ -581,21 +581,71 @@ pub fn with_guest_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
 
 /// The share of the GC heap that the last collection's live set, with the
 /// copying collector's reserve (twice the live bytes), uses right after the
-/// heap grows: 33% makes each semi-space three times the live set. Wasmtime's
-/// default doubles the heap instead, which leaves it four to eight times the
-/// live set (docs/gc-heap.md).
+/// heap grows (`Store::set_gc_heap_growth_target`): 33% makes each semi-space
+/// three times the live set, at every heap size. Wasmtime's default doubles
+/// the heap instead, which leaves it four to eight times the live set
+/// (docs/gc-heap.md).
 pub const GC_HEAP_GROWTH_TARGET_PERCENT: u8 = 33;
 
+/// A GC heap sized by its live set L (the bytes the last collection kept), for
+/// embedders that want a tighter heap for large live sets or a hard cap
+/// ([`configure_gc_heap_policy`]): each copying semi-space becomes
+/// `small_ratio_percent` percent of L while L is at most `small_live_bytes`,
+/// `large_ratio_percent` percent from `large_live_bytes`, and in between a
+/// ratio falling linearly in log(L). The heap collects rather than grows while
+/// each semi-space keeps half of that headroom after the allocation, grows by
+/// at least a quarter of its size, and never grows past `max_capacity_bytes`
+/// (`None`: only the store's resource limiter bounds it), collecting instead.
+/// A copying collector keeps both semi-spaces resident, so the heap's resident
+/// size is about twice the ratio times L.
+///
+/// The default is three times the live set at every size, the proportion of
+/// [`configure_gc_heap`]. Ferroscript's own stores keep that: tighter large
+/// ratios save memory on large live sets for more collection work, and the
+/// user chose no collection cost (docs/memory.md has the measurements; 200%
+/// from 64 MiB live cuts splay's peak by a third for 11% more instructions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GcHeapPolicy {
+    pub small_ratio_percent: u32,
+    pub small_live_bytes: usize,
+    pub large_ratio_percent: u32,
+    pub large_live_bytes: usize,
+    pub max_capacity_bytes: Option<usize>,
+}
+
+impl Default for GcHeapPolicy {
+    fn default() -> Self {
+        Self {
+            small_ratio_percent: 300,
+            small_live_bytes: 4 << 20,
+            large_ratio_percent: 300,
+            large_live_bytes: 64 << 20,
+            max_capacity_bytes: None,
+        }
+    }
+}
+
 /// Ferroscript's GC heap policy for a store: grow in proportion to the live
-/// set rather than doubling. The heap still grows only when a collection
-/// leaves less than half of it free (Wasmtime's grow-or-collect heuristic).
-/// The stores this crate creates for scripts call it; an embedder creating
-/// its own store should too, and can override it afterwards with
-/// `Store::set_gc_heap_growth_target`.
+/// set ([`GC_HEAP_GROWTH_TARGET_PERCENT`]) rather than doubling. The heap
+/// still grows only when a collection leaves less than half of it free
+/// (Wasmtime's grow-or-collect heuristic). The stores this crate creates for
+/// scripts call it; an embedder creating its own store should too, or call
+/// [`configure_gc_heap_policy`] instead.
 pub fn configure_gc_heap<T>(store: &mut Store<T>) {
     store
         .set_gc_heap_growth_target(Some(GC_HEAP_GROWTH_TARGET_PERCENT))
         .expect("the growth target is in range");
+}
+
+/// Size `store`'s GC heap by `policy`. Fails if a ratio is not above 100%.
+pub fn configure_gc_heap_policy<T>(store: &mut Store<T>, policy: GcHeapPolicy) -> wasmtime::Result<()> {
+    store.set_gc_heap_live_policy(Some((
+        policy.small_ratio_percent,
+        policy.small_live_bytes,
+        policy.large_ratio_percent,
+        policy.large_live_bytes,
+        policy.max_capacity_bytes.unwrap_or(0),
+    )))
 }
 
 /// Ferroscript's default Wasmtime configuration, without fuel metering.
