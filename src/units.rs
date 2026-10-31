@@ -2951,10 +2951,13 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest) -> R
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer };
     let (mut module, site_functions, _) = unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy)?;
-    lower_tables(&mut module, runtime, request.table_length)?;
     jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    // Scalar argument lowering moves these bodies into fs_scalar_body_* and
+    // leaves adapters under the original names. Install the sites first,
+    // as finish_unit does, so the implementation keeps the same cache cells.
+    lower_tables(&mut module, runtime, request.table_length)?;
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
@@ -3858,6 +3861,70 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_scalar_bodies_keep_property_sites() {
+        on_compiler_thread(|| {
+            let runtime = runtime(Variant::Script, crate::JavascriptOptions::default())?;
+            let source = "function propertySites(object, value) { object.field = value; return object.field + object.method(); }";
+            let artifact = runtime.compile_lazy_program(&[source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
+            let program = artifact.lazy_program.context("deferred property body")?;
+            assert_eq!(program.functions(), 1);
+            let request = crate::lazy::LazyRequest {
+                batch: program.functions[0].batch,
+                program,
+                // This body has no outer free bindings. Let its own unit
+                // place the property names after the runtime's data.
+                names: Default::default(),
+                names_key: (u64::MAX, 0),
+                data_start: runtime.manifest.data_end,
+                table_length: runtime.manifest.tables["$fs_js_code_table"].functions.len(),
+            };
+            let unit = runtime.compile_lazy(&request).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let mut imports = BTreeSet::new();
+            for payload in wasmparser::Parser::new(0).parse_all(&unit.wasm) {
+                if let wasmparser::Payload::ImportSection(section) = payload? {
+                    for import in section.into_imports() {
+                        imports.insert(import?.name.to_owned());
+                    }
+                }
+            }
+            assert!(imports.contains("table/fs_scalar_code_table"), "scalar lowering must run");
+            for name in ["fs_read_named_property_at", "fs_read_method_at", "set_property_value_at"] {
+                assert!(imports.contains(&format!("func/{name}")), "missing cached {name}");
+            }
+            for name in ["fs_read_named_property", "fs_get_call_property", "set_property_value"] {
+                assert!(!imports.contains(&format!("func/{name}")), "uncached {name} survived scalar lowering");
+            }
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn lazy_property_sites_preserve_mutation_and_invalidation() {
+        let sources = [
+            include_str!("../tests/js/property_site_caches.js"),
+            include_str!("../tests/js/method-holder-sites.js"),
+            include_str!("../tests/js/dictionary-inherited-mutations.js"),
+            include_str!("../tests/js/property-site-hints.js"),
+        ];
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for source in sources {
+                let eager = on_compiler_thread(|| runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {})).unwrap();
+                let (store, _, result) = testing::start(options, &eager.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let expected = store.data().stdout.clone();
+                for batch_bytes in [64 * 1024, 1] {
+                    let lazy = crate::lazy::LazyOptions { batch_bytes, ..Default::default() };
+                    let artifact = on_compiler_thread(|| runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &lazy)).unwrap();
+                    assert!(artifact.lazy_program.as_ref().unwrap().functions() > 0, "property cases must exercise deferred bodies");
+                    let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                    assert_eq!(result.unwrap(), 0, "{options:?}, batch_bytes={batch_bytes}");
+                    assert_eq!(store.data().stdout, expected, "{options:?}, batch_bytes={batch_bytes}");
+                }
+            }
+        }
+    }
 
     /// Compile each script as a unit against one runtime and run it in a
     /// fresh store; units must behave as the whole program would.
