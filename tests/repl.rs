@@ -65,6 +65,16 @@ fn regular_expressions_share_the_first_cells_engine() {
 }
 
 #[test]
+fn encoded_data_literals_keep_values_and_names_across_cells() {
+    let mut r = Repl::new(Some(2 * 1024 * 1024)).unwrap();
+    let values = (0..300).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+    let literal = format!("({{ text: 'retained-é', list: [{values}], nested: {{ value: -0 }} }})");
+    assert_eq!(r.evaluate(&format!("var encoded = {literal}; var saved = encoded; console.log(encoded.text, encoded.list[299]);")).unwrap(), "retained-é 299\n");
+    assert_eq!(r.evaluate("var keyed = {}; keyed[encoded.text] = 7; encoded.list[0] = 'changed'; console.log(encoded === saved, keyed['retained-é'], Object.is(encoded.nested.value, -0));").unwrap(), "true 7 true\n");
+    assert_eq!(r.evaluate(&format!("var fresh = {literal}; console.log(saved.text, saved.list[0], fresh.list[0], fresh !== saved, fresh.nested !== saved.nested, keyed[fresh.text]);")).unwrap(), "retained-é changed 0 true true 7\n");
+}
+
+#[test]
 fn constructors_keep_cell_local_caches_and_captured_state() {
     let mut r = Repl::new(Some(2 * 1024 * 1024)).unwrap();
     assert_eq!(r.evaluate(r#"

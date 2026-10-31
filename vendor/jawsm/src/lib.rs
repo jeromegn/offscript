@@ -11043,39 +11043,29 @@ impl<'a> Visitor<'a> for WasmTranslator {
     }
 }
 
-pub fn generate_data_string(pairs: &[(usize, Vec<u8>)]) -> Vec<u8> {
-    let mut result: Vec<u8> = Vec::new();
+pub fn generate_data_string<'a, I>(pairs: I) -> Vec<u8>
+where
+    I: IntoIterator<Item = &'a (usize, Vec<u8>)>,
+    I::IntoIter: Clone,
+{
+    let pairs = pairs.into_iter();
+    let count = pairs.clone().count();
+    let mut result: Vec<u8> = Vec::with_capacity(4 + count * 8);
 
     // First 4 bytes - length of entries (little-endian)
-    let len = pairs.len() as i32;
-    result.append(&mut vec![
-        (len & 0xff) as u8, // Least significant byte first
-        ((len >> 8) & 0xff) as u8,
-        ((len >> 16) & 0xff) as u8,
-        ((len >> 24) & 0xff) as u8, // Most significant byte last
-    ]);
+    result.extend_from_slice(&(count as i32).to_le_bytes());
 
     // For each pair, add offset (4 bytes) and length (4 bytes)
     for (offset, str) in pairs {
         let offset = *offset as i32;
-        result.append(&mut vec![
-            (offset & 0xff) as u8, // Least significant byte first
-            ((offset >> 8) & 0xff) as u8,
-            ((offset >> 16) & 0xff) as u8,
-            ((offset >> 24) & 0xff) as u8, // Most significant byte last
-        ]);
+        result.extend_from_slice(&offset.to_le_bytes());
 
         // length needs to be divided by 2 cause we're dealing with UTF-16 strings
         if str.len() % 2 == 1 {
             panic!("A data string has length not dividable by 2, it's not an UTF-16 string");
         }
         let len = (str.len() as i32) / 2;
-        result.append(&mut vec![
-            (len & 0xff) as u8, // Least significant byte first
-            ((len >> 8) & 0xff) as u8,
-            ((len >> 16) & 0xff) as u8,
-            ((len >> 24) & 0xff) as u8, // Most significant byte last
-        ]);
+        result.extend_from_slice(&len.to_le_bytes());
     }
 
     result
