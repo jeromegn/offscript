@@ -459,6 +459,8 @@ fn start_scripts_options(
                     .translate_script(prelude)
                     .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
             }
+            // The program's own scripts follow the preludes.
+            translator.program_functions = Some(translator.translated_functions.len());
         }
         if Some(index) == program_start {
             if let Some(init) = translator.function_stack.last_mut() {
@@ -821,7 +823,19 @@ pub(crate) fn finish_with_partition(
     // Code indices are final: mark closures that need no call protocol.
     let call_protocol_stats = function_table_stats
         .is_some()
-        .then(|| time("call protocol", || crate::call_protocol::mark(&mut module, None, &Default::default())))
+        .then(|| {
+            // Direct calls only in the program's own code: the runtime's
+            // preludes would make every program carry them.
+            let program: std::collections::BTreeSet<String> = translator
+                .program_functions
+                .map(|start| translator.translated_functions[start..].to_vec())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            time("call protocol", || {
+                crate::call_protocol::mark(&mut module, None, &Default::default(), false, Some(&program))
+            })
+        })
         .transpose()?;
     let typed_call_stats = (call_argument_stats.is_some()
         && matches!(partition, Partition::Whole))

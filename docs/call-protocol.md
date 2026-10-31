@@ -163,6 +163,43 @@ before Wasmtime's trap (trunk 5,675), getters 2,250 (2,000), Proxy `get`
 2,375 (2,100), `map` 1,775 (1,375), so the default limit of 1,000 keeps at
 least the trunk's headroom.
 
+### Direct calls
+
+A call whose callee is read through a name (`get_variable`, `fs_global_get`
+or a binding local) that exactly one marked function has (`$f-N` is named
+`f`, so mostly a function declaration) calls that function's scalar body
+directly when the value read is that function (`call_protocol::direct_calls`):
+
+```text
+callee = <the name, read as before>
+f = fs_direct_target(callee, CODE)   ;; Function with code CODE, marked, of the
+                                     ;; running realm and strictness, or null
+if f is null: fs_call_scalar(callee, ...)          ;; exactly the old call
+else:         fs_scalar_body_f(f.scope, this, ...) ;; a direct call
+```
+
+The check is on the value actually read, so it holds whatever rebinds the
+name: assignment, `globalThis.f = ...`, `defineProperty`, a later script's
+declaration or another realm's function (agent/global-reads' "Design 1").
+A direct call costs no table dispatch and lets Wasmtime inline small
+callees. Operands both branches evaluate (one runs) are locals, globals
+(pooled constants), constants or a local Number boxed. Only the program's
+own functions get direct sites (`JAWSM::program_functions`): the runtime's
+preludes would add about 16 KB to every program. Units are all program.
+
+### Parameters without a parameter environment
+
+A function whose parameters are not simple gets a separate parameter scope
+(`fs_predeclare_parameter`), which keeps every binding in a dynamic scope,
+always creates an `arguments` object (whose `callee` reads
+`current_function`, so the function is never marked) and is opaque to the
+binding optimizer. A trailing rest identifier is not a parameter
+expression, and a default that creates no closure, contains no `yield`,
+`await`, `super`, `arguments` or `eval`, and reads no parameter at or after
+its own position and no name the body declares cannot observe the parameter
+scope; such lists now take the simple path, where the binding optimizer
+keeps the bindings in locals and drops an unread `arguments` object.
+
 ## Why it is unobservable
 
 During a marked call:

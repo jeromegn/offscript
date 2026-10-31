@@ -71,6 +71,44 @@ pub fn contains_eval_identifier_for_arguments_mapping<N: VisitWith>(node: &N) ->
     node.visit_with(&mut ContainsEvalIdentifier).is_break()
 }
 
+/// Whether a default parameter value can be evaluated in the function's own
+/// scope, without a parameter environment: it creates no closure (function,
+/// arrow, class or method), contains no `yield`, `await`, `super`,
+/// `arguments` or `eval` (which could observe or capture the parameter
+/// scope), and every name it reads is `allowed` (not a parameter at or after
+/// its own position, which would be in its TDZ, and not a name the body
+/// declares, which the parameter scope cannot see).
+fn default_needs_no_parameter_scope<N: VisitWith>(node: &N, allowed: &dyn Fn(Sym) -> bool) -> bool {
+    struct Detector<'a>(&'a dyn Fn(Sym) -> bool);
+
+    impl<'ast> Visitor<'ast> for Detector<'_> {
+        type BreakTy = ();
+
+        fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<Self::BreakTy> {
+            let sym = node.sym();
+            if sym == Sym::ARGUMENTS || sym == Sym::EVAL || !(self.0)(sym) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+        fn visit_function_expression(&mut self, _: &'ast boa_ast::function::FunctionExpression) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_arrow_function(&mut self, _: &'ast boa_ast::function::ArrowFunction) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_async_arrow_function(&mut self, _: &'ast boa_ast::function::AsyncArrowFunction) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_async_function_expression(&mut self, _: &'ast boa_ast::function::AsyncFunctionExpression) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_generator_expression(&mut self, _: &'ast boa_ast::function::GeneratorExpression) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_async_generator_expression(&mut self, _: &'ast boa_ast::function::AsyncGeneratorExpression) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_class_expression(&mut self, _: &'ast boa_ast::function::ClassExpression) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_object_method_definition(&mut self, _: &'ast boa_ast::expression::literal::ObjectMethodDefinition) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_yield(&mut self, _: &'ast boa_ast::expression::Yield) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_await(&mut self, _: &'ast boa_ast::expression::Await) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_super_call(&mut self, _: &'ast boa_ast::expression::SuperCall) -> ControlFlow<()> { ControlFlow::Break(()) }
+        fn visit_super_property_access(&mut self, _: &'ast boa_ast::expression::access::SuperPropertyAccess) -> ControlFlow<()> { ControlFlow::Break(()) }
+    }
+
+    !node.visit_with(&mut Detector(allowed)).is_break()
+}
+
 /// Whether a reference to `undefined` in this script may resolve to anything
 /// but the global object's `undefined`, a non-writable, non-configurable data
 /// property whose value is undefined (no global declaration can replace it:
@@ -1419,6 +1457,9 @@ pub struct WasmTranslator {
     pub function_name_counters: HashMap<String, u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
+    /// Where the program's own functions start in `translated_functions`
+    /// (the runtime's JavaScript preludes come first), when there is one.
+    pub program_functions: Option<usize>,
     /// Host-supplied type hints keyed by the address of a parsed function
     /// body; translation records each matched function under its Wasm name
     /// in `translated_function_hints`.
@@ -1604,6 +1645,7 @@ impl WasmTranslator {
             may_use_intl: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
+            program_functions: None,
             function_hints: HashMap::new(),
             translated_function_hints: HashMap::new(),
             strict_hinted_functions: HashSet::new(),
@@ -3601,14 +3643,27 @@ impl WasmTranslator {
         );
         let has_annex_b_block_functions = !self.strict && has_annex_b_block_function(body);
         // Literals and references to non-parameter identifiers cannot observe
-        // a parameter TDZ or capture the parameter environment. Any other
-        // default expression, pattern or rest binding stays on checked paths.
-        let simple_defaults = params.as_ref().iter().all(|parameter| {
-            parameter.is_identifier() && !parameter.is_rest_param()
+        // a parameter TDZ or capture the parameter environment, and neither
+        // can a rest identifier, which is not a parameter expression (its
+        // value is the arguments after the others). Any other default
+        // expression, or a pattern, stays on checked paths.
+        let body_names: HashSet<Sym> = body_vars
+            .iter()
+            .chain(lexical_names_in_statement_list(body.statement_list()).iter())
+            .map(|name| name.sym())
+            .collect();
+        let simple_defaults = params.as_ref().iter().enumerate().all(|(index, parameter)| {
+            parameter.is_identifier()
                 && parameter.init().is_none_or(|expression| match expression {
                     Expression::Literal(_) => true,
                     Expression::Identifier(name) => !parameter_names.contains(name),
-                    _ => false,
+                    _ => default_needs_no_parameter_scope(expression, &|sym| {
+                        // Parameters before this one are initialized.
+                        let later = params.as_ref()[index..].iter().any(|later| {
+                            boa_ast::operations::bound_names(later.variable()).iter().any(|name| name.sym() == sym)
+                        });
+                        !later && !body_names.contains(&sym)
+                    }),
                 })
         });
         // Body vars must not shadow identifiers read by a default; nor may a
