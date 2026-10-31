@@ -81,8 +81,9 @@ reads the record, its value and checks it is not an accessor. Lexical entries
 keep a null record and their scope slot.
 
 A record stays current because the global object's dictionary map replaces a
-property record only in `propertymap_set` and removes one only in
-`propertymap_delete`, and both change the epoch (`fs_global_read_replace`); a
+property record only in `propertymap_set` and when it is frozen or sealed,
+and removes one only in `propertymap_delete`, and all of them change the
+epoch (`fs_global_read_replace`, `Object_freeze`'s integrity loop); a
 realm switch changes the epoch too, and the array is per realm, so a hit is
 always the running realm's current record. Ordinary writes, including those
 through the cache (`fs_global_cached_write`), change a property's value in
@@ -112,6 +113,22 @@ the epoch, so a record taken in one realm is never used in another; the
 globals are agent-wide (src/realms.rs) and each REPL cell owns those of the
 names it reads first. Whole programs rewrite their own functions only, not
 the runtime's preludes; units rewrite all of theirs.
+
+Assignments take records too. An assignment to such a name resolves its
+reference before the right-hand side (`fs_global_resolve_binding`) and later
+reads (compound assignments, updates) and writes it through the reference
+(`fs_get_binding_reference`, `fs_put_binding_reference`). For a reference
+local set from the resolution, the pass gives the name a resolver (a current
+object-backed record means the global environment), a reference reader (the
+name's reader for the global environment) and a writer: a current record of
+a writable data property (flags `WRITABLE` without `IS_GETTER`/`IS_SETTER`,
+its value not an accessor) takes the value itself. Any other write is the
+runtime's: accessors run their setter, read-only properties are ignored or
+throw in strict code, lexical bindings check TDZ and const, an unresolvable
+reference creates a property or throws. Outside the current epoch the writer
+takes the runtime cache's record afterwards, since a slow write fills it
+(`fs_global_write_fill`); within it, a null or non-writable record stays
+until the epoch changes.
 
 ## Large scopes
 
@@ -190,4 +207,8 @@ splay -0.7%, raytrace -0.3%, crypto -0.1%, navier-stokes +0.0%; outputs -0.1%
   name; agent/bindings-lexical resolves those to slots.
 - A global read is about 29 instructions on a record hit: two epoch loads
   (the runtime's is imported), the record, its value and the accessor test.
-  Global writes and lexical global reads still take the runtime's call.
+  A write of a writable global is about 140 with the box of its value.
+- Global lexical (`let`/`const`/`class`) reads and writes still take the
+  runtime's call, now after the record check: about 7 instructions more per
+  read and 21 per write. The compiler knows its own script's top-level
+  lexical names and could leave those references alone.
