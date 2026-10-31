@@ -300,13 +300,35 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
          local.get $object struct.get $Object $properties local.tee $map
          struct.get $PropertyMap $shape br_on_null $miss local.set $shape";
+    // The same, except that a dictionary's own data property at the cell's
+    // entry hint (fs_read_own_entry_at) is read too: `Math.PI`, a namespace
+    // object's member.
+    let reader = "(block $object_case (result (ref $Object))
+           local.get $target
+           br_on_cast $object_case anyref (ref $Object)
+           drop br $miss)
+         local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+         {dictionary}";
+    let dictionary = "local.get $object struct.get $Object $properties local.tee $map
+         (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
+           struct.get $PropertyMap $shape br_on_non_null $compact
+           local.get $map struct.get $PropertyMap $size
+           local.get $site i32.load local.tee $slot
+           i32.le_u br_if $miss
+           local.get $map struct.get $PropertyMap $entries local.get $slot
+           array.get $PropertyEntriesArray br_on_null $miss local.tee $property
+           struct.get $Property $key local.get $name i32.ne br_if $miss
+           local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+           local.get $property struct.get $Property $value return)
+         local.set $shape";
+    let reader = reader.replace("{dictionary}", dictionary);
     let functions = [
         (
             "fs_read_named_property_at",
             false,
             format!(
                 "(block $miss
-                   {receiver}
+                   {reader}
                    {}
                  )
                  local.get $target local.get $name local.get $site
@@ -351,8 +373,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                      local.get $name local.get $site
                      return_call $fs_read_function_at)
                    local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-                   local.get $object struct.get $Object $properties local.tee $map
-                   struct.get $PropertyMap $shape br_on_null $miss local.set $shape
+                   {dictionary}
                    (block $own
                      local.get $site i32.load offset=8
                      local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add

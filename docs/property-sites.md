@@ -199,7 +199,14 @@ loop (143):
 | `t = o.m` (prototype) | 267 | 234 |
 | `t = o.m()` | 293 | 226 |
 
-Per iteration: `tooling-acorn` 8.92 G -> 8.52 G (-4.5%),
+The own read also serves a dictionary's own data property at the cell's
+entry hint (the second step's `fs_read_own_entry_at`) without leaving the hit
+path, which a namespace member (`TypeScript.Foo`), `Math.PI` or a large
+table read is: `t = big.k40` 346 -> 149, `t = Math.PI` 478 -> 282 (the
+global read of `Math` included), `octane-typescript` 31.78 G -> 28.80 G per
+iteration (-9.4%), acorn -2.1%, babel -1.1%.
+
+Per iteration, before the dictionary hint: `tooling-acorn` 8.92 G -> 8.52 G (-4.5%),
 `tooling-babel-parser` 11.06 G -> 10.64 G (-3.8%), `micro-props` 116.8 M
 -> 109.7 M (-6.1%), `app-objects` -0.4%.
 
