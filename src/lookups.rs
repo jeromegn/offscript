@@ -271,6 +271,153 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
     Ok(())
 }
 
+/// The hit paths of the property sites (vendor/jawsm/src/wasm.rs keeps
+/// their readable versions as the stubs these replace): each tests the
+/// receiver's type once (`br_on_cast`) where the DSL's `ref_test!` and `as`
+/// test it twice, and reads the shape without a second null check, which
+/// leaves a compact own read or store about a third shorter. The misses are
+/// the DSL's `_miss` functions, tail-called with the same arguments.
+pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
+    use tarnik_ast::{Nullable, WatFunction};
+    let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
+    let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
+    // The receiver's own compact slot at the cell's first word, or the miss.
+    let own = |value: &str| {
+        format!(
+            "local.get $map struct.get $PropertyMap $size
+             local.get $site i32.load local.tee $slot
+             i32.le_u br_if $miss
+             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+             local.get $name i32.ne br_if $miss
+             {value}"
+        )
+    };
+    // An Object without an internal value and with a compact map.
+    let receiver = "(block $object_case (result (ref $Object))
+           local.get $target
+           br_on_cast $object_case anyref (ref $Object)
+           drop br $miss)
+         local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+         local.get $object struct.get $Object $properties local.tee $map
+         struct.get $PropertyMap $shape br_on_null $miss local.set $shape";
+    let functions = [
+        (
+            "fs_read_named_property_at",
+            false,
+            format!(
+                "(block $miss
+                   {receiver}
+                   {}
+                 )
+                 local.get $target local.get $name local.get $site
+                 return_call $fs_read_named_property_miss",
+                own("local.get $map struct.get $PropertyMap $values local.get $slot
+                     array.get $PropertyValuesArray return")
+            ),
+        ),
+        (
+            "set_property_value_at",
+            true,
+            format!(
+                "(block $miss
+                   {receiver}
+                   {}
+                 )
+                 local.get $target local.get $name local.get $value local.get $site
+                 return_call $set_property_value_miss",
+                own("local.get $value ref.test (ref $AccessorMethod) br_if $miss
+                     local.get $map struct.get $PropertyMap $values local.get $slot
+                     local.get $value array.set $PropertyValuesArray return")
+            ),
+        ),
+        (
+            // A method is usually its receiver's direct prototype's (a
+            // class instance's): the cell's depth-1 record first.
+            "fs_read_method_at",
+            false,
+            format!(
+                "(block $miss
+                   (block $object_case (result (ref $Object))
+                     local.get $target
+                     br_on_cast $object_case anyref (ref $Object)
+                     drop
+                     ;; Functions, Arrays and primitives (fs_read_method_at).
+                     (block $function_case (result (ref $Function))
+                       local.get $target
+                       br_on_cast $function_case anyref (ref $Function)
+                       drop
+                       local.get $target local.get $name local.get $site
+                       return_call $fs_read_primitive_holder_at)
+                     local.get $name local.get $site
+                     return_call $fs_read_function_at)
+                   local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                   local.get $object struct.get $Object $properties local.tee $map
+                   struct.get $PropertyMap $shape br_on_null $miss local.set $shape
+                   (block $own
+                     local.get $site i32.load offset=8
+                     local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+                     i32.ne br_if $own
+                     local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $own
+                     (block $holder_case (result (ref $Object))
+                       local.get $object struct.get $Object $own_prototype
+                       br_on_cast $holder_case anyref (ref $Object)
+                       drop br $own)
+                     local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $own
+                     local.get $holder struct.get $Object $properties local.tee $held
+                     struct.get $PropertyMap $size
+                     local.get $site i32.load offset=4 local.tee $hint
+                     i32.le_u br_if $own
+                     (block $dictionary
+                       local.get $held struct.get $PropertyMap $shape br_on_null $dictionary
+                       struct.get $PropertyShape $keys local.get $hint array.get $I32Array
+                       local.get $name i32.ne br_if $own
+                       local.get $held struct.get $PropertyMap $values local.get $hint
+                       array.get $PropertyValuesArray return)
+                     local.get $held struct.get $PropertyMap $entries local.get $hint
+                     array.get $PropertyEntriesArray br_on_null $own local.tee $property
+                     struct.get $Property $key local.get $name i32.ne br_if $own
+                     ;; Accessors take the miss, which calls the getter.
+                     local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $own
+                     local.get $property struct.get $Property $value return)
+                   {}
+                 )
+                 local.get $target local.get $name local.get $site
+                 return_call $fs_read_named_property_miss",
+                own("local.get $map struct.get $PropertyMap $values local.get $slot
+                     array.get $PropertyValuesArray return")
+            ),
+        ),
+    ];
+    for (name, store, body) in functions {
+        let mut function = WatFunction::new(name);
+        function.add_param("$target", &WasmType::Anyref);
+        function.add_param("$name", &WasmType::I32);
+        if store {
+            function.add_param("$value", &WasmType::Anyref);
+        } else {
+            function.add_result(WasmType::Anyref);
+        }
+        function.add_param("$site", &WasmType::I32);
+        for (local, ty) in [
+            ("$object", reference("$Object")),
+            ("$map", reference("$PropertyMap")),
+            ("$shape", reference("$PropertyShape")),
+            ("$slot", WasmType::I32),
+            ("$holder", reference("$Object")),
+            ("$held", reference("$PropertyMap")),
+            ("$hint", WasmType::I32),
+            ("$property", nullable("$Property")),
+        ] {
+            function.add_local_exact(local, ty);
+        }
+        function.add_instruction(W::Identifier(body));
+        let stub = module.get_function_mut(name).context("property site stub")?;
+        ensure!(stub.params.len() == function.params.len(), "property site signature changed");
+        stub.replace(function);
+    }
+    Ok(())
+}
+
 pub(crate) fn install(
     module: &mut WatModule,
     index: Vec<u8>,

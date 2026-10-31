@@ -178,3 +178,27 @@ Instructions per iteration minus the empty loop (unit mode, release):
 
 What remains in a deep read is the pointer walk to the holder, about 35
 instructions a level (two type checks per level in the generated code).
+
+## Shorter hits
+
+The hit paths of `fs_read_named_property_at`, `fs_read_method_at` and
+`set_property_value_at` are now raw WAT (`lookups::install_site_paths`,
+replacing the DSL bodies, which stay as their readable specification). The
+DSL's `ref_test!(x, Object)` followed by `x as Object` tests the type twice
+(about a dozen instructions each in Wasmtime's code), and `shape as
+PropertyShape` checks the shape again; `br_on_cast` and `br_on_null` test
+each once. Misses tail-call the DSL's `_miss` functions.
+
+test262-profile build, unit mode, instructions per iteration minus the empty
+loop (143):
+
+| Body | Before | After |
+| --- | ---: | ---: |
+| `t = o.x` | 57 | 23 |
+| `o.x = i` | 208 | 170 |
+| `t = o.m` (prototype) | 267 | 234 |
+| `t = o.m()` | 293 | 226 |
+
+Per iteration: `tooling-acorn` 8.92 G -> 8.52 G (-4.5%),
+`tooling-babel-parser` 11.06 G -> 10.64 G (-3.8%), `micro-props` 116.8 M
+-> 109.7 M (-6.1%), `app-objects` -0.4%.
