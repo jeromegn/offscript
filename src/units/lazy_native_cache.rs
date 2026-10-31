@@ -15,9 +15,7 @@ pub(crate) struct Cache {
 
 pub(crate) struct Cached {
     pub module: wasmtime::Module,
-    pub unit: DynamicUnit,
-    pub values: Vec<u32>,
-    pub wasm_bytes: usize,
+    pub record: Record,
 }
 
 pub(crate) fn enabled() -> bool {
@@ -71,17 +69,17 @@ impl Cache {
         &self,
         engine: &wasmtime::Engine,
         available: usize,
-        validate: impl FnOnce(&DynamicUnit, &[(u32, Vec<u8>)]) -> bool,
+        validate: impl FnOnce(&Record) -> bool,
     ) -> Option<Cached> {
         let record = crate::timings::time("lazy native record read", || self.files.read(&format!("{}.link", self.stem), RECORD_LIMIT))?;
-        let (unit, values, native, wasm_bytes, dependencies) = crate::timings::time("lazy native record decode", || decode(&record, self.data_start))?;
+        let record = crate::timings::time("lazy native record decode", || decode(record, self.data_start))?;
         // The estimate may have caused a miss/recompile on the first visit.
         // Never move the arena speculatively to fit a cached artifact: its
         // data addresses are absolute. An insufficient current region misses.
-        if unit.data.len() > available || !validate(&unit, &dependencies) { return None; }
-        let name = format!("{}-{}.cwasm", self.stem, hex(&native));
+        if record.data().len() > available || !validate(&record) { return None; }
+        let name = format!("{}-{}.cwasm", self.stem, hex(&record.native));
         let module = crate::timings::time("lazy native map", || super::map_native(engine, &self.files, &name))?;
-        Some(Cached { module, unit, values, wasm_bytes })
+        Some(Cached { module, record })
     }
 
     pub(crate) fn store(&self, module: &wasmtime::Module, unit: &DynamicUnit, dependencies: &[(u32, Vec<u8>)]) {
@@ -139,7 +137,80 @@ fn encode(unit: &DynamicUnit, values: &[u32], data_start: u32, native: [u8; 32],
     Some(out)
 }
 
-fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [u8; 32], usize, Vec<(u32, Vec<u8>)>)> {
+/// The single bounded file buffer owns every payload byte until linking ends.
+/// Ranges are checked once by decode; views never escape this owner. No names,
+/// dependencies, data segments or value offsets are copied on a native hit.
+pub(crate) struct Record {
+    bytes: Vec<u8>,
+    data_start: u32,
+    ranges: std::ops::Range<usize>,
+    values: std::ops::Range<usize>,
+    data: std::ops::Range<usize>,
+    dependencies: std::ops::Range<usize>,
+    dependency_count: usize,
+    native: [u8; 32],
+    pub wasm_bytes: usize,
+}
+
+impl Record {
+    pub(crate) fn data(&self) -> &[u8] { &self.bytes[self.data.clone()] }
+
+    pub(crate) fn names(&self) -> impl ExactSizeIterator<Item = (u32, &[u8])> + Clone {
+        let data = self.data();
+        self.bytes[self.ranges.clone()].chunks_exact(8).map(move |pair| {
+            let offset = u32::from_le_bytes(pair[..4].try_into().unwrap());
+            let length = u32::from_le_bytes(pair[4..].try_into().unwrap()) as usize;
+            let start = (offset - self.data_start) as usize;
+            (offset, &data[start..start + length])
+        })
+    }
+
+    pub(crate) fn is_value(&self, offset: u32) -> bool {
+        // Decode validated strictly increasing four-byte entries. Binary search
+        // the original bytes only when the map-local-name filter needs them.
+        let values = &self.bytes[self.values.clone()];
+        let mut low = 0;
+        let mut high = values.len() / 4;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let value = u32::from_le_bytes(values[middle * 4..middle * 4 + 4].try_into().unwrap());
+            match value.cmp(&offset) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        false
+    }
+
+    pub(crate) fn dependencies(&self) -> impl ExactSizeIterator<Item = (u32, &[u8])> + Clone {
+        Dependencies { bytes: &self.bytes[self.dependencies.clone()], count: self.dependency_count }
+    }
+}
+
+#[derive(Clone)]
+struct Dependencies<'a> {
+    bytes: &'a [u8],
+    count: usize,
+}
+
+impl<'a> Iterator for Dependencies<'a> {
+    type Item = (u32, &'a [u8]);
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.count == 0 { return None; }
+        let offset = u32::from_le_bytes(self.bytes[..4].try_into().unwrap());
+        let length = u32::from_le_bytes(self.bytes[4..8].try_into().unwrap()) as usize;
+        let text = &self.bytes[8..8 + length];
+        self.bytes = &self.bytes[8 + length..];
+        self.count -= 1;
+        Some((offset, text))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { (self.count, Some(self.count)) }
+}
+impl ExactSizeIterator for Dependencies<'_> {}
+
+fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
+    if bytes.len() as u64 > RECORD_LIMIT { return None; }
     let (payload, checksum) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
     if Sha256::digest(payload).as_slice() != checksum { return None; }
     let mut remaining = payload;
@@ -163,22 +234,24 @@ fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [
     let ranges = take(&mut remaining, count.checked_mul(8)?)?;
     let values = take(&mut remaining, value_count.checked_mul(4)?)?;
     let data = take(&mut remaining, length)?;
-    // Each dependency owns a disjoint part of this serialized stream: no
-    // overlapping ranges or attacker-controlled capacity amplification.
+    let dependencies_start = payload.len() - remaining.len();
+    // Each dependency owns a disjoint part of the serialized stream. Validate
+    // even UTF-16 lengths, strict offset order and every bound before exposing
+    // the infallible borrowed iterator; do not trust the stored checksum alone.
     if dependency_count > remaining.len() / 8 { return None; }
-    let mut dependencies = Vec::with_capacity(dependency_count);
+    let mut previous = None;
     for _ in 0..dependency_count {
         let offset = word(&mut remaining)?;
         let length = word(&mut remaining)? as usize;
         if length % 2 != 0 || offset >= data_start
-            || dependencies.last().is_some_and(|(previous, _)| *previous >= offset) { return None; }
-        dependencies.push((offset, take(&mut remaining, length)?.to_vec()));
+            || previous.is_some_and(|previous| previous >= offset) { return None; }
+        take(&mut remaining, length)?;
+        previous = Some(offset);
     }
     if !remaining.is_empty() { return None; }
-    // Validate all ranges before allocating/copying any names. Otherwise
-    // overlapping ranges in a checksum-valid damaged record could amplify
-    // one bounded payload into unbounded decoded string storage. Zero-length
-    // segments may share the following segment's offset, as in emitted data.
+    // Keep non-overlapping name ranges even though views cannot amplify copied
+    // storage: these are the same emitted-segment invariants as owned units.
+    // Zero-length segments may share the following segment's offset.
     let mut previous_end = 0;
     for pair in ranges.chunks_exact(8) {
         let offset = u32::from_le_bytes(pair[..4].try_into().ok()?);
@@ -188,19 +261,21 @@ fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [
         if length % 2 != 0 || start < previous_end || end > data.len() { return None; }
         previous_end = end;
     }
-    let mut names = Vec::with_capacity(count);
-    for pair in ranges.chunks_exact(8) {
-        let offset = u32::from_le_bytes(pair[..4].try_into().ok()?);
-        let length = u32::from_le_bytes(pair[4..].try_into().ok()?) as usize;
-        let start = offset.checked_sub(data_start)? as usize;
-        names.push((offset, data.get(start..start.checked_add(length)?)?.to_vec()));
+    // Merge the ordered value offsets with the already validated name ranges.
+    // No temporary vector or per-value binary search is needed.
+    let mut names = ranges.chunks_exact(8).map(|pair| u32::from_le_bytes(pair[..4].try_into().unwrap())).peekable();
+    let mut previous = None;
+    for value in values.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())) {
+        if previous.is_some_and(|previous| previous >= value) { return None; }
+        while names.peek().is_some_and(|offset| *offset < value) { names.next(); }
+        if names.peek() != Some(&value) { return None; }
+        previous = Some(value);
     }
-    let values: Vec<u32> = values.chunks_exact(4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap())).collect();
-    if !values.windows(2).all(|pair| pair[0] < pair[1])
-        || values.iter().any(|value| names.binary_search_by_key(value, |(offset, _)| *offset).is_err()) {
-        return None;
-    }
-    Some((DynamicUnit { wasm: Vec::new(), data: data.to_vec(), names }, values, native, wasm_bytes, dependencies))
+    let ranges = 64..64 + ranges.len();
+    let values = ranges.end..ranges.end + values.len();
+    let data = values.end..values.end + data.len();
+    let dependencies = dependencies_start..payload.len();
+    Some(Record { bytes, data_start, ranges, values, data, dependencies, dependency_count, native, wasm_bytes })
 }
 
 #[cfg(test)]
@@ -209,30 +284,76 @@ mod tests {
     fn record_roundtrip_and_corruption_are_bounded() {
         let unit = super::DynamicUnit { wasm: vec![0; 29], data: vec![65, 0, 66, 0, 0, 0, 0, 0], names: vec![(100, vec![65, 0]), (102, vec![66, 0])] };
         let record = super::encode(&unit, &[102], 100, [17; 32], &[(4, vec![67, 0])]).unwrap();
-        let (restored, values, native, size, dependencies) = super::decode(&record, 100).unwrap();
-        assert_eq!(restored.data, unit.data);
-        assert_eq!(restored.names, unit.names);
-        assert_eq!(values, [102]);
-        assert_eq!(native, [17; 32]);
-        assert_eq!(size, 29);
-        assert_eq!(dependencies, [(4, vec![67, 0])]);
-        assert!(restored.wasm.is_empty());
-        assert!(super::decode(&record, 104).is_none());
-        for end in 0..record.len() { assert!(super::decode(&record[..end], 100).is_none()); }
+        let restored = super::decode(record.clone(), 100).unwrap();
+        assert_eq!(restored.data(), unit.data);
+        assert_eq!(restored.names().collect::<Vec<_>>(), unit.names.iter().map(|(o, t)| (*o, t.as_slice())).collect::<Vec<_>>());
+        assert!(restored.is_value(102));
+        assert!(!restored.is_value(100));
+        assert!(!restored.is_value(104));
+        assert_eq!(restored.native, [17; 32]);
+        assert_eq!(restored.wasm_bytes, 29);
+        assert_eq!(restored.dependencies().collect::<Vec<_>>(), [(4, &[67, 0][..])]);
+        assert!(super::decode(record.clone(), 104).is_none());
+        for end in 0..record.len() { assert!(super::decode(record[..end].to_vec(), 100).is_none()); }
         for at in 0..record.len() {
             let mut corrupt = record.clone();
             corrupt[at] ^= 1;
-            assert!(super::decode(&corrupt, 100).is_none());
+            assert!(super::decode(corrupt, 100).is_none());
         }
         // These carry valid checksums, so range validation is exercised.
         let overlap = super::DynamicUnit { wasm: vec![], data: vec![0; 16], names: vec![(100, vec![0; 12]), (102, vec![0; 12])] };
-        assert!(super::decode(&super::encode(&overlap, &[], 100, [0; 32], &[]).unwrap(), 100).is_none());
+        assert!(super::decode(super::encode(&overlap, &[], 100, [0; 32], &[]).unwrap(), 100).is_none());
         let empty = super::DynamicUnit { wasm: vec![], data: vec![65, 0], names: vec![(100, vec![]), (100, vec![65, 0])] };
-        assert_eq!(super::decode(&super::encode(&empty, &[], 100, [0; 32], &[]).unwrap(), 100).unwrap().0.names, empty.names);
+        assert_eq!(super::decode(super::encode(&empty, &[], 100, [0; 32], &[]).unwrap(), 100).unwrap().names().collect::<Vec<_>>(), empty.names.iter().map(|(o, t)| (*o, t.as_slice())).collect::<Vec<_>>());
         for dependencies in [vec![(100, vec![65, 0])], vec![(4, vec![65])],
             vec![(4, vec![65, 0]), (4, vec![66, 0])], vec![(8, vec![65, 0]), (4, vec![66, 0])]] {
             let malformed = super::encode(&unit, &[], 100, [0; 32], &dependencies).unwrap();
-            assert!(super::decode(&malformed, 100).is_none());
+            assert!(super::decode(malformed, 100).is_none());
         }
     }
+    #[test]
+    fn record_views_share_the_buffer_and_reject_invalid_value_ranges() {
+        use sha2::{Digest, Sha256};
+        let unit = super::DynamicUnit { wasm: vec![], data: (65..71).flat_map(|x: u16| x.to_le_bytes()).collect(),
+            names: (0..6).map(|i| (100 + 2 * i, (65 + i as u16).to_le_bytes().to_vec())).collect() };
+        let bytes = super::encode(&unit, &[100, 104, 110], 100, [0; 32], &[(4, vec![0, 0]), (8, vec![])]).unwrap();
+        let pointer = bytes.as_ptr();
+        let capacity = bytes.capacity();
+        let record = super::decode(bytes, 100).unwrap();
+        assert_eq!(record.bytes.as_ptr(), pointer);
+        assert_eq!(record.bytes.capacity(), capacity);
+        let owned = record.bytes.as_ptr_range();
+        for (_, text) in record.names().chain(record.dependencies()) {
+            assert!(text.as_ptr() >= owned.start && text.as_ptr_range().end <= owned.end);
+        }
+        for value in 99..112 { assert_eq!(record.is_value(value), [100, 104, 110].contains(&value)); }
+        let mut deps = record.dependencies();
+        assert_eq!(deps.len(), 2);
+        assert_eq!(deps.next(), Some((4, &[0, 0][..])));
+        assert_eq!(deps.clone().next(), Some((8, &[][..])));
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps.next(), Some((8, &[][..])));
+        assert_eq!(deps.len(), 0);
+        assert!(deps.next().is_none());
+        for values in [vec![104, 104], vec![110, 100], vec![99], vec![101], vec![112]] {
+            let bytes = super::encode(&unit, &values, 100, [0; 32], &[]).unwrap();
+            assert!(super::decode(bytes, 100).is_none(), "values={values:?}");
+        }
+        // Checksum-valid extreme/truncated headers must reject without allocating
+        // according to counts. All three stream count fields are independently
+        // bounded against the actual byte buffer before any view is returned.
+        for at in [44, 48, 52, 60] {
+            let mut bad = record.bytes.clone();
+            bad[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            let end = bad.len() - 32;
+            let hash = Sha256::digest(&bad[..end]);
+            bad[end..].copy_from_slice(&hash);
+            assert!(super::decode(bad, 100).is_none());
+        }
+        let mut extra = record.bytes[..record.bytes.len() - 32].to_vec();
+        extra.extend([0, 0]);
+        extra.extend(Sha256::digest(&extra));
+        assert!(super::decode(extra, 100).is_none());
+    }
+
 }

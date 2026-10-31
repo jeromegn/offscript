@@ -1164,8 +1164,15 @@ fn finish_unit(
     };
     // After every name and table: no literal's address depends on the
     // functions' source descriptors (jawsm::function_source).
-    jawsm::resolve_function_sources(&mut module, &translator.source_table)
-        .map_err(anyhow::Error::msg)?;
+    let shared_stubs = if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
+        jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?
+    } else {
+        jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
+        false
+    };
+    if shared_stubs {
+        crate::lazy::share_stubs(&mut module, &stubs)?;
+    }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -1187,7 +1194,7 @@ fn finish_unit(
     }
     let lazy_program = match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
-            lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources)
+            lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs)
         })?),
         _ => None,
     };
@@ -1292,9 +1299,30 @@ fn finish_unit(
     })
 }
 
-/// The key of a lazily compiled program (lazy.rs): what its unit and its
-/// descriptors are a function of. Two compiles with one key are the same.
-pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> i64 {
+/// Full source/configuration identity. The guest and descriptor registry
+/// still use its short key; native batches must retain all 256 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LazyIdentity([u8; 32]);
+
+impl LazyIdentity {
+    pub(crate) fn key(self) -> i64 {
+        i64::from_le_bytes(self.0[..8].try_into().unwrap())
+    }
+
+    pub(crate) fn native_digest(self, descriptors: &[u8]) -> [u8; 32] {
+        use sha2::Digest;
+        let mut digest = sha2::Sha256::new();
+        digest.update(b"ferroscript lazy native input v2\0");
+        digest.update(self.0);
+        digest.update(sha2::Sha256::digest(descriptors));
+        digest.finalize().into()
+    }
+}
+
+/// What a lazy unit and its descriptors are a function of, including the
+/// exact ordered source bytes. Do not discard this digest after extracting
+/// the registry key: native lookup would have to hash the text again.
+pub(crate) fn lazy_identity(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> LazyIdentity {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
@@ -1309,8 +1337,11 @@ pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::Javas
         digest.update((source.len() as u64).to_le_bytes());
         digest.update(source.as_bytes());
     }
-    let bytes: [u8; 32] = digest.finalize().into();
-    i64::from_le_bytes(bytes[..8].try_into().unwrap())
+    LazyIdentity(digest.finalize().into())
+}
+
+pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> i64 {
+    lazy_identity(variant, sources, options, lazy).key()
 }
 
 /// Give each stub its code index, describe the deferred functions for their
@@ -1326,10 +1357,11 @@ fn lazy_program(
     runtime: &Runtime,
     base: usize,
     sources: &[&str],
+    shared_stubs: bool,
 ) -> Result<std::sync::Arc<crate::lazy::Program>> {
     // A stub heals the closure it was called for when the closure's code is
     // still the stub's: its own code index, known now.
-    if runtime.options.optimize_function_tables {
+    if runtime.options.optimize_function_tables && !shared_stubs {
         let table = module.function_tables.get("$fs_js_code_table").context("lazy stubs without a code table")?;
         let positions: HashMap<&str, usize> = table
             .functions
@@ -1390,7 +1422,7 @@ fn lazy_program(
     }
     let batches = crate::lazy::batches(&mut functions, options.batch_bytes);
     // The key: what the descriptors are a function of.
-    let key = lazy_key(runtime.variant, sources, runtime.options, options);
+    let identity = lazy_identity(runtime.variant, sources, runtime.options, options);
     if crate::lazy::stats() {
         let stats = &selection.stats;
         let deferred: usize = functions.iter().map(|function| (function.candidate.end - function.candidate.start) as usize).sum();
@@ -1415,7 +1447,12 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    Ok(crate::lazy::register(crate::lazy::Program { key: key as u64, scripts, functions, free, batches, native_digest: Default::default() }))
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches,
+        input_identity: Some(identity), native_digest: Default::default() };
+    // The source registry uses a shorter reflection identity. Never bind
+    // its text to the strong input digest without checking the actual text.
+    ensure!(program.matches_sources(sources), "lazy script source identity collision");
+    crate::lazy::register_verified(program).context("lazy program identity collision")
 }
 
 /// A program unit's data of at least this many bytes is not printed.
@@ -2979,6 +3016,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // leaves adapters under the original names. Install the sites first,
     // as finish_unit does, so the implementation keeps the same cache cells.
     lower_tables(&mut module, runtime, request.table_length)?;
+    if runtime.options.optimize_function_tables {
+        crate::lazy::compact_body_installs(&mut module, installs.len())?;
+    }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
@@ -3600,6 +3640,7 @@ pub fn compile_program_lazy(
         if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(program.key as i64, None))
     {
             let descriptors = crate::lazy::encode(program);
+            program.seed_native_digest(&descriptors);
             if descriptors.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
                 let _ = store.write(&name, &descriptors);
             }
@@ -3613,6 +3654,24 @@ const LAZY_DRAIN: &str = "__fsDrain();";
 /// Descriptor files have their own bound, independent of native code.
 const LAZY_DESCRIPTOR_LIMIT: u64 = 64 << 20;
 
+/// The initial lazy module has its own tier: batch optimization and eager
+/// programs are independent. Read once so lookup and publication agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LazyBootstrapTier { Full, Quick }
+
+impl LazyBootstrapTier {
+    fn from_env() -> Self {
+        static TIER: std::sync::OnceLock<LazyBootstrapTier> = std::sync::OnceLock::new();
+        *TIER.get_or_init(|| {
+            if std::env::var("FERROSCRIPT_LAZY_BOOTSTRAP_TIER").is_ok_and(|tier| tier == "quick") {
+                Self::Quick
+            } else {
+                Self::Full
+            }
+        })
+    }
+}
+
 /// The cache name of a lazily compiled program's descriptors, or with an
 /// engine, of its native code.
 fn lazy_cache_name(key: i64, engine: Option<&wasmtime::Engine>) -> Option<String> {
@@ -3621,6 +3680,23 @@ fn lazy_cache_name(key: i64, engine: Option<&wasmtime::Engine>) -> Option<String
         Some(engine) => format!("unit-v{VERSION}{current}-L{:016x}-{:016x}.cwasm", key as u64, engine_hash(engine)),
         None => format!("unit-v{VERSION}{current}-L{:016x}.lazy", key as u64),
     })
+}
+
+fn lazy_bootstrap_cache_name(key: i64, engine: &wasmtime::Engine, tier: LazyBootstrapTier) -> Option<String> {
+    if tier == LazyBootstrapTier::Full {
+        return lazy_cache_name(key, Some(engine));
+    }
+    use sha2::{Digest, Sha256};
+    let (_, current) = unit_tokens()?;
+    let mut digest = Sha256::new();
+    // The request itself matters: quick mode disables inlining even when a
+    // custom engine has no quick compiler and falls back to its usual one.
+    digest.update(b"ferroscript-lazy-bootstrap-quick-v1\0");
+    digest.update(engine_hash(engine).to_le_bytes());
+    // Compatibility deliberately excludes these settings. Use the actual
+    // engine configuration, not the environment that a host may override.
+    digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+    Some(format!("unit-v{VERSION}{current}-L{:016x}-Q{:x}.cwasm", key as u64, digest.finalize()))
 }
 
 /// A lazily compiled program's descriptors from the private cache.
@@ -3638,15 +3714,27 @@ pub fn cached_lazy_module(
     options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
 ) -> Option<(wasmtime::Module, std::sync::Arc<crate::lazy::Program>)> {
+    cached_lazy_module_with_tier(engine, source, options, lazy, LazyBootstrapTier::from_env())
+}
+
+fn cached_lazy_module_with_tier(
+    engine: &wasmtime::Engine,
+    source: &str,
+    options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions,
+    tier: LazyBootstrapTier,
+) -> Option<(wasmtime::Module, std::sync::Arc<crate::lazy::Program>)> {
     let store = FileStore::open()?;
-    let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
+    let sources = [source, LAZY_DRAIN];
+    let identity = lazy_identity(Variant::Script, &sources, options, lazy);
+    let key = identity.key();
     let descriptors = store.read(&lazy_cache_name(key, None)?, LAZY_DESCRIPTOR_LIMIT)?;
-    let module = map_native(engine, &store, &lazy_cache_name(key, Some(engine))?)?;
+    let module = map_native(engine, &store, &lazy_bootstrap_cache_name(key, engine, tier)?)?;
     for source in [source, LAZY_DRAIN] {
         crate::script_sources::register(source);
     }
-    let program = crate::lazy::decode(&descriptors)?;
-    let program = (program.key == key as u64).then(|| crate::lazy::register(program))?;
+    let program = crate::lazy::decode_identified(&descriptors, identity, &sources)?;
+    let program = crate::lazy::register_verified(program)?;
     crate::load_timings::note("lazy unit: mapped from the cache");
     Some((module, program))
 }
@@ -3660,10 +3748,24 @@ pub fn cached_lazy_module_for(
     options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
 ) -> Result<wasmtime::Module> {
-    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm))
-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    cached_lazy_module_for_with_tier(engine, wasm, source, options, lazy, LazyBootstrapTier::from_env())
+}
+
+fn cached_lazy_module_for_with_tier(
+    engine: &wasmtime::Engine,
+    wasm: &[u8],
+    source: &str,
+    options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions,
+    tier: LazyBootstrapTier,
+) -> Result<wasmtime::Module> {
+    let module = match tier {
+        LazyBootstrapTier::Quick => quick_module(engine, wasm)?,
+        LazyBootstrapTier::Full => crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm))
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?,
+    };
     let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
-    if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(key, Some(engine))) {
+    if let (Some(store), Some(name)) = (FileStore::open(), lazy_bootstrap_cache_name(key, engine, tier)) {
         if let Ok(bytes) = module.serialize() {
             if (bytes.len() as u64) <= NATIVE_LIMIT {
                 let _ = store.write(&name, &bytes);
@@ -3904,6 +4006,92 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn lazy_bootstrap_tiers_cache_separately_and_preserve_recovered_programs() {
+        use LazyBootstrapTier::{Full, Quick};
+        let fixtures = [
+            include_str!("../tests/js/lazy-recovery-closures.js"),
+            include_str!("../tests/js/lazy-recovery-protocol.js"),
+            include_str!("../tests/js/lazy-recovery-reflection.js"),
+            include_str!("../tests/js/lazy-recovery-fallback.js"),
+        ];
+        let mut custom = Vec::new();
+        for settings in [
+            Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)),
+            Some((wasmtime::OptLevel::Speed, wasmtime::RegallocAlgorithm::Backtracking)),
+            None,
+        ] {
+            let mut config = crate::host::runtime_config();
+            config.ferroscript_quick_compiler(settings);
+            custom.push(wasmtime::Engine::new(&config).unwrap());
+        }
+        let engines = [&custom[0], &custom[1], &custom[2]];
+        assert!(engines[0].ferroscript_has_quick_compiler());
+        assert!(!engines[2].ferroscript_has_quick_compiler());
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let source = format!("// bootstrap cache process {}\nvar lazyRecoveryDynamic = true;\n{}",
+                std::process::id(), fixtures.join("\n"));
+            let lazy = crate::lazy::LazyOptions::default();
+            let artifact = compile_program_lazy(&source, options, &lazy).unwrap();
+            let owner = artifact.lazy_program.as_ref().unwrap();
+            assert!(owner.functions() > 10, "exercise real deferred calls");
+            let key = owner.key as i64;
+            let full_name = lazy_bootstrap_cache_name(key, engines[0], Full).unwrap();
+            assert_eq!(full_name, lazy_cache_name(key, Some(engines[0])).unwrap());
+            let mut quick_names = HashSet::new();
+            for engine in engines {
+                // Quick settings are intentionally absent from Wasmtime's
+                // compatibility hash; our requested-tier namespace adds them.
+                assert_eq!(engine_hash(engine), engine_hash(engines[0]));
+                assert_eq!(lazy_bootstrap_cache_name(key, engine, Full).unwrap(), full_name);
+                let name = lazy_bootstrap_cache_name(key, engine, Quick).unwrap();
+                assert_ne!(name, full_name);
+                assert!(quick_names.insert(name));
+                assert!(cached_lazy_module_with_tier(engine, &source, options, &lazy, Quick).is_none());
+            }
+            let full = cached_lazy_module_for_with_tier(engines[0], &artifact.wasm, &source, options, &lazy, Full).unwrap();
+            let full_bytes = full.serialize().unwrap();
+            // Publishing full native code must not satisfy any quick request.
+            for engine in engines {
+                assert!(cached_lazy_module_with_tier(engine, &source, options, &lazy, Quick).is_none());
+            }
+            let linked = testing::linked(Variant::Script, options);
+            let runtime_bytes = linked.module.serialize().unwrap();
+            let expected = b"lazy recovery closures ok\nlazy recovery protocol ok\nlazy recovery reflection ok\nlazy recovery fallback ok\n";
+            for (engine, tier) in [(engines[0], Full), (engines[0], Quick), (engines[1], Quick), (engines[2], Quick)] {
+                let compiled = if tier == Full { full.clone() } else {
+                    cached_lazy_module_for_with_tier(engine, &artifact.wasm, &source, options, &lazy, tier).unwrap()
+                };
+                if tier == Quick && wasmtime::Engine::same(engine, engines[0]) {
+                    assert_ne!(compiled.serialize().unwrap(), full_bytes, "quick must compile different native code");
+                }
+                // SAFETY: this runtime was serialized above by a compatible
+                // engine; only quick compiler settings differ.
+                let runtime = unsafe { wasmtime::Module::deserialize(engine, &runtime_bytes) }.unwrap();
+                for visit in 0..2 {
+                    let (module, recovered) = if visit == 0 { (compiled.clone(), owner.clone()) } else {
+                        cached_lazy_module_with_tier(engine, &source, options, &lazy, tier).expect("native bootstrap hit")
+                    };
+                    assert!(std::sync::Arc::ptr_eq(owner, &recovered), "tier cannot replace descriptor identity");
+                    let linker = crate::host::linker(engine).unwrap();
+                    let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+                    let (instance, unit) = instantiate(&mut store, &linker, &runtime, &module).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(owner, &crate::lazy::pinned(&mut store, &instance).unwrap().unwrap()));
+                    crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                    let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                    assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                    assert_eq!(store.data().stdout, expected);
+                    let state = store.data().dynamic.as_ref().unwrap();
+                    if visit != 0 {
+                        assert!(state.lazy_native_hits > 0);
+                        assert_eq!(state.lazy_translation_attempts, 0, "learned batches survive bootstrap tier/config");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lazy_scalar_bodies_keep_property_sites() {
         on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, crate::JavascriptOptions::default())?;
@@ -3948,6 +4136,7 @@ mod tests {
             include_str!("../tests/js/method-holder-sites.js"),
             include_str!("../tests/js/dictionary-inherited-mutations.js"),
             include_str!("../tests/js/property-site-hints.js"),
+            include_str!("../tests/js/name-filter-dispersion.js"),
         ];
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             for source in sources {

@@ -141,6 +141,8 @@ impl WasmTranslator {
         body: &FunctionBody,
     ) -> Option<Vec<W>> {
         let candidate = self.lazy_candidate(body)?;
+        let id = u32::try_from(self.lazy_stubs.len()).ok()?;
+        let source_id = std::num::NonZeroU32::new(id.checked_add(1)?)?;
         let expected_arguments = params
             .as_ref()
             .iter()
@@ -156,7 +158,6 @@ impl WasmTranslator {
         let function_name =
             self.gen_function_name(name.map(|identifier| identifier.to_interned_string(&self.interner)));
         self.translated_functions.push(function_name.clone());
-        let id = u32::try_from(self.lazy_stubs.len()).ok()?;
         let mut stub = WatFunction::new(function_name.clone());
         stub.add_param("$parentScope".to_string(), &WasmType::Ref("$Scope".into(), Nullable::False));
         stub.add_param("$this".to_string(), &WasmType::Anyref);
@@ -193,7 +194,7 @@ impl WasmTranslator {
         let site = self
             .function_sources
             .as_mut()
-            .map(|sources| sources.placeholder(&mut self.source_table, source_span, expected_arguments));
+            .map(|sources| sources.lazy_placeholder(&mut self.source_table, source_span, expected_arguments, source_id));
         let mut creation = vec![
             W::local_get("$scope"),
             W::ref_func(format!("${function_name}")),

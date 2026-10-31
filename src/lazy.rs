@@ -47,6 +47,7 @@ use crate::environments::OuterBinding;
 /// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
 pub(crate) const LAZY_KIND: i32 = 10;
 pub(crate) const KEY_EXPORT: &str = "ferroscript.lazy.key";
+pub(crate) const SHARED_FACTORY: &str = "$fs_new_lazy_function_at";
 
 /// Transfer ownership to the runtime before any user code or lazy call.
 /// The externref root lasts with the store, including stores with generic
@@ -155,7 +156,7 @@ pub(crate) fn stats() -> bool {
 }
 
 /// A deferred function as selection found it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub script: u32,
     /// Its text: bytes of the script's source, and where it starts in
@@ -629,6 +630,7 @@ pub(crate) struct ProgramScript {
 }
 
 /// A deferred function, as its batch compiles it.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Function {
     pub candidate: Candidate,
     pub enclosing_strict: bool,
@@ -700,17 +702,62 @@ pub struct Program {
     /// and where it resolves.
     pub(crate) free: Vec<(i32, Placed)>,
     pub(crate) batches: Vec<Vec<u32>>,
+    /// Exact load input, only when the retained scripts were verified
+    /// against it. Descriptor-only recovery keeps the full-text fallback.
+    pub(crate) input_identity: Option<crate::units::LazyIdentity>,
     /// Strong identity for native batches, computed once without retaining
     /// an additional source/descriptor representation.
     pub(crate) native_digest: OnceLock<[u8; 32]>,
 }
 
 impl Program {
+    fn same_definition(&self, other: &Self) -> bool {
+        if matches!((self.input_identity, other.input_identity), (Some(left), Some(right)) if left != right) {
+            return false;
+        }
+        if self.input_identity.is_some() && self.input_identity == other.input_identity
+            && matches!((self.native_digest.get(), other.native_digest.get()), (Some(left), Some(right)) if left == right) {
+            // Both immutable definitions already bind the same full input
+            // and actual descriptor bytes. Repeated cached loads need not
+            // rescan every function/free binding. Unseeded or fallback owners
+            // still take the semantic comparison below.
+            return true;
+        }
+        self.functions == other.functions && self.free == other.free && self.batches == other.batches
+            && self.scripts.len() == other.scripts.len()
+            && self.scripts.iter().zip(&other.scripts).all(|(left, right)| {
+                left.identity == right.identity && left.undefined_constant == right.undefined_constant && left.nested == right.nested
+                    && (std::ptr::eq::<str>(&*left.text, &*right.text) || *left.text == *right.text)
+            })
+    }
+
+    pub(crate) fn matches_sources(&self, sources: &[&str]) -> bool {
+        self.scripts.len() == sources.len() && self.scripts.iter().zip(sources).all(|(script, source)| {
+            // Owned CLI source shares this allocation with the registry.
+            // Other callers still require exact bytes, not a 64-bit hash.
+            std::ptr::eq::<str>(&*script.text, *source) || &*script.text == *source
+        })
+    }
+
+    /// Reuse an encoding already needed for publication or cache decoding.
+    /// The identity family belongs to the Program, so sharing a live owner
+    /// can never replace a fallback digest with a verified-input digest.
+    pub(crate) fn seed_native_digest(&self, descriptors: &[u8]) {
+        if let Some(identity) = self.input_identity {
+            self.native_digest.get_or_init(|| identity.native_digest(descriptors));
+        }
+    }
+
     pub(crate) fn native_digest(&self) -> [u8; 32] {
         *self.native_digest.get_or_init(|| {
             use sha2::Digest;
+            let descriptors = encode(self);
+            if let Some(identity) = self.input_identity {
+                return identity.native_digest(&descriptors);
+            }
             let mut digest = sha2::Sha256::new();
-            digest.update(encode(self));
+            digest.update(b"ferroscript lazy native descriptors v2\0");
+            digest.update(descriptors);
             for script in &self.scripts {
                 digest.update((script.text.len() as u64).to_le_bytes());
                 digest.update(script.text.as_bytes());
@@ -788,11 +835,29 @@ const PROGRAM_BYTES: usize = 64 << 20;
 /// unit names `key` when it links (`$fs_lazy_key`). A key is a hash of the
 /// unit's sources and configuration, so programs with one key are the same.
 pub(crate) fn register(program: Program) -> Arc<Program> {
+    register_inner(program, false).unwrap()
+}
+
+/// Full-input loading must not lose its verification when a live owner is
+/// found through the short registry key. A collision leaves that owner and
+/// all its live artifacts/stores untouched. Equal fallback owners may still
+/// be shared, keeping their original native-identity family.
+pub(crate) fn register_verified(program: Program) -> Option<Arc<Program>> {
+    register_inner(program, true)
+}
+
+fn register_inner(program: Program, verify: bool) -> Option<Arc<Program>> {
     let mut programs = programs().lock().unwrap_or_else(|error| error.into_inner());
     programs.live.retain(|_, known| known.strong_count() != 0);
     // Repeated compilation of the same deterministic key shares the live
     // owner; replacing its weak entry could strand an older live artifact.
-    let program = programs.live.get(&program.key).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| Arc::new(program));
+    let program = match programs.live.get(&program.key).and_then(std::sync::Weak::upgrade) {
+        Some(known) => {
+            if verify && !known.same_definition(&program) { return None; }
+            known
+        }
+        None => Arc::new(program),
+    };
     if programs.live.capacity() > 4 * programs.live.len().max(PROGRAMS) {
         let capacity = programs.live.len().max(PROGRAMS);
         programs.live.shrink_to(capacity);
@@ -808,7 +873,7 @@ pub(crate) fn register(program: Program) -> Arc<Program> {
         let old = programs.recent.pop_front().unwrap();
         programs.recent_bytes -= old.retained_bytes();
     }
-    program
+    Some(program)
 }
 
 /// The program registered under `key`, or else the descriptors the private
@@ -944,7 +1009,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
                 && scripts[function.candidate.script as usize].text.get(function.candidate.start as usize..function.candidate.end as usize).is_some()
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
-    valid.then_some(Program { key, scripts, functions, free, batches, native_digest: OnceLock::new() })
+    valid.then_some(Program { key, scripts, functions, free, batches, input_identity: None, native_digest: OnceLock::new() })
+}
+
+/// Decode against the actual load inputs, not only the short registry key.
+/// Hash the bytes just read, once; retain only the fixed-size identities.
+pub(crate) fn decode_identified(bytes: &[u8], identity: crate::units::LazyIdentity, sources: &[&str]) -> Option<Program> {
+    let mut program = decode(bytes)?;
+    if program.key != identity.key() as u64 || !program.matches_sources(sources) {
+        return None;
+    }
+    program.input_identity = Some(identity);
+    program.seed_native_digest(bytes);
+    Some(program)
 }
 
 /// The text a batch parses for one function, and the UTF-16 units of
@@ -954,6 +1031,121 @@ pub(crate) fn wrapped(kind: LazyKind, text: &str) -> (String, u32) {
         LazyKind::Method => (format!("({{{text}\n}});"), 2),
         _ => (format!("({text}\n);"), 1),
     }
+}
+
+/// Captures and source sites have been resolved using the distinct temporary
+/// stubs. Replace their creation sites, then discard the stub definitions
+/// before assigning code indices. The original scope operand remains on the
+/// stack; the factory creates the same distinct JavaScript Function.
+pub(crate) fn share_stubs(module: &mut WatModule, stubs: &[jawsm::lazy::LazyStub]) -> Result<()> {
+    if stubs.is_empty() { return Ok(()); }
+    let names: HashSet<&str> = stubs.iter().map(|stub| stub.function.as_str()).collect();
+    let mut seen = HashSet::with_capacity(names.len());
+    let raw_names = |text: &str| text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+        .any(|word| word.strip_prefix('$').is_some_and(|name| names.contains(name)));
+    anyhow::ensure!(!module.exports.iter().any(|(_, kind, name)| kind == "func" && names.contains(name.trim_start_matches('$'))),
+        "lazy stub is exported before sharing");
+    anyhow::ensure!(!module.function_tables.values().any(|table| table.functions.iter().any(|name| names.contains(name.trim_start_matches('$')))),
+        "lazy stub already has a table entry before sharing");
+    for global in module.globals.values() {
+        anyhow::ensure!(!global.init.iter().any(|instruction| match instruction {
+            W::RefFunc(name) => names.contains(name.trim_start_matches('$')),
+            W::Identifier(text) => raw_names(text),
+            _ => false,
+        }), "lazy stub has a global initializer reference before sharing");
+    }
+    fn rewrite<'a>(list: &mut tarnik_ast::InstructionsList, names: &HashSet<&'a str>, seen: &mut HashSet<&'a str>) -> Result<()> {
+        let mut read = 0;
+        let mut write = 0;
+        while read < list.len() {
+            let stub = match &list[read] {
+                W::RefFunc(name) => names.get(name.trim_start_matches('$')).copied(),
+                W::Call(name) | W::ReturnCall(name) if names.contains(name.trim_start_matches('$')) => {
+                    anyhow::bail!("lazy stub has a direct call before sharing");
+                }
+                W::Identifier(text) if text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+                    .any(|word| word.strip_prefix('$').is_some_and(|name| names.contains(name))) => {
+                    anyhow::bail!("lazy stub has a raw reference before sharing");
+                }
+                _ => None,
+            };
+            if let Some(stub) = stub {
+                let Some([W::RefFunc(_), W::RefNull(T::Anyref), W::Call(create), W::I32Const(strict),
+                    W::I32Const(site), W::Call(with_site)]) = list.get(read..read + 6) else {
+                    anyhow::bail!("lazy stub creation changed before sharing");
+                };
+                anyhow::ensure!(create == "$new_function" && with_site == "$fs_function_with_site" && *site >= 0,
+                    "lazy stub creation or source site changed before sharing");
+                let (strict, site) = (*strict, *site);
+                for instruction in [W::i32_const(strict), W::i32_const(site), W::call(SHARED_FACTORY)] {
+                    list[write] = instruction;
+                    write += 1;
+                }
+                seen.insert(stub);
+                read += 6;
+            } else {
+                let mut result = Ok(());
+                crate::late_cleanup::for_each_list(&list[read], |nested| {
+                    if result.is_ok() { result = rewrite(nested, names, seen); }
+                });
+                result?;
+                if read != write { list.swap(read, write); }
+                read += 1;
+                write += 1;
+            }
+        }
+        list.truncate(write);
+        Ok(())
+    }
+    for function in module.functions_mut() {
+        if names.contains(function.name.as_str()) { continue; }
+        rewrite(&mut function.body.borrow_mut(), &names, &mut seen)?;
+    }
+    anyhow::ensure!(seen.len() == names.len(), "lazy stub lost its creation site before sharing");
+    let mut removed = 0;
+    module.retain_defined_functions(|function| {
+        if names.contains(function.name.as_str()) { removed += 1; false } else { true }
+    });
+    anyhow::ensure!(removed == stubs.len(), "lazy stub definitions changed before sharing");
+    Ok(())
+}
+
+/// After table/scalar lowering and protocol marking, replace only the
+/// compiler's body installer sequences. Keep the final JSArgs adapter index
+/// and its PLAIN bit; the temporary Function's scope/arity are never observed.
+pub(crate) fn compact_body_installs(module: &mut WatModule, expected: usize) -> Result<()> {
+    let init = module.get_function_mut("init").context("lazy body installers without init")?;
+    let mut body = init.body.borrow_mut();
+    let mut read = 0;
+    let mut write = 0;
+    let mut rewritten = 0;
+    while read < body.len() {
+        let install = match body.get(read..read + 11) {
+            Some([W::I32Const(id), W::LocalGet(scope), W::I32Const(code), W::RefNull(_), W::Call(new),
+                W::I32Const(strict), W::Call(with_strict), W::I32Const(_length), W::Call(with_length),
+                W::I32Const(count), W::Call(install)])
+                if scope == "$scope" && new == "$new_function" && with_strict == "$fs_function_with_strict"
+                    && with_length == "$fs_function_with_length" && install == "$fs_lazy_install"
+                    && *id >= 0 && *code >= 0 && *count > *id => Some((*id, *code, *strict, *count)),
+            _ => None,
+        };
+        if let Some((id, code, strict, count)) = install {
+            for instruction in [W::i32_const(id), W::i32_const(code), W::i32_const(strict & crate::call_protocol::PLAIN),
+                W::i32_const(count), W::call("$fs_lazy_install_code")] {
+                body[write] = instruction;
+                write += 1;
+            }
+            read += 11;
+            rewritten += 1;
+        } else {
+            if read != write { body.swap(read, write); }
+            read += 1;
+            write += 1;
+        }
+    }
+    body.truncate(write);
+    anyhow::ensure!(rewritten == expected, "lazy body installer changed: expected {expected}, found {rewritten}");
+    Ok(())
 }
 
 /// Runtime support (installed in a separately compiled runtime): the lazy
@@ -978,33 +1170,88 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     };
     let unavailable = throw(module, "Lazy compilation is not available");
     let failed = throw(module, "Lazy compilation of this function failed");
-    // Install a batch's body for `id`: a Function whose code is the body and
-    // whose strictness word says whether it is plain. The array has one
-    // slot per lazy function of the program (`count`).
-    crate::ecmascript::raw(
-        module,
-        "fs_lazy_install",
-        &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
-        None,
-        &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$grown", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$length", T::I32)],
-        "global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array
-         ref.is_null if (result i32) i32.const 0 else local.get $array array.len end local.set $length
-         local.get $id local.get $length i32.ge_u
-         if
-           ref.null any
-           local.get $count local.get $id i32.const 1 i32.add
-           local.get $count local.get $id i32.gt_u select
-           array.new $JSArgs local.set $grown
-           local.get $length
-           if
-             local.get $grown i32.const 0 local.get $array i32.const 0 local.get $length
-             array.copy $JSArgs $JSArgs
-           end
-           local.get $grown global.set $fs_lazy_bodies
-           local.get $grown local.set $array
-         end
-         local.get $array local.get $id local.get $body array.set $JSArgs",
-    );
+    // Indexed bodies need only a code and the PLAIN mark. Keep one packed
+    // record per id, with zero for missing and (code | (plain << 32)) + 1
+    // for installed. Pages of at most 64 records materialize on demand; a
+    // sparse visit retains only a small directory for the other functions.
+    // No internal Function or captured init scope is retained.
+    let page_shift = 6;
+    let page_size = 1 << page_shift;
+    let page_mask = page_size - 1;
+    if function_tables {
+        module.add_type("$fs_LazyBodies", T::Array { mutable: true, ty: Box::new(T::I64) });
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_install_code",
+            &[("$id", T::I32), ("$code", T::I32), ("$plain", T::I32), ("$count", T::I32)],
+            None,
+            &[("$directory", T::ref_null("$JSArgs")), ("$page", T::ref_null("$fs_LazyBodies")),
+                ("$index", T::I32), ("$length", T::I32)],
+            &format!(
+                "local.get $id i32.const {page_shift} i32.shr_u local.set $index
+                 global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null
+                 if
+                   ref.null any local.get $count i32.const {page_mask} i32.add i32.const {page_shift} i32.shr_u
+                   array.new $JSArgs local.tee $directory global.set $fs_lazy_bodies
+                 end
+                 local.get $directory local.get $index array.get $JSArgs
+                 ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null
+                 if
+                   local.get $count local.get $index i32.const {page_shift} i32.shl i32.sub local.set $length
+                   i64.const 0
+                   local.get $length i32.const {page_size} local.get $length i32.const {page_size} i32.lt_u select
+                   array.new $fs_LazyBodies local.set $page
+                   local.get $directory local.get $index local.get $page array.set $JSArgs
+                 end
+                 local.get $page local.get $id i32.const {page_mask} i32.and
+                 local.get $code i64.extend_i32_u
+                 local.get $plain i32.const {plain} i32.and i64.extend_i32_u i64.const 32 i64.shl i64.or
+                 i64.const 1 i64.add array.set $fs_LazyBodies",
+                plain = crate::call_protocol::PLAIN,
+            ),
+        );
+        // Creation sequences must remain ordinary until call_protocol::mark
+        // classifies each body. Preserve their three-argument ABI through
+        // earlier typed passes; the final lowering calls install_code directly.
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_install",
+            &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
+            None,
+            &[],
+            "local.get $id
+             local.get $body ref.cast (ref $Function) struct.get $Function $func
+             local.get $body ref.cast (ref $Function) struct.get $Function $strict
+             local.get $count call $fs_lazy_install_code",
+        );
+    } else {
+        // The non-indexed configuration keeps its existing Function/funcref
+        // representation and call protocol.
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_install",
+            &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
+            None,
+            &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$grown", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$length", T::I32)],
+            "global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array
+             ref.is_null if (result i32) i32.const 0 else local.get $array array.len end local.set $length
+             local.get $id local.get $length i32.ge_u
+             if
+               ref.null any
+               local.get $count local.get $id i32.const 1 i32.add
+               local.get $count local.get $id i32.gt_u select
+               array.new $JSArgs local.set $grown
+               local.get $length
+               if
+                 local.get $grown i32.const 0 local.get $array i32.const 0 local.get $length
+                 array.copy $JSArgs $JSArgs
+               end
+               local.get $grown global.set $fs_lazy_bodies
+               local.get $grown local.set $array
+             end
+             local.get $array local.get $id local.get $body array.set $JSArgs",
+        );
+    }
     // Compile the batch holding `id` through the host and run its entry,
     // which installs the batch's bodies.
     crate::ecmascript::raw(
@@ -1024,33 +1271,67 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         ),
     );
     // The body installed for `id`, compiling its batch first if needed.
-    crate::ecmascript::raw(
-        module,
-        "fs_lazy_body",
-        &[("$id", T::I32)],
-        Some(T::r#ref("$Function")),
-        &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$body", T::Anyref), ("$pass", T::I32)],
-        &format!(
-            "loop $again
-               block $missing
-                 global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array ref.is_null br_if $missing
-                 local.get $id local.get $array array.len i32.ge_u br_if $missing
-                 local.get $array local.get $id array.get $JSArgs local.tee $body ref.is_null br_if $missing
-                 local.get $body ref.cast (ref $Function) return
-               end
-               local.get $pass if {failed} end
-               i32.const 1 local.set $pass
-               local.get $id call $fs_lazy_compile
-               br $again
-             end
-             unreachable"
-        ),
-    );
+    if function_tables {
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_body",
+            &[("$id", T::I32)],
+            Some(T::I64),
+            &[("$directory", T::ref_null("$JSArgs")), ("$page", T::ref_null("$fs_LazyBodies")),
+                ("$index", T::I32), ("$body", T::I64), ("$pass", T::I32)],
+            &format!(
+                "local.get $id i32.const {page_shift} i32.shr_u local.set $index
+                 loop $again
+                   block $missing
+                     global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null br_if $missing
+                     local.get $index local.get $directory array.len i32.ge_u br_if $missing
+                     local.get $directory local.get $index array.get $JSArgs
+                     ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null br_if $missing
+                     local.get $id i32.const {page_mask} i32.and local.get $page array.len i32.ge_u br_if $missing
+                     local.get $page local.get $id i32.const {page_mask} i32.and array.get $fs_LazyBodies local.tee $body i64.eqz br_if $missing
+                     local.get $body i64.const 1 i64.sub return
+                   end
+                   local.get $pass if {failed} end
+                   i32.const 1 local.set $pass
+                   local.get $id call $fs_lazy_compile
+                   br $again
+                 end
+                 unreachable"
+            ),
+        );
+    } else {
+        crate::ecmascript::raw(
+            module,
+            "fs_lazy_body",
+            &[("$id", T::I32)],
+            Some(T::r#ref("$Function")),
+            &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$body", T::Anyref), ("$pass", T::I32)],
+            &format!(
+                "loop $again
+                   block $missing
+                     global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array ref.is_null br_if $missing
+                     local.get $id local.get $array array.len i32.ge_u br_if $missing
+                     local.get $array local.get $id array.get $JSArgs local.tee $body ref.is_null br_if $missing
+                     local.get $body ref.cast (ref $Function) return
+                   end
+                   local.get $pass if {failed} end
+                   i32.const 1 local.set $pass
+                   local.get $id call $fs_lazy_compile
+                   br $again
+                 end
+                 unreachable"
+            ),
+        );
+    }
     // A stub's entry: the body for `id`; the closure being called (the
     // protocol's current function, which a stub's closures always get)
     // takes the body's code, and its plain mark when the body has it, if
     // its code is still the stub's (`code`, -1 when code is not indexed);
     // then the call proceeds in the body.
+    let body_code = if function_tables { "local.get $body i32.wrap_i64" }
+        else { "local.get $body struct.get $Function $func" };
+    let body_flags = if function_tables { "local.get $body i64.const 32 i64.shr_u i32.wrap_i64" }
+        else { "local.get $body struct.get $Function $strict" };
     let heal = if function_tables {
         format!(
             "local.get $code i32.const 0 i32.ge_s
@@ -1060,10 +1341,10 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  local.get $current ref.cast (ref $Function) local.tee $closure struct.get $Function $func
                  local.get $code i32.eq
                  if
-                   local.get $closure local.get $body struct.get $Function $func struct.set $Function $func
+                   local.get $closure {body_code} struct.set $Function $func
                    local.get $closure
                    local.get $closure struct.get $Function $strict
-                   local.get $body struct.get $Function $strict i32.const {plain} i32.and i32.or
+                   {body_flags} i32.const {plain} i32.and i32.or
                    struct.set $Function $strict
                  end
                end
@@ -1077,7 +1358,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     // protocol around the stub's unmarked closure counted already: give that
     // level back, so the call counts once, as it does once healed.
     let count = format!(
-        "local.get $body struct.get $Function $strict i32.const {plain} i32.and
+        "{body_flags} i32.const {plain} i32.and
          if global.get $fs_call_budget i32.const 1 i32.add global.set $fs_call_budget end",
         plain = crate::call_protocol::PLAIN
     );
@@ -1099,16 +1380,44 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             ("$code", T::I32),
         ],
         Some(T::Anyref),
-        &[("$body", T::Ref("$Function".into(), tarnik_ast::Nullable::True)), ("$closure", T::Ref("$Function".into(), tarnik_ast::Nullable::True))],
+        &[("$body", if function_tables { T::I64 } else { T::ref_null("$Function") }), ("$closure", T::ref_null("$Function"))],
         &format!(
             "local.get $id call $fs_lazy_body local.set $body
              {heal}
              {count}
              local.get $scope local.get $this local.get $arguments local.get $meta
-             local.get $body struct.get $Function $func
+             {body_code}
              {call}"
         ),
     );
+    if function_tables {
+        // This real factory anchors the shared JSFunc in the runtime's code
+        // table. Keep structured ref.func/global.get instructions so table
+        // lowering and protocol observation see them directly.
+        let mut trampoline = tarnik_ast::WatFunction::new("fs_lazy_trampoline");
+        for (name, ty) in [("$scope", T::r#ref("$Scope")), ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)] {
+            trampoline.add_param(name, &ty);
+        }
+        trampoline.add_result(T::Anyref);
+        trampoline.add_local_exact("$current", T::r#ref("$Function"));
+        trampoline.add_instructions(vec![
+            W::global_get("$current_function"), W::ref_cast(T::r#ref("$Function")), W::local_set("$current"),
+            W::local_get("$scope"), W::local_get("$this"), W::local_get("$arguments"), W::local_get("$meta"),
+            W::local_get("$current"),
+            W::Identifier("local.get $current struct.get $Function $builtin i32.const 6 i32.shr_u i32.const 8388607 i32.and i32.const 2 i32.shl i32.load offset=16".into()),
+            W::local_get("$current"), W::struct_get("$Function", "$func"), W::return_call(jawsm::lazy::LAZY_ENTER),
+        ]);
+        module.add_function(trampoline);
+        let mut factory = tarnik_ast::WatFunction::new(SHARED_FACTORY.trim_start_matches('$'));
+        factory.add_param("$scope", &T::r#ref("$Scope"));
+        factory.add_param("$strict", &T::I32);
+        factory.add_param("$site", &T::I32);
+        factory.add_result(T::r#ref("$Function"));
+        factory.add_instructions(vec![W::local_get("$scope"), W::ref_func("$fs_lazy_trampoline"), W::ref_null_any(),
+            W::call("$new_function"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
+        module.add_function(factory);
+    }
     Ok(())
 }
 
@@ -1129,6 +1438,210 @@ pub(crate) type Resolved = BTreeMap<String, BTreeMap<i32, OuterBinding>>;
 #[cfg(test)]
 mod tests {
     use crate::units::{Variant, testing};
+
+    fn identity_program(sources: &[&str]) -> super::Program {
+        let identity = crate::units::lazy_identity(Variant::Script, sources,
+            crate::JavascriptOptions::default(), &super::LazyOptions::default());
+        let scripts = sources.iter().map(|source| {
+            let identity = crate::script_sources::register(source);
+            super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
+                undefined_constant: false, nested: false }
+        }).collect();
+        super::Program { key: identity.key() as u64, scripts, functions: Vec::new(), free: Vec::new(),
+            batches: Vec::new(), input_identity: Some(identity), native_digest: Default::default() }
+    }
+
+    #[test]
+    fn native_identity_reuses_verified_inputs_and_actual_descriptor_bytes() {
+        let sources = ["var lazyIdentityAlpha = '\u{1f9ca}';", "var lazyIdentityBeta = 2;"];
+        let program = identity_program(&sources);
+        let identity = program.input_identity.unwrap();
+        let bytes = super::encode(&program);
+        let decoded = super::decode_identified(&bytes, identity, &sources).unwrap();
+        assert_eq!(decoded.native_digest(), program.native_digest(), "cold and cached identity");
+        // Both the pointer fast proof and separately allocated equal bytes
+        // qualify; a reordered, missing or mismatching source never does.
+        let retained: Vec<&str> = program.scripts.iter().map(|script| &*script.text).collect();
+        assert!(super::decode_identified(&bytes, identity, &retained).is_some());
+        let copied: Vec<String> = sources.iter().map(|source| source.to_string()).collect();
+        let copied: Vec<&str> = copied.iter().map(String::as_str).collect();
+        assert!(super::decode_identified(&bytes, identity, &copied).is_some());
+        for wrong in [&sources[..1], &[sources[1], sources[0]][..], &[sources[0], "var lazyIdentityBeta = 3;"][..]] {
+            assert!(super::decode_identified(&bytes, identity, wrong).is_none());
+        }
+        let mut altered = bytes.clone();
+        // A currently unused script flag decodes to the same fields. The
+        // strong identity must still bind the actual bytes that were read.
+        altered[32] ^= 0x80;
+        let changed = super::decode_identified(&altered, identity, &sources).unwrap();
+        assert_eq!(super::encode(&changed), bytes);
+        assert_ne!(changed.native_digest(), decoded.native_digest());
+        let wrong_identity = crate::units::lazy_identity(Variant::Test262, &sources,
+            crate::JavascriptOptions::default(), &super::LazyOptions::default());
+        assert!(super::decode_identified(&bytes, wrong_identity, &sources).is_none());
+
+        // Simulate a descriptor's short registry identity resolving another
+        // script. Even a matching program key cannot seed the strong digest.
+        let other = identity_program(&["var lazyIdentityOther = 1;", sources[1]]);
+        let mut collision = super::encode(&other);
+        collision[8..16].copy_from_slice(&program.key.to_le_bytes());
+        assert!(super::decode_identified(&collision, identity, &sources).is_none());
+    }
+
+    #[test]
+    fn native_identity_preserves_descriptor_only_live_owners() {
+        let sources = ["var lazyIdentityFallbackOwner = 1;"];
+        let program = identity_program(&sources);
+        let identity = program.input_identity.unwrap();
+        let bytes = super::encode(&program);
+        let fallback = super::register(super::decode(&bytes).unwrap());
+        let fallback_digest = fallback.native_digest();
+        assert_ne!(fallback_digest, program.native_digest(), "fallback has a separate domain");
+        let verified = super::decode_identified(&bytes, identity, &sources).unwrap();
+        let shared = super::register_verified(verified).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&fallback, &shared));
+        shared.seed_native_digest(&bytes);
+        assert!(shared.input_identity.is_none());
+        assert_eq!(shared.native_digest(), fallback_digest);
+
+        // A verified owner may also precede descriptor-only recovery.
+        let sources = ["var lazyIdentityVerifiedOwner = 2;"];
+        let program = super::register(identity_program(&sources));
+        let bytes = super::encode(&program);
+        program.seed_native_digest(&bytes);
+        let shared = super::register(super::decode(&bytes).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&program, &shared));
+        assert_eq!(shared.native_digest(), program.native_digest());
+        let verified = super::decode_identified(&bytes, program.input_identity.unwrap(), &sources).unwrap();
+        let shared = super::register_verified(verified).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&program, &shared));
+        assert_eq!(shared.native_digest(), program.native_digest(), "seeded owner reuse preserves its identity");
+    }
+
+    #[test]
+    fn verified_registration_rejects_different_live_short_key_owners() {
+        let sources = ["var lazyIdentityCollisionOwner = 4;"];
+        let owner = super::register(identity_program(&sources));
+        let mut different_input = identity_program(&["var lazyIdentityCollisionOther = 5;"]);
+        different_input.key = owner.key;
+        assert!(super::register_verified(different_input).is_none());
+        let mut different_descriptors = identity_program(&sources);
+        different_descriptors.scripts[0].nested = true;
+        assert!(super::register_verified(different_descriptors).is_none());
+        // A descriptor-only owner has no full input digest to compare;
+        // semantic descriptor fields and actual source bytes are necessary.
+        let sources = ["var lazyIdentityFallbackCollisionOwner = 6;"];
+        let program = identity_program(&sources);
+        let fallback = super::register(super::decode(&super::encode(&program)).unwrap());
+        let mut different = identity_program(&sources);
+        different.scripts[0].undefined_constant = true;
+        assert!(super::register_verified(different).is_none());
+        assert!(std::sync::Arc::ptr_eq(&fallback, &super::lookup(fallback.key).unwrap()));
+        assert!(std::sync::Arc::ptr_eq(&owner, &super::lookup(owner.key).unwrap()));
+    }
+
+    #[test]
+    fn indexed_lazy_body_records_materialize_sparse_pages_and_preserve_codes() {
+        let options = crate::JavascriptOptions::default();
+        let unit = testing::unit("");
+        let (mut store, runtime, result) = testing::start(options, &unit, false);
+        assert_eq!(result.unwrap(), 0);
+        let install = runtime.get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "func/fs_lazy_install_code").unwrap();
+        let body = runtime.get_typed_func::<i32, i64>(&mut store, "func/fs_lazy_body").unwrap();
+        store.gc(None).unwrap();
+        let before = store.gc_heap_allocated_bytes();
+        let count = 1003;
+        // The last, partial page arrives first. Code zero is installed, not
+        // the missing sentinel; later installation may replace its flags.
+        install.call(&mut store, (count - 1, 0, 0, count)).unwrap();
+        assert_eq!(body.call(&mut store, count - 1).unwrap(), 0);
+        store.gc(None).unwrap();
+        let sparse = store.gc_heap_allocated_bytes() - before;
+        assert!(sparse < 1024, "one partial page must not allocate records for every id: {sparse}");
+        let root = runtime.get_global(&mut store, "global/fs_lazy_bodies").unwrap().get(&mut store);
+        let directory = root.unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
+        assert_eq!(directory.len(&store).unwrap(), 16);
+        assert!(directory.get(&mut store, 0).unwrap().unwrap_anyref().is_none());
+        let page = directory.get(&mut store, 15).unwrap().unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
+        assert_eq!(page.len(&store).unwrap(), 43);
+        install.call(&mut store, (count - 1, 17, -1, count)).unwrap();
+        assert_eq!(body.call(&mut store, count - 1).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 17);
+        install.call(&mut store, (0, i32::MAX, 0, count)).unwrap();
+        assert_eq!(body.call(&mut store, 0).unwrap(), i64::from(i32::MAX));
+        // Dense installs fill every page without per-body GC objects.
+        for id in 0..count {
+            install.call(&mut store, (id, id, crate::call_protocol::PLAIN, count)).unwrap();
+        }
+        store.gc(None).unwrap();
+        let dense = store.gc_heap_allocated_bytes() - before;
+        assert!(dense < count as usize * 9, "dense records plus GC array headers: {dense}");
+        assert_eq!(body.call(&mut store, 63).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 63);
+        assert_eq!(body.call(&mut store, 64).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 64);
+        eprintln!("lazy body records: {count} ids, sparse {sparse} bytes, dense {dense} bytes including GC headers");
+        assert!(body.call(&mut store, count).is_err(), "missing id must take the compile/failure path");
+    }
+
+    #[test]
+    fn shared_lazy_stubs_preserve_duplicate_script_sites() {
+        let source = include_str!("../tests/js/lazy-shared-source-sites.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
+            optimize_call_arguments: false, ..crate::JavascriptOptions::default()
+        }, crate::JavascriptOptions::UNOPTIMIZED] {
+            for batch_bytes in [1, 64 * 1024] {
+                let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                let artifact = crate::units::on_compiler_thread(|| {
+                    crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, source, "__fsDrain();"], &lazy)
+                }).unwrap();
+                assert!(artifact.lazy_program.as_ref().unwrap().functions() >= 2);
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(store.data().stdout, b"shared lazy sites ok\n");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_lazy_source_sites_fall_back_at_the_address_limit() {
+        fn translated() -> jawsm::WasmTranslator {
+            let source = "function lazySourceBoundary() { return null; }";
+            let mut interner = boa_interner::Interner::default();
+            let scripts: Vec<_> = (0..2).map(|_| {
+                boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
+                    .parse_script(&boa_ast::scope::Scope::default(), &mut interner).unwrap()
+            }).collect();
+            let selection = super::select(&scripts, &[source, source], &interner, &super::LazyOptions::default());
+            let mut translator = jawsm::WasmTranslator::new(interner, tarnik_ast::WatModule::new());
+            translator.lazy_candidates = selection.candidates;
+            for script in &scripts { translator.translate_script_with_source(script, source).unwrap(); }
+            translator.exit_function();
+            assert_eq!(translator.lazy_stubs.len(), 2);
+            translator
+        }
+        let mut normal = translated();
+        assert!(jawsm::resolve_lazy_function_sources(&mut normal.module, &normal.source_table).unwrap());
+        let extended = normal.module.data.last().unwrap().1.clone();
+        assert_eq!(extended.len(), 16 + 2 * 20);
+
+        // No large allocation: only the prospective data address is high.
+        // Omitting lazy words alone is insufficient; the duplicate legacy
+        // site must be deduplicated too or its second address is out of range.
+        let mut boundary = translated();
+        boundary.module.data_offset = (1 << 25) - 32;
+        assert!(!jawsm::resolve_lazy_function_sources(&mut boundary.module, &boundary.source_table).unwrap());
+        assert_eq!(boundary.module.data.last().unwrap().1.len(), 16 + 16);
+        let mut plain = translated();
+        jawsm::resolve_function_sources(&mut plain.module, &plain.source_table).unwrap();
+        assert_eq!(plain.module.data.last().unwrap().1, boundary.module.data.last().unwrap().1);
+
+        // add_data may find the exact extended blob at an earlier address.
+        // In that case sharing remains valid despite the high current cursor.
+        let mut existing = translated();
+        existing.module.add_data(extended);
+        let segments = existing.module.data.len();
+        existing.module.data_offset = (1 << 25) - 32;
+        assert!(jawsm::resolve_lazy_function_sources(&mut existing.module, &existing.source_table).unwrap());
+        assert_eq!(existing.module.data.len(), segments);
+    }
 
     /// Compile `source` lazily against the runtime of `options` and run it
     /// in a fresh store that can compile batches; its output.
@@ -1232,7 +1745,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));

@@ -1,0 +1,3 @@
+function nativeRuntimeDependency() {
+  return 'lazyQuantumDependency';
+}

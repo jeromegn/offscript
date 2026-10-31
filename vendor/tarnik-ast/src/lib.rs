@@ -1430,6 +1430,31 @@ impl WatModule {
         }
     }
 
+    /// Remove definitions from a forked unit in one pass, preserving frozen
+    /// runtime functions and the keys/order of surviving definitions. Unlike
+    /// rebuilding the module, this never clones the shared runtime bodies.
+    pub fn retain_defined_functions(&mut self, mut keep: impl FnMut(&WatFunction) -> bool) {
+        if self.frozen == 0 {
+            self.retain_functions(keep);
+            return;
+        }
+        let functions = &mut self.functions;
+        let names = &mut self.function_names;
+        let frozen = &self.frozen_keys;
+        self.function_keys.retain(|key| {
+            if frozen.contains(key) || keep(&functions[*key]) { return true; }
+            let function = functions.remove(*key).unwrap();
+            if names.get(&function.name) == Some(key) { names.remove(&function.name); }
+            false
+        });
+        // Removing a unit definition that shadowed a runtime function makes
+        // the frozen name visible again. Ordinary removals allocate nothing.
+        for key in &self.function_keys[..self.frozen] {
+            let function = &functions[*key];
+            if !names.contains_key(&function.name) { names.insert(function.name.clone(), *key); }
+        }
+    }
+
     /// Functions this module defines, excluding frozen ones.
     pub fn functions_mut(&mut self) -> Vec<&mut WatFunction> {
         let frozen = &self.frozen_keys;
