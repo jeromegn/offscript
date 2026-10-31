@@ -248,3 +248,57 @@ qualification note accompanies the old rows. Do not attribute v2→v3 timing
 changes solely to the runtime, since v3 adds explicit common setup work.
 Evidence: `milestones/navigator-probe-v1` and `fixture-audit-v3` under the external
 evidence root, including raw descriptors, normalization checks and graph output.
+
+## Explicit bootstrap tier and supplementary classic bytecode
+
+An optional `bootstrap_tier` engine field accepts only `full` or `quick` on a
+named Ferro lazy configuration. It sets `FERROSCRIPT_LAZY_BOOTSTRAP_TIER` after
+clearing inherited Ferroscript controls. This selects initial compilation and
+is independent of `lazy_tier`, which selects deferred batch compilation. Missing
+fields preserve engine defaults; different configurations have separate runtime
+seeds, populations and functional proofs. An old binary that ignores a new flag
+does not establish validation of that tier; use its attested supporting release.
+
+The supplementary `quickjs-classic` kind accepts only `mode:source` or
+`mode:bytecode`, pinned standard QuickJS-ng0.16.2, the reviewed helper build seal
+and empty extra arguments. `classic_controller` contains the metadata validator
+`path` and SHA256. Bytecode mode also requires an `artifacts` mapping from exact
+original source filename to artifact-manifest `path` and SHA256. These are
+explicit known artifacts, so this configuration is allowed only in a learned
+matrix. Preparation remains a separate measured cost; it is never performed
+inside the runner or silently charged to another row.
+
+Before the launch clock, the reviewed metadata validator checks build/core and
+library identities, private artifact permissions, exact original filename/source
+identity, complete artifact/payload SHA, bounded format and preparation manifest.
+The controller reconstructs the direct helper argv and rejects disagreement
+with the sealed commands. Every row inherits the same recorded working directory;
+launch from the prepared artifacts' common cwd rather than weakening that check.
+The measured path is still the same perf/rsswrap/taskset/exec-stamp chain, with
+no additional Python process. A known artifact load does not reopen source;
+this distribution policy differs from Ferro's source-keyed CLI cache and is
+reported explicitly. Immutable input/source checks still occur outside clocks.
+
+Every helper row must emit exactly one matching `QJS_CLASSIC` proof. Source mode
+reports one top-level source compile; bytecode mode reports zero, matching build,
+filename, source and payload size. Guest success, milestones, digest and fixture
+graph remain independently required. Ordinary dynamic eval is included in
+program work; the counter concerns top-level compilation only. Stock QJS rows
+retain `--script`, which forces classic execution. The pinned detector otherwise
+accepts ordinary scripts as modules; default raw-file invocation is not the
+parity comparator.
+
+`probe --probe-input /absolute/frozen/flush-probe.js` accepts only the exact
+existing common print/busy-loop/print bytes, allowing a sealed bytecode artifact
+to establish actual bytecode-mode flush behavior. Without the option, the
+existing probe generation is unchanged. The bytecode configuration must include
+artifacts for this probe and the unmeasured fixture audit as well as target
+programs; source-mode substitution is not a bytecode flush proof.
+
+Both pre-alignment batch cohorts remain incomplete and preserved. The 16 KiB
+cohort stopped at its first base visit (28 hits/3 compiler attempts); the separate
+64/256 cohort stopped on base256 repetition3 (2 hits/4 attempts). Successful
+visits must not be summarized alone as completed warm-cache performance. Equal
+batch data/table starts still permit runtime-generated canonical-name dependency
+offsets to diverge. These are safe fallbacks with material first-use cost, not
+successful pure-hit coverage or a program-output failure.

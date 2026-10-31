@@ -7,6 +7,7 @@ download dependencies, compile engines, or silently select engine-specific work.
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -206,6 +207,8 @@ def environment(engine, cache):
             env['FERROSCRIPT_LAZY_BATCH_BYTES'] = str(engine['batch_bytes'])
         if engine.get('lazy_tier') is not None:
             env['FERROSCRIPT_LAZY_TIER'] = engine['lazy_tier']
+        if engine.get('bootstrap_tier') is not None:
+            env['FERROSCRIPT_LAZY_BOOTSTRAP_TIER'] = engine['bootstrap_tier']
     return env
 
 
@@ -222,6 +225,49 @@ def counters(path):
     return found
 
 
+def classic_controller(engine):
+    """Load the hash-pinned metadata validator; never launch its engine CLI."""
+    identity=engine['classic_controller']
+    if sha(identity['path'])!=identity['sha256']:
+        raise RuntimeError('classic metadata validator changed')
+    spec=importlib.util.spec_from_file_location('milestone_classic_control',identity['path'])
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    build=module.validate_build(engine['build']['provenance'])
+    if build['binary']!=engine['binary'] or build['sha256']!=engine['sha256']:
+        raise RuntimeError('classic build does not identify the requested executable')
+    return module,build
+
+
+def classic_command(engine,case):
+    """All hashing/manifest checks precede the per-process clock."""
+    control,build=classic_controller(engine)
+    proof=dict(mode=engine['mode'],classic=True,
+               top_level_source_compiles=0 if engine['mode']=='bytecode' else 1,
+               source_bytes=Path(case['path']).stat().st_size,payload_bytes=0,
+               source_sha256=case['sha256'],build_id=build['build_id'],filename=case['path'])
+    command=[engine['binary'],'source',case['sha256'],case['path']]
+    artifact=None
+    if engine['mode']=='bytecode':
+        identity=engine['artifacts'].get(case['path'])
+        if not identity or sha(identity['path'])!=identity['sha256']:
+            raise RuntimeError('missing/changed classic artifact manifest')
+        doc=control.load(identity['path']);plan=doc['prepare']
+        if (doc['schema']!='qjs-classic-artifact-v1' or sha(doc['plan'])!=doc['plan_sha256'] or
+            control.load(doc['plan'])!=plan or plan['filename']!=case['path'] or
+            plan['source_sha256']!=case['sha256'] or plan['source_bytes']!=proof['source_bytes'] or
+            plan['build']!=engine['build']['provenance'] or sha(plan['build'])!=plan['build_sha256'] or
+            plan['build_id']!=build['build_id'] or plan['script_args'] or os.getcwd()!=plan['cwd']):
+            raise RuntimeError('classic artifact source/build/filename/cwd identity mismatch')
+        artifact=control.inspect_artifact(plan['artifact'],case['path'],case['sha256'],build['build_id'])
+        command=[engine['binary'],'bytecode',case['sha256'],plan['artifact'],case['path']]
+        if (artifact!=doc['artifact'] or plan['bytecode_command']!=command or
+            plan['source_command']!=[engine['binary'],'source',case['sha256'],case['path']]):
+            raise RuntimeError('classic artifact corruption or command mismatch')
+        proof['payload_bytes']=artifact['payload_bytes']
+        artifact=dict(manifest=identity,artifact_path=plan['artifact'],**artifact)
+    return command,proof,artifact
+
+
 def run_one(args, engine, case, cache, prefix, expected_native=None, expected_eager=False, validate=True, perf=True):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     if prefix.with_suffix('.json').exists():
@@ -231,12 +277,16 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
     busy = active_builds()
     if perf and busy and not args.allow_contended:
         raise RuntimeError('builds active; quiet window required: ' + repr(busy))
-    engine_command = [engine['binary']]
-    if engine['kind'] == 'ferro':
-        engine_command += ['run'] + (['--lazy'] if engine['mode'] == 'lazy' else [])
+    classic_expected=classic_artifact=None
+    if engine['kind']=='quickjs-classic':
+        engine_command,classic_expected,classic_artifact=classic_command(engine,case)
     else:
-        engine_command += ['--script']
-    engine_command += engine.get('flags', []) + [case['path']]
+        engine_command = [engine['binary']]
+        if engine['kind'] == 'ferro':
+            engine_command += ['run'] + (['--lazy'] if engine['mode'] == 'lazy' else [])
+        else:
+            engine_command += ['--script']
+        engine_command += engine.get('flags', []) + [case['path']]
     stat = prefix.with_suffix('.perf.csv')
     rss = prefix.with_suffix('.rusage')
     command = []
@@ -359,8 +409,13 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
         if line.startswith('RESULT '):
             try:results.append(json.loads(line[7:]))
             except ValueError as error:marker_errors.append('invalid RESULT: '+str(error))
+    classic_proofs=[]
+    for line in err.splitlines():
+        if line.startswith('QJS_CLASSIC '):
+            try:classic_proofs.append(json.loads(line[len('QJS_CLASSIC '):]))
+            except ValueError as error:marker_errors.append('invalid classic proof: '+str(error))
     record = dict(schema='lazy milestones sample v1', engine=engine, case=case['case'],
-                  source_sha256=case['sha256'], command=command, pid=process.pid,
+                  source_sha256=case['sha256'], command=command, cwd=os.getcwd(),pid=process.pid,
                   launch_monotonic_ns=start, exec_boundary_monotonic_ns=exec_ns, engine_pid=engine_pid,
                   common_launcher_before_exec_ms=(exec_ns-start)/1e6 if exec_ns else None,
                   exec_to_exit_receipt_ms=(exit_ns-exec_ns)/1e6 if exec_ns else None,
@@ -383,11 +438,16 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
                   instrumentation=dict(perf=perf, timings=False, clock='controller monotonic before Popen',
                       exec_stamp_sha256=args.exec_stamp_sha256,
                       uncertainty='exec boundary precedes one short pipe write/close/execve; receipt is an upper bound on marker emission; empty-pipe→receipt interval includes scheduling/pipe/reader delay; exit includes common launcher teardown'))
+    if classic_expected is not None:
+        record['qjs_classic']=dict(proofs=classic_proofs,expected=classic_expected,artifact=classic_artifact,
+            policy='known artifact: full SHA preflight outside launch; no source reopen' if classic_artifact else 'helper source per process')
     if engine['kind']=='ferro':
         record['cache_footprint']=footprint(cache)
     save(prefix.with_suffix('.json'), record)
     if rc or timed_out or stream_error:
         raise RuntimeError('process failed: '+str(prefix))
+    if classic_expected is not None and classic_proofs!=[classic_expected]:
+        raise RuntimeError('missing/mismatched classic compilation/load proof: '+str(prefix))
     if perf and (record['instructions'] is None or record['cycles'] is None or record['peak_rss_mib'] is None):
         raise RuntimeError('missing perf or child-rusage evidence')
     if validate:
@@ -429,7 +489,7 @@ def engines(path):
         names.add(e['name'])
         if sha(e['binary']) != e['sha256'] or not e.get('source_commit') or not isinstance(e.get('build'),dict):
             raise RuntimeError('missing/mismatched source/build provenance')
-        if e['kind'] not in {'ferro','quickjs-ng'}:
+        if e['kind'] not in {'ferro','quickjs-ng','quickjs-classic'}:
             raise RuntimeError('unsupported engine')
         if e.get('flags', []):
             raise RuntimeError('main comparison requires empty extra flags; no hidden preloads or alternate work')
@@ -439,6 +499,9 @@ def engines(path):
         if e.get('lazy_tier') is not None and not (e['kind']=='ferro' and e.get('mode')=='lazy'
                                                   and e['lazy_tier'] in {'quick','full'}):
             raise RuntimeError('lazy_tier must be quick/full on a named Ferro lazy configuration')
+        if e.get('bootstrap_tier') is not None and not (e['kind']=='ferro' and e.get('mode')=='lazy'
+                                                       and e['bootstrap_tier'] in {'quick','full'}):
+            raise RuntimeError('bootstrap_tier must be quick/full on a named Ferro lazy configuration')
         proof_path=Path(e['build']['provenance']);proof=json.loads(proof_path.read_text())
         if proof.get('sha256')!=e['sha256']:raise RuntimeError('engine build attestation hash mismatch')
         e['build']['provenance_sha256']=sha(proof_path)
@@ -446,6 +509,12 @@ def engines(path):
             raise RuntimeError('normal comparison requires an attested release Ferro executable')
         if e['kind']=='quickjs-ng' and (e.get('version')!='0.16.2' or not e.get('standard_unpatched')):
             raise RuntimeError('require pinned standard QuickJS-ng0.16.2, not Bowser')
+        if e['kind']=='quickjs-classic':
+            if (e.get('version')!='0.16.2' or e.get('source_commit')!='be7aaa16bbe96f785db3d92980817d71594343e0' or
+                not e.get('standard_unpatched') or e.get('mode') not in {'source','bytecode'} or
+                (e['mode']=='bytecode' and not e.get('artifacts'))):
+                raise RuntimeError('require explicit pinned classic source/known-bytecode configuration')
+            classic_controller(e)
     return doc
 
 
@@ -476,6 +545,8 @@ def measure(args):
     source=json.loads(args.inputs.read_text()); ee=engines(args.engines)
     cases={c['case']:c for c in source['records']}
     selected=[cases[name] for name in args.cases]
+    if any(e['kind']=='quickjs-classic' and e['mode']=='bytecode' for e in ee['engines']) and args.states!=['learned']:
+        raise RuntimeError('prepared classic bytecode is a learned artifact control, not a cold source visit')
     for c in selected:
         if sha(c['path'])!=c['sha256']:raise RuntimeError('input changed')
         if c['native_request_expectation']!=('zero' if c['case']=='zero-request-control' else 'positive'):
@@ -500,12 +571,13 @@ def measure(args):
             if len(rows)!=1 or rows[0]['source_sha256']!=case['sha256']:raise RuntimeError('case not functionally verified')
     plan=dict(schema='lazy milestones plan v1', engines=ee, cases=selected, states=args.states,reps=args.reps,
               exploratory=args.exploratory,
-              cpu=args.cpu, controller_cpu=args.controller_cpu,memory=args.memory,timeout=args.timeout,
+              cpu=args.cpu, controller_cpu=args.controller_cpu,memory=args.memory,timeout=args.timeout,cwd=os.getcwd(),
               harness_sha256=sha(__file__),input_manifest_sha256=sha(args.inputs),rsswrap_sha256=sha(args.rsswrap),
               flush_proof=dict(path=str(args.flush_proof),sha256=sha(args.flush_proof)),
               functional_proof=dict(path=str(args.functional_proof),sha256=sha(args.functional_proof)),
               exec_stamp=dict(path=str(args.exec_stamp),sha256=args.exec_stamp_sha256),
               qjs_cache='source parsed/compiled each fresh process; no assumed cross-process bytecode cache',
+              supplementary_qjs_classic='explicit source-shell or known classic bytecode artifact; preparation separate; full SHA preflight outside clocks; no source reopening on artifact loads',
               cache_states=dict(all_empty='no application cache files',runtime_only='runtime-* artifacts only; no source/top/batches',
                                 learned='population run recorded separately; new process each trial; lazy requires actual native hits/zero attempts'),
               marker_model='identical inline prints, explicit flush in both hosts; monotonic receipt bounds and Date.now work clock separate',
@@ -553,7 +625,8 @@ def measure(args):
                     r=run_one(args,engine,case,cache,d/'sample',expected_native=expected,
                               expected_eager=state=='learned' and engine['kind']=='ferro' and engine['mode']=='eager')
                     r.update(phase='trial',state=state,repetition=rep+1,
-                             engine_cache_state='source-per-process' if engine['kind']=='quickjs-ng' else state)
+                             engine_cache_state=('known-classic-bytecode-artifact' if engine.get('mode')=='bytecode'
+                                 else 'source-per-process') if engine['kind'].startswith('quickjs') else state)
                     identity=(r['result'],r['unmarked_stdout_sha256'],[(m['stage'],m['value']) for m in r['milestones']])
                     if case['case'] in identities and identities[case['case']]!=identity:
                         save(args.output/'mismatch.json',r);raise RuntimeError('cross-engine observable output mismatch')
@@ -569,7 +642,11 @@ def probe(args):
     if args.output.exists():raise RuntimeError('new probe directory required')
     args.output.mkdir(parents=True)
     program=ENTRY+"var __until=Date.now()+250;while(Date.now()<__until){}\n"+marker('program_done',"'probe'")
-    path=args.output/'flush-probe.js';path.write_text(program)
+    if args.probe_input:
+        path=args.probe_input
+        if path.read_text()!=program:raise RuntimeError('frozen flush program differs from common probe')
+    else:
+        path=args.output/'flush-probe.js';path.write_text(program)
     case=dict(case='flush-probe',path=str(path.resolve()),sha256=sha(path))
     results=[]
     for e in ee['engines']:
@@ -684,6 +761,7 @@ def main():
         a.add_argument('--exec-stamp',type=Path,required=True);a.add_argument('--exec-stamp-sha256',required=True)
         a.add_argument('--controller-cpu',type=int,default=0);a.add_argument('--memory',default='4G');a.add_argument('--timeout',type=int,default=900)
         a.add_argument('--allow-contended',action='store_true')
+        if name=='probe':a.add_argument('--probe-input',type=Path,help='existing exact common flush source, for sealed bytecode artifacts')
         if name in {'run','verify'}:
             a.add_argument('--inputs',type=Path,required=True);a.add_argument('--cases',nargs='+',default=['network','base','acorn-jquery'])
         if name=='run':
