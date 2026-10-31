@@ -188,34 +188,39 @@ static JSValue classic_load(JSContext *ctx, const char *path, const char *filena
     return value;
 }
 
-static void classic_json_string(const char *s)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    fputc('"', stderr);
-    for (; *p; p++) {
-        if (*p == '"' || *p == '\\') {
-            fputc('\\', stderr);
-            fputc(*p, stderr);
-        } else if (*p < 32) {
-            fprintf(stderr, "\\u%04x", *p);
-        } else {
-            fputc(*p, stderr);
-        }
-    }
-    fputc('"', stderr);
-}
-
 static void classic_proof(const char *mode, const char *filename,
                           const char *hash, size_t source_len, size_t payload_len)
 {
+    /* One bulk stderr write, not a syscall per filename byte. The validated
+     * filename bound leaves room for worst-case JSON control-byte escapes. */
+    char escaped[CLASSIC_FILENAME_MAX * 6 + 3];
+    static const char hex[] = "0123456789abcdef";
+    const unsigned char *p = (const unsigned char *)filename;
+    char *out = escaped;
+    *out++ = '"';
+    for (; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            *out++ = '\\';
+            *out++ = *p;
+        } else if (*p < 32) {
+            *out++ = '\\';
+            *out++ = 'u';
+            *out++ = '0';
+            *out++ = '0';
+            *out++ = hex[*p >> 4];
+            *out++ = hex[*p & 15];
+        } else {
+            *out++ = *p;
+        }
+    }
+    *out++ = '"';
+    *out = 0;
     fprintf(stderr, "QJS_CLASSIC {\"mode\":\"%s\",\"classic\":true,"
             "\"top_level_source_compiles\":%d,\"source_bytes\":%zu,"
             "\"payload_bytes\":%zu,\"source_sha256\":\"%s\","
-            "\"build_id\":\"%s\",\"filename\":", mode,
+            "\"build_id\":\"%s\",\"filename\":%s}\n", mode,
             strcmp(mode, "bytecode") != 0, source_len, payload_len, hash,
-            QJS_CLASSIC_BUILD_ID);
-    classic_json_string(filename);
-    fputs("}\n", stderr);
+            QJS_CLASSIC_BUILD_ID, escaped);
 }
 
 int main(int argc, char **argv)
