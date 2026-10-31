@@ -1,11 +1,11 @@
-//! Native lazy batches for an exact link state. This is deliberately not
-//! relocation: a different data base, table base or canonical-name mapping
-//! is another cache entry. Hits need no compiler runtime, AST or Wasm.
+//! Native lazy batches at exact data/table bases, guarded by their actual
+//! canonical-name dependencies. This is not relocation. Hits need no
+//! compiler runtime, AST or Wasm.
 use super::{DynamicUnit, FileStore, NATIVE_LIMIT, Variant};
 use sha2::{Digest, Sha256};
 
 const RECORD_LIMIT: u64 = 64 << 20;
-const MAGIC: &[u8; 8] = b"fslazyN1";
+const MAGIC: &[u8; 8] = b"fslazyN2";
 
 pub(crate) struct Cache {
     files: FileStore,
@@ -43,7 +43,6 @@ impl Cache {
         batch: u32,
         data_start: u32,
         table_length: usize,
-        names: [u8; 32],
     ) -> Option<Self> {
         if !enabled() { return None; }
         let files = FileStore::open()?;
@@ -56,7 +55,6 @@ impl Cache {
         digest.update(batch.to_le_bytes());
         digest.update(data_start.to_le_bytes());
         digest.update((table_length as u64).to_le_bytes());
-        digest.update(names);
         digest.update([u8::from(crate::lazy::full_tier())]);
         digest.update(super::engine_hash(engine).to_le_bytes());
         // The engine's compatibility hash intentionally omits quick compiler
@@ -69,25 +67,30 @@ impl Cache {
         Some(Self { files, stem, data_start })
     }
 
-    pub(crate) fn load(&self, engine: &wasmtime::Engine, available: usize) -> Option<Cached> {
+    pub(crate) fn load(
+        &self,
+        engine: &wasmtime::Engine,
+        available: usize,
+        validate: impl FnOnce(&DynamicUnit, &[(u32, Vec<u8>)]) -> bool,
+    ) -> Option<Cached> {
         let record = crate::timings::time("lazy native record read", || self.files.read(&format!("{}.link", self.stem), RECORD_LIMIT))?;
-        let (unit, values, native, wasm_bytes) = crate::timings::time("lazy native record decode", || decode(&record, self.data_start))?;
+        let (unit, values, native, wasm_bytes, dependencies) = crate::timings::time("lazy native record decode", || decode(&record, self.data_start))?;
         // The estimate may have caused a miss/recompile on the first visit.
         // Never move the arena speculatively to fit a cached artifact: its
         // data addresses are absolute. An insufficient current region misses.
-        if unit.data.len() > available { return None; }
+        if unit.data.len() > available || !validate(&unit, &dependencies) { return None; }
         let name = format!("{}-{}.cwasm", self.stem, hex(&native));
         let module = crate::timings::time("lazy native map", || super::map_native(engine, &self.files, &name))?;
         Some(Cached { module, unit, values, wasm_bytes })
     }
 
-    pub(crate) fn store(&self, module: &wasmtime::Module, unit: &DynamicUnit) {
+    pub(crate) fn store(&self, module: &wasmtime::Module, unit: &DynamicUnit, dependencies: &[(u32, Vec<u8>)]) {
         let Ok(native) = crate::timings::time("lazy native serialize", || module.serialize()) else { return; };
         if native.len() as u64 > NATIVE_LIMIT { return; }
         let hash: [u8; 32] = Sha256::digest(&native).into();
         let offsets: Vec<u32> = unit.names.iter().map(|(offset, _)| *offset).collect();
         let values = if offsets.is_empty() { Vec::new() } else { super::value_names(&unit.wasm, &offsets) };
-        let Some(record) = encode(unit, &values, self.data_start, hash) else { return; };
+        let Some(record) = encode(unit, &values, self.data_start, hash, dependencies) else { return; };
         if record.len() as u64 > RECORD_LIMIT { return; }
         // The atomic link record names immutable content, so concurrent
         // compiles cannot combine one writer's code and another's metadata.
@@ -107,12 +110,16 @@ fn hex(bytes: &[u8; 32]) -> String {
     text
 }
 
-fn encode(unit: &DynamicUnit, values: &[u32], data_start: u32, native: [u8; 32]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(92 + unit.data.len() + unit.names.len() * 8 + values.len() * 4);
+fn encode(unit: &DynamicUnit, values: &[u32], data_start: u32, native: [u8; 32], dependencies: &[(u32, Vec<u8>)]) -> Option<Vec<u8>> {
+    let mut capacity = 96_usize.checked_add(unit.data.len())?
+        .checked_add(unit.names.len().checked_mul(8)?)?.checked_add(values.len().checked_mul(4)?)?;
+    for (_, text) in dependencies { capacity = capacity.checked_add(8)?.checked_add(text.len())?; }
+    if capacity as u64 > RECORD_LIMIT { return None; }
+    let mut out = Vec::with_capacity(capacity);
     out.extend(MAGIC);
     out.extend(native);
     for value in [data_start, u32::try_from(unit.data.len()).ok()?, u32::try_from(unit.names.len()).ok()?,
-        u32::try_from(values.len()).ok()?, u32::try_from(unit.wasm.len()).ok()?] {
+        u32::try_from(values.len()).ok()?, u32::try_from(unit.wasm.len()).ok()?, u32::try_from(dependencies.len()).ok()?] {
         out.extend(value.to_le_bytes());
     }
     // Names are slices of data; do not persist a second copy of their text.
@@ -122,12 +129,17 @@ fn encode(unit: &DynamicUnit, values: &[u32], data_start: u32, native: [u8; 32])
     }
     for value in values { out.extend(value.to_le_bytes()); }
     out.extend(&unit.data);
+    for (offset, text) in dependencies {
+        out.extend(offset.to_le_bytes());
+        out.extend(u32::try_from(text.len()).ok()?.to_le_bytes());
+        out.extend(text);
+    }
     let check: [u8; 32] = Sha256::digest(&out).into();
     out.extend(check);
     Some(out)
 }
 
-fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [u8; 32], usize)> {
+fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [u8; 32], usize, Vec<(u32, Vec<u8>)>)> {
     let (payload, checksum) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
     if Sha256::digest(payload).as_slice() != checksum { return None; }
     let mut remaining = payload;
@@ -147,9 +159,21 @@ fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [
     let count = word(&mut remaining)? as usize;
     let value_count = word(&mut remaining)? as usize;
     let wasm_bytes = word(&mut remaining)? as usize;
+    let dependency_count = word(&mut remaining)? as usize;
     let ranges = take(&mut remaining, count.checked_mul(8)?)?;
     let values = take(&mut remaining, value_count.checked_mul(4)?)?;
     let data = take(&mut remaining, length)?;
+    // Each dependency owns a disjoint part of this serialized stream: no
+    // overlapping ranges or attacker-controlled capacity amplification.
+    if dependency_count > remaining.len() / 8 { return None; }
+    let mut dependencies = Vec::with_capacity(dependency_count);
+    for _ in 0..dependency_count {
+        let offset = word(&mut remaining)?;
+        let length = word(&mut remaining)? as usize;
+        if length % 2 != 0 || offset >= data_start
+            || dependencies.last().is_some_and(|(previous, _)| *previous >= offset) { return None; }
+        dependencies.push((offset, take(&mut remaining, length)?.to_vec()));
+    }
     if !remaining.is_empty() { return None; }
     // Validate all ranges before allocating/copying any names. Otherwise
     // overlapping ranges in a checksum-valid damaged record could amplify
@@ -176,7 +200,7 @@ fn decode(bytes: &[u8], expected_start: u32) -> Option<(DynamicUnit, Vec<u32>, [
         || values.iter().any(|value| names.binary_search_by_key(value, |(offset, _)| *offset).is_err()) {
         return None;
     }
-    Some((DynamicUnit { wasm: Vec::new(), data: data.to_vec(), names }, values, native, wasm_bytes))
+    Some((DynamicUnit { wasm: Vec::new(), data: data.to_vec(), names }, values, native, wasm_bytes, dependencies))
 }
 
 #[cfg(test)]
@@ -184,13 +208,14 @@ mod tests {
     #[test]
     fn record_roundtrip_and_corruption_are_bounded() {
         let unit = super::DynamicUnit { wasm: vec![0; 29], data: vec![65, 0, 66, 0, 0, 0, 0, 0], names: vec![(100, vec![65, 0]), (102, vec![66, 0])] };
-        let record = super::encode(&unit, &[102], 100, [17; 32]).unwrap();
-        let (restored, values, native, size) = super::decode(&record, 100).unwrap();
+        let record = super::encode(&unit, &[102], 100, [17; 32], &[(4, vec![67, 0])]).unwrap();
+        let (restored, values, native, size, dependencies) = super::decode(&record, 100).unwrap();
         assert_eq!(restored.data, unit.data);
         assert_eq!(restored.names, unit.names);
         assert_eq!(values, [102]);
         assert_eq!(native, [17; 32]);
         assert_eq!(size, 29);
+        assert_eq!(dependencies, [(4, vec![67, 0])]);
         assert!(restored.wasm.is_empty());
         assert!(super::decode(&record, 104).is_none());
         for end in 0..record.len() { assert!(super::decode(&record[..end], 100).is_none()); }
@@ -201,8 +226,13 @@ mod tests {
         }
         // These carry valid checksums, so range validation is exercised.
         let overlap = super::DynamicUnit { wasm: vec![], data: vec![0; 16], names: vec![(100, vec![0; 12]), (102, vec![0; 12])] };
-        assert!(super::decode(&super::encode(&overlap, &[], 100, [0; 32]).unwrap(), 100).is_none());
+        assert!(super::decode(&super::encode(&overlap, &[], 100, [0; 32], &[]).unwrap(), 100).is_none());
         let empty = super::DynamicUnit { wasm: vec![], data: vec![65, 0], names: vec![(100, vec![]), (100, vec![65, 0])] };
-        assert_eq!(super::decode(&super::encode(&empty, &[], 100, [0; 32]).unwrap(), 100).unwrap().0.names, empty.names);
+        assert_eq!(super::decode(&super::encode(&empty, &[], 100, [0; 32], &[]).unwrap(), 100).unwrap().0.names, empty.names);
+        for dependencies in [vec![(100, vec![65, 0])], vec![(4, vec![65])],
+            vec![(4, vec![65, 0]), (4, vec![66, 0])], vec![(8, vec![65, 0]), (4, vec![66, 0])]] {
+            let malformed = super::encode(&unit, &[], 100, [0; 32], &dependencies).unwrap();
+            assert!(super::decode(&malformed, 100).is_none());
+        }
     }
 }

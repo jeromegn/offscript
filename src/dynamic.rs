@@ -1154,9 +1154,6 @@ pub(crate) struct State {
     /// it was compiled against, including names registered at run time.
     names_digest: [u8; 32],
     digest_read: usize,
-    /// A streaming digest for native batch keys, independent of the number
-    /// of times the host observed the append-only canonical-name table.
-    native_names: Option<(sha2::Sha256, usize, u32)>,
     /// Host keys of the modules compiled into this store; a module is
     /// compiled once, and later imports get its key.
     modules: std::collections::HashSet<String>,
@@ -1189,7 +1186,6 @@ impl State {
             names_generation: 0,
             names_digest: [0; 32],
             digest_read: 0,
-            native_names: None,
             modules: Default::default(),
             lazy: None,
             #[cfg(test)]
@@ -1559,12 +1555,8 @@ fn compile_lazy(
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*caller) as usize);
     let mut reserve = 16 * 1024 + 3 * text;
-    // Probe before materializing compiler names or creating a compiler
-    // RuntimeView. Runtime-created canonical names participate in this
-    // digest even if the host has not yet read them into link_names.
-    let names_digest = if crate::units::lazy_native_cache::enabled() {
-        native_names_digest(caller, runtime, memory)?
-    } else { [0; 32] };
+    // Probe before materializing compiler names or a compiler RuntimeView.
+    // The candidate validates only names its code actually depends on.
     let mut request = None;
     let mut cache;
     let mut lookup_time = std::time::Duration::ZERO;
@@ -1575,7 +1567,7 @@ fn compile_lazy(
         let data_start = arena(caller, memory, reserve)?;
         let lookup = std::time::Instant::now();
         cache = crate::units::lazy_native_cache::Cache::new(
-            caller.engine(), variant, options, &program, batch, data_start, table_length, names_digest,
+            caller.engine(), variant, options, &program, batch, data_start, table_length,
         );
         if crate::lazy::stats() {
             eprintln!("ferroscript-lazy-state: store {} program {key:016x} batch {batch} data {data_start} table {table_length} native {}",
@@ -1583,7 +1575,10 @@ fn compile_lazy(
         }
         if let Some(cached) = cache.as_ref().and_then(|cache| {
             let available = arena_bounds(caller, runtime).ok()?.1 - data_start;
-            cache.load(caller.engine(), available as usize)
+            let engine = caller.engine().clone();
+            cache.load(&engine, available as usize, |unit, dependencies| {
+                validate_native_names(caller, runtime, memory, unit, dependencies).unwrap_or(false)
+            })
         }) {
             lookup_time += lookup.elapsed();
             #[cfg(test)]
@@ -1615,7 +1610,7 @@ fn compile_lazy(
         let reply = crate::timings::time("lazy batch", || {
             crate::units::on_compiler_thread(|| {
                 crate::timings::time("lazy compiler runtime", || crate::units::runtime(variant, options))
-                    .map(|runtime| runtime.compile_lazy(request))
+                    .map(|runtime| runtime.compile_lazy_for_cache(request, cache.is_some()))
             })
         })?;
         translation_time += translation.elapsed();
@@ -1630,11 +1625,12 @@ fn compile_lazy(
             }
         };
         let (start, end) = arena_bounds(caller, runtime)?;
-        if unit.data.len() as u64 <= u64::from(end - start) {
+        if unit.unit.data.len() as u64 <= u64::from(end - start) {
             break unit;
         }
-        reserve = unit.data.len() + 4096;
+        reserve = unit.unit.data.len() + 4096;
     };
+    let crate::units::CompiledLazyUnit { unit, dependencies } = unit;
     let compiled = compiling.elapsed();
     drop(request);
     let native = std::time::Instant::now();
@@ -1644,7 +1640,7 @@ fn compile_lazy(
     let entry = link_unit_module(caller, runtime, memory, &unit, &module, None)?;
     let link_time = linking.elapsed();
     let persist = std::time::Instant::now();
-    if let Some(cache) = cache { cache.store(&module, &unit); }
+    if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
     let persist_time = persist.elapsed();
     if crate::lazy::stats() {
         eprintln!(
@@ -2291,40 +2287,86 @@ fn link_names(
     Ok(names)
 }
 
-/// The digest of the linked-unit name table (`State::names_digest`), hashing
-/// only the entries added since the last call, from memory in place.
-fn native_names_digest(
+/// A read-only view of one canonical-name table. An optimized runtime has
+/// a hash index; the unoptimized configuration uses the same ordered table.
+struct CanonicalNames<'a> {
+    data: &'a [u8],
+    table: usize,
+    count: usize,
+    index: usize,
+    slots: usize,
+}
+
+impl CanonicalNames<'_> {
+    fn find(&self, text: &[u8]) -> Result<Option<u32>> {
+        let matches = |offset: u32, length: u32| -> Result<bool> {
+            if length as usize != text.len() / 2 { return Ok(false); }
+            let start = offset as usize;
+            Ok(self.data.get(start..start + text.len()).context("canonical name out of bounds")? == text)
+        };
+        if self.slots != 0 {
+            let hash = fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])));
+            let mut slot = crate::lookups::index_slot(hash, self.slots);
+            for _ in 0..self.slots {
+                let at = self.index + slot * 8;
+                let offset = read_u32(self.data, at)?;
+                if offset == 0 { return Ok(None); }
+                if matches(offset, read_u32(self.data, at + 4)?)? { return Ok(Some(offset)); }
+                slot = if slot + 1 == self.slots { 0 } else { slot + 1 };
+            }
+            anyhow::bail!("canonical name index has no empty slot");
+        }
+        for i in 0..self.count {
+            let at = self.table + 4 + i * 8;
+            let offset = read_u32(self.data, at)?;
+            if matches(offset, read_u32(self.data, at + 4)?)? { return Ok(Some(offset)); }
+        }
+        Ok(None)
+    }
+}
+
+/// Validate before native deserialization or changing the arena cursor, data,
+/// names or code table. No host name list is materialized on this path.
+fn validate_native_names(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
-) -> Result<[u8; 32]> {
-    use sha2::Digest;
+    unit: &crate::units::DynamicUnit,
+    dependencies: &[(u32, Vec<u8>)],
+) -> Result<bool> {
+    let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
+    let static_index = global_i32(caller, runtime, "fs_string_index_offset")? as usize;
+    let static_slots = global_i32(caller, runtime, "fs_string_index_size")? as usize;
     let (table, count) = name_table(caller, runtime, memory)?;
-    let (table, count) = (table as usize, count as usize);
-    let previous = caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().native_names.take();
+    let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
+    let slots = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
+    let indexed = global_i32(caller, runtime, "fs_unit_index_count")? as u32;
     let data = memory.data(&*caller);
-    let (mut digest, read, mut last) = match previous {
-        Some((digest, read, last)) if read <= count &&
-            (read == 0 || read_u32(data, table + 4 + (read - 1) * 8)? == last) => (digest, read, last),
-        _ => (sha2::Sha256::new(), 0, 0),
+    let baseline = CanonicalNames { data, table: static_table,
+        count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
+    let linked = CanonicalNames { data, table: table as usize, count: count as usize, index,
+        slots: if indexed == count { slots } else { 0 } };
+    let find = |text: &[u8]| -> Result<Option<u32>> {
+        Ok(match baseline.find(text)? { Some(offset) => Some(offset), None => linked.find(text)? })
     };
-    for i in read..count {
-        let offset = read_u32(data, table + 4 + i * 8)?;
-        let length = read_u32(data, table + 8 + i * 8)?;
-        let bytes = length.checked_mul(2).context("canonical name length")?;
-        let start = offset as usize;
-        digest.update(offset.to_le_bytes());
-        digest.update(bytes.to_le_bytes());
-        digest.update(data.get(start..start + bytes as usize).context("name out of bounds")?);
-        last = offset;
+    // Runtime-static dependencies are immutable under the build/runtime key.
+    // Recorded dependencies are precisely the store layer's positive lookups,
+    // including Program.free keys that bypass the translator's data lookup.
+    for (offset, text) in dependencies {
+        if find(text)? != Some(*offset) { return Ok(false); }
     }
-    let result = digest.clone().finalize().into();
-    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().native_names = Some((digest, count, last));
-    Ok(result)
+    // A previous negative lookup emitted this new segment. If its text became
+    // canonical meanwhile, fresh translation would use that different offset.
+    // Check value-only names too; linking may exclude them via the map-local
+    // filter, but treating a new canonical collision as a miss is always safe.
+    for (_, text) in &unit.names {
+        if find(text)?.is_some() { return Ok(false); }
+    }
+    Ok(true)
 }
 
-/// Legacy linked-script digest; its observation boundaries follow the
-/// pre-execution link chain. Lazy native units use native_names_digest.
+/// The linked-script digest; observation boundaries follow the pre-execution
+/// link chain. Lazy batches instead validate actual canonical dependencies.
 fn names_digest(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
@@ -2493,6 +2535,48 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lazy_native_dependencies_ignore_unrelated_names_and_reject_collisions() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let source = format!("// native dependency process {}\nfunction nativeDependency() {{ return 'native-value-abc'; }}", std::process::id());
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+            // Equal-length run-time names keep the arena/table layout fixed.
+            // First ignore irrelevant changes, then force both a formerly
+            // negative lookup to collide and a positive dependency to vanish.
+            for (names, hit) in [(["native-other-aaa", "native-other-bbb"], false),
+                (["native-other-bbb", "native-other-aaa"], true),
+                (["native-value-abc", "native-other-bbb"], false),
+                (["native-value-abc", "native-other-aaa"], true),
+                (["native-other-aaa", "native-value-abc"], false),
+                (["native-other-bbb", "native-value-abc"], true),
+                (["native-other-aaa", "native-other-bbb"], false),
+                (["native-other-bbb", "native-other-aaa"], true)] {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let driver = super::compile_script_unit(&mut store, "print(nativeDependency()); print(nativeDependency());").unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &driver.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &driver, &module).unwrap();
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                for name in names {
+                    let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                    memory.write(&mut store, offset as usize, &bytes).unwrap();
+                    super::register_names(&mut store, runtime, memory, &[(offset, bytes)]).unwrap();
+                }
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"native-value-abc\nnative-value-abc\n");
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, usize::from(hit), "names={names:?}, hit={hit}, options={options:?}");
+                assert_eq!(state.lazy_translation_attempts, usize::from(!hit), "names={names:?}, hit={hit}, options={options:?}");
+            }
+        }
+    }
+
     /// Two scripts in one store: eval's global var and function bindings are
     /// configurable and not script declarations, so the second script may
     /// declare them with `let`; eval's new bindings in a function are

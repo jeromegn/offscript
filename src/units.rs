@@ -2788,8 +2788,18 @@ impl Runtime {
     /// (lazy.rs) as a dynamic unit against a running store's link state.
     /// Must run on a compiler thread.
     pub fn compile_lazy(&self, request: &crate::lazy::LazyRequest) -> std::result::Result<DynamicUnit, DynamicError> {
-        compile_lazy_unit(self, request).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
+        self.compile_lazy_for_cache(request, false).map(|compiled| compiled.unit)
     }
+
+    pub(crate) fn compile_lazy_for_cache(&self, request: &crate::lazy::LazyRequest, track: bool) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        compile_lazy_unit(self, request, track).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
+    }
+}
+
+pub(crate) struct CompiledLazyUnit {
+    pub unit: DynamicUnit,
+    /// Existing canonical names whose offsets are embedded by this batch.
+    pub dependencies: Vec<(u32, Vec<u8>)>,
 }
 
 /// A deferred function's parameters, body and scopes in its batch's parse
@@ -2836,7 +2846,7 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
-fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest) -> Result<DynamicUnit> {
+fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let program = &request.program;
     let ids = program.batches.get(request.batch as usize).context("lazy batch")?;
@@ -2867,6 +2877,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest) -> R
     drop(parsing);
     let manifest = &runtime.manifest;
     let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
+    let lookups = track.then(|| translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
         detach_runtime_bodies(module);
@@ -2999,7 +3010,25 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest) -> R
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic)?;
     let wasm = crate::wasm_names::prune(wasm)?;
-    Ok(DynamicUnit { wasm, data, names })
+    let dependencies = if let Some(lookups) = lookups {
+        let mut offsets = lookups.borrow_mut();
+        // These direct keys reach outer-binding lowering without an add_data
+        // lookup. The first identifier-cache insertion otherwise resolves
+        // through add_data; a unit fork starts with an empty identifier cache.
+        for &id in ids {
+            for (offset, _) in program.free(id) {
+                if let Ok(offset) = usize::try_from(*offset) { offsets.insert(offset); }
+            }
+        }
+        let mut offsets: Vec<_> = offsets.iter().copied().collect();
+        offsets.sort_unstable();
+        offsets.into_iter().filter_map(|offset| {
+            let offset = u32::try_from(offset).ok()?;
+            let at = request.names.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
+            Some(request.names[at].clone())
+        }).collect()
+    } else { Vec::new() };
+    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names }, dependencies })
 }
 
 /// Write a runtime's or unit's WAT to `$FERROSCRIPT_UNITS_DUMP`, for debugging.
