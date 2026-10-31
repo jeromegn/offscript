@@ -80,3 +80,201 @@ reflection/prototypes/eval, malformed records, concurrent publication and
 store lifetime. Property read-site placement before table lowering remains
 unchanged. Record measured memory categories and distinguish compiler/live
 store capacity from file-backed native mappings and GC occupancy.
+
+## Prototype checkpoint
+
+`e115fbc1` implements the guarded design. `src/units/lazy_native_cache.rs`
+stores a bounded link record and Wasmtime serialized code. The atomic link
+record identifies the native content hash, preventing concurrent writers
+from pairing different data and code. Native files use the existing private
+FileStore and `Module::deserialize_open_file`; no arbitrary downloaded code
+is deserialized. Cache failure is a compile miss. Both file types share the
+existing 512 MiB least-recently-used unit budget and executable-build
+retirement. There is no new process-wide native-module retention cache.
+
+The key binds SHA-256 of the exact source and lazy descriptors, batch,
+compiler options/runtime variant, native tier, engine compatibility, actual
+quick compiler optimization/register allocator, data base, table base and
+the ordered canonical-name mapping. The quick settings need a separate
+engine accessor because Wasmtime deliberately excludes them from its
+compatibility hash. Name hashing reads the guest table in place and extends
+a streaming hash; its result does not depend on observation boundaries.
+
+The existing arena reservation still happens before lookup. A hit must fit
+the current region at the exact data address it was compiled for. A miss
+does not move the arena to accommodate an old artifact; normal compilation
+and its existing oversized-data retry handle that case. Consequently a
+workload that repeatedly outgrows the estimate can still pay an initial
+translation before finding an artifact for the retry's address. Statistics
+report actual compiler-attempt counts, including attempts before a later
+hit. This is a coverage limitation, not general relocation.
+
+Link records contain data plus offsets/lengths and value-only name
+classification, rather than Wasm or a second persisted copy of every name.
+The existing map-local-name filter is checked on every hit. The decoder
+checks its checksum and all ranges before allocating names, allows valid
+zero-length segments, and rejects overlapping ranges that could amplify
+memory. Reads are capped at 64 MiB; decoded metadata and temporary copies
+remain proportional to that bound. A normal hit still copies file data
+into its decoded unit and into guest memory, and temporarily copies name
+text for registration. These remaining copies are measurable costs.
+
+`register_names` now leaves the host canonical-name vector unmaterialized
+on native-only visits. Guest table growth uses an in-memory bulk move;
+index rebuild reads guest UTF-16 directly; existing compiler name vectors
+are extended only when already present. This avoids retaining a complete
+compiler name map just to link native code. Runtime/GC objects, data and
+function-table entries still belong to each store. Repeated stores map
+native modules independently; sharing Wasmtime Module metadata within one
+engine is a possible further optimization, not part of this checkpoint.
+
+The control `FERROSCRIPT_LAZY_NATIVE_CACHE=0` disables native batch lookup
+and publication. It does not disable lazy compilation or the established
+top-level native cache. `FERROSCRIPT_LAZY_STATS=1` distinguishes native
+hits/misses, compiler attempts, native compilation, persistence and linking,
+and prints store/data/table/cache-state identities. TIMINGS diagnostics split
+record read/decode, native mapping, runtime acquisition, serialization and
+publication. Normal peak-memory measurements keep TIMINGS disabled.
+
+## Validation so far
+
+The `test262` profile is used only for correctness. Ten focused library
+tests pass in `test-lazy-v3.log`, including new direct counters proving two
+native hits and zero translation attempts in learned fresh stores. The
+same compiled program is exercised in both first-call orders: each new
+order initially compiles two batches, then maps both in subsequent stores.
+Both default and unoptimized compiler configurations pass. Existing tests
+cover closures, reflection, prototypes, property mutation/invalidation,
+deferred names, descriptor lifetime, and the property-site ordering fix.
+Record tests reject truncation, bit corruption and checksum-valid overlapping
+data ranges, and accept valid empty segments. Protected-path and whitespace
+checks pass. Independent review found and prompted the quick-tier identity
+and metadata amplification fixes before this checkpoint.
+
+An earlier functional smoke (`smoke-v1`) proved two new processes mapping
+both tiny deferred batches with matching output. It predates the final
+quick-key/guest-name-registration changes and is not release performance
+evidence. Final release measurements, broader state/invalidation tests and
+concurrent publication checks remain to be recorded below.
+
+## First release measurements: small libraries
+
+Frozen `e115fbc1` release SHA-256:
+`6fb02504a89d7d0c891c6ada033c9a9aae576ad5692e2c664942c9130f4b8a32`.
+The external harness used the unchanged frozen source inputs, default batch
+size/tier, no profile, CPU 9, a 4 GiB memory limit, no swap, and three
+interleaved cached visits in separate processes per configuration. No active
+build was observed at any sample start. TIMINGS was disabled for these
+normal peak-RSS samples. Runtime and top-level native caches were already
+populated in every row; only deferred native persistence differs between
+the two lazy rows. First native publication is a separate stage.
+
+| Input / configuration | Median instructions | Process peak RSS | Load through top level |
+| --- | ---: | ---: | ---: |
+| network, eager | 56.396 M | 23.76 MiB | 4.4 ms |
+| network, lazy native cache off | 1451.848 M | 77.76 MiB | 122.7 ms |
+| network, learned native batches | 58.097 M | 24.68 MiB | 4.8 ms |
+| SPF, eager | 57.427 M | 24.27 MiB | 4.6 ms |
+| SPF, lazy native cache off | 3366.004 M | 94.91 MiB | 278.7 ms |
+| SPF, learned native batches | 59.772 M | 25.53 MiB | 5.0 ms |
+
+Learned instruction ranges are 58.095–58.098 M for network and
+59.767–59.775 M for SPF; uncached-lazy ranges are 1451.737–1451.872 M and
+3365.724–3366.137 M. Learned RSS ranges are 24.68–24.81 and 25.49–25.67 MiB.
+Every learned visit explicitly mapped its batch and recorded zero compiler
+attempts. A separate TIMINGS diagnostic observed record mapping without
+compiler runtime acquisition, parse or lowering. A two-store process mapped
+the same tiny state in both stores; repeated calls within each store made
+only one batch request. All expected output comparisons passed.
+
+This removes 96.0% and 98.2% of the repeated lazy instructions and most of
+the compiler memory floor. It does **not** beat eager cached loading on
+these small libraries: remaining instruction overhead is about 3.0% and
+4.1%, with roughly 1 MiB additional peak RSS and 0.4 ms load time. The
+extra program stubs, batch-module metadata, lookup and per-store linking
+remain real costs. Candidate eager instructions agree with the published
+eager control to about 0.02%. Evidence:
+`harness/runs/tiny-small-e115/results.json`, its raw logs and sealed plan.
+
+## First-run and Acorn results at e115fbc1
+
+First runs were subsequently measured with no profile and native publication
+enabled, so compilation, serialization and writing are included. State A is
+an empty private application cache, including the shared runtime. State B
+preseeds only the common runtime artifacts; the script, top-level native
+unit, lazy descriptors and deferred native units are all absent. The regex
+runtime is not preseeded. OS executable/page caches were not flushed.
+
+| Input / state | Eager wall | Lazy wall | Eager/lazy instructions | Eager/lazy peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| network, A | 3.979 s | 3.966 s | 46.702 / 46.745 G | 263.38 / 259.87 MiB |
+| network, B | 0.372 s | 0.370 s | 3.897 / 3.940 G | 87.61 / 80.98 MiB |
+| SPF, A | 4.192 s | 4.147 s | 49.356 / 49.222 G | 253.27 / 258.98 MiB |
+| SPF, B | 0.588 s | 0.564 s | 6.551 / 6.417 G | 102.92 / 99.62 MiB |
+| base, A | 28.093 s | 18.199 s | 304.991 / 216.211 G | 1014.88 / 523.37 MiB |
+| base, B | 24.543 s | 14.698 s | 262.157 / 173.424 G | 1011.16 / 496.22 MiB |
+
+Small rows are medians of three independent, interleaved fresh caches.
+Base rows are **single exploratory pairs**, not a precise latency estimate.
+Base deferred 11,468 bodies in 29 batches; its first load compiled 5,306
+bodies in 12 batches (46.27%). Those are compiled bodies, not actual-call
+counts. Its first-run reduction is from avoiding work, not from a native
+hit: all cold lazy batches missed. Default 64 KiB batching compiles every
+deferred body in network/SPF once any member is called; network first-run
+instructions slightly increase and SPF improves only about 2% with the
+runtime ready. An empty runtime cache adds a substantial common floor.
+
+Learned Acorn N0/N1/N4 visits all mapped their expected two/three/three
+batches with zero translation attempts and no profile. N4 uses 18.626 G
+instructions versus eager 18.464 G (+0.87%), 214.11 versus 212.90 MiB peak,
+and 1108.2 versus 1101.2 ms through program completion. Guest first/later
+parse medians are 243/198 ms versus 241/197 ms. The N1−N0 first-work delta
+is +1.13%; (N4−N1)/3 repeated-work delta is +0.66%, including GC effects.
+Disabling native persistence still adds 4.64 G N4 instructions and about
+55.6 MiB peak. Three cached samples per configuration were interleaved.
+
+## Large-base cache coverage limitation
+
+The first learned base visit hit only batches 0, 16 and 1, then compiled
+nine more batches: 3.932 s, 48.531 G instructions, 170.57 MiB peak. The
+strict pure-hit check stopped the remaining repetitions. Population had
+taken 5.418 s, 67.373 G and 172.65 MiB. These are top-level-cache-warm
+observations, distinct from the first-run A/B rows above.
+
+Every program ID, batch order, data address and table length matches between
+population and visit. Keys first differ at batch 2. All nine recompiles
+produce **byte-identical link records and native artifact hashes** to the
+already stored files. The full canonical-name digest is therefore more
+restrictive than these batches' actual dependencies. Between batch 1's
+version lookup and batch 2's user-agent lookup, source creates a random
+`closure_listenable_...` property on a prototype; that short name becomes
+canonical and is a concrete candidate for the difference. Individual-name
+attribution still needs a diagnostic trace; it is not inferred as proven
+merely from the key mismatch.
+
+This checkpoint demonstrates real persistent native reuse on small inputs
+and Acorn, but **not general large-program reuse**. A followup should validate
+the canonical offsets the compiler actually uses, and reject collisions
+with new names, while retaining exact data/table guards. Ignoring all
+canonical names or guessing references from numeric constants would be
+incorrect. Evidence: `base-cache-divergence.json`, `base-between-batches.txt`
+and the failed proof retained under `harness/runs/base-e115/`.
+
+## Remaining native-code and metadata costs
+
+An ELF census of the exact program and batch files used by the small learned
+visits, excluding the shared runtime and warmup artifacts, shows duplication:
+
+| Input | Eager/native-lazy serialized bytes | Eager/native-lazy .text bytes | Eager/native-lazy ELF function symbols |
+| --- | ---: | ---: | ---: |
+| network | 592,216 / 735,760 | 348,160 / 430,080 | 550 / 761 |
+| SPF | 1,216,416 / 1,496,200 | 753,664 / 933,888 | 941 / 1,285 |
+
+Module-info sections grow from 20,605 to 28,486 bytes and 29,878 to 40,671
+bytes respectively. Symbols include Wasmtime trampolines; these are actual
+serialized/code sizes, **not resident-memory attribution**. Cached eager
+code already maps unused bodies without executing them. Lazy stubs plus
+compiled batch neighbors can therefore add metadata/code even after the
+compiler itself leaves the critical path. `native-layout-small.py/.json`
+retain the artifact hashes and census. The full release report, individual
+samples, spreads, commands and cache provenance are in `harness/SUMMARY.md`.
