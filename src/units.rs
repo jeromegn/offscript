@@ -3654,6 +3654,24 @@ const LAZY_DRAIN: &str = "__fsDrain();";
 /// Descriptor files have their own bound, independent of native code.
 const LAZY_DESCRIPTOR_LIMIT: u64 = 64 << 20;
 
+/// The initial lazy module has its own tier: batch optimization and eager
+/// programs are independent. Read once so lookup and publication agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LazyBootstrapTier { Full, Quick }
+
+impl LazyBootstrapTier {
+    fn from_env() -> Self {
+        static TIER: std::sync::OnceLock<LazyBootstrapTier> = std::sync::OnceLock::new();
+        *TIER.get_or_init(|| {
+            if std::env::var("FERROSCRIPT_LAZY_BOOTSTRAP_TIER").is_ok_and(|tier| tier == "quick") {
+                Self::Quick
+            } else {
+                Self::Full
+            }
+        })
+    }
+}
+
 /// The cache name of a lazily compiled program's descriptors, or with an
 /// engine, of its native code.
 fn lazy_cache_name(key: i64, engine: Option<&wasmtime::Engine>) -> Option<String> {
@@ -3662,6 +3680,23 @@ fn lazy_cache_name(key: i64, engine: Option<&wasmtime::Engine>) -> Option<String
         Some(engine) => format!("unit-v{VERSION}{current}-L{:016x}-{:016x}.cwasm", key as u64, engine_hash(engine)),
         None => format!("unit-v{VERSION}{current}-L{:016x}.lazy", key as u64),
     })
+}
+
+fn lazy_bootstrap_cache_name(key: i64, engine: &wasmtime::Engine, tier: LazyBootstrapTier) -> Option<String> {
+    if tier == LazyBootstrapTier::Full {
+        return lazy_cache_name(key, Some(engine));
+    }
+    use sha2::{Digest, Sha256};
+    let (_, current) = unit_tokens()?;
+    let mut digest = Sha256::new();
+    // The request itself matters: quick mode disables inlining even when a
+    // custom engine has no quick compiler and falls back to its usual one.
+    digest.update(b"ferroscript-lazy-bootstrap-quick-v1\0");
+    digest.update(engine_hash(engine).to_le_bytes());
+    // Compatibility deliberately excludes these settings. Use the actual
+    // engine configuration, not the environment that a host may override.
+    digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+    Some(format!("unit-v{VERSION}{current}-L{:016x}-Q{:x}.cwasm", key as u64, digest.finalize()))
 }
 
 /// A lazily compiled program's descriptors from the private cache.
@@ -3679,12 +3714,22 @@ pub fn cached_lazy_module(
     options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
 ) -> Option<(wasmtime::Module, std::sync::Arc<crate::lazy::Program>)> {
+    cached_lazy_module_with_tier(engine, source, options, lazy, LazyBootstrapTier::from_env())
+}
+
+fn cached_lazy_module_with_tier(
+    engine: &wasmtime::Engine,
+    source: &str,
+    options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions,
+    tier: LazyBootstrapTier,
+) -> Option<(wasmtime::Module, std::sync::Arc<crate::lazy::Program>)> {
     let store = FileStore::open()?;
     let sources = [source, LAZY_DRAIN];
     let identity = lazy_identity(Variant::Script, &sources, options, lazy);
     let key = identity.key();
     let descriptors = store.read(&lazy_cache_name(key, None)?, LAZY_DESCRIPTOR_LIMIT)?;
-    let module = map_native(engine, &store, &lazy_cache_name(key, Some(engine))?)?;
+    let module = map_native(engine, &store, &lazy_bootstrap_cache_name(key, engine, tier)?)?;
     for source in [source, LAZY_DRAIN] {
         crate::script_sources::register(source);
     }
@@ -3703,10 +3748,24 @@ pub fn cached_lazy_module_for(
     options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
 ) -> Result<wasmtime::Module> {
-    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm))
-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    cached_lazy_module_for_with_tier(engine, wasm, source, options, lazy, LazyBootstrapTier::from_env())
+}
+
+fn cached_lazy_module_for_with_tier(
+    engine: &wasmtime::Engine,
+    wasm: &[u8],
+    source: &str,
+    options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions,
+    tier: LazyBootstrapTier,
+) -> Result<wasmtime::Module> {
+    let module = match tier {
+        LazyBootstrapTier::Quick => quick_module(engine, wasm)?,
+        LazyBootstrapTier::Full => crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm))
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?,
+    };
     let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
-    if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(key, Some(engine))) {
+    if let (Some(store), Some(name)) = (FileStore::open(), lazy_bootstrap_cache_name(key, engine, tier)) {
         if let Ok(bytes) = module.serialize() {
             if (bytes.len() as u64) <= NATIVE_LIMIT {
                 let _ = store.write(&name, &bytes);
@@ -3945,6 +4004,92 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn lazy_bootstrap_tiers_cache_separately_and_preserve_recovered_programs() {
+        use LazyBootstrapTier::{Full, Quick};
+        let fixtures = [
+            include_str!("../tests/js/lazy-recovery-closures.js"),
+            include_str!("../tests/js/lazy-recovery-protocol.js"),
+            include_str!("../tests/js/lazy-recovery-reflection.js"),
+            include_str!("../tests/js/lazy-recovery-fallback.js"),
+        ];
+        let mut custom = Vec::new();
+        for settings in [
+            Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)),
+            Some((wasmtime::OptLevel::Speed, wasmtime::RegallocAlgorithm::Backtracking)),
+            None,
+        ] {
+            let mut config = crate::host::runtime_config();
+            config.ferroscript_quick_compiler(settings);
+            custom.push(wasmtime::Engine::new(&config).unwrap());
+        }
+        let engines = [&custom[0], &custom[1], &custom[2]];
+        assert!(engines[0].ferroscript_has_quick_compiler());
+        assert!(!engines[2].ferroscript_has_quick_compiler());
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let source = format!("// bootstrap cache process {}\nvar lazyRecoveryDynamic = true;\n{}",
+                std::process::id(), fixtures.join("\n"));
+            let lazy = crate::lazy::LazyOptions::default();
+            let artifact = compile_program_lazy(&source, options, &lazy).unwrap();
+            let owner = artifact.lazy_program.as_ref().unwrap();
+            assert!(owner.functions() > 10, "exercise real deferred calls");
+            let key = owner.key as i64;
+            let full_name = lazy_bootstrap_cache_name(key, engines[0], Full).unwrap();
+            assert_eq!(full_name, lazy_cache_name(key, Some(engines[0])).unwrap());
+            let mut quick_names = HashSet::new();
+            for engine in engines {
+                // Quick settings are intentionally absent from Wasmtime's
+                // compatibility hash; our requested-tier namespace adds them.
+                assert_eq!(engine_hash(engine), engine_hash(engines[0]));
+                assert_eq!(lazy_bootstrap_cache_name(key, engine, Full).unwrap(), full_name);
+                let name = lazy_bootstrap_cache_name(key, engine, Quick).unwrap();
+                assert_ne!(name, full_name);
+                assert!(quick_names.insert(name));
+                assert!(cached_lazy_module_with_tier(engine, &source, options, &lazy, Quick).is_none());
+            }
+            let full = cached_lazy_module_for_with_tier(engines[0], &artifact.wasm, &source, options, &lazy, Full).unwrap();
+            let full_bytes = full.serialize().unwrap();
+            // Publishing full native code must not satisfy any quick request.
+            for engine in engines {
+                assert!(cached_lazy_module_with_tier(engine, &source, options, &lazy, Quick).is_none());
+            }
+            let linked = testing::linked(Variant::Script, options);
+            let runtime_bytes = linked.module.serialize().unwrap();
+            let expected = b"lazy recovery closures ok\nlazy recovery protocol ok\nlazy recovery reflection ok\nlazy recovery fallback ok\n";
+            for (engine, tier) in [(engines[0], Full), (engines[0], Quick), (engines[1], Quick), (engines[2], Quick)] {
+                let compiled = if tier == Full { full.clone() } else {
+                    cached_lazy_module_for_with_tier(engine, &artifact.wasm, &source, options, &lazy, tier).unwrap()
+                };
+                if tier == Quick && wasmtime::Engine::same(engine, engines[0]) {
+                    assert_ne!(compiled.serialize().unwrap(), full_bytes, "quick must compile different native code");
+                }
+                // SAFETY: this runtime was serialized above by a compatible
+                // engine; only quick compiler settings differ.
+                let runtime = unsafe { wasmtime::Module::deserialize(engine, &runtime_bytes) }.unwrap();
+                for visit in 0..2 {
+                    let (module, recovered) = if visit == 0 { (compiled.clone(), owner.clone()) } else {
+                        cached_lazy_module_with_tier(engine, &source, options, &lazy, tier).expect("native bootstrap hit")
+                    };
+                    assert!(std::sync::Arc::ptr_eq(owner, &recovered), "tier cannot replace descriptor identity");
+                    let linker = crate::host::linker(engine).unwrap();
+                    let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+                    let (instance, unit) = instantiate(&mut store, &linker, &runtime, &module).unwrap();
+                    assert!(std::sync::Arc::ptr_eq(owner, &crate::lazy::pinned(&mut store, &instance).unwrap().unwrap()));
+                    crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                    let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                    assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                    assert_eq!(store.data().stdout, expected);
+                    let state = store.data().dynamic.as_ref().unwrap();
+                    if visit != 0 {
+                        assert!(state.lazy_native_hits > 0);
+                        assert_eq!(state.lazy_translation_attempts, 0, "learned batches survive bootstrap tier/config");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lazy_scalar_bodies_keep_property_sites() {
