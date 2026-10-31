@@ -14,7 +14,10 @@ mod exponentiation;
 mod r#yield;
 
 use crate::{
-    lexer::{Error as LexError, InputElement, Token, TokenKind},
+    lexer::{
+        token::{ContainsEscapeSequence, Numeric},
+        Error as LexError, InputElement, Token, TokenKind,
+    },
     parser::{
         expression::assignment::{
             arrow_function::{ArrowFunction, ConciseBody},
@@ -37,7 +40,7 @@ use std::ops::ControlFlow;
 use boa_ast::{
     declaration::Variable,
     expression::operator::assign::{Assign, AssignOp, AssignTarget},
-    expression::Call,
+    expression::{literal::Literal, Call},
     function::{
         AsyncFunctionDeclaration, AsyncFunctionExpression, AsyncGeneratorDeclaration,
         AsyncGeneratorExpression, ClassElement, ClassElementName, FormalParameter,
@@ -335,6 +338,35 @@ where
         let _timer = Profiler::global().start_event("AssignmentExpression", "Parsing");
         cursor.set_goal(InputElement::RegExp);
         let mut prefetched_lhs = None;
+
+        // FerroScript: a literal followed by `,`, `}`, `]` or `)` is the
+        // whole expression, as `PrimaryExpression` would make it: skip the
+        // precedence levels between, each of which would peek past it. Data
+        // in scripts (array and object literals) is mostly such values. A
+        // token after a literal is lexed with the division goal, as the
+        // levels it skips would.
+        let literal = match cursor.peek(0, interner).or_abrupt()?.kind() {
+            TokenKind::StringLiteral((sym, _)) => Some(Literal::from(*sym)),
+            TokenKind::NumericLiteral(Numeric::Integer(value)) => Some(Literal::from(*value)),
+            TokenKind::NumericLiteral(Numeric::Rational(value)) => Some(Literal::from(*value)),
+            TokenKind::BooleanLiteral((value, ContainsEscapeSequence(false))) => Some(Literal::from(*value)),
+            TokenKind::NullLiteral(ContainsEscapeSequence(false)) => Some(Literal::Null),
+            _ => None,
+        };
+        if let Some(literal) = literal {
+            cursor.set_goal(InputElement::Div);
+            let ends = matches!(
+                cursor.peek(1, interner)?.map(Token::kind),
+                Some(TokenKind::Punctuator(
+                    Punctuator::Comma | Punctuator::CloseBlock | Punctuator::CloseBracket | Punctuator::CloseParen
+                ))
+            );
+            if ends {
+                cursor.advance(interner);
+                return Ok(literal.into());
+            }
+            cursor.set_goal(InputElement::RegExp);
+        }
 
         match cursor.peek(0, interner).or_abrupt()?.kind() {
             // [+Yield]YieldExpression[?In, ?Await]

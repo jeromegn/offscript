@@ -3621,6 +3621,26 @@ print(eval("var local = read(10); local * 2"));"#;
         }
     }
 
+    /// Escapes in string literals: hex digits only (`\u+041` is a
+    /// SyntaxError, as the grammar's Hex4Digits requires), and literals that
+    /// end an expression in arrays, objects and calls (Boa's shortcut).
+    #[test]
+    fn string_escapes_and_literal_values() {
+        let script = r#"
+            print(eval('"\\u0041\\x42\\u{43}"'));
+            try { eval('"\\u+041"'); print("accepted"); } catch (e) { print(e.name); }
+            try { eval('"\\x+4"'); print("accepted"); } catch (e) { print(e.name); }
+            var data = eval('({ a: [1, "two", true, null, 2.5], b: { c: "d" }, e: f("g") })'.replace("f(", "String("));
+            print(JSON.stringify(data));
+            print(eval('[1 / 2, "a" + "b", 3 > 2, (4), [5][0], "x".length]').join());
+        "#;
+        let outputs = run_units(Default::default(), &[script, "print(1);"]);
+        assert_eq!(
+            outputs[0],
+            "ABC\nSyntaxError\nSyntaxError\n{\"a\":[1,\"two\",true,null,2.5],\"b\":{\"c\":\"d\"},\"e\":\"g\"}\n0.5,ab,true,4,5,1\n"
+        );
+    }
+
     #[test]
     fn units_link_names_errors_async_code_and_fresh_state() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
