@@ -278,3 +278,20 @@ compiled batch neighbors can therefore add metadata/code even after the
 compiler itself leaves the critical path. `native-layout-small.py/.json`
 retain the artifact hashes and census. The full release report, individual
 samples, spreads, commands and cache provenance are in `harness/SUMMARY.md`.
+
+## Post-measurement cache-control followup
+
+The batch key now also includes the resolved `FERROSCRIPT_ENVIRONMENTS`
+optimization mode, and `FERROSCRIPT_BINDING_PROBE` bypasses batch lookup and
+publication so native reuse cannot suppress instrumentation. The audit found
+no additional numeric/type/binding frontend switches outside JavascriptOptions.
+Wasm name retention and actual quick-compiler settings were already keyed;
+function probing already disables native storage. Equivalent encoder routes
+and compiler-only debug reports do not change semantic cache identity; use
+`FERROSCRIPT_LAZY_NATIVE_CACHE=0` to request those compiler diagnostics.
+
+Existing top-level cache diagnostic-control omissions are separate: a probe
+that needs a fresh top-level compile must also use a fresh private cache.
+This lane does not change that cache's policy. All e115fbc1 measurements
+explicitly cleared these nondefault controls, so this followup does not
+reinterpret the measured data. The full audit is `codegen-env-audit.md`.

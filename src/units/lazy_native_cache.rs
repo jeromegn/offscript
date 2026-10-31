@@ -22,7 +22,11 @@ pub(crate) struct Cached {
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_LAZY_NATIVE_CACHE").is_none_or(|value| value != "0"))
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("FERROSCRIPT_LAZY_NATIVE_CACHE").is_none_or(|value| value != "0")
+            // Probes alter batch code and must run the instrumenting pass.
+            && std::env::var_os("FERROSCRIPT_BINDING_PROBE").is_none()
+    })
 }
 
 impl Cache {
@@ -48,6 +52,7 @@ impl Cache {
         digest.update(program.native_digest());
         digest.update(variant.name().as_bytes());
         digest.update(super::option_bits(options).to_le_bytes());
+        digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
         digest.update(batch.to_le_bytes());
         digest.update(data_start.to_le_bytes());
         digest.update((table_length as u64).to_le_bytes());
