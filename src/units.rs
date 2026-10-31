@@ -5126,6 +5126,41 @@ print(eval("var local = read(10); local * 2"));"#;
     }
 
     #[test]
+    fn linked_data_literals_resolve_map_local_keys_without_mutating_cached_data() {
+        let setup = "var key = 'q'.repeat(80) + 'MapLocal'; var old = {}; old[key] = 11;";
+        let key = format!("{}MapLocal", "q".repeat(80));
+        let values = (0..300).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+        let source = format!(r#"var valueOnly = "{key}"; var fresh = {{ "{key}": 7, list: [{values}] }};
+            print([fresh[key], old[key], Object.keys(fresh)[0] === key, valueOnly === key].join(' '));"#);
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let setup = testing::units(Variant::Script, options, &[setup]).remove(0);
+            let (mut store, _, result) = testing::start(options, &setup, true);
+            assert_eq!(result.unwrap(), 0);
+            let unit = crate::dynamic::compile_script_unit(&mut store, &source).unwrap();
+            let encoded = crate::dynamic::encode_script_unit(&unit);
+            let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+            let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+            let mut result = [wasmtime::Val::AnyRef(None)];
+            entry.call(&mut store, &[], &mut result).unwrap();
+            assert_eq!(store.data().stdout, b"7 11 true true\n");
+            assert_eq!(crate::dynamic::encode_script_unit(&unit), encoded, "linking preserves cached bytes");
+
+            let record = crate::dynamic::decode_script_unit(&encoded).unwrap();
+            let (mut store, _, result) = testing::start(options, &setup, true);
+            assert_eq!(result.unwrap(), 0);
+            // Cached records lack Wasm's ownership evidence. As linked_script
+            // does, refuse this record before mutation and compile it again.
+            assert!(crate::dynamic::link_script_unit(&mut store, &record, &module).is_err());
+            let fresh = crate::dynamic::compile_script_unit(&mut store, &source).unwrap();
+            let module = wasmtime::Module::new(testing::engine(), &fresh.wasm).unwrap();
+            let entry = crate::dynamic::link_script_unit(&mut store, &fresh, &module).unwrap();
+            let mut result = [wasmtime::Val::AnyRef(None)];
+            entry.call(&mut store, &[], &mut result).unwrap();
+            assert_eq!(store.data().stdout, b"7 11 true true\n");
+        }
+    }
+
+    #[test]
     fn units_link_names_errors_async_code_and_fresh_state() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
             check_units(options);

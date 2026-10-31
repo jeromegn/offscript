@@ -68,6 +68,20 @@ path. REPL raw key text lasts as long as its retained cell data; its symbol
 cache ends with compilation. These costs must be included in later size and
 performance comparisons.
 
+Paired output-size measurements against the saved `c1215076` release CLI:
+
+| Whole-module fixture | Reference Wasm | Recovery Wasm | Change |
+| --- | ---: | ---: | ---: |
+| `print(1)` | 939,116 B | 939,216 B | +100 B (+0.011%) |
+| Object with 300 distinct string members | 950,805 B | 958,435 B | +7,630 B (+0.80%) |
+
+The candidate CLI uses the test262 Cargo profile; these are emitted Wasm sizes,
+not runtime speed or resident-memory measurements. Exact sources, CLI hashes,
+commands, and artifact hashes are under `/tmp/recovery-data-literals-size/`,
+with the comparison in `results.json`. New key/name metadata accounts for
+additional large-fixture storage; an allocation reduction alone does not
+establish lower total memory.
+
 ## Focused checks on 2026-10-31
 
 All commands ran in the fresh `recovery-data-literals` worktree with:
@@ -84,28 +98,36 @@ scripts/agent-cargo.sh test --lib -- literals
 scripts/agent-cargo.sh test --lib -- value_names
 FERROSCRIPT_JS_VARIANTS=default,unoptimized FERROSCRIPT_JS_THREADS=2 \
   scripts/agent-cargo.sh test --test js_regressions -- data-literals json
-scripts/agent-cargo.sh test --test repl -- encoded_data_literals
+scripts/agent-cargo.sh test --test repl
 scripts/agents.py check --path . --base test262/trunk
 git diff --check
 ```
 
-The key-fallback library selection passes three tests, including both compiler
+The key-fallback library selection passes four tests, including both compiler
 configurations, compact and dictionary objects, first/middle/last tagged keys,
 duplicates, nested freshness, descriptors, mutation and inherited-setter
-avoidance. The classifier regression passes and the JavaScript selection
-passes twelve cases. Logs are `/tmp/recovery-data-literals-fallback-unit-final.log`,
+avoidance. Direct ScriptUnit linking additionally verifies immutable cached
+bytes and conservative cached-record refusal followed by source recompilation
+after map-local state already exists. The classifier regression passes and the
+JavaScript selection passes twelve cases. Logs are `/tmp/recovery-data-literals-linked-unit-final.log`,
 `/tmp/recovery-data-literals-value-names.log` and
 `/tmp/recovery-data-literals-fallback-js.log`.
 
-The long map-local REPL regression passes. Final full REPL validation is pending
-the prerequisite construction-site ownership repair
-`683fee2d216359e409319af919c15c63c53abb4b`. The lifetime test's initial
-`new Error` guard exposed that inherited missing-import issue. Broad Test262
-and the normal merge/performance gates remain required before integration.
+The prerequisite construction-site ownership repair
+`683fee2d216359e409319af919c15c63c53abb4b` was merged with its original ancestry
+as `9ace2370`. All six REPL tests pass, including the two encoded-data cases
+and the prerequisite's constructor/import coverage; log
+`/tmp/recovery-data-literals-repl-all.log`. A cold and second-visit page/cache
+smoke check also produces identical output for reference and candidate; its
+sources and command/output JSON are under `/tmp/recovery-data-literals-linked/`.
+This repeat check does not itself prove which individual cache entries hit.
+The CLI builds, and branch/path and whitespace checks pass. Broad Test262 and
+the normal merge/performance gates remain required before integration.
 
 ## Inherited REPL limitation
 
-The pre-encoding CLI `/tmp/ct/bin/l4-base` and the recovery both fail when a
+The saved `c1215076` reference CLI, pre-encoding CLI `/tmp/ct/bin/l4-base`, and
+the recovery all fail when a
 later cell first introduces a direct name for a previously map-local property.
 For the exact observed two-cell reproduction, generate the first input line
 by replacing `VALUES` with the comma-separated integers 0 through 299:
@@ -116,7 +138,13 @@ var keyed = {}; keyed[encoded.text] = 7; encoded.list[0] = 'changed'; console.lo
 ```
 
 Both print `retained-é 299`, then report `Cannot read property of null or
-undefined` in the second cell. Recovery evidence is
-`/tmp/recovery-data-literals-fallback-repl.log`. The lifetime regression
+undefined` in the second cell. Full input is
+`/tmp/recovery-data-literals-repl-inherited.stdin` (SHA-256
+`8d90b3051f69e089b4a1517a977c55f1ae5345443c659e09871ac176a5731836`).
+Exact commands, binary hashes, exit statuses, and output are recorded in
+`/tmp/recovery-data-literals-repl-inherited-{c121,old,candidate}.json`.
+The saved reference binary SHA-256 is
+`06083b28993cdf3f8c1ca20be9cac045703c2c3f8af15a8e556c12a482c8004d`.
+The lifetime regression
 establishes and validates `nested.value` in the first cell so it tests retained
 values and freshness; general REPL name promotion is not claimed fixed here.
