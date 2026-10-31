@@ -28224,8 +28224,10 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 } else {
-                    // Arrays and primitives: their prototype's method through
-                    // the site's holder record, or the complete lookup.
+                    // Functions (Object.keys, f.call), Arrays and
+                    // primitives: their own or prototype's method through the
+                    // site's records, or the complete lookup.
+                    if ref_test!(target, Function) { return fs_read_function_at(target as Function, name, site); }
                     return fs_read_primitive_holder_at(target, name, site);
                 }
             }
@@ -28249,6 +28251,12 @@ pub fn generate_module() -> WatModule {
                         if ref_test!(target, Array) || ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) {
                             return fs_read_primitive_holder_at(target, name, site);
                         }
+                        if ref_test!(target, Function) { return fs_read_function_at(target as Function, name, site); }
+                    } else {
+                        // An Array's length is its own intrinsic data
+                        // property, and a string's its length.
+                        if ref_test!(target, Array) { return new_number((target as Array).length as f64); }
+                        if ref_test!(target, String) || ref_test!(target, StaticString) { return fs_primitive_string_length(target); }
                     }
                 } else {
                     let object: Object = target as Object;
@@ -28295,6 +28303,9 @@ pub fn generate_module() -> WatModule {
                                 let found: anyref = fs_read_inherited_at(object, name, site);
                                 if !ref_test!(found, Number) { return found; }
                                 if !((found as Number) == fs_inherited_miss) { return found; }
+                                // A chain the site could not record for this
+                                // shape: do not walk it twice.
+                                if memory::<i32>[site + 20] < 0 { return fs_read_named_property_slow(target, name); }
                             } else {
                                 let slot: i32 = fs_compact_slot(map, name);
                                 if slot >= 0 {
@@ -28305,11 +28316,118 @@ pub fn generate_module() -> WatModule {
                             }
                             return fs_read_inherited_fill(object, shape, name, site);
                         }
+                        return fs_read_dictionary_at(object, map, name, site);
                     }
                 }
             }
             return fs_read_named_property_slow(target, name);
         }
+
+        // The index of `key`'s entry in a dictionary map, or -1: the lookup
+        // of propertymap_get for a key the module's name index holds.
+        fn fs_dictionary_index(map: PropertyMap, key: i32) -> i32 {
+            let entries: PropertyEntriesArray = map.entries;
+            let size: i32 = map.size;
+            let cache_slot: i32 = (key ^ (key >> 9)) & 511;
+            let i: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
+            if i < size {
+                let candidate: Nullable<Property> = entries[i];
+                if !ref_test!(candidate, null) {
+                    if (candidate as Property).key == key { return i; }
+                }
+            }
+            if (map.key_filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
+            if fs_is_global_property_map(map) { return fs_global_own_property_index(map, key); }
+            i = 0;
+            while i < size {
+                let entry: Nullable<Property> = entries[i];
+                if !ref_test!(entry, null) {
+                    if (entry as Property).key == key {
+                        memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i;
+                        return i;
+                    }
+                }
+                i += 1;
+            }
+            return -1;
+        }
+
+        // An own property of a dictionary map through the site's entry hint
+        // (its cell's first word, the slot hint of compact receivers), which
+        // the key at that entry validates: keys are unique within a map.
+        // Returns fs_inherited_miss when the map lacks `name`.
+        fn fs_read_own_entry_at(map: PropertyMap, receiver: anyref, name: i32, site: i32) -> anyref {
+            let entries: PropertyEntriesArray = map.entries;
+            let hint: i32 = memory::<i32>[site];
+            if hint < map.size {
+                let hinted: Nullable<Property> = entries[hint];
+                if !ref_test!(hinted, null) {
+                    let property: Property = hinted as Property;
+                    if property.key == name {
+                        if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { return property.value; }
+                        return get_value_of_property(property, receiver);
+                    }
+                }
+            }
+            let index: i32 = fs_dictionary_index(map, name);
+            if index < 0 { return fs_inherited_miss; }
+            memory::<i32>[site] = index;
+            return get_value_of_property(entries[index], receiver);
+        }
+
+        // A plain Object in dictionary form: an own property through the
+        // site's entry hint; inherited names take the complete lookup.
+        fn fs_read_dictionary_at(object: Object, map: PropertyMap, name: i32, site: i32) -> anyref {
+            let found: anyref = fs_read_own_entry_at(map, object, name, site);
+            if !ref_test!(found, Number) { return found; }
+            if !((found as Number) == fs_inherited_miss) { return found; }
+            return fs_read_named_property_slow(object, name);
+        }
+
+        // A non-Proxy function's own property through the site's entry hint,
+        // once its map exists (fs_function_properties creates it, with any
+        // lazily created prototype, on the complete lookup). An inherited
+        // name (call, apply, bind) whose absence the map's key filter proves
+        // comes from the function's prototype through the site's holder
+        // record, marked -5 in the receiver word.
+        fn fs_read_function_at(function: Function, name: i32, site: i32) -> anyref {
+            let properties: anyref = function.properties;
+            if ref_test!(properties, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) && (function.builtin & 96) != 64 {
+                let map: PropertyMap = properties as PropertyMap;
+                if ref_test!(map.shape, null) {
+                    if (map.key_filter & fs_property_key_bit(name)) == (0 as i64) {
+                        let holder: anyref = function.own_prototype;
+                        if memory::<i32>[site + 8] == -5 {
+                            let held: anyref = fs_read_holder_at(holder, name, site);
+                            if !ref_test!(held, Number) { return held; }
+                            if !((held as Number) == fs_inherited_miss) { return held; }
+                        }
+                        if ref_test!(holder, Object) {
+                            let holder_object: Object = holder as Object;
+                            let holder_map: PropertyMap = holder_object.properties;
+                            if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
+                                let index: i32 = fs_dictionary_index(holder_map, name);
+                                if index >= 0 {
+                                    let holder_entries: PropertyEntriesArray = holder_map.entries;
+                                    let property: Property = holder_entries[index] as Property;
+                                    if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                        memory::<i32>[site + 4] = index;
+                                        memory::<i32>[site + 8] = -5;
+                                        return property.value;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let found: anyref = fs_read_own_entry_at(map, function, name, site);
+                        if !ref_test!(found, Number) { return found; }
+                        if !((found as Number) == fs_inherited_miss) { return found; }
+                    }
+                }
+            }
+            return fs_read_named_property_slow(function, name);
+        }
+
 
         // Read sites of methods on Arrays and primitives mark their cell's
         // receiver word (site + 8, a shape id + 1 for Objects) with -2, -3 or
@@ -28428,7 +28546,7 @@ pub fn generate_module() -> WatModule {
         // fs_inherited_miss unless every level still matches.
         fn fs_read_inherited_at(object: Object, name: i32, site: i32) -> anyref {
             let depth: i32 = memory::<i32>[site + 20];
-            if depth == 0 { return fs_inherited_miss; }
+            if depth <= 0 { return fs_inherited_miss; }
             let current: anyref = object.own_prototype;
             let level: i32 = 1;
             while level < depth {
@@ -28503,6 +28621,8 @@ pub fn generate_module() -> WatModule {
                 current = holder.own_prototype;
                 level += 1;
             }
+            // Not recordable: do not walk again for this shape.
+            memory::<i32>[site + 20] = -1;
             return fs_read_named_property_slow(object, name);
         }
 
@@ -30399,6 +30519,23 @@ pub fn generate_module() -> WatModule {
                                 fs_set_named_after_own_miss(target, name, value, map as Nullable<PropertyMap>);
                                 return;
                             }
+                        } else {
+                            // An existing writable data property of a dictionary
+                            // through the site's entry hint.
+                            let hint: i32 = memory::<i32>[site];
+                            if hint < map.size {
+                                let entries: PropertyEntriesArray = map.entries;
+                                let hinted: Nullable<Property> = entries[hint];
+                                if !ref_test!(hinted, null) {
+                                    let property: Property = hinted as Property;
+                                    if property.key == name && (property.flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == PROPERTY_WRITABLE && !ref_test!(value, AccessorMethod) {
+                                        property.value = value;
+                                        return;
+                                    }
+                                }
+                            }
+                            let index: i32 = fs_dictionary_index(map, name);
+                            if index >= 0 { memory::<i32>[site] = index; }
                         }
                     }
                 }
