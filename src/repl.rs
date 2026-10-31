@@ -359,6 +359,7 @@ fn compile_cell(
         );
     }
     let mut translator = WasmTranslator::new(interner, module);
+    translator.data_literal_text_keys = true;
     translator.tagged_template_namespace = format!("repl_{cell_number}");
     for (script, source) in scripts.iter().zip(&sources) {
         crate::syntax_support::check(script, &translator.interner)?;

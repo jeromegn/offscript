@@ -1212,6 +1212,22 @@ fn filter_interned_names<'a, N: Copy>(
     Ok(kept)
 }
 
+/// Only a name omitted from canonical registration needs the encoded
+/// literal's string-key fallback. Patch its relocated key words in `data`,
+/// the unit's data where it was placed; the normal link path neither scans
+/// relocations nor copies data.
+fn tag_data_literal_keys(data: &mut [u8], wasm: &[u8], omitted: impl Fn(u32) -> bool) -> Result<()> {
+    for (position, offset) in crate::units::data_literal_keys(wasm)? {
+        if omitted(offset) {
+            let position = position as usize;
+            let word = data.get_mut(position..position + 4).context("encoded key out of bounds")?;
+            ensure!(offset & 3 == 0 && word == offset.to_le_bytes(), "invalid encoded key relocation");
+            word.copy_from_slice(&(offset | 1).to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
 /// Per-store link state for dynamic units, kept in the host's store data.
 pub(crate) struct State {
     runtime: wasmtime::Instance,
@@ -1692,7 +1708,7 @@ fn compile<T: crate::embedding::Host>(
             data_start: 0,
             table_length,
         };
-    let unit = loop {
+    let mut unit = loop {
         request.data_start = arena(caller, memory, reserve)?;
         let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request))? {
             Ok(unit) => unit,
@@ -1807,7 +1823,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
             let entry = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
-                &cached.module, |offset| cached.record.is_value(offset))?;
+                &cached.module, |offset| cached.record.is_value(offset), None)?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
@@ -1945,7 +1961,7 @@ fn link_unit_module<T: crate::embedding::Host>(
             crate::units::value_names(&unit.wasm, &offsets)
         });
         values.binary_search(&offset).is_ok()
-    })
+    }, Some(&unit.wasm))
 }
 
 fn link_unit_with_names<'a, T: crate::embedding::Host>(
@@ -1956,8 +1972,9 @@ fn link_unit_with_names<'a, T: crate::embedding::Host>(
     names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
     module: &wasmtime::Module,
     values: impl FnMut(u32) -> bool,
+    wasm: Option<&[u8]>,
 ) -> std::result::Result<wasmtime::Func, Failure> {
-    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), module, values)
+    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), module, values, wasm)
 }
 
 fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
@@ -1968,6 +1985,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
     module: &wasmtime::Module,
     values: impl FnMut(u32) -> bool,
+    wasm: Option<&[u8]>,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
@@ -1985,6 +2003,16 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     memory
         .write(&mut *caller, data_start as usize, data)
         .map_err(|error| Failure::Trap(error.into()))?;
+    if let (Some(kept), Some(wasm)) = (&filtered, wasm) {
+        // Names left map-local: their encoded literal keys take the
+        // string-key fallback. Tagged in the store's copy only.
+        let kept: std::collections::HashSet<u32> = kept.iter().map(|(offset, _, _)| *offset).collect();
+        let omitted: std::collections::HashSet<u32> =
+            names.clone().map(|(offset, _, _)| offset).filter(|offset| !kept.contains(offset)).collect();
+        let start = data_start as usize;
+        let placed = memory.data_mut(&mut *caller).get_mut(start..start + data.len()).context("unit data out of bounds")?;
+        tag_data_literal_keys(placed, wasm, |offset| omitted.contains(&offset))?;
+    }
     match filtered {
         Some(ref filtered) => register_hashed_names(caller, runtime, memory, filtered.iter().copied())?,
         None => register_hashed_names(caller, runtime, memory, names)?,
@@ -2235,6 +2263,14 @@ pub fn link_script_unit<T: crate::embedding::Host>(
     memory
         .write(&mut *store, data_start as usize, &unit.data)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if let Some(kept) = &names {
+        let kept: std::collections::HashSet<u32> = kept.iter().map(|(offset, _)| *offset).collect();
+        let omitted: std::collections::HashSet<u32> =
+            unit.names.iter().map(|(offset, _)| *offset).filter(|offset| !kept.contains(offset)).collect();
+        let start = data_start as usize;
+        tag_data_literal_keys(&mut memory.data_mut(&mut *store)[start..start + unit.data.len()], &unit.wasm,
+            |offset| omitted.contains(&offset))?;
+    }
     // The rest of the new pages is arena for later units' tables and data,
     // and for run-time names.
     let end = data_start + u32::try_from(pages * 65_536)?;

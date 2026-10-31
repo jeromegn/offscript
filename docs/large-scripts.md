@@ -326,8 +326,10 @@ each value starts with one whose low 3 bits are its kind (null, false,
 true, a 29-bit integer, a double in the next two words, a string of that
 many UTF-16 units padded to a word, an array of that many values, an object
 of that many members) and whose upper bits are the integer, count or
-length. An object's member is its key's data offset (the key is an ordinary
-data string, so the unit registers it as a name) and its value; a duplicate
+length. An object's member is its key's data offset and UTF-16 length,
+followed by its value. The key is normally an ordinary data string, which
+the unit registers as a name. A tagged offset uses the text-key fallback
+for names that must stay map-local (see [data-literals-recovery.md](data-literals-recovery.md)). A duplicate
 key is resolved when encoding, keeping its first position and last value.
 The encoding is raw data (`WatModule::add_raw_data`): not a name, so the
 name tables and indexes of modules and units leave it out.
@@ -349,6 +351,10 @@ prototypes, `-0`, infinities, integers at the encoding's limits, lone
 surrogates, control characters, duplicates, integer-like keys, fresh
 objects, a replaced `JSON.parse`, and `__proto__` and holes staying
 compiled; a unit test covers them in dynamic code.
+
+The measurements in this section precede the map-local key fallback described
+in [data-literals-recovery.md](data-literals-recovery.md); that fallback adds
+four bytes per member to the encoding and a guarded branch to construction.
 
 The JavaScript JSON.parse took 28 ms for inline0's 614 KB literal
 (compiled construction: 1 ms), so these literals first compiled to the JSON

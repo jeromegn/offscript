@@ -22486,10 +22486,22 @@ pub fn generate_module() -> WatModule {
                     let filter: i64 = map.key_filter;
                     while i < count {
                         let key: i32 = memory::<i32>[fs_data_literal_at];
-                        fs_data_literal_at = fs_data_literal_at + 4;
+                        let length: i32 = memory::<i32>[fs_data_literal_at + 4];
+                        fs_data_literal_at = fs_data_literal_at + 8;
                         let value: anyref = fs_data_literal_value();
-                        entries[i] = Property { value: value, flags: 7, key: key };
-                        filter = filter | fs_property_key_bit(key);
+                        if key & 1 {
+                            // A dynamic link kept this name map-local. The
+                            // string path supplies its per-object key and
+                            // never invokes inherited setters.
+                            map.size = i;
+                            map.key_filter = filter;
+                            fs_define_literal_property(object, fs_memory_utf16_string(key & -2, length), value);
+                            entries = map.entries;
+                            filter = map.key_filter;
+                        } else {
+                            entries[i] = Property { value: value, flags: 7, key: key };
+                            filter = filter | fs_property_key_bit(key);
+                        }
                         i += 1;
                     }
                     map.size = count;
@@ -22497,9 +22509,11 @@ pub fn generate_module() -> WatModule {
                 } else {
                     while i < count {
                         let key: i32 = memory::<i32>[fs_data_literal_at];
-                        fs_data_literal_at = fs_data_literal_at + 4;
+                        let length: i32 = memory::<i32>[fs_data_literal_at + 4];
+                        fs_data_literal_at = fs_data_literal_at + 8;
                         let value: anyref = fs_data_literal_value();
-                        fs_define_literal_named(object, key, value);
+                        if key & 1 { fs_define_literal_property(object, fs_memory_utf16_string(key & -2, length), value); }
+                        else { fs_define_literal_named(object, key, value); }
                         i += 1;
                     }
                 }

@@ -1375,6 +1375,9 @@ pub struct WatModule {
     /// string (`add_raw_data`): they are not names, so name tables and
     /// indexes leave them out, and no string is placed at their offset.
     pub raw_data: std::collections::BTreeSet<usize>,
+    /// Addresses of key-offset words inside encoded literals. Dynamic
+    /// linking may tag a key whose text must stay map-local.
+    pub data_literal_keys: Vec<usize>,
     pub data_offset: usize,
     pub data_offsets: DataOffsets,
     /// Offsets of data other modules placed (a runtime's names, a store's),
@@ -1407,6 +1410,7 @@ impl WatModule {
             globals: HashMap::new(),
             data: Vec::new(),
             raw_data: Default::default(),
+            data_literal_keys: Vec::new(),
             data_offset: 100,
             data_offsets: DataOffsets::default(),
             shared_data_offsets: Vec::new(),

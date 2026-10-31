@@ -1391,7 +1391,8 @@ mod data_kind {
     pub const STRING: u32 = 5;
     /// That many values next.
     pub const ARRAY: u32 = 6;
-    /// That many members next: a key's data offset and its value.
+    /// That many members next: key offset, UTF-16 length, then value. Bit 0
+    /// of a key offset requests string-key definition instead of a name.
     pub const OBJECT: u32 = 7;
 }
 
@@ -1425,6 +1426,12 @@ pub struct WasmTranslator {
     pub init_code: Vec<String>,
     pub data_offset: i32,
     pub identifiers_map: HashMap<i32, i32>,
+    /// Incremental REPL cells cannot promote newly seen property names:
+    /// earlier cells may already hold the same text under map-local keys.
+    pub data_literal_text_keys: bool,
+    /// REPL-only raw key text, shared by symbol for this compilation. A
+    /// fork gets a fresh interner and therefore starts with an empty cache.
+    data_literal_text_offsets: HashMap<Sym, i32>,
     pub current_block_number: u32,
     continue_targets: Vec<String>,
     break_targets: Vec<String>,
@@ -1647,6 +1654,8 @@ impl WasmTranslator {
             init_code: Vec::new(),
             data_offset: data_offset + 4,
             identifiers_map: HashMap::new(),
+            data_literal_text_keys: false,
+            data_literal_text_offsets: HashMap::new(),
             current_block_number: 0,
             continue_targets: Vec::new(),
             break_targets: Vec::new(),
@@ -1738,6 +1747,7 @@ impl WasmTranslator {
         unit.localize_lexicals = self.localize_lexicals;
         unit.native_async_locals = self.native_async_locals;
         unit.optimize_scalar_arguments = self.optimize_scalar_arguments;
+        unit.data_literal_text_keys = self.data_literal_text_keys;
         unit.function_name_counters = self.function_name_counters.clone();
         unit.functions = self.functions.clone();
         unit.tagged_template_namespace = self.tagged_template_namespace.clone();
@@ -7543,8 +7553,11 @@ impl WasmTranslator {
             return None;
         }
         let mut out = Vec::new();
-        self.write_data_literal(expression, &mut out);
-        Some(i32::try_from(self.module.add_raw_data(out)).expect("data offset"))
+        let mut keys = Vec::new();
+        self.write_data_literal(expression, &mut out, &mut keys);
+        let offset = self.module.add_raw_data(out);
+        self.module.data_literal_keys.extend(keys.into_iter().map(|key| offset + key));
+        Some(i32::try_from(offset).expect("data offset"))
     }
 
     /// The number of values of a literal of data, or None if it is not one.
@@ -7587,10 +7600,10 @@ impl WasmTranslator {
     }
 
     /// Append the encoding of a literal that `data_literal_values` accepts.
-    fn write_data_literal(&mut self, expression: &Expression, out: &mut Vec<u8>) {
+    fn write_data_literal(&mut self, expression: &Expression, out: &mut Vec<u8>, keys: &mut Vec<usize>) {
         use boa_ast::expression::operator::unary::UnaryOp;
         match expression {
-            Expression::Parenthesized(parenthesized) => self.write_data_literal(parenthesized.expression(), out),
+            Expression::Parenthesized(parenthesized) => self.write_data_literal(parenthesized.expression(), out, keys),
             Expression::Literal(Literal::String(sym)) => {
                 let units = self.interner.resolve_expect(*sym).utf16();
                 push_data_word(out, data_kind::STRING, units.len() as u32);
@@ -7614,7 +7627,7 @@ impl WasmTranslator {
             Expression::ArrayLiteral(array) => {
                 push_data_word(out, data_kind::ARRAY, array.as_ref().len() as u32);
                 for element in array.as_ref().iter().flatten() {
-                    self.write_data_literal(element, out);
+                    self.write_data_literal(element, out, keys);
                 }
             }
             Expression::ObjectLiteral(object) => {
@@ -7644,9 +7657,29 @@ impl WasmTranslator {
                 }
                 push_data_word(out, data_kind::OBJECT, members.len() as u32);
                 for (key, value) in members {
-                    let offset = self.add_symbol(key);
+                    let units = self.interner.resolve_expect(key).utf16();
+                    let length = units.len() as u32;
+                    let offset = if self.data_literal_text_keys {
+                        // Text-only keys are raw too: a later REPL cell must
+                        // not turn a previous cell's map-local key canonical.
+                        let bytes = bytemuck::cast_slice(units);
+                        if let Some(offset) = self.module.data_offset_of(bytes) {
+                            i32::try_from(offset).expect("data offset")
+                        } else if let Some(offset) = self.data_literal_text_offsets.get(&key) {
+                            *offset
+                        } else {
+                            let offset = i32::try_from(self.module.add_raw_data(bytes.to_vec())).expect("data offset") | 1;
+                            self.data_literal_text_offsets.insert(key, offset);
+                            offset
+                        }
+                    } else {
+                        let offset = self.add_symbol(key);
+                        keys.push(out.len());
+                        offset
+                    };
                     out.extend(offset.to_le_bytes());
-                    self.write_data_literal(value, out);
+                    out.extend(length.to_le_bytes());
+                    self.write_data_literal(value, out, keys);
                 }
             }
             _ => unreachable!("not data"),
