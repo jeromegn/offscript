@@ -90,6 +90,24 @@ it from `$fs_scalar_code`, which both dispatchers set immediately before
 `call_indirect`. That leaves four stack arguments, the frontend's own, so its
 tail call needs no larger frame.
 
+### Self tail calls
+
+A function whose body contains a `return_call` of its own generic entry
+(strict named self tail calls, and the identity guard that every dynamic
+tail call `return f(...)` gets, docs/test262-strict-self-tail-calls.md) used
+to keep only the generic entry, so every scalar call of it went through
+`fs_scalar_fallback` and allocated a `JSArgs`: 137 of acorn's 372 functions
+(`isIdentifierChar`, `isIdentifierStart`, the parser's `current`), 545 K
+argument arrays per iteration. Such functions now get scalar bodies like any
+other; the self tail call still enters the generic entry, whose adapter for
+these functions ends in `return_call_indirect` of the scalar body instead of
+`call_indirect`, so tail recursion keeps a constant stack
+(`tests/js/scalar-self-tail-calls.js`: 200,000 levels). Instructions per
+iteration, test262-profile build: `tooling-acorn` -1.7%,
+`tooling-babel-parser` -2.7%, `octane-typescript` unchanged; the fallback's
+argument arrays fell from 545 K to 136 K (acorn) and 382 K to 165 K (babel),
+the rest being `Array.prototype.push`.
+
 ### Receivers
 
 The protocol converts a sloppy callee's receiver (OrdinaryCallBindThis:
