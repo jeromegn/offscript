@@ -30,3 +30,11 @@ null literal that a `,`, `}`, `]` or `)` follows directly, as
 `PrimaryExpression` would make it, instead of descending through every
 precedence level, each of which peeks past it. The token after the literal
 is lexed with the division goal, as those levels lex it.
+
+Regular expression literals and template middles and tails, which the
+parser has the lexer produce directly (`lex_regex`, `lex_template`), update
+the span of the last consumed token as buffered tokens do. A source span
+taken right after one (`cursor.span_since`) ended at the token before it,
+so a concise arrow body ending in a regular expression or a template with
+substitutions (`a => /x/`, ``a => `${a}` ``) had its text cut short for
+`Function.prototype.toString`.

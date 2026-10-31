@@ -93,9 +93,11 @@ where
     ) -> ParseResult<Token> {
         let _timer = Profiler::global().start_event("cursor::lex_regex()", "Parsing");
         self.set_goal(InputElement::RegExp);
-        self.lexer
-            .lex_slash_token(start, interner)
-            .map_err(Into::into)
+        let token = self.lexer.lex_slash_token(start, interner)?;
+        // Consumed here rather than through the buffer: it ends the text a
+        // span taken now covers (a concise arrow body's last token).
+        self.last_span = Some(token.span());
+        Ok(token)
     }
 
     /// Lexes the next tokens as template middle or template tail assuming that the starting
@@ -105,9 +107,9 @@ where
         start: Position,
         interner: &mut Interner,
     ) -> ParseResult<Token> {
-        self.lexer
-            .lex_template(start, interner)
-            .map_err(Error::from)
+        let token = self.lexer.lex_template(start, interner).map_err(Error::from)?;
+        self.last_span = Some(token.span());
+        Ok(token)
     }
 
     pub(super) const fn strict(&self) -> bool {
