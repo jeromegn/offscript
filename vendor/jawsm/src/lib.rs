@@ -1369,52 +1369,49 @@ pub const SPLIT_BODY_INSTRUCTIONS: usize = 20_000;
 /// The label of a statement block in a large function body.
 pub const SPLIT_BLOCK_LABEL: &str = "$fs_split";
 
-/// Object and array literals of at least this many JSON values evaluate as
-/// JSON.parse of their text (`WasmTranslator::json_literal_text`).
-pub const JSON_LITERAL_VALUES: usize = 256;
+/// Object and array literals of at least this many values that are all
+/// data evaluate from those values encoded at compile time
+/// (`WasmTranslator::data_literal`).
+pub const DATA_LITERAL_VALUES: usize = 256;
 
-/// The deepest nesting of such a literal; JSON.parse allows 128.
-pub const JSON_LITERAL_DEPTH: usize = 64;
+/// The deepest nesting of such a literal.
+pub const DATA_LITERAL_DEPTH: usize = 64;
 
-/// A string's JSON text: quotes, backslashes and control characters escaped,
-/// every other code unit (lone surrogates too) as it is.
-fn write_json_string(out: &mut Vec<u16>, units: &[u16]) {
-    out.reserve(units.len() + 2);
-    out.push(u16::from(b'"'));
-    // Runs of units that need no escape are copied at once.
-    let mut rest = units;
-    while let Some(run) = rest.iter().position(|&unit| unit == 0x22 || unit == 0x5c || unit < 0x20) {
-        out.extend_from_slice(&rest[..run]);
-        let unit = rest[run];
-        if unit < 0x20 {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            out.extend("\\u00".encode_utf16());
-            out.push(u16::from(HEX[usize::from(unit >> 4)]));
-            out.push(u16::from(HEX[usize::from(unit & 15)]));
-        } else {
-            out.extend([u16::from(b'\\'), unit]);
-        }
-        rest = &rest[run + 1..];
-    }
-    out.extend_from_slice(rest);
-    out.push(u16::from(b'"'));
+/// The kinds of a data literal's encoded values (`$fs_data_literal`), in the
+/// low 3 bits of a value's first word.
+mod data_kind {
+    pub const NULL: u32 = 0;
+    pub const FALSE: u32 = 1;
+    pub const TRUE: u32 = 2;
+    /// An integer of 29 bits, in the word's upper bits.
+    pub const SMALL_INTEGER: u32 = 3;
+    /// A double in the next two words.
+    pub const NUMBER: u32 = 4;
+    /// That many UTF-16 units next, padded to a word.
+    pub const STRING: u32 = 5;
+    /// That many values next.
+    pub const ARRAY: u32 = 6;
+    /// That many members next: a key's data offset and its value.
+    pub const OBJECT: u32 = 7;
 }
 
-/// A finite number's JSON text, which parses to the same double: the
-/// shortest round-trip digits, positional when short, otherwise in
-/// exponent form; `-0` keeps its sign.
-fn write_json_number(out: &mut Vec<u16>, value: f64) -> bool {
-    if !value.is_finite() {
-        return false;
-    }
-    let text = if value == 0.0 {
-        if value.is_sign_negative() { "-0".to_string() } else { "0".to_string() }
+/// Counts, lengths and small integers fit a value's word above its kind.
+const DATA_LITERAL_LIMIT: usize = 1 << 28;
+
+fn push_data_word(out: &mut Vec<u8>, kind: u32, value: u32) {
+    out.extend((value << 3 | kind).to_le_bytes());
+}
+
+fn push_data_number(out: &mut Vec<u8>, value: f64) {
+    let small = value.fract() == 0.0
+        && value.abs() < DATA_LITERAL_LIMIT as f64
+        && !(value == 0.0 && value.is_sign_negative());
+    if small {
+        push_data_word(out, data_kind::SMALL_INTEGER, value as i32 as u32);
     } else {
-        let positional = format!("{value}");
-        if positional.len() <= 21 { positional } else { format!("{value:e}") }
-    };
-    out.extend(text.encode_utf16());
-    true
+        push_data_word(out, data_kind::NUMBER, 0);
+        out.extend(value.to_bits().to_le_bytes());
+    }
 }
 
 pub struct WasmTranslator {
@@ -2107,6 +2104,9 @@ impl WasmTranslator {
     }
 
     fn add_symbol(&mut self, sym: Sym) -> i32 {
+        if let Some(offset) = self.identifiers_map.get(&(sym.get() as i32)) {
+            return *offset;
+        }
         let value = self.interner.resolve_expect(sym).utf16().to_vec();
         self.add_new_symbol(sym, &value)
     }
@@ -5634,16 +5634,10 @@ impl WasmTranslator {
         will_use_return: bool,
     ) -> InstructionsList {
         if will_use_return && matches!(expression, Expression::ArrayLiteral(_) | Expression::ObjectLiteral(_)) {
-            if let Some(text) = self.json_literal_text(expression) {
-                // A large literal of JSON values evaluates as the intrinsic
-                // JSON.parse of its text (docs/large-scripts.md).
-                let (offset, length) = self.insert_data(&text);
-                return vec![
-                    self.module.data_address(offset),
-                    W::i32_const(length),
-                    W::call("$new_static_string"),
-                    W::call("$fs_json_literal"),
-                ];
+            if let Some(offset) = self.data_literal(expression) {
+                // A large literal of data evaluates from its values encoded
+                // at compile time (docs/large-scripts.md).
+                return vec![self.module.data_address(offset), W::call("$fs_data_literal")];
             }
         }
         // Every expression produces one value. Discard it at the boundary,
@@ -7532,92 +7526,130 @@ impl WasmTranslator {
         self.translate_expression(parenthesized.expression(), true)
     }
 
-    /// The JSON text of an object or array literal with at least
-    /// [`JSON_LITERAL_VALUES`] values that are all JSON values: string
-    /// literals, finite numbers (a numeric literal, or one negated, so `-0`
+    /// The offset of the encoding (`$fs_data_literal`) of an object or
+    /// array literal with at least [`DATA_LITERAL_VALUES`] values that are
+    /// all data: string literals, numeric literals (also negated, so `-0`
     /// is `-0`), `true`, `false`, `null`, and such objects and arrays nested
-    /// at most [`JSON_LITERAL_DEPTH`] deep. Keys are identifier names or
-    /// string literals other than `__proto__` (which sets the prototype in a
-    /// literal but is an own property in JSON); computed and numeric keys,
-    /// shorthands, methods, accessors, spreads and holes disqualify it.
-    /// Evaluating such a literal creates what JSON.parse of the text does:
-    /// ordinary objects and arrays of the running realm, data properties
-    /// defined in source order, so a duplicate key keeps its first position
-    /// and its last value in both, and integer keys order the same way.
-    fn json_literal_text(&self, expression: &Expression) -> Option<Vec<u16>> {
-        let mut text = Vec::new();
-        let mut values = 0;
-        (self.write_json_value(expression, &mut text, 0, &mut values) && values >= JSON_LITERAL_VALUES)
-            .then_some(text)
+    /// at most [`DATA_LITERAL_DEPTH`] deep. Keys are identifier names or
+    /// string literals other than `__proto__` (which sets the prototype);
+    /// computed and numeric keys, shorthands, methods, accessors, spreads
+    /// and holes disqualify it. Evaluating such a literal runs no user code
+    /// and creates new ordinary objects and arrays of the running realm,
+    /// with data properties defined in source order: a duplicate key keeps
+    /// its first position and its last value, which the encoding resolves.
+    /// The encoding is raw data, not a name.
+    fn data_literal(&mut self, expression: &Expression) -> Option<i32> {
+        if self.data_literal_values(expression, 0)? < DATA_LITERAL_VALUES {
+            return None;
+        }
+        let mut out = Vec::new();
+        self.write_data_literal(expression, &mut out);
+        Some(i32::try_from(self.module.add_raw_data(out)).expect("data offset"))
     }
 
-    fn write_json_value(&self, expression: &Expression, out: &mut Vec<u16>, depth: usize, values: &mut usize) -> bool {
+    /// The number of values of a literal of data, or None if it is not one.
+    fn data_literal_values(&self, expression: &Expression, depth: usize) -> Option<usize> {
         use boa_ast::expression::operator::unary::UnaryOp;
-        *values += 1;
         match expression {
-            Expression::Parenthesized(parenthesized) => {
-                *values -= 1;
-                self.write_json_value(parenthesized.expression(), out, depth, values)
-            }
+            Expression::Parenthesized(parenthesized) => self.data_literal_values(parenthesized.expression(), depth),
             Expression::Literal(Literal::String(sym)) => {
-                write_json_string(out, self.interner.resolve_expect(*sym).utf16());
-                true
+                (self.interner.resolve_expect(*sym).utf16().len() < DATA_LITERAL_LIMIT).then_some(1)
             }
-            Expression::Literal(Literal::Num(value)) => write_json_number(out, *value),
-            Expression::Literal(Literal::Int(value)) => write_json_number(out, f64::from(*value)),
-            Expression::Literal(Literal::Bool(value)) => {
-                out.extend(if *value { "true" } else { "false" }.encode_utf16());
-                true
+            Expression::Literal(Literal::Num(_) | Literal::Int(_) | Literal::Bool(_) | Literal::Null) => Some(1),
+            Expression::Unary(unary) if unary.op() == UnaryOp::Minus => {
+                matches!(unary.target(), Expression::Literal(Literal::Num(_) | Literal::Int(_))).then_some(1)
             }
-            Expression::Literal(Literal::Null) => {
-                out.extend("null".encode_utf16());
-                true
-            }
-            Expression::Unary(unary) if unary.op() == UnaryOp::Minus => match unary.target() {
-                Expression::Literal(Literal::Num(value)) => write_json_number(out, -*value),
-                Expression::Literal(Literal::Int(value)) => write_json_number(out, -f64::from(*value)),
-                _ => false,
-            },
-            Expression::ArrayLiteral(array) if depth < JSON_LITERAL_DEPTH => {
-                out.push(u16::from(b'['));
-                for (index, element) in array.as_ref().iter().enumerate() {
-                    if index != 0 {
-                        out.push(u16::from(b','));
-                    }
+            Expression::ArrayLiteral(array) if depth < DATA_LITERAL_DEPTH && array.as_ref().len() < DATA_LITERAL_LIMIT => {
+                let mut values = 1;
+                for element in array.as_ref() {
                     match element {
-                        Some(Expression::Spread(_)) | None => return false,
-                        Some(element) => {
-                            if !self.write_json_value(element, out, depth + 1, values) {
-                                return false;
+                        Some(Expression::Spread(_)) | None => return None,
+                        Some(element) => values += self.data_literal_values(element, depth + 1)?,
+                    }
+                }
+                Some(values)
+            }
+            Expression::ObjectLiteral(object) if depth < DATA_LITERAL_DEPTH && object.properties().len() < DATA_LITERAL_LIMIT => {
+                let mut values = 1;
+                for property in object.properties() {
+                    let PropertyDefinition::Property(PropertyName::Literal(key), value) = property else {
+                        return None;
+                    };
+                    if *key == Sym::__PROTO__ {
+                        return None;
+                    }
+                    values += self.data_literal_values(value, depth + 1)?;
+                }
+                Some(values)
+            }
+            _ => None,
+        }
+    }
+
+    /// Append the encoding of a literal that `data_literal_values` accepts.
+    fn write_data_literal(&mut self, expression: &Expression, out: &mut Vec<u8>) {
+        use boa_ast::expression::operator::unary::UnaryOp;
+        match expression {
+            Expression::Parenthesized(parenthesized) => self.write_data_literal(parenthesized.expression(), out),
+            Expression::Literal(Literal::String(sym)) => {
+                let units = self.interner.resolve_expect(*sym).utf16();
+                push_data_word(out, data_kind::STRING, units.len() as u32);
+                // Little-endian, as Wasm memory and every other data string.
+                out.extend_from_slice(bytemuck::cast_slice(units));
+                if units.len() % 2 == 1 {
+                    out.extend([0, 0]);
+                }
+            }
+            Expression::Literal(Literal::Num(value)) => push_data_number(out, *value),
+            Expression::Literal(Literal::Int(value)) => push_data_number(out, f64::from(*value)),
+            Expression::Literal(Literal::Bool(value)) => {
+                push_data_word(out, if *value { data_kind::TRUE } else { data_kind::FALSE }, 0);
+            }
+            Expression::Literal(Literal::Null) => push_data_word(out, data_kind::NULL, 0),
+            Expression::Unary(unary) if unary.op() == UnaryOp::Minus => match unary.target() {
+                Expression::Literal(Literal::Num(value)) => push_data_number(out, -*value),
+                Expression::Literal(Literal::Int(value)) => push_data_number(out, -f64::from(*value)),
+                _ => unreachable!("not data"),
+            },
+            Expression::ArrayLiteral(array) => {
+                push_data_word(out, data_kind::ARRAY, array.as_ref().len() as u32);
+                for element in array.as_ref().iter().flatten() {
+                    self.write_data_literal(element, out);
+                }
+            }
+            Expression::ObjectLiteral(object) => {
+                // Members in the order of their keys' first occurrence, each
+                // with the value of its last.
+                let properties = object.properties();
+                let mut members: Vec<(Sym, &Expression)> = Vec::with_capacity(properties.len());
+                let mut positions: HashMap<Sym, usize> = HashMap::new();
+                for property in properties.iter() {
+                    let PropertyDefinition::Property(PropertyName::Literal(key), value) = property else {
+                        unreachable!("not data");
+                    };
+                    let position = if properties.len() <= 16 {
+                        members.iter().position(|(existing, _)| existing == key)
+                    } else {
+                        positions.get(key).copied()
+                    };
+                    match position {
+                        Some(position) => members[position].1 = value,
+                        None => {
+                            if properties.len() > 16 {
+                                positions.insert(*key, members.len());
                             }
+                            members.push((*key, value));
                         }
                     }
                 }
-                out.push(u16::from(b']'));
-                true
-            }
-            Expression::ObjectLiteral(object) if depth < JSON_LITERAL_DEPTH => {
-                out.push(u16::from(b'{'));
-                for (index, property) in object.properties().iter().enumerate() {
-                    let PropertyDefinition::Property(PropertyName::Literal(key), value) = property else {
-                        return false;
-                    };
-                    if *key == Sym::__PROTO__ {
-                        return false;
-                    }
-                    if index != 0 {
-                        out.push(u16::from(b','));
-                    }
-                    write_json_string(out, self.interner.resolve_expect(*key).utf16());
-                    out.push(u16::from(b':'));
-                    if !self.write_json_value(value, out, depth + 1, values) {
-                        return false;
-                    }
+                push_data_word(out, data_kind::OBJECT, members.len() as u32);
+                for (key, value) in members {
+                    let offset = self.add_symbol(key);
+                    out.extend(offset.to_le_bytes());
+                    self.write_data_literal(value, out);
                 }
-                out.push(u16::from(b'}'));
-                true
             }
-            _ => false,
+            _ => unreachable!("not data"),
         }
     }
 

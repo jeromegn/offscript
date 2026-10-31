@@ -811,14 +811,22 @@ fn finish_partition(
     if let Partition::Runtime(state) = &mut partition {
         state.names = module.data.clone();
     }
-    let data = if options.optimize_lookups {
-        crate::lookups::ordered_names(&module.data)?
+    // Raw data (a large literal's encoding) is not a name.
+    let strings;
+    let names = if module.raw_data.is_empty() {
+        &module.data
     } else {
-        jawsm::generate_data_string(&module.data)
+        strings = module.data.iter().filter(|(offset, _)| module.is_name(*offset)).cloned().collect::<Vec<_>>();
+        &strings
+    };
+    let data = if options.optimize_lookups {
+        crate::lookups::ordered_names(names)?
+    } else {
+        jawsm::generate_data_string(names)
     };
     let name_index = options
         .optimize_lookups
-        .then(|| crate::lookups::string_index(&module.data))
+        .then(|| crate::lookups::string_index(names))
         .transpose()?;
     let (offset, _) = module.add_data(data);
     module.globals.insert(

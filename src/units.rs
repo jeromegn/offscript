@@ -1158,10 +1158,11 @@ fn finish_unit(
     drop(passes);
     let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
+    // Raw data (a large literal's encoding) is not a name.
     let names: Vec<_> = module
         .data
         .iter()
-        .filter(|(offset, _)| *offset >= data_start)
+        .filter(|(offset, _)| *offset >= data_start && module.is_name(*offset))
         .cloned()
         .collect();
     let table = if options.optimize_lookups {
@@ -2825,17 +2826,16 @@ fn compile_dynamic_unit(
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     let data_start = request.data_start as usize;
-    let names: Vec<(u32, Vec<u8>)> = module
-        .data
-        .iter()
-        .filter(|(offset, _)| *offset >= data_start)
-        .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, bytes.clone())))
-        .collect::<Result<_>>()?;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
-    for (offset, bytes) in &names {
-        let at = *offset as usize - data_start;
+    let mut names: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (offset, bytes) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
+        let at = offset - data_start;
         data[at..at + bytes.len()].copy_from_slice(bytes);
+        // Raw data (a large literal's encoding) is not a name.
+        if module.is_name(*offset) {
+            names.push((u32::try_from(*offset)?, bytes.clone()));
+        }
     }
     let bases = module
         .function_tables
@@ -4988,6 +4988,36 @@ print(eval("var local = read(10); local * 2"));"#;
             outputs[0],
             "ABC\nSyntaxError\nSyntaxError\n{\"a\":[1,\"two\",true,null,2.5],\"b\":{\"c\":\"d\"},\"e\":\"g\"}\n0.5,ab,true,4,5,1\n"
         );
+    }
+
+    /// Simple escapes the lexer takes in one step, next to those it reads
+    /// one character at a time, and large literals of data in dynamic code:
+    /// their keys are the unit's names, their encoding is not.
+    #[test]
+    fn dynamic_escapes_and_data_literals() {
+        let script = r#"
+            var text = eval('"\\u0041\\x42\\n\\t\\"\\\'\\\\\\/\\0x\\b\\v\\f\\r\\q\\u00e9\\uD83D\\uDE00\\101\\u{1F600}\\\n."');
+            var codes = []; for (var i = 0; i < text.length; i++) codes.push(text.charCodeAt(i));
+            print(codes.join());
+            try { eval('"\\08"'); print("legacy"); } catch (e) { print(e.name); }
+            try { eval('"use strict"; "\\08"'); print("accepted"); } catch (e) { print(e.name); }
+            var items = []; for (var i = 0; i < 300; i++) items.push(i % 3 ? '"s' + i + '\\u00e9"' : String(i - 150));
+            var source = '({ a: 1, list: [' + items.join() + '], b: { k: "v", k2: -0, k: 2 }, a: 3 })';
+            var twin = '({ a: 1, list: [' + items.join() + '], b: { k: "v", k2: -0, k: 2 }, a: 3, ["c"]: 4 })';
+            var data = eval(source), other = eval(twin);
+            delete other.c;
+            print([JSON.stringify(data) === JSON.stringify(other), Object.keys(data).join("+"), Object.is(data.b.k2, -0)].join(" "));
+            var key = data.list[1]; var map = {}; map[key] = key.length;
+            print([key, map.s1é, eval(source) !== data, data.list.length].join(" "));
+        "#;
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[script, "print(1);"]);
+            assert_eq!(
+                outputs[0],
+                "65,66,10,9,34,39,92,47,0,120,8,11,12,13,113,233,55357,56832,65,55357,56832,46\n\
+                 legacy\nSyntaxError\ntrue a+list+b true\ns1é 3 true 300\n"
+            );
+        }
     }
 
     #[test]

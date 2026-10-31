@@ -1371,6 +1371,10 @@ pub struct WatModule {
     pub exports: Vec<(String, String, String)>,
     pub globals: HashMap<String, Global>,
     pub data: Vec<(usize, Vec<u8>)>,
+    /// Offsets of the segments in `data` that hold bytes other than a
+    /// string (`add_raw_data`): they are not names, so name tables and
+    /// indexes leave them out, and no string is placed at their offset.
+    pub raw_data: std::collections::BTreeSet<usize>,
     pub data_offset: usize,
     pub data_offsets: DataOffsets,
     /// Offsets of data other modules placed (a runtime's names, a store's),
@@ -1402,6 +1406,7 @@ impl WatModule {
             exports: Vec::new(),
             globals: HashMap::new(),
             data: Vec::new(),
+            raw_data: Default::default(),
             data_offset: 100,
             data_offsets: DataOffsets::default(),
             shared_data_offsets: Vec::new(),
@@ -1634,6 +1639,22 @@ impl WatModule {
         let lookups = Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
         self.data_lookups = Some(lookups.clone());
         lookups
+    }
+
+    /// Place bytes that are not a string (see `raw_data`), never shared with
+    /// other data; returns their offset.
+    pub fn add_raw_data(&mut self, content: Vec<u8>) -> usize {
+        let offset = self.data_offset;
+        let len = content.len();
+        self.data.push((offset, content));
+        self.raw_data.insert(offset);
+        self.data_offset += len.max(1).next_multiple_of(4);
+        offset
+    }
+
+    /// Whether the segment at `offset` is a string (not `raw_data`).
+    pub fn is_name(&self, offset: usize) -> bool {
+        !self.raw_data.contains(&offset)
     }
 
     pub fn _add_data_raw(&mut self, offset: usize, content: Vec<u8>) -> (usize, usize) {

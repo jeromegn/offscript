@@ -77,16 +77,13 @@ including errors, clears the references they hold. They are agent-wide
 
 ### Large literals
 
-The big-scripts lane compiles object and array literals of at least 256 JSON
+The big-scripts lane compiled object and array literals of at least 256 JSON
 values to `$fs_json_literal` on their JSON text, which a dedicated builder
 parsed, calling the JavaScript JSON.parse (captured per realm) for strings
-with escapes and for anything unexpected (docs/large-scripts.md). The literal
-now goes through the same parser with the source in linear memory: its
-strings without escapes stay `StaticString` views of the text, as compiled
-literals are, and escapes, keys and numbers take the shared paths, so the
-capture and the second builder are gone. inline0.js (761 KB, YouTube) runs
-in 4.4-4.9 ms instead of 5.5-8.7 ms (four runs each, one CPU); inline1.js is
-unchanged (1.5-2.5 ms).
+with escapes and for anything unexpected; the literal then went through
+this parser with the source in linear memory. Such literals now evaluate
+from their values encoded at compile time instead (`$fs_data_literal`,
+docs/large-scripts.md), and the parser reads only strings.
 
 ## JSON.stringify
 

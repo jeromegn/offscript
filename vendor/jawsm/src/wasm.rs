@@ -21627,8 +21627,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // JSON.parse in the runtime (docs/json.md). One pass over the source
-        // string's own units (StringBytes or StringChars, never copied) or,
-        // for large literals, the compiler's UTF-16 text in linear memory,
+        // string's own units (StringBytes or StringChars, never copied),
         // with the cursor and the source in these globals: parsing runs no
         // user code, so it is never reentered. Values of an open array or
         // object wait on one shared stack and are moved into exactly sized
@@ -21636,10 +21635,8 @@ pub fn generate_module() -> WatModule {
         // globals hold.
         static mut fs_json_bytes: StringBytes = [];
         static mut fs_json_chars: StringChars = [];
-        // The source: 0 fs_json_bytes, 1 fs_json_chars, 2 memory at
-        // fs_json_memory (unit i at fs_json_memory + 2 * i).
+        // The source: 0 fs_json_bytes, 1 fs_json_chars.
         static mut fs_json_wide: i32 = 0;
-        static mut fs_json_memory: i32 = 0;
         static mut fs_json_pos: i32 = 0;
         static mut fs_json_end: i32 = 0;
         static mut fs_json_base: i32 = 0;
@@ -21673,7 +21670,6 @@ pub fn generate_module() -> WatModule {
         fn fs_json_unit(pos: i32) -> i32 {
             if pos >= fs_json_end { return -1; }
             if fs_json_wide == 1 { return fs_json_chars[pos]; }
-            if fs_json_wide == 2 { return memory::<u16>[fs_json_memory + pos * 2]; }
             return fs_json_bytes[pos];
         }
 
@@ -21741,8 +21737,6 @@ pub fn generate_module() -> WatModule {
                     if c > 32 || (c != 32 && c != 10 && c != 13 && c != 9) { fs_json_pos = pos; return c; }
                     pos += 1;
                 }
-            } else if fs_json_wide == 2 {
-                if pos < end { fs_json_pos = pos; return memory::<u16>[fs_json_memory + pos * 2]; }
             } else {
                 let bytes: StringBytes = fs_json_bytes;
                 while pos < end {
@@ -21818,7 +21812,6 @@ pub fn generate_module() -> WatModule {
             let count: i32 = end - start;
             if count == 0 { return create_empty_string(); }
             if count == 1 { return fs_char_string(fs_json_unit(start)); }
-            if fs_json_wide == 2 { return fs_memory_utf16_string(fs_json_memory + start * 2, count); }
             if !fs_json_wide {
                 let source: StringBytes = fs_json_bytes;
                 if !exact && count >= 32 && start <= FS_STRING_START && count >= (len!(source) >> 2) {
@@ -21867,18 +21860,10 @@ pub fn generate_module() -> WatModule {
                     bits = bits | c;
                     pos += 1;
                 }
-            } else if fs_json_wide == 1 {
+            } else {
                 let chars: StringChars = fs_json_chars;
                 while pos < end {
                     c = chars[pos];
-                    if c == 34 || c == 92 || c < 32 { break; }
-                    bits = bits | c;
-                    pos += 1;
-                }
-            } else {
-                let address: i32 = fs_json_memory;
-                while pos < end {
-                    c = memory::<u16>[address + pos * 2];
                     if c == 34 || c == 92 || c < 32 { break; }
                     bits = bits | c;
                     pos += 1;
@@ -21949,8 +21934,7 @@ pub fn generate_module() -> WatModule {
                     out += 1;
                 } else {
                     let stop: i32 = fs_json_run_end(pos);
-                    if fs_json_wide == 2 { fs_string_write_memory(output, out, fs_json_memory + pos * 2, stop - pos); }
-                    else { fs_string_write(output, out, fs_json_text, pos - fs_json_base, stop - pos); }
+                    fs_string_write(output, out, fs_json_text, pos - fs_json_base, stop - pos);
                     out += stop - pos;
                     pos = stop;
                 }
@@ -21981,7 +21965,7 @@ pub fn generate_module() -> WatModule {
                     bits = bits | c;
                     pos += 1;
                 }
-            } else if fs_json_wide == 1 {
+            } else {
                 let chars: StringChars = fs_json_chars;
                 while pos < end {
                     c = chars[pos];
@@ -21989,19 +21973,6 @@ pub fn generate_module() -> WatModule {
                     if c == 92 { return fs_json_escaped(start, pos, bits); }
                     if c < 32 { fs_json_fail(pos); }
                     bits = bits | c;
-                    pos += 1;
-                }
-            } else {
-                let address: i32 = fs_json_memory;
-                while pos < end {
-                    c = memory::<u16>[address + pos * 2];
-                    if c == 34 {
-                        fs_json_pos = pos + 1;
-                        if pos == start { return create_empty_string(); }
-                        return new_static_string(address + start * 2, pos - start);
-                    }
-                    if c == 92 { return fs_json_escaped(start, pos, bits); }
-                    if c < 32 { fs_json_fail(pos); }
                     pos += 1;
                 }
             }
@@ -22019,17 +21990,7 @@ pub fn generate_module() -> WatModule {
             let hash: i32 = -2128831035;
             let c: i32 = 0;
             let found: i32 = 0;
-            if fs_json_wide == 2 {
-                let address: i32 = fs_json_memory;
-                while pos < end {
-                    c = memory::<u16>[address + pos * 2];
-                    if c == 34 { found = 1; break; }
-                    if c == 92 || c < 32 { break; }
-                    bits = bits | c;
-                    hash = (hash ^ c) * 16777619;
-                    pos += 1;
-                }
-            } else if fs_json_wide == 1 {
+            if fs_json_wide == 1 {
                 let chars: StringChars = fs_json_chars;
                 while pos < end {
                     c = chars[pos];
@@ -22111,11 +22072,6 @@ pub fn generate_module() -> WatModule {
             let from: i32 = key.info & FS_STRING_START;
             let count: i32 = key.length;
             let i: i32 = 0;
-            if fs_json_wide == 2 {
-                let address: i32 = fs_json_memory + start * 2;
-                while i < count { if memory::<u16>[address + i * 2] != fs_string_code(key, i) { return 0; } i += 1; }
-                return 1;
-            }
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
                 if fs_json_wide {
@@ -22243,7 +22199,6 @@ pub fn generate_module() -> WatModule {
 
         // Units [start, end) of the source as a new string.
         fn fs_json_token(start: i32, end: i32) -> String {
-            if fs_json_wide == 2 { return fs_memory_utf16_string(fs_json_memory + start * 2, end - start); }
             return fs_string_substring(fs_json_text as String, start - fs_json_base, end - fs_json_base);
         }
 
@@ -22491,19 +22446,97 @@ pub fn generate_module() -> WatModule {
             return fs_json_run(track);
         }
 
-        // The value of a large object or array literal of JSON values
-        // (docs/large-scripts.md): what JSON.parse of the compiler's text, a
-        // StaticString without whitespace, creates. Its strings without
-        // escapes stay views of the text, as literals are.
-        fn fs_json_literal(text: anyref) -> anyref {
-            let source: StaticString = text as StaticString;
-            fs_json_wide = 2;
-            fs_json_memory = source.offset;
-            fs_json_text = null;
-            fs_json_base = 0;
-            fs_json_pos = 0;
-            fs_json_end = source.length;
-            return fs_json_run(0);
+        // The value of a large object or array literal of data
+        // (docs/large-scripts.md) from its encoding at `at`, which the
+        // compiler wrote (jawsm's write_data_literal): 32-bit words, each
+        // value's first holding its kind in the low 3 bits and its count,
+        // length or small integer above. Evaluating the literal creates the
+        // same values: new ordinary objects and arrays of the running realm,
+        // data properties in source order (duplicates already resolved to
+        // their first position and last value). Strings stay views of the
+        // encoding, as literals' stay views of their data. Runs no user code,
+        // so the cursor is never reentered.
+        static mut fs_data_literal_at: i32 = 0;
+
+        fn fs_data_literal(at: i32) -> anyref {
+            fs_data_literal_at = at;
+            return fs_data_literal_value();
+        }
+
+        fn fs_data_literal_value() -> anyref {
+            let at: i32 = fs_data_literal_at;
+            let word: i32 = memory::<i32>[at];
+            let kind: i32 = word & 7;
+            let count: i32 = word >> 3;
+            at = at + 4;
+            fs_data_literal_at = at;
+            if kind == 5 {
+                fs_data_literal_at = at + ((count * 2 + 3) & -4);
+                if count == 0 { return create_empty_string(); }
+                return new_static_string(at, count);
+            }
+            if kind == 7 {
+                let object: Object = create_object_literal(count);
+                let map: PropertyMap = object.properties;
+                let i: i32 = 0;
+                if ref_test!(map.shape, null) {
+                    // An entries map (more members than a shape holds): the
+                    // keys are distinct, so they are appended directly.
+                    let entries: PropertyEntriesArray = map.entries;
+                    let filter: i64 = map.key_filter;
+                    while i < count {
+                        let key: i32 = memory::<i32>[fs_data_literal_at];
+                        fs_data_literal_at = fs_data_literal_at + 4;
+                        let value: anyref = fs_data_literal_value();
+                        entries[i] = Property { value: value, flags: 7, key: key };
+                        filter = filter | fs_property_key_bit(key);
+                        i += 1;
+                    }
+                    map.size = count;
+                    map.key_filter = filter;
+                } else {
+                    while i < count {
+                        let key: i32 = memory::<i32>[fs_data_literal_at];
+                        fs_data_literal_at = fs_data_literal_at + 4;
+                        let value: anyref = fs_data_literal_value();
+                        fs_define_literal_named(object, key, value);
+                        i += 1;
+                    }
+                }
+                return object;
+            }
+            if kind == 6 {
+                let elements: AnyrefArray = fs_empty_array_elements;
+                if count != 0 {
+                    let empty: i31ref = 3 as i31ref;
+                    elements = [empty; count | 3];
+                    let i: i32 = 0;
+                    while i < count {
+                        elements[i] = fs_data_literal_value();
+                        i += 1;
+                    }
+                }
+                return Array {
+                    array: elements,
+                    length: count,
+                    length_writable: 1,
+                    properties: null,
+                    own_prototype: global_array_prototype,
+                    numbers: null
+                };
+            }
+            if kind == 3 { return new_number(count as f64); }
+            if kind == 4 {
+                fs_data_literal_at = at + 8;
+                let mask: i64 = 4294967295 as i64;
+                let low: i64 = (memory::<i32>[at] as i64) & mask;
+                let high: i64 = memory::<i32>[at + 4] as i64;
+                return new_number(f64_from_bits!((high << (32 as i64)) | low));
+            }
+            if kind == 2 { return new_boolean(1); }
+            if kind == 1 { return new_boolean(0); }
+            let null_value: i31ref = 2 as i31ref;
+            return null_value;
         }
 
         fn fs_json_run(track: i32) -> anyref {
