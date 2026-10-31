@@ -49,3 +49,43 @@ fn regular_expressions_share_the_first_cells_engine() {
     assert_eq!(r.evaluate("var s=/(?<n>z)/; console.log(s.exec('az').groups.n); console.log(r.test('ab'));").unwrap(), "z\ntrue\n");
     assert_eq!(r.evaluate("console.log(s.exec('zz').index); console.log('a.b'.split(/\\./).length);").unwrap(), "0\n2\n");
 }
+
+#[test]
+fn constructors_keep_cell_local_caches_and_captured_state() {
+    let mut r = Repl::new(Some(2 * 1024 * 1024)).unwrap();
+    assert_eq!(r.evaluate(r#"
+        var constructions = 0;
+        function Item(label) { this.label = label; constructions++; }
+        Item.prototype.read = function () { return this.label; };
+        function makeItem(label) { return new Item(label); }
+        var original = makeItem('old'), alias = original;
+        console.log(constructions, original.read());
+    "#).unwrap(), "1 old\n");
+    assert_eq!(r.evaluate(r#"
+        class Counter {
+            count = 0;
+            kind = 'counter';
+            constructor(start) { this.count = start; constructions++; }
+            increment() { return ++this.count; }
+        }
+        function capturedFactory(step) {
+            let total = 0;
+            return function () { total += step; return new Counter(total); };
+        }
+        var factory = capturedFactory(3), first = factory(), saved = first;
+        first.extra = 'retained';
+        console.log(constructions, first.increment(), first.kind, original === alias);
+    "#).unwrap(), "2 4 counter true\n");
+    assert_eq!(r.evaluate(r#"
+        Item.prototype = { read: function () { return 'new ' + this.label; } };
+        var newer = makeItem('later'), direct = new Item('direct'), second = factory();
+        original.label = 'mutated';
+        console.log(constructions, newer.read(), direct.read(), original.read());
+        console.log(second.count, first === saved, first.extra, first.count);
+    "#).unwrap(), "5 new later new direct mutated\n6 true retained 4\n");
+    assert_eq!(r.evaluate(r#"
+        var third = factory();
+        console.log(constructions, third.count, third !== second, alias.label);
+        console.log(first.increment(), second.increment(), saved === first);
+    "#).unwrap(), "6 9 true mutated\n5 7 true\n");
+}
