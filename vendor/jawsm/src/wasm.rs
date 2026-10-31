@@ -2365,6 +2365,9 @@ pub fn generate_module() -> WatModule {
                     else { entries[k] = fs_seal_descriptor(entries[k] as Property); }
                     k += 1;
                 }
+                // The global object's records were replaced: the global read
+                // cache and the program's records take the new ones.
+                if fs_is_global_property_map(map) { fs_global_read_epoch += 1; }
             }
             if !ref_test!(map.interner, null) {
                 let cold: Interner = map.interner as Interner;
