@@ -197,6 +197,15 @@ program carries. Every built-in in the runtime ships in every program, so even
 correct additions show up here. `--record` writes a new baseline; changing a
 driver's iteration count changes its metric, so record again after one.
 
+The merge queue measures release builds (`scripts/cargo.sh build --release`):
+the test262 profile keeps every crate's debug assertions, which make host code
+such as Wasmtime's collector much slower than it ships. Build a release CLI in
+a target directory inside your own worktree (for example
+`CARGO_TARGET_DIR=target-release`), never one shared with another worktree:
+`scripts/agents.py create` gives a new worktree's files old modification
+times, so Cargo would take another worktree's stale artifacts of the vendored
+crates (jawsm, tarnik-ast and others) as current and link outdated code.
+
 ## Failure clusters
 
 `scripts/test262-clusters.py REPORT` groups a run's failing variants by a
