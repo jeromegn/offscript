@@ -130,6 +130,31 @@ takes the runtime cache's record afterwards, since a slow write fills it
 (`fs_global_write_fill`); within it, a null or non-writable record stays
 until the epoch changes.
 
+### What changes a global property
+
+Records are the global object's own `Property` objects, so a change that
+keeps the object needs no invalidation, and one that replaces or removes it
+changes the epoch:
+
+- `propertymap_set` of an existing key (every `defineProperty`,
+  `Reflect.defineProperty`, `defineProperties`, class and object-literal
+  definitions on the global object) replaces the record: epoch.
+- `Object.freeze` and `Object.seal` replace each record in the integrity loop
+  (`fs_freeze_descriptor`, `fs_seal_descriptor`): epoch.
+  `Object.preventExtensions` changes no record (new properties take the
+  runtime's path, which checks extensibility).
+- `propertymap_delete`: epoch. A compact map's records (`fs_materialize_
+  propertymap`) are never taken: only dictionary maps fill the cache, and a
+  dictionary map stays one.
+- In place, on the same object: writes of the value (`set_property_value`,
+  the cache's writes), `__defineGetter__`/`__defineSetter__` and accessor
+  definitions over an existing data property (its value becomes an
+  `AccessorMethod`, its flags `IS_GETTER`/`IS_SETTER`), flag changes. Readers
+  test the value for an accessor and writers test the flags and the value
+  on every access.
+
+tests/js/global-record-attributes.js exercises each of them.
+
 ## Large scopes
 
 `Scope` has an `index` field, null until a lookup in a scope of 32 or more
@@ -208,7 +233,8 @@ splay -0.7%, raytrace -0.3%, crypto -0.1%, navier-stokes +0.0%; outputs -0.1%
 - A global read is about 29 instructions on a record hit: two epoch loads
   (the runtime's is imported), the record, its value and the accessor test.
   A write of a writable global is about 140 with the box of its value.
-- Global lexical (`let`/`const`/`class`) reads and writes still take the
-  runtime's call, now after the record check: about 7 instructions more per
-  read and 21 per write. The compiler knows its own script's top-level
-  lexical names and could leave those references alone.
+- Global lexical (`let`/`const`/`class`) reads and writes take the runtime's
+  call. The script's own top-level lexical names keep it directly
+  (`WasmTranslator::global_lexical_names`); a lexical name another script
+  declared pays the record check first (about 7 instructions per read and 21
+  per write).
