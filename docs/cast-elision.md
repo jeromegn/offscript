@@ -224,6 +224,21 @@ narrowing also saves the bytes. The last row skips every `ref.cast` check
 this branch still performs: they are worth 1.4-4.2% of these workloads'
 instructions.
 
+## Correctness
+
+`tests/js/cast-facts.js` runs values of every type through the same
+comparisons, property reads, guards and `try` blocks, checks that casts of
+the wrong receiver still throw, and reads arrays and strings at both ends
+(its expected counts are Node's). The merge gate's tests pass
+(`--lib`, `js_regressions` in both configurations with 426 scripts, and the
+native integration tests), as do the stratified Test262 sample (559
+variants) and 27,242 files (53,209 variants) of built-ins and language
+directories (Array, String, Object, Proxy, Reflect, JSON, Map, Set, Symbol,
+BigInt, Function, Promise, Iterator, TypedArray, RegExp.prototype, Number,
+Math, DataView, ArrayBuffer, classes, equality, typeof, calls, destructuring,
+arguments objects and others), each in both configurations: 53,128 variants
+pass in each, and no variant that passes on trunk fails.
+
 ## Remaining costs
 
 - About 1,490 casts and 1,500 concrete tests of an `anyref` remain in the
