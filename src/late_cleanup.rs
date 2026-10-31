@@ -20,6 +20,11 @@
 //!   `fs_function_with_site` with two constants; `fs_new_function_at` does
 //!   both (one call into the runtime per function created, 15,700 sites in
 //!   base.js).
+//! - Lowering and the runtime DSL cast nullable locals and globals to their
+//!   own non-null type (`ref.cast (ref $T)` of a `(ref null $T)`), which
+//!   Wasmtime compiles as a full type check; `ref.as_non_null` is the null
+//!   test it needs (one byte instead of three or four). A cast to a type the
+//!   operand already has is dropped (docs/cast-elision.md).
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
@@ -37,6 +42,8 @@ pub(crate) struct Stats {
     pub markers: usize,
     pub scalar_calls: usize,
     pub function_creations: usize,
+    pub casts_to_null_tests: usize,
+    pub casts_removed: usize,
 }
 
 const FUNCTION_AT: &str = "fs_new_function_at";
@@ -223,7 +230,18 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         .collect();
     let scalar_entries = install_scalar_call_entries(module);
     let function_at = install_function_at(module);
+    // Moved out while the functions are borrowed mutably; nothing below
+    // changes a global or a type.
+    let globals = std::mem::take(&mut module.globals);
+    let types = std::mem::take(&mut module.types);
+    let named = NamedTypes { types: &types, index: Default::default() };
     for function in module.functions_mut() {
+        let casts = narrow_casts(
+            &mut function.body.borrow_mut(),
+            &Operands { function_params: &function.params, locals: &function.locals, globals: &globals, types: &named },
+        );
+        stats.casts_to_null_tests += casts.0;
+        stats.casts_removed += casts.1;
         stats.markers += remove_markers(&mut function.body.borrow_mut(), &removable);
         if remove_unused_new_target(function) {
             stats.new_target += 1;
@@ -235,7 +253,127 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
             stats.function_creations += use_function_at(&mut function.body.borrow_mut());
         }
     }
+    module.globals = globals;
+    module.types = types;
     Ok(stats)
+}
+
+/// Where the type of a cast's operand can be read.
+struct Operands<'f, 't> {
+    function_params: &'f [(Option<String>, WasmType)],
+    locals: &'f tarnik_ast::IndexMap<String, WasmType>,
+    globals: &'t std::collections::HashMap<String, tarnik_ast::Global>,
+    types: &'t NamedTypes<'t>,
+}
+
+/// The module's types by name, indexed when a field's or element's type is
+/// first needed.
+struct NamedTypes<'t> {
+    types: &'t [tarnik_ast::TypeDefinition],
+    index: std::cell::OnceCell<std::collections::HashMap<&'t str, &'t WasmType>>,
+}
+
+impl<'t> NamedTypes<'t> {
+    fn get(&self, name: &str) -> Option<&'t WasmType> {
+        let index = self.index.get_or_init(|| {
+            let mut index = std::collections::HashMap::new();
+            for definition in self.types {
+                match definition {
+                    tarnik_ast::TypeDefinition::Rec(types) => {
+                        for (name, ty) in types {
+                            index.insert(name.as_str(), ty);
+                        }
+                    }
+                    tarnik_ast::TypeDefinition::Type(name, ty) => {
+                        index.insert(name.as_str(), ty);
+                    }
+                }
+            }
+            index
+        });
+        index.get(name).copied()
+    }
+}
+
+impl Operands<'_, '_> {
+    /// The type of the value `instruction` leaves on the stack, for the
+    /// instructions whose type is declared in the function or the module.
+    fn type_of<'b>(&'b self, instruction: &'b W) -> Option<&'b WasmType> {
+        match instruction {
+            W::LocalGet(name) | W::LocalTee(name) => self.locals.get(name).or_else(|| {
+                self.function_params
+                    .iter()
+                    .find(|(param, _)| param.as_deref() == Some(name.as_str()))
+                    .map(|(_, ty)| ty)
+            }),
+            W::GlobalGet(name) => self.globals.get(name).map(|global| &global.ty),
+            W::RefCast(ty) => Some(ty),
+            W::StructGet(name, field) => match self.types.get(name)? {
+                WasmType::Struct(fields) => fields
+                    .iter()
+                    // DSL fields are named without the `$` of the instruction.
+                    .find(|candidate| {
+                        candidate.name.as_deref().is_some_and(|name| {
+                            name == field || field.strip_prefix('$') == Some(name)
+                        })
+                    })
+                    .map(|field| &field.ty),
+                _ => None,
+            },
+            W::ArrayGet(name) => match self.types.get(name)? {
+                WasmType::Array { ty, .. } => Some(&**ty),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Replace each `ref.cast` whose operand already has the target's heap type
+/// with the null test it still needs, or drop it; returns how many casts
+/// became `ref.as_non_null` and how many were dropped.
+fn narrow_casts(list: &mut InstructionsList, operands: &Operands) -> (usize, usize) {
+    let (mut tests, mut removed) = (0, 0);
+    let mut drop = Vec::new();
+    for index in 0..list.len() {
+        for_each_list(&list[index], |nested| {
+            let (t, r) = narrow_casts(nested, operands);
+            tests += t;
+            removed += r;
+        });
+        let W::RefCast(WasmType::Ref(target, target_nullable)) = &list[index] else {
+            continue;
+        };
+        let Some(previous) = index.checked_sub(1).map(|i| &list[i]) else {
+            continue;
+        };
+        let Some(WasmType::Ref(operand, operand_nullable)) = operands.type_of(previous) else {
+            continue;
+        };
+        if operand != target {
+            continue;
+        }
+        if *target_nullable == Nullable::True || *operand_nullable == Nullable::False {
+            drop.push(index);
+        } else {
+            list[index] = W::RefAsNonNull;
+            tests += 1;
+        }
+    }
+    if !drop.is_empty() {
+        removed += drop.len();
+        let mut next = drop.into_iter().peekable();
+        let mut index = 0;
+        list.retain(|_| {
+            let keep = next.peek() != Some(&index);
+            if !keep {
+                next.next();
+            }
+            index += 1;
+            keep
+        });
+    }
+    (tests, removed)
 }
 
 fn remove_markers(list: &mut InstructionsList, markers: &[&str]) -> usize {

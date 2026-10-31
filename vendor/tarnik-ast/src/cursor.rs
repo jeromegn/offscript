@@ -934,6 +934,7 @@ pub fn stack_effect(module: &WatModule, instruction: &WatInstruction) -> (usize,
         WatInstruction::ArraySet(_) => (3, 0),
         WatInstruction::RefCast(_) => (1, 1),
         WatInstruction::RefTest(_) => (1, 1),
+        WatInstruction::RefAsNonNull => (1, 1),
         // TODO: Do we even use this?
         WatInstruction::Ref(_) => (0, 1),
         WatInstruction::RefFunc(_) => (0, 1),
@@ -1443,6 +1444,14 @@ impl InstructionsCursor<'_> {
                 WatInstruction::RefCast(ty) | WatInstruction::RefTest(ty) => {
                     state.pop();
                     state.push(ty.clone());
+                }
+                WatInstruction::RefAsNonNull => {
+                    let ty = match state.pop() {
+                        Some(WasmType::Ref(name, _)) => WasmType::Ref(name, crate::Nullable::False),
+                        Some(other) => other,
+                        None => WasmType::Anyref,
+                    };
+                    state.push(ty);
                 }
                 WatInstruction::Ref(_) => {
                     state.push(WasmType::I32);

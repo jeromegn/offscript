@@ -1908,6 +1908,12 @@ fn get_type(
         WatInstruction::I31GetS => Some(WasmType::I32),
         WatInstruction::I31GetU => Some(WasmType::I32),
         WatInstruction::RefCast(ty) => Some(ty.clone()),
+        WatInstruction::RefAsNonNull => {
+            match get_type(module, function, &instructions[..instructions.len() - 1]) {
+                Some(WasmType::Ref(name, _)) => Some(WasmType::Ref(name, tarnik_ast::Nullable::False)),
+                other => other,
+            }
+        }
         WatInstruction::RefTest(_) => Some(WasmType::I32),
         WatInstruction::RefEq => Some(WasmType::I32),
         WatInstruction::I32ReinterpretF32 => Some(WasmType::I32),
@@ -3775,6 +3781,7 @@ impl ToTokens for OurWatInstruction {
                     #w::RefTest(#ty)
                 }
             }
+            RefAsNonNull => quote! { #w::RefAsNonNull },
             RefEq => quote! { #w::RefEq },
             I32ReinterpretF32 => quote! { #w::I32ReinterpretF32 },
             F32ReinterpretI32 => quote! { #w::F32ReinterpretI32 },
