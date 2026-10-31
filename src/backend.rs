@@ -861,7 +861,9 @@ pub(crate) fn finish_with_partition(
             .unwrap_or_default()
             .into_iter()
             .collect();
-        time("global records", || crate::global_records::run(&mut module, Some(&program)))
+        time("global records", || {
+            crate::global_records::run(&mut module, Some(&program), &translator.global_lexical_names)
+        })
     });
     let split_stats = time("function splitting", || crate::function_splitting::split(&mut module))?;
     if let Partition::Runtime(_) = partition {

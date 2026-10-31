@@ -1119,7 +1119,9 @@ fn finish_unit(
         |name| manifest.functions.get(name).is_some(),
         |name| manifest.globals.get(name).is_some(),
     ) {
-        crate::timings::time("global records", || crate::global_records::run(&mut module, None));
+        crate::timings::time("global records", || {
+            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+        });
     }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
