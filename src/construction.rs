@@ -211,8 +211,8 @@ fn install_helpers(module: &mut WatModule) {
         if i32.const 0 return end
         local.get $cached ref.is_null
         if i32.const 2 return end
-        local.get $cached ref.as_non_null struct.get $PropertyShape $keys local.tee $keys
-        array.len local.set $count
+        local.get $cached ref.as_non_null struct.get $PropertyShape $keys local.set $keys
+        local.get $cached ref.as_non_null struct.get $PropertyShape $count local.set $count
         block $done loop $bits
             local.get $i local.get $count i32.ge_u br_if $done
             local.get $filter
