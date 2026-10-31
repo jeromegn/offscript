@@ -99,3 +99,37 @@ audit's clustered filter/String-cache hypothesis is consistent with the exposed
 cost, but these measurements do not isolate each structure's instruction share.
 Fix the recurring changed-path cost, then rerun these unchanged cases before
 advancing application performance claims.
+
+## Dispersion repair repeat
+
+Release `9ef884f11cc8db1472227d30c2877ec60f49fc9c`, SHA256
+`6a25305093491fa8d29c6b8cd1000db85a6d3c068b64d4e9d4330b827fecead9`,
+changes three hash expressions while leaving canonical allocation and guards
+unchanged. A new interleaved 30-trial comparison uses the same frozen inputs,
+work counts and reviewed controller. Every trial passes with one native hit and
+zero compiler attempts; no builds were active. No application normal matrix
+starts automatically after this targeted result.
+
+| Keys | Instruction ratio repaired/old95 | CPU ms old/repaired | Enumeration ms old/repaired | Missing-probe ms old/repaired |
+| ---: | ---: | --- | --- | --- |
+| 8 | 0.9777 | 82.324 / 81.672 | 30 / 30 | 40 / 40 |
+| 16 | 0.9570 | 81.752 / 79.556 | 28 / 28 | 42 / 40 |
+| 32 | 1.0522 | 84.315 / 87.360 | 29 / 28 | 44 / 48 |
+| 128 | 1.0762 | 135.417 / 147.345 | 39 / 45 | 85 / 91 |
+| 1024 | 1.0018 | 637.923 / 639.610 | 138 / 139 | 482 / 484 |
+
+The repair removes most of the exposed clustering cost and improves the 8/16
+cases versus old95. Residual 5.22%/7.62% instruction overhead at 32/128 keys
+remains a recurring cost, not a blanket pass for the changed path. Further
+attribution or an explicit tradeoff decision remains necessary. The earlier
+f59 results stay unchanged; no cross-window wall speedup is claimed. Full RSS,
+cycles, CPU, wall and phase ranges are in the new raw evidence, including the
+small normal HWM differences (not a demonstrated memory win).
+
+Evidence is `milestones/runtime-name-targeted-spread/` under the campaign root,
+including `REPORT.md`, `phase-summary.json`, `results.json`, `plan.json` and
+`sha256.json`. Earlier actual runtime-registration diagnostics retain their
+95/f59 provenance and are not relabeled as 9ef runs. Fresh 9ef semantic/cache/
+flush proofs also pass the four representative programs in eager/full/quick
+configurations, but they do not establish application performance. Both prior
+incomplete batch cohorts and all their failed visits remain preserved.
