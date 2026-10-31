@@ -268,12 +268,52 @@ def classic_command(engine,case):
     return command,proof,artifact
 
 
-def run_one(args, engine, case, cache, prefix, expected_native=None, expected_eager=False, validate=True, perf=True):
+def cache_identities(files):
+    return [{k:f[k] for k in ['path','bytes','sha256']} for f in files]
+
+
+def cold_cache_files(cache, state, seed_files=None):
+    files=footprint(cache)['files'] if cache.exists() else []
+    if state=='all_empty':
+        if files:raise RuntimeError('all-empty trial cache contains files')
+    elif state=='runtime_only':
+        if (not files or any(not Path(f['path']).name.startswith('runtime-') for f in files) or
+            not any(f['path'].endswith('.manifest') for f in files) or
+            not any(f['path'].endswith('.cwasm') for f in files) or
+            not seed_files or cache_identities(files)!=cache_identities(seed_files)):
+            raise RuntimeError('runtime-only cache must contain only native runtime artifacts/manifest')
+    else:raise RuntimeError('unknown cold cache state')
+    return files
+
+
+def validate_cold_result(record, expected_batches):
+    if (not record['source_compiler_ran'] or not record['program_native_phase'] or
+        record['top_unit_mapped'] or record['eager_native_mapped']):
+        raise RuntimeError('source-cold trial did not prove source compilation without cached top unit')
+    if record['environment'].get('FERROSCRIPT_LAZY_NATIVE_CACHE')!='1':
+        raise RuntimeError('cold trial requires native cache publication enabled')
+    native=record['native_events']
+    if (len(native)!=expected_batches or record['native_hits'] or
+        record['compiler_attempts']!=sum(n['compiler_attempts'] for n in native) or
+        any(n['result']!='miss' or n['compiler_attempts']<1 for n in native)):
+        raise RuntimeError('source-cold trial did not prove the expected native misses/compile attempts')
+
+
+def run_one(args, engine, case, cache, prefix, expected_native=None, expected_eager=False, validate=True, perf=True,
+            cold_state=None, cold_native_batches=0, cold_seed_files=None):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     if prefix.with_suffix('.json').exists():
         raise RuntimeError('sample already exists: ' + str(prefix))
     if sha(engine['binary']) != engine['sha256'] or sha(case['path']) != case['sha256']:
         raise RuntimeError('immutable executable or input changed')
+    initial_cold_files=None
+    if cold_state:
+        if engine['kind']!='ferro':raise RuntimeError('application cache state applies only to Ferro')
+        try:initial_cold_files=cold_cache_files(cache,cold_state,cold_seed_files)
+        except RuntimeError as error:
+            save(prefix.with_suffix('.cold-preflight.json'),dict(state=cold_state,error=str(error),
+                 files=footprint(cache)['files'] if cache.exists() else []))
+            raise
     busy = active_builds()
     if perf and busy and not args.allow_contended:
         raise RuntimeError('builds active; quiet window required: ' + repr(busy))
@@ -296,6 +336,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
     command += [str(args.rsswrap), str(rss), 'taskset', '-c', str(args.cpu),
                 str(args.exec_stamp), str(exec_write)] + engine_command
     env = environment(engine, cache)
+    if cold_state:env['FERROSCRIPT_LAZY_NATIVE_CACHE']='1'
     stdout = bytearray(); stderr = bytearray(); pending = bytearray(); events = []; exec_bytes = bytearray()
     start = time.monotonic_ns()
     process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -430,6 +471,8 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
                   top_unit_mapped='lazy unit: mapped from the cache' in err,
                   eager_native_mapped=bool(re.search(r'^ferroscript-load program native\s',err,re.M)) and
                       not bool(re.search(r'^ferroscript-load ferroscript\s',err,re.M)),
+                  source_compiler_ran=bool(re.search(r'^ferroscript-load ferroscript\s',err,re.M)),
+                  program_native_phase=bool(re.search(r'^ferroscript-load program native\s',err,re.M)),
                   active_builds_start=busy, load_average=Path('/proc/loadavg').read_text().split()[:3],
                   environment={k:v for k,v in env.items() if k.startswith('FERROSCRIPT_')},
                   logs=dict(stdout=str(prefix.with_suffix('.stdout')), stderr=str(prefix.with_suffix('.stderr'))),
@@ -443,6 +486,9 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
             policy='known artifact: full SHA preflight outside launch; no source reopen' if classic_artifact else 'helper source per process')
     if engine['kind']=='ferro':
         record['cache_footprint']=footprint(cache)
+    if cold_state:
+        record['cold_expectation']=dict(state=cold_state,initial_files=initial_cold_files,
+                                       expected_native_batches=cold_native_batches)
     save(prefix.with_suffix('.json'), record)
     if rc or timed_out or stream_error:
         raise RuntimeError('process failed: '+str(prefix))
@@ -475,6 +521,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, expected_ea
         if len(requests)!=len(native):raise RuntimeError('learned native requests must match hit events exactly')
     if expected_eager and not record['eager_native_mapped']:
         raise RuntimeError('eager learned visit did not prove native mapping without source compilation')
+    if cold_state:validate_cold_result(record,cold_native_batches)
     return record
 
 
@@ -595,13 +642,17 @@ def measure(args):
     scope(args);os.sched_setaffinity(0,{args.controller_cpu});plan['resource_scope']=resource_scope(args)
     if active_builds() and not args.allow_contended:raise RuntimeError('quiet window required')
     args.output.mkdir(parents=True);save(args.output/'plan.json',plan)
-    records=[];prepared={};seeds={};identities={}
+    records=[];prepared={};seeds={};seed_proofs={};identities={}
     warm=source['runtime_warm'];warmcase=dict(case='runtime-warm',path=warm['path'],sha256=warm['sha256'])
     for engine in ee['engines']:
         if engine['kind']=='ferro' and any(state in args.states for state in ['runtime_only','learned']):
             d=args.output/'setup'/engine['name']/'runtime'
             run_one(args,engine,warmcase,d/'cache',d/'warm',validate=False)
             seeds[engine['name']]=d/'cache'
+            seed_proofs[engine['name']]=dict(source_cache=str(d/'cache'),warm_record=str(d/'warm.json'),
+                warm_record_sha256=sha(d/'warm.json'),files=[f for f in footprint(d/'cache')['files']
+                    if Path(f['path']).name.startswith('runtime-')])
+    save(args.output/'runtime-seeds.json',dict(harness_sha256=sha(__file__),seeds=seed_proofs))
     for ci,case in enumerate(selected):
         for engine in ee['engines']:
             if engine['kind']!='ferro' or 'learned' not in args.states:continue
@@ -623,7 +674,11 @@ def measure(args):
                         elif state=='runtime_only':
                             seed_runtime(seeds[engine['name']],cache)
                     r=run_one(args,engine,case,cache,d/'sample',expected_native=expected,
-                              expected_eager=state=='learned' and engine['kind']=='ferro' and engine['mode']=='eager')
+                              expected_eager=state=='learned' and engine['kind']=='ferro' and engine['mode']=='eager',
+                              cold_state=state if engine['kind']=='ferro' and state!='learned' else None,
+                              cold_native_batches=next(r['native_hits'] for r in functional['records']
+                                  if r['case']==case['case'] and r['engine']==engine['name']),
+                              cold_seed_files=seed_proofs.get(engine['name'],{}).get('files'))
                     r.update(phase='trial',state=state,repetition=rep+1,
                              engine_cache_state=('known-classic-bytecode-artifact' if engine.get('mode')=='bytecode'
                                  else 'source-per-process') if engine['kind'].startswith('quickjs') else state)

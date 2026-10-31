@@ -302,3 +302,33 @@ visits must not be summarized alone as completed warm-cache performance. Equal
 batch data/table starts still permit runtime-generated canonical-name dependency
 offsets to diverge. These are safe fallbacks with material first-use cost, not
 successful pure-hit coverage or a program-output failure.
+
+## Source-cold proof requirements
+
+Cold Ferro trials now verify their cache membership before the launch clock.
+`all_empty` rejects any artifact file. `runtime_only` requires only runtime-prefixed
+files, including a manifest and native runtime artifact, with path/length/SHA
+identities exactly matching the separately recorded successful runtime seed.
+The seed's complete hashes, source cache and warm-record hash are preserved in
+`runtime-seeds.json`. Initial trial membership is retained in each sample;
+preflight failures preserve their membership evidence without launching an
+engine. A runtime warm script's unit artifacts are never copied into a cold
+trial. Seeding requires the integrator's explicit setup/measurement permission.
+
+The native cache is explicitly enabled for cold trials so first-use publication
+cost remains included. After execution, both compiler and program-native phases
+must appear, with no cached top-unit mapping. Lazy events must all be actual
+misses, with at least one recorded compiler attempt each; retry counts are
+preserved and summed, not rewritten to one. Expected batch counts come from the
+matching successful functional proof. Existing positive-request/state-event
+reconciliation still applies; only the named zero-request control may have no
+events. Eager source-cold rows likewise require frontend/native phase evidence.
+Every failed process/result/state assertion retains the original raw sample.
+
+These checks do not flush OS page caches. Immutable source/binary hashing is
+outside launch clocks and warms file pages. Runtime-only copies may likewise
+warm their files; the state distinction is application-cache content, not
+physical disk coldness. Stock QuickJS source rows execute source in a fresh
+process in both labels; they have no separately prepared application bytecode
+artifact or Ferro-style shared-runtime cache. Known-bytecode controls remain
+learned-only with preparation costs reported separately.
