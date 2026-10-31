@@ -364,3 +364,36 @@ that was stopped; neither is counted as validation. Independent read-only
 review found no correctness blocker. These checks establish guarded reuse,
 not new performance results; release measurements of base.js coverage and
 cost remain required after this checkpoint.
+
+## Initial index marker correction
+
+Frozen release `4d4c2206` establishes the dependency refinement's coverage:
+base.js has 12/12 native hits with zero compiler attempts in each of three
+new processes. Network/SPF and Acorn also have pure hits. Base's learned
+load still costs 37.9 ms versus eager 27.1 ms, 421.58 versus 286.24 million
+instructions, and about 6.4 MiB additional peak RSS. Its summed lookup phase
+is 10.289 ms and linking 2.384 ms. These lookup timings combine record I/O,
+decoding, name validation and native mapping; they are not an isolated guard
+timer. The first batch alone spends 5.569/5.588/5.777 ms in lookup, while later
+batches spend roughly 0.37–0.51 ms. Evidence is under
+`harness/runs/{base,sanity}-4d4c2206/`.
+
+Source inspection found a concrete recurring cost: `finish_unit` creates
+its ordered name table and full hash index from the same `names` vector,
+copies them to memory, and sets the index address/size, but leaves
+`fs_unit_index_count` at the runtime's initial zero. The first guarded native
+lookup therefore treats this valid index as stale and scans the entire
+table for each dependency/new name. The first name registration rebuilds
+the index and sets the count, explaining the subsequent faster lookups.
+
+The correction publishes `names.len()` beside the prefilled index address
+and size, after both tables have been copied. It changes no capacity claim,
+index growth policy, dependency condition or stale-index fallback. The
+unoptimized configuration still has no index. A regression first failed on
+the old code with count 0 versus 130; after the correction it verifies every
+initial index entry, an intentionally stale/empty index's linear fallback,
+260 guest-created names and index growth, and native reuse across three
+stores in both configurations. The focused lazy suite passes 12/12, and
+the existing runtime-name ordering/budget/later-unit test passes in both
+configurations (including 20,000 names, map-local overflow and eval). New
+release measurements are required to quantify the correction's benefit.

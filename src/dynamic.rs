@@ -2536,6 +2536,60 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn lazy_native_initial_name_index_and_runtime_growth() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let fields = (0..128).map(|i| format!("nativeIndexField{i}:{i}")).collect::<Vec<_>>().join(",");
+            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            for visit in 0..3 {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
+                assert!(initial_count >= 128);
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
+                    if options.optimize_lookups { initial_count } else { 0 }, "initial index, {options:?}");
+                if options.optimize_lookups {
+                    // Every entry in the published initial index must agree
+                    // with the table whose count authorizes indexed lookup.
+                    let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
+                    let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                    let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize).unwrap();
+                    let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index, slots };
+                    for (offset, text) in &names { assert_eq!(view.find(text).unwrap(), Some(*offset)); }
+                    // A stale marker must still force the correct linear
+                    // fallback: deliberately empty the index during validation.
+                    let saved = memory.data(&store)[index..index + slots * 8].to_vec();
+                    memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
+                    super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
+                    let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new() };
+                    assert!(super::validate_native_names(&mut store, runtime, memory, &empty, &names).unwrap());
+                    memory.write(&mut store, index, &saved).unwrap();
+                    super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                }
+                let driver = super::compile_script_unit(&mut store,
+                    "for(var i=0;i<260;i++) nativeIndexObject['runtime-native-index-'+i]=i; print(nativeIndexBody()); print(nativeIndexObject['runtime-native-index-'+259]);").unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &driver.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &driver, &module).unwrap();
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"42\n259\n");
+                assert!(super::global_i32(&mut store, runtime, "fs_runtime_name_count").unwrap() >= 260);
+                let (_, grown_count) = super::name_table(&mut store, runtime, memory).unwrap();
+                assert!(grown_count >= initial_count + 260);
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
+                    if options.optimize_lookups { grown_count } else { 0 });
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, usize::from(visit != 0));
+                assert_eq!(state.lazy_translation_attempts, usize::from(visit == 0));
+            }
+        }
+    }
+
+    #[test]
     fn lazy_native_dependencies_ignore_unrelated_names_and_reject_collisions() {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {

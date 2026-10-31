@@ -1239,10 +1239,15 @@ fn finish_unit(
         scratch_end = scratch + SCRATCH_BYTES,
     );
     if let Some((offset, size)) = index {
+        // Both table and index were populated from these names and copied
+        // above. Publish their matching count so the first native batch can
+        // use the index; zero would falsely mark it stale and scan the table.
+        let count = names.len();
         let _ = write!(
             link,
             " i32.const {offset} global.set $fs_unit_index_offset
-              i32.const {size} global.set $fs_unit_index_size "
+              i32.const {size} global.set $fs_unit_index_size
+              i32.const {count} global.set $fs_unit_index_count "
         );
     }
     if let Some(key) = lazy_key {
