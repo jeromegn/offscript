@@ -57,3 +57,45 @@ RSS. Preserve full counters, CPU, RSS, stage receipt intervals and cache bytes.
 Compare enumeration and miss phases separately and normalize by stated work;
 do not report only the favorable cardinality or successful visits. Investigate
 unexpected phase costs before selecting a balanced cold/warm configuration.
+
+## First repeated result
+
+The frozen name64 candidatef59b47ec7e84e8e5b6637a0da99f461da5530ce2 regresses
+small and medium cardinalities versus the aligned95 baseline. All30 measured
+trials passed: each mapped one native batch with zero compiler attempts, so
+recompilation is not the cause. Both use full bootstrap/default quick batches.
+No application normal matrix was started after this finding.
+
+Each cell below is a three-trial median, old95/newf59. Full ranges and every raw
+sample remain in the external evidence; no successful visit was selected away.
+
+| Keys | Instruction ratio new/old | CPU ms | Enumeration ms | Missing-probe ms | Peak RSS MiB |
+| ---: | ---: | --- | --- | --- | --- |
+| 8 | 1.2346 | 82.008 / 98.657 | 30 / 44 | 41 / 43 | 26.688 / 26.500 |
+| 16 | 1.3107 | 81.651 / 103.450 | 28 / 44 | 42 / 47 | 26.406 / 26.414 |
+| 32 | 1.2824 | 83.818 / 103.164 | 28 / 35 | 44 / 57 | 26.559 / 26.785 |
+| 128 | 1.1653 | 135.963 / 158.889 | 39 / 48 | 85 / 99 | 26.898 / 27.047 |
+| 1024 | 1.0022 | 637.511 / 638.972 | 138 / 139 | 483 / 483 | 26.719 / 27.070 |
+
+Normal counters/RSS use TIMINGS0, CPU9/controller0,4GiB/no swap, no OS cache
+flush; all active-build observations are empty. Whole-process instructions
+include setup and common helpers. Equal key visits do not imply equal array
+allocation/setup across N; compare releases within each cardinality. Date.now
+phase timers are integer milliseconds and do not independently attribute the
+whole instruction excess. Small RSS differences do not establish a memory win.
+
+Separate TIMINGS1 counter-only runs used private learned-cache clones. They
+prove actual32 runtime-generated names/278UTF16units for N16 and2048names/
+21418units for N1024 on both releases, all remaining one hit/zero attempts.
+The N1024 linear capacity is720896bytes old versus786432 new; this is not RSS
+or live data. No TIMINGS1 wall/RSS observation enters the table above.
+
+Frozen inputs are `runtime-name-properties-v2/manifest.json`, SHA256
+`0cd89c2ecc17d0ca1fc6cb2ad67b9933f230b5a6424d3d6e65967d0f250dda55`.
+Full evidence is under the campaign's `milestones/runtime-name-targeted-first/`
+(`REPORT.md`, `phase-summary.json`, `results.json`, `plan.json`, `sha256.json`),
+with counter proof under `runtime-name-registration-proof-v2/`. The source
+audit's clustered filter/String-cache hypothesis is consistent with the exposed
+cost, but these measurements do not isolate each structure's instruction share.
+Fix the recurring changed-path cost, then rerun these unchanged cases before
+advancing application performance claims.
