@@ -162,6 +162,26 @@ impl FunctionSources {
 /// Maps the parser's line and column positions to UTF-16 offsets. The lexer
 /// counts columns in code points and ends a line at `\n`, `\r`, `\r\n`,
 /// U+2028 or U+2029.
+/// The index of the first `\n` or `\r` in ASCII `bytes`, eight bytes a step.
+fn line_end(bytes: &[u8]) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let equal = |word: u64, byte: u8| {
+        let zero = word ^ (ONES * u64::from(byte));
+        zero.wrapping_sub(ONES) & !zero & HIGH
+    };
+    let mut at = 0;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        let found = equal(word, b'\n') | equal(word, b'\r');
+        if found != 0 {
+            return Some(at + (found.trailing_zeros() / 8) as usize);
+        }
+        at += 8;
+    }
+    bytes[at..].iter().position(|&byte| byte == b'\n' || byte == b'\r').map(|found| at + found)
+}
+
 struct Offsets {
     /// The code point index at which each line starts.
     line_starts: Vec<u32>,
@@ -176,7 +196,7 @@ impl Offsets {
         if source.is_ascii() {
             let bytes = source.as_bytes();
             let mut at = 0;
-            while let Some(found) = bytes[at..].iter().position(|&byte| byte == b'\n' || byte == b'\r') {
+            while let Some(found) = line_end(&bytes[at..]) {
                 let end = at + found;
                 at = end + if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
                 line_starts.push(at as u32);

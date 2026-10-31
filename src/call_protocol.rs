@@ -457,13 +457,22 @@ fn direct_targets(
         by_name.entry(name.to_owned()).or_default().push((code, body));
     }
     let mut targets = HashMap::new();
+    if by_name.is_empty() {
+        return targets;
+    }
+    // By their UTF-16 bytes, the form names take in the data: a segment is a
+    // name's text exactly when its bytes are, without decoding every segment
+    // (a unit's data holds every runtime name and its literals' text).
+    let by_bytes: HashMap<Vec<u8>, &Vec<(i32, String)>> = by_name
+        .iter()
+        .map(|(name, targets)| (name.encode_utf16().flat_map(u16::to_le_bytes).collect(), targets))
+        .collect();
+    let longest = by_bytes.keys().map(Vec::len).max().unwrap_or(0);
     for (offset, bytes) in &module.data {
-        if bytes.len() % 2 != 0 {
+        if bytes.len() > longest {
             continue;
         }
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-        let Ok(name) = String::from_utf16(&units) else { continue };
-        if let Some([target]) = by_name.get(&name).map(Vec::as_slice)
+        if let Some([target]) = by_bytes.get(bytes.as_slice()).map(|targets| targets.as_slice())
             && let Ok(offset) = i32::try_from(*offset)
         {
             targets.insert(offset, target.clone());

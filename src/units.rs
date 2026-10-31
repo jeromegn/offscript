@@ -1367,27 +1367,21 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
              local.get $failed"
         ),
     );
-    // The inline script's text, copied into a string, compiled and run as a
-    // script.
+    // The inline script's text, compiled and run as a script. The text stays
+    // where the host wrote it, as a static string: the compiler's staging
+    // copies a static string's units with one memory.copy, where a string
+    // built from them unit by unit (and written back the same way) took a
+    // quarter of the instructions of compiling the YouTube inline scripts.
     crate::ecmascript::raw(
         module,
         "fs_page_inline_run",
         &[],
         None,
-        &[("$units", T::r#ref("$I32Array")), ("$i", T::I32), ("$at", T::I32)],
+        &[],
         &format!(
-            "global.get $fs_page_inline_offset local.set $at
-             global.get $fs_page_inline_length array.new_default $I32Array local.set $units
-             block $done loop $next
-               local.get $i global.get $fs_page_inline_length i32.ge_s br_if $done
-               local.get $units local.get $i
-               local.get $at local.get $i i32.const 1 i32.shl i32.add i32.load16_u
-               array.set $I32Array
-               local.get $i i32.const 1 i32.add local.set $i br $next
-             end end
-             i32.const {kind}
+            "i32.const {kind}
              i32.const -1 i32.const 0 call $new_static_string
-             local.get $units call $fs_string_from_units
+             global.get $fs_page_inline_offset global.get $fs_page_inline_length call $new_static_string
              call ${compile}
              drop",
             kind = DynamicKind::Script as i32,

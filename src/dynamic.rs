@@ -1253,11 +1253,23 @@ fn read_units(memory: &[u8], at: usize, count: usize) -> Result<Vec<u16>> {
 /// ASCII text (most page scripts) narrowed directly, which compiles to
 /// vector code.
 fn utf16_string(bytes: &[u8]) -> Option<String> {
-    let pairs = bytes.chunks_exact(2);
-    if pairs.clone().all(|pair| pair[1] == 0 && pair[0] < 0x80) {
-        return String::from_utf8(pairs.map(|pair| pair[0]).collect()).ok();
+    let slow = || String::from_utf16(&read_units(bytes, 0, bytes.len() / 2).ok()?).ok();
+    let mut ascii = Vec::with_capacity(bytes.len() / 2);
+    // Four units a step: each ASCII unit is a byte below 0x80, then 0.
+    let mut words = bytes.chunks_exact(8);
+    for word in &mut words {
+        if u64::from_le_bytes(word.try_into().unwrap()) & 0xff80_ff80_ff80_ff80 != 0 {
+            return slow();
+        }
+        ascii.extend_from_slice(&[word[0], word[2], word[4], word[6]]);
     }
-    String::from_utf16(&read_units(bytes, 0, bytes.len() / 2).ok()?).ok()
+    for pair in words.remainder().chunks_exact(2) {
+        if pair[1] != 0 || pair[0] >= 0x80 {
+            return slow();
+        }
+        ascii.push(pair[0]);
+    }
+    String::from_utf8(ascii).ok()
 }
 
 fn read_u32(memory: &[u8], at: usize) -> Result<u32> {
