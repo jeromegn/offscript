@@ -27745,6 +27745,17 @@ pub fn generate_module() -> WatModule {
                     if is_array_element_available(array, index as i32) { return 1; }
                 }
             }
+            // A plain Object's compact map holds only enumerable data
+            // properties, keyed by names: its slot answers without the
+            // Property record that get_own_property would make for it.
+            if ref_test!(target, Object) {
+                let plain: Object = target as Object;
+                let plain_map: PropertyMap = plain.properties;
+                if ref_test!(plain.value, null) && !ref_test!(plain_map.shape, null) {
+                    let key_offset: i32 = get_data_offset_str(key);
+                    if key_offset > 0 { return fs_compact_slot(plain_map, key_offset) >= 0; }
+                }
+            }
             let property: Nullable<Property> = get_own_property_str(target, key);
             if !ref_test!(property, null) {
                 return (property as Property).flags & PROPERTY_ENUMERABLE != 0;

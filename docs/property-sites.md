@@ -380,3 +380,12 @@ whose methods the emitter calls on itself, are dictionaries, and on trunk
 `cd2dd7ae` 1.08 M reads per iteration missed a dictionary receiver's own map
 and walked (test262-profile build: 27.97 G -> 27.12 G instructions per
 iteration, -3.0%). The shape budget is the object model's.
+
+## for-in's enumerability check
+
+for-in tests each key's enumerability as it reaches it
+(`fs_is_own_enumerable_string`), through `get_own_property`, which makes a
+`Property` record for a compact map's slot. A plain Object's compact map
+holds only enumerable data properties, so its slot answers directly: 226 K
+fewer records per `tooling-babel-parser` iteration (its harness walks the
+AST with for-in), -0.4% instructions.

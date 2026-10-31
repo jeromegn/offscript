@@ -259,4 +259,17 @@ check(callMethod(wide2), 'swapped', 'dictionary receiver prototype replaced');
 check(readAbsent(wide2), undefined, 'absent on the new prototype');
 var wideNull = new Wide(); Object.setPrototypeOf(wideNull, null);
 check(readAbsent(wideNull), undefined, 'dictionary receiver without a prototype');
+
+// for-in over compact maps answers enumerability from the slot.
+function forInKeys(o) { var r = []; for (var k in o) r.push(k); return r.join(); }
+var enumerated = { a: 1, b: 2, c: 3 };
+check(forInKeys(enumerated), 'a,b,c', 'for-in compact');
+var enumChild = Object.create(enumerated); enumChild.d = 4; enumChild.a = 5;
+check(forInKeys(enumChild), 'd,a,b,c', 'for-in shadowing');
+var enumDeleted = { x: 1, y: 2 }, enumSeen = [];
+for (var ek in enumDeleted) { enumSeen.push(ek); if (ek === 'x') delete enumDeleted.y; }
+check(enumSeen.join(), 'x', 'for-in deletion during enumeration');
+var enumHidden = Object.create({ hidden: 1 });
+Object.defineProperty(enumHidden, 'hidden', { value: 2, enumerable: false });
+check(forInKeys(enumHidden), '', 'non-enumerable own shadows enumerable inherited');
 print('ok');
