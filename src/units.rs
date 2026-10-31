@@ -1410,7 +1410,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    Ok(crate::lazy::register(crate::lazy::Program { key: key as u64, scripts, functions, free, batches }))
+    Ok(crate::lazy::register(crate::lazy::Program { key: key as u64, scripts, functions, free, batches, native_digest: Default::default() }))
 }
 
 /// A program unit's data of at least this many bytes is not printed.
@@ -3211,6 +3211,8 @@ fn build_tokens() -> Option<(String, String)> {
 
 /// Native code larger than this is neither stored nor loaded.
 const NATIVE_LIMIT: u64 = 2 << 30;
+
+pub(crate) mod lazy_native_cache;
 
 /// Maps stored native code, or `None`.
 fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
