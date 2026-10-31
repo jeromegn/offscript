@@ -124,7 +124,11 @@ A typical program unit (app-objects) has 30 casts (19 answered by facts),
    Facts are pushed on a stack cut back to its length at a frame's entry
    when the frame ends or an `if` turns to its `else`. A `try_table`'s catch
    clauses branch to enclosing labels, whose code follows the frames whose
-   facts were dropped.
+   facts were dropped. Each fact scope records its frame's kind, and every
+   `if`, `else` and `end` checks the scopes against the control stack (count
+   and innermost kind): a frame pushed or popped elsewhere, say after a
+   Wasmtime upgrade, fails the function's compilation with an error instead
+   of leaving facts in force.
 
 4. **No header kind check for final types.** An `anyref` may be a host
    `externref`, whose header holds the reserved type index, so Wasmtime
@@ -147,6 +151,17 @@ A typical program unit (app-objects) has 30 casts (19 answered by facts),
    before any access outside the GC heap. In `fs_interner_index_insert`'s
    probe loop, the element read went from 17 instructions to 8, and the
    function became a leaf without a stack frame for spills.
+
+   Against Spectre v1, the address never uses the 64-bit sum: if both the
+   index check and this check were mispredicted, an access at the GC heap
+   base plus that sum could reach up to 68 GiB beyond it. It is the base
+   plus the sum's low 32 bits (equal to the sum whenever the check passes;
+   one 32-bit `lea` on x86-64), or, for a constant index whose offset plus
+   the element fits in the guard region beyond 4 GiB
+   (`bounds_checks::index_space_slack`, 32 MiB here), the base plus the
+   reference plus that offset, which the load folds in as it does for struct
+   fields. Every speculative address then stays inside the reservation and
+   guard, as the general path's 32-bit arithmetic keeps it.
 
 The facts cost a hash lookup per cast, test, `if`, `br_if` and `i32.eqz` and
 an entry per established fact, freed with the function. Ferroscript's own
@@ -238,6 +253,34 @@ BigInt, Function, Promise, Iterator, TypedArray, RegExp.prototype, Number,
 Math, DataView, ArrayBuffer, classes, equality, typeof, calls, destructuring,
 arguments objects and others), each in both configurations: 53,128 variants
 pass in each, and no variant that passes on trunk fails.
+
+### Stress tests
+
+`src/wasm_cast_checks.rs` (library tests) runs hand-written Wasm with
+Wasmtime's inliner on and off and at the quick tier's optimization level:
+values of seven kinds (final and non-final structs, i31, null) through
+`ref.test`/`if` chains, guards that return, branch out of an `if` or
+`br_if`, arms that reassign the tested local, inner loops, `br_on_cast`
+and `br_on_cast_fail` chains, nullable locals and `try_table` handlers,
+with copying collections forced through a host call and by allocation
+between each test and the cast that relies on it (701 per run), and GC
+array reads at both ends for element sizes 1 to 8. Every result is
+compared with a Rust model, and every cast, null check and index check
+that must fail is checked for its trap. Four deliberately unsound variants
+of the facts, built separately, each fail it in every configuration (facts
+not dropped at a frame's end, the after-`if` rule ignoring branches to the
+`if`'s label, `i32.eqz` not negating a test, accesses skipping null checks
+of nullable references), the first three with wrong values rather than a
+missing trap. `tests/js/cast-facts-stress.js` does the same from
+JavaScript through the runtime (expected values from Node).
+
+`tests/wasm-cast-review/*.wat` are the 34 modules of an independent review
+of this change (facts across `if`/`else`, `br_if`, `br_table`, `br_on_*`,
+`try_table` catches, loops with parameters, `select`, stored test results,
+nested promotion, internalized externrefs against the skipped kind check,
+moving GC, inlining, array indices at the edges). Each file's first line is
+the outcome trunk's Wasmtime gives it, and the same library tests run them
+under the three configurations.
 
 ## Remaining costs
 
