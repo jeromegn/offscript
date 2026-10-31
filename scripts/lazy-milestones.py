@@ -8,6 +8,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ import select
 import selectors
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -22,6 +24,7 @@ import time
 MARK = 'MILESTONE '
 STAGES = ['first_js', 'library_ready', 'first_result', 'program_done']
 NATIVE = re.compile(r'^ferroscript-lazy: batch (\d+) .*native cache (hit|miss).*compiler attempts (\d+)', re.M)
+REQUEST = re.compile(r'^ferroscript-lazy-state: store (\d+) program (\S+) batch (\d+) data (\d+) table (\d+) native (\S+)', re.M)
 DEFAULT_INPUTS = Path('/data/ferro-agents/lazy-native-cache-20261031/harness/input-manifest.json')
 DEFAULT_RSSWRAP = Path('/data/ferro-agents/lazy-native-cache-20261031/harness/helpers/rsswrap')
 RSSWRAP_SHA = '7e7a24d33f4ad4a8da80243331bfe84b4451422344b600d7bbc57998b974d1b1'
@@ -69,7 +72,8 @@ def freeze(args):
         path.write_text(program)
         path.chmod(0o444)
         records.append(dict(case=name, path=str(path), sha256=sha(path), bytes=path.stat().st_size,
-                            stages=stages, scope=scope, iterations=iterations, provenance=provenance))
+                            stages=stages, scope=scope, iterations=iterations, provenance=provenance,
+                            native_request_expectation='zero' if name=='zero-request-control' else 'positive'))
 
     # Preserve the previously frozen exact assembled Acorn source; replace only
     # its driver. Neither the library nor the jQuery input is edited or fetched.
@@ -124,7 +128,7 @@ print('RESULT '+JSON.stringify({workload:'acorn-jquery',iterations:4,digest:__di
                     source_manifest=str(args.inputs.resolve()), source_manifest_sha256=sha(args.inputs),
                     records=records, runtime_warm=dict(path=str(warm), sha256=sha(warm)),
                     clock='identical Date.now work clock starts after first inline print; external monotonic receipt includes launch chain',
-                    marker_flush='Ferro guest_print explicitly flushes; pinned QuickJS-ng js_print calls fflush(stdout); verified separately with print/busy-work/print probe')
+                    marker_flush='source expectation: both hosts explicitly flush; functional print/busy-work/print verification pending and must be linked before measured acceptance')
     save(out / 'manifest.json', manifest)
     print(json.dumps(manifest, indent=2))
 
@@ -150,6 +154,20 @@ def footprint(cache):
                               allocated_bytes=stat.st_blocks * 512, sha256=sha(p)))
     return dict(logical_bytes=sum(f['bytes'] for f in files), files=files,
                 note='logical contents include native aliases; allocated blocks are not unique physical/reflink disk extents or write traffic')
+
+
+def seed_runtime(source, cache):
+    """Preserve FileStore's private-directory/file ownership-mode contract."""
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cache.chmod(0o700)
+    for p in source.rglob('*'):
+        if p.is_file() and p.name.startswith('runtime-'):
+            target=cache/p.relative_to(source)
+            target.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+            target.parent.chmod(0o700)
+            shutil.copy2(p,target)
+            if target.stat().st_mode & 0o777 != 0o600 or sha(target)!=sha(p):
+                raise RuntimeError('runtime seed copy violated private-cache contract')
 
 
 def environment(engine, cache):
@@ -215,49 +233,74 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
     os.set_blocking(exec_read, False)
     selector.register(exec_stream, selectors.EVENT_READ, 'exec')
     last_empty_ns = start
-    timed_out = False
-    while selector.get_map():
-        if time.monotonic_ns() - start > args.timeout * 1_000_000_000:
-            timed_out = True
-            os.killpg(process.pid, signal.SIGKILL)
-        # Poll emptiness even before the first marker. This bounds receipt
-        # uncertainty without pretending that a receipt is a JS clock sample.
-        if not process.stdout.closed and not pending:
-            before_poll = time.monotonic_ns()
-            if not select.select([process.stdout], [], [], 0)[0]:
-                last_empty_ns = before_poll
-        for key, _ in selector.select(0.005):
-            while True:
-                before_read = time.monotonic_ns()
+    timed_out = False; marker_errors = []
+    stream_error = None
+    try:
+        while selector.get_map() or process.poll() is None:
+            if not timed_out and time.monotonic_ns() - start > args.timeout * 1_000_000_000:
+                timed_out = True
                 try:
-                    block = os.read(key.fileobj.fileno(), 65536)
-                except BlockingIOError:
-                    if key.data == 'stdout' and not pending:
-                        last_empty_ns = before_read
-                    break
-                received = time.monotonic_ns()
-                if not block:
-                    selector.unregister(key.fileobj)
-                    key.fileobj.close()
-                    break
-                if key.data == 'stderr':
-                    stderr.extend(block)
-                    continue
-                if key.data == 'exec':
-                    exec_bytes.extend(block)
-                    continue
-                stdout.extend(block); pending.extend(block)
-                while b'\n' in pending:
-                    line, _, rest = pending.partition(b'\n'); pending = bytearray(rest)
-                    text = line.decode(errors='replace')
-                    if text.startswith(MARK):
-                        value = json.loads(text[len(MARK):])
-                        value.update(receipt_ms=(received-start)/1e6,
-                                     receipt_interval_ms=[(last_empty_ns-start)/1e6, (received-start)/1e6])
-                        events.append(value)
-        if timed_out and process.poll() is not None and not selector.get_map():
-            break
-    rc = process.wait()
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            # Poll emptiness even before the first marker. This bounds receipt
+            # uncertainty without pretending that a receipt is a JS clock sample.
+            if not process.stdout.closed and not pending:
+                before_poll = time.monotonic_ns()
+                if not select.select([process.stdout], [], [], 0)[0]:
+                    last_empty_ns = before_poll
+            for key, _ in selector.select(0.005):
+                while True:
+                    before_read = time.monotonic_ns()
+                    try:
+                        block = os.read(key.fileobj.fileno(), 65536)
+                    except BlockingIOError:
+                        if key.data == 'stdout' and not pending:
+                            last_empty_ns = before_read
+                        break
+                    received = time.monotonic_ns()
+                    if not block:
+                        selector.unregister(key.fileobj)
+                        key.fileobj.close()
+                        break
+                    if key.data == 'stderr':
+                        stderr.extend(block)
+                        continue
+                    if key.data == 'exec':
+                        exec_bytes.extend(block)
+                        continue
+                    stdout.extend(block); pending.extend(block)
+                    while b'\n' in pending:
+                        line, _, rest = pending.partition(b'\n'); pending = bytearray(rest)
+                        text = line.decode(errors='replace')
+                        if text.startswith(MARK):
+                            try:
+                                value = json.loads(text[len(MARK):])
+                                if not isinstance(value, dict):raise ValueError('marker is not an object')
+                            except (ValueError, json.JSONDecodeError) as error:
+                                marker_errors.append(str(error))
+                                continue
+                            value.update(receipt_ms=(received-start)/1e6,
+                                         receipt_interval_ms=[(last_empty_ns-start)/1e6, (received-start)/1e6])
+                            events.append(value)
+            if timed_out and process.poll() is not None and not selector.get_map():
+                break
+    except BaseException as error:
+        stream_error = repr(error)
+    finally:
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            stream_error = (stream_error or '') + ' process did not reap within5s after kill'
+        for key in list(selector.get_map().values()):
+            key.fileobj.close()
+        selector.close()
+    rc = process.returncode if process.returncode is not None else -999
     exit_ns = time.monotonic_ns()
     wall = (exit_ns-start)/1e9
     selector.close()
@@ -265,24 +308,36 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
     prefix.with_suffix('.stdout').write_bytes(stdout); prefix.with_suffix('.stderr').write_bytes(stderr)
     usage = rss.read_text().split() if rss.exists() else []
     native = [dict(batch=int(m[1]), result=m[2], compiler_attempts=int(m[3])) for m in NATIVE.finditer(err)]
+    requests = [dict(store=int(m[1]), program=m[2], batch=int(m[3]), data=int(m[4]), table=int(m[5]))
+                for m in REQUEST.finditer(err)]
     stamp = exec_bytes.decode().strip().split()
-    if len(stamp) != 2:
-        raise RuntimeError('exec timestamp pipe did not survive common launcher: ' + str(prefix))
-    exec_ns, engine_pid = map(int, stamp)
+    exec_ns = engine_pid = None
+    try:
+        if len(stamp)!=2:raise ValueError('missing exec timestamp')
+        exec_ns,engine_pid=map(int,stamp)
+        if not start<=exec_ns<=exit_ns or engine_pid<=0:raise ValueError('invalid exec timestamp')
+    except ValueError as error:
+        stream_error=(stream_error or '')+' '+str(error);exec_ns=engine_pid=None
     for event in events:
-        event['exec_to_receipt_ms'] = event['receipt_ms']-(exec_ns-start)/1e6
-        event['exec_receipt_interval_ms'] = [max(0, v-(exec_ns-start)/1e6) for v in event['receipt_interval_ms']]
-    results = [json.loads(line[7:]) for line in out.splitlines() if line.startswith('RESULT ')]
+        event['exec_to_receipt_ms'] = event['receipt_ms']-(exec_ns-start)/1e6 if exec_ns else None
+        event['exec_receipt_interval_ms'] = [max(0, v-(exec_ns-start)/1e6) for v in event['receipt_interval_ms']] if exec_ns else None
+    results=[]
+    for line in out.splitlines():
+        if line.startswith('RESULT '):
+            try:results.append(json.loads(line[7:]))
+            except ValueError as error:marker_errors.append('invalid RESULT: '+str(error))
     record = dict(schema='lazy milestones sample v1', engine=engine, case=case['case'],
                   source_sha256=case['sha256'], command=command, pid=process.pid,
                   launch_monotonic_ns=start, exec_boundary_monotonic_ns=exec_ns, engine_pid=engine_pid,
-                  common_launcher_before_exec_ms=(exec_ns-start)/1e6, exec_to_exit_receipt_ms=(exit_ns-exec_ns)/1e6,
+                  common_launcher_before_exec_ms=(exec_ns-start)/1e6 if exec_ns else None,
+                  exec_to_exit_receipt_ms=(exit_ns-exec_ns)/1e6 if exec_ns else None,
                   wall_s=wall, exit_receipt_ms=wall*1000,
                   rc=rc, timed_out=timed_out, milestones=events, result=results[0] if len(results)==1 else None,
+                  marker_errors=marker_errors,stream_error=stream_error,
                   instructions=counters(stat).get('instructions'), cycles=counters(stat).get('cycles'),
                   peak_rss_mib=int(usage[0])/1024 if usage else None,
                   user_s=float(usage[1]) if usage else None, system_s=float(usage[2]) if usage else None,
-                  native_events=native, native_hits=sum(n['result']=='hit' for n in native),
+                  native_events=native,native_requests=requests,native_hits=sum(n['result']=='hit' for n in native),
                   compiler_attempts=sum(n['compiler_attempts'] for n in native),
                   top_unit_mapped='lazy unit: mapped from the cache' in err,
                   active_builds_start=busy, load_average=Path('/proc/loadavg').read_text().split()[:3],
@@ -296,19 +351,33 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
     if engine['kind']=='ferro':
         record['cache_footprint']=footprint(cache)
     save(prefix.with_suffix('.json'), record)
-    if rc or timed_out:
+    if rc or timed_out or stream_error:
         raise RuntimeError('process failed: '+str(prefix))
-    if perf and (record['instructions'] is None or record['peak_rss_mib'] is None):
+    if perf and (record['instructions'] is None or record['cycles'] is None or record['peak_rss_mib'] is None):
         raise RuntimeError('missing perf or child-rusage evidence')
     if validate:
-        if [m['stage'] for m in events] != case['stages'] or len(results)!=1:
+        if marker_errors or [m.get('stage') for m in events] != case['stages'] or len(results)!=1:
             raise RuntimeError('missing/reordered milestones or RESULT: '+str(prefix))
+        if any(not isinstance(m.get('internal_ms'), (int,float)) or not math.isfinite(m['internal_ms'])
+               or m['internal_ms']<0 for m in events):
+            raise RuntimeError('invalid internal work clock')
         if record['result']['iterations'] != case['iterations'] or not record['result']['digest']:
             raise RuntimeError('invalid program result')
+        if engine['kind']=='ferro' and engine['mode']=='lazy':
+            # Adjacent repeated states are retries within one batch request.
+            state_batches=[]
+            for request in requests:
+                if not state_batches or request['batch']!=state_batches[-1]:state_batches.append(request['batch'])
+            if state_batches!=[n['batch'] for n in native]:
+                raise RuntimeError('native stats do not reconcile with batch request trace')
+            expectation=case['native_request_expectation']
+            if (expectation=='positive' and not native) or (expectation=='zero' and native):
+                raise RuntimeError('unexpected/vacuous native request coverage')
     if expected_native is not None:
         if (record['compiler_attempts'] or any(n['result']!='hit' for n in native)
                 or [n['batch'] for n in native] != expected_native or not record['top_unit_mapped']):
             raise RuntimeError('not a pure learned native hit: '+str(prefix))
+        if len(requests)!=len(native):raise RuntimeError('learned native requests must match hit events exactly')
     return record
 
 
@@ -321,10 +390,20 @@ def engines(path):
         if not re.fullmatch(r'[a-zA-Z0-9_-]+', e['name']) or e['name'] in names:
             raise RuntimeError('invalid/duplicate engine name')
         names.add(e['name'])
-        if sha(e['binary']) != e['sha256'] or not e.get('source_commit') or not e.get('build'):
+        if sha(e['binary']) != e['sha256'] or not e.get('source_commit') or not isinstance(e.get('build'),dict):
             raise RuntimeError('missing/mismatched source/build provenance')
         if e['kind'] not in {'ferro','quickjs-ng'}:
             raise RuntimeError('unsupported engine')
+        if e.get('flags', []):
+            raise RuntimeError('main comparison requires empty extra flags; no hidden preloads or alternate work')
+        if e['kind']=='ferro' and (e.get('mode') not in {'eager','lazy'} or
+                                  (e.get('batch_bytes') is not None and e['batch_bytes']<=0)):
+            raise RuntimeError('invalid Ferro mode/batch size')
+        proof_path=Path(e['build']['provenance']);proof=json.loads(proof_path.read_text())
+        if proof.get('sha256')!=e['sha256']:raise RuntimeError('engine build attestation hash mismatch')
+        e['build']['provenance_sha256']=sha(proof_path)
+        if e['kind']=='ferro' and (e['build'].get('profile')!='release' or proof.get('profile')!='release'):
+            raise RuntimeError('normal comparison requires an attested release Ferro executable')
         if e['kind']=='quickjs-ng' and (e.get('version')!='0.16.2' or not e.get('standard_unpatched')):
             raise RuntimeError('require pinned standard QuickJS-ng0.16.2, not Bowser')
     return doc
@@ -341,15 +420,43 @@ def scope(args):
     raise SystemExit(subprocess.call(command))
 
 
+def resource_scope(args):
+    relative = next(line.split(':',2)[2] for line in Path('/proc/self/cgroup').read_text().splitlines()
+                    if line.startswith('0::'))
+    path = Path('/sys/fs/cgroup') / relative.lstrip('/')
+    maximum = (path/'memory.max').read_text().strip()
+    swap = (path/'memory.swap.max').read_text().strip()
+    if maximum=='max' or swap!='0':
+        raise RuntimeError('controller must be in a bounded memory scope with swap disabled')
+    return dict(cgroup=relative,memory_max_bytes=int(maximum),memory_swap_max_bytes=int(swap),
+                requested=args.memory,scope='one controller/serial-child scope established before all trial clocks')
+
+
 def measure(args):
     source=json.loads(args.inputs.read_text()); ee=engines(args.engines)
     cases={c['case']:c for c in source['records']}
     selected=[cases[name] for name in args.cases]
     for c in selected:
         if sha(c['path'])!=c['sha256']:raise RuntimeError('input changed')
+        if c['native_request_expectation']!=('zero' if c['case']=='zero-request-control' else 'positive'):
+            raise RuntimeError('only the named zero-request control may accept zero native requests')
+    flush=json.loads(args.flush_proof.read_text());functional=json.loads(args.functional_proof.read_text())
+    if flush.get('exec_stamp_sha256')!=args.exec_stamp_sha256 or functional.get('benchmark') is not False:
+        raise RuntimeError('functional/flush proof required before normal measurement')
+    if functional['input_manifest_sha256']!=sha(args.inputs):raise RuntimeError('functional proof belongs to different inputs')
+    proved_engines={e['name']:e for e in functional['engines']['engines']}
+    for engine in ee['engines']:
+        if engine!=proved_engines.get(engine['name']):raise RuntimeError('engine/configuration not functionally verified')
+        if not any(r['engine']==engine and r['first_before_last'] for r in flush['results']):
+            raise RuntimeError('engine has no matching flush proof')
+        for case in selected:
+            rows=[r for r in functional['records'] if r['case']==case['case'] and r['engine']==engine['name']]
+            if len(rows)!=1 or rows[0]['source_sha256']!=case['sha256']:raise RuntimeError('case not functionally verified')
     plan=dict(schema='lazy milestones plan v1', engines=ee, cases=selected, states=args.states,reps=args.reps,
               cpu=args.cpu, controller_cpu=args.controller_cpu,memory=args.memory,timeout=args.timeout,
               harness_sha256=sha(__file__),input_manifest_sha256=sha(args.inputs),rsswrap_sha256=sha(args.rsswrap),
+              flush_proof=dict(path=str(args.flush_proof),sha256=sha(args.flush_proof)),
+              functional_proof=dict(path=str(args.functional_proof),sha256=sha(args.functional_proof)),
               exec_stamp=dict(path=str(args.exec_stamp),sha256=args.exec_stamp_sha256),
               qjs_cache='source parsed/compiled each fresh process; no assumed cross-process bytecode cache',
               cache_states=dict(all_empty='no application cache files',runtime_only='runtime-* artifacts only; no source/top/batches',
@@ -360,9 +467,11 @@ def measure(args):
     if not args.execute:
         print(json.dumps(plan,indent=2));return
     if not 3<=args.reps<=9:raise RuntimeError('normal measurements require at least3 interleaved repetitions')
+    if args.cpu==args.controller_cpu or args.cpu in {2,3,18,19} or args.controller_cpu in {2,3,18,19}:
+        raise RuntimeError('use separate controller/engine CPUs outside the reserved gate cores')
     if args.output.exists():raise RuntimeError('new output directory required')
     if sha(args.rsswrap)!=RSSWRAP_SHA or sha(args.exec_stamp)!=args.exec_stamp_sha256:raise RuntimeError('helper changed')
-    scope(args);os.sched_setaffinity(0,{args.controller_cpu})
+    scope(args);os.sched_setaffinity(0,{args.controller_cpu});plan['resource_scope']=resource_scope(args)
     if active_builds() and not args.allow_contended:raise RuntimeError('quiet window required')
     args.output.mkdir(parents=True);save(args.output/'plan.json',plan)
     records=[];prepared={};seeds={};identities={}
@@ -376,10 +485,7 @@ def measure(args):
         for engine in ee['engines']:
             if engine['kind']!='ferro' or 'learned' not in args.states:continue
             d=args.output/'setup'/engine['name']/case['case'];cache=d/'cache'
-            cache.mkdir(parents=True)
-            for p in seeds[engine['name']].rglob('*'):
-                if p.is_file() and p.name.startswith('runtime-'):
-                    target=cache/p.relative_to(seeds[engine['name']]);target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,target)
+            seed_runtime(seeds[engine['name']],cache)
             pop=run_one(args,engine,case,cache,d/'population')
             pop.update(phase='population',state='learned',repetition=0);records.append(pop)
             prepared[engine['name'],case['case']]=(cache,list(dict.fromkeys(n['batch'] for n in pop['native_events'])))
@@ -394,10 +500,7 @@ def measure(args):
                             cache,ids=prepared[engine['name'],case['case']]
                             if engine['mode']=='lazy':expected=ids
                         elif state=='runtime_only':
-                            cache.mkdir(parents=True)
-                            for p in seeds[engine['name']].rglob('*'):
-                                if p.is_file() and p.name.startswith('runtime-'):
-                                    target=cache/p.relative_to(seeds[engine['name']]);target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,target)
+                            seed_runtime(seeds[engine['name']],cache)
                     r=run_one(args,engine,case,cache,d/'sample',expected_native=expected)
                     r.update(phase='trial',state=state,repetition=rep+1)
                     identity=(r['result'],r['unmarked_stdout_sha256'],[(m['stage'],m['value']) for m in r['milestones']])
@@ -425,26 +528,102 @@ def probe(args):
         if gap<200:raise RuntimeError('stdout markers buffered/coalesced; receipt timing invalid')
         results.append(dict(engine=e,flush_gap_ms=gap,first_receipt_ms=r['milestones'][0]['receipt_ms'],
                             first_before_last=True,interpretation='functionalflushproof only; build contention permitted; not a performance sample'))
-    save(args.output/'flush-proof.json',dict(results=results,script_sha256=sha(path)))
+    save(args.output/'flush-proof.json',dict(results=results,script_sha256=sha(path),
+         harness_sha256=sha(__file__),exec_stamp_sha256=args.exec_stamp_sha256))
     print(json.dumps(results,indent=2))
+
+
+def verify(args):
+    """Functional equivalence and native-proof setup; never a timed benchmark."""
+    ee=engines(args.engines);source=json.loads(args.inputs.read_text())
+    cases={c['case']:c for c in source['records']}
+    if args.output.exists():raise RuntimeError('new verification directory required')
+    if sha(args.exec_stamp)!=args.exec_stamp_sha256 or sha(args.rsswrap)!=RSSWRAP_SHA:raise RuntimeError('helper changed')
+    scope(args);os.sched_setaffinity(0,{args.controller_cpu})
+    args.output.mkdir(parents=True);proof=dict(schema='milestones functional proof v1',benchmark=False,
+        interpretation='outputs/native coverage/flush only; build contention permitted; no performance conclusions',
+        harness_sha256=sha(__file__),input_manifest_sha256=sha(args.inputs),resource_scope=resource_scope(args),
+        engines=ee,records=[])
+    warm=source['runtime_warm'];warmcase=dict(case='runtime-warm',path=warm['path'],sha256=warm['sha256'])
+    seeds={}
+    for engine in ee['engines']:
+        if engine['kind']!='ferro':continue
+        d=args.output/'setup'/engine['name']
+        run_one(args,engine,warmcase,d/'cache',d/'warm',validate=False,perf=False)
+        seeds[engine['name']]=d/'cache'
+    for name in args.cases:
+        case=cases[name];identity=None
+        for engine in ee['engines']:
+            d=args.output/name/engine['name'];cache=d/'cache'
+            if engine['kind']=='ferro':
+                seed_runtime(seeds[engine['name']],cache)
+            r=run_one(args,engine,case,cache,d/'first',perf=False)
+            if engine['kind']=='ferro' and engine['mode']=='lazy':
+                ids=list(dict.fromkeys(n['batch'] for n in r['native_events']))
+                r=run_one(args,engine,case,cache,d/'learned',perf=False,expected_native=ids)
+            observed=(r['result'],r['unmarked_stdout_sha256'],[(m['stage'],m['value']) for m in r['milestones']])
+            if identity is not None and identity!=observed:
+                raise RuntimeError('functional engine output mismatch for '+name)
+            identity=observed
+            proof['records'].append(dict(case=name,engine=engine['name'],result=r['result'],native_hits=r['native_hits'],
+                compiler_attempts=r['compiler_attempts'],request_trace_count=len(r['native_requests']),
+                stages=[m['stage'] for m in r['milestones']],source_sha256=case['sha256'],logs=r['logs']))
+            save(args.output/'functional-proof.json',proof)
+            print('FUNCTIONAL',name,engine['name'],'ok','native',r['native_hits'],r['compiler_attempts'],flush=True)
+
+
+def summarize(args):
+    doc=json.loads(args.results.read_text());groups={}
+    for r in doc['records']:
+        if r['phase']=='trial':groups.setdefault((r['case'],r['state'],r['engine']['name']),[]).append(r)
+    def summary(values):
+        return dict(median=statistics.median(values),min=min(values),max=max(values))
+    rows=[]
+    for (case,state,engine),rr in sorted(groups.items()):
+        row=dict(case=case,state=state,engine=engine,samples=len(rr),result=rr[0]['result'],
+                 native_hits=[r['native_hits'] for r in rr],compiler_attempts=[r['compiler_attempts'] for r in rr],
+                 contended_samples=sum(bool(r['active_builds_start']) for r in rr),milestones={})
+        for key in ['instructions','cycles','user_s','system_s','peak_rss_mib','wall_s',
+                    'common_launcher_before_exec_ms','exec_to_exit_receipt_ms']:
+            row[key]=summary([r[key] for r in rr])
+        for stage in [m['stage'] for m in rr[0]['milestones']]:
+            events=[next(m for m in r['milestones'] if m['stage']==stage) for r in rr]
+            row['milestones'][stage]={k:summary([m[k] for m in events]) for k in ['receipt_ms','exec_to_receipt_ms','internal_ms']}
+            row['milestones'][stage]['receipt_interval_width_ms']=summary([m['receipt_interval_ms'][1]-m['receipt_interval_ms'][0] for m in events])
+            if all('batch_ms' in m for m in events):row['milestones'][stage]['batch_ms']=summary([m['batch_ms'] for m in events])
+        if all('cache_footprint' in r for r in rr):row['logical_cache_bytes']=summary([r['cache_footprint']['logical_bytes'] for r in rr])
+        rows.append(row)
+    result=dict(schema='lazy milestones summary v1',source=str(args.results.resolve()),source_sha256=sha(args.results),rows=rows,
+                notes=['All clocks remain separate. Receipt is an upper bound; intervals and ranges are preserved.',
+                       'Whole-process counters include common small launcher/helper work; no automatic subtraction.',
+                       'Startup-only cases have no sustained-work milestone. Cache logical bytes are not physical I/O or live heap.'])
+    if args.output:
+        if args.output.exists():raise RuntimeError('preserve prior summary')
+        save(args.output,result)
+    print(json.dumps(result,indent=2))
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='action',required=True)
     f=sub.add_parser('freeze');f.add_argument('--inputs',type=Path,default=DEFAULT_INPUTS);f.add_argument('--output',type=Path,required=True)
-    for name in ['run','probe']:
+    s=sub.add_parser('summarize');s.add_argument('--results',type=Path,required=True);s.add_argument('--output',type=Path)
+    for name in ['run','probe','verify']:
         a=sub.add_parser(name);a.add_argument('--engines',type=Path,required=True);a.add_argument('--output',type=Path,required=True)
         a.add_argument('--rsswrap',type=Path,default=DEFAULT_RSSWRAP);a.add_argument('--cpu',type=int,default=9)
         a.add_argument('--exec-stamp',type=Path,required=True);a.add_argument('--exec-stamp-sha256',required=True)
         a.add_argument('--controller-cpu',type=int,default=0);a.add_argument('--memory',default='4G');a.add_argument('--timeout',type=int,default=900)
         a.add_argument('--allow-contended',action='store_true')
-        if name=='run':
+        if name in {'run','verify'}:
             a.add_argument('--inputs',type=Path,required=True);a.add_argument('--cases',nargs='+',default=['network','base','acorn-jquery'])
+        if name=='run':
+            a.add_argument('--flush-proof',type=Path,required=True);a.add_argument('--functional-proof',type=Path,required=True)
             a.add_argument('--states',nargs='+',choices=['all_empty','runtime_only','learned'],default=['learned'])
             a.add_argument('--reps',type=int,default=3);a.add_argument('--execute',action='store_true')
     args=p.parse_args()
     if args.action=='freeze':freeze(args)
+    elif args.action=='summarize':summarize(args)
     elif args.action=='probe':probe(args)
+    elif args.action=='verify':verify(args)
     else:measure(args)
 
 

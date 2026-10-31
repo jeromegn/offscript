@@ -6,10 +6,11 @@ native QuickJS-ng 0.16.2. It does not modify a gate, existing benchmark runner,
 adapter, pin or ledger. Measurement results belong in a new external evidence
 directory; existing evidence is never overwritten.
 
-The first checkpoint implements source freezing, launch/exec clocks, streamed
-markers, output checks, cache-state preparation and native-hit requirements.
-Functional flush verification and timed comparisons are still pending. No
-performance improvement is claimed by the harness implementation itself.
+The harness implements source freezing, launch/exec clocks, streamed markers,
+output checks, cache-state preparation and native-hit requirements. Functional
+flush and equivalent-output checks passed for accepted release Ferro and
+pinned QuickJS-ng; normal comparisons are still pending. No performance
+improvement is claimed by the harness implementation itself.
 
 ## Identical programs
 
@@ -18,8 +19,10 @@ performance improvement is claimed by the harness implementation itself.
 - Acorn **8.19.0** parses jQuery **3.7.1**, with locations, ranges, tokens and
   comments. There is one first parse and three subsequent parses. The first
   result marker reports token/comment counts before the AST digest walk;
-  `first_verified` reports the complete digest. Later work includes three
+  `first_verified` reports the structural AST/token checksum. Later work includes three
   parses and final verification. First and final digests must match.
+  This checksum omits AST location objects and comment text; enabling the parser's
+  location/range/comment options is not an exhaustive equality check of those fields.
 - Network and 2.6 MB YouTube base scripts use the exact frozen inert DOM shim.
   Their result is a public capability check after top-level initialization.
   These are **startup-only** workloads: no layout, network, video playback or
@@ -88,7 +91,10 @@ Each executable/mode/case has private caches. The states are:
   engine runtimes not used by warm.js can remain cold.
 - `learned`: record a separate full workload population, then use fresh
   processes. Lazy trials require the same native batch sequence, successful
-  native hits, zero compiler attempts and top-unit cache mapping. A populated
+  native hits, zero compiler attempts and top-unit cache mapping. Actual batch
+  request traces must reconcile with hit/miss statistics; all three target
+  programs require positive native-request coverage. Only the named zero-request
+  control permits zero. A populated
   cache directory or rounded compile=0 is insufficient proof.
 
 QuickJS-ng parses/compiles source in each new process; no persistent process
@@ -115,7 +121,10 @@ python3 scripts/lazy-milestones.py freeze --output /absolute/new-inputs
 
 An engine manifest contains an `engines` array. Each entry has `name`, `kind`
 (`ferro` or `quickjs-ng`), `binary`, `sha256`, `source_commit`, `build`, and
-`flags` (normally empty). Ferro entries have `mode` (`eager` or `lazy`) and an
+empty `flags` (extra preloads/codegen substitutions are rejected). `build` is
+an object with a provenance JSON path. Ferro additionally requires
+`build.profile: "release"` and matching release/profile/hash attestation.
+Ferro entries have `mode` (`eager` or `lazy`) and an
 optional explicit `batch_bytes`. QuickJS-ng entries additionally have
 `version: "0.16.2"` and `standard_unpatched: true`. It is launched with
 `--script`. Engine names and paths are recorded in every result.
@@ -130,11 +139,19 @@ python3 scripts/lazy-milestones.py probe --engines /evidence/engines.json \
   --exec-stamp /toolchain/exec-stamp --exec-stamp-sha256 SHA256 \
   --output /evidence/new-functional-probe
 
+python3 scripts/lazy-milestones.py verify --engines /evidence/engines.json \
+  --inputs /absolute/new-inputs/manifest.json \
+  --cases zero-request-control network base acorn-jquery \
+  --exec-stamp /toolchain/exec-stamp --exec-stamp-sha256 SHA256 \
+  --output /evidence/new-functional-programs
+
 # Default action prints a plan; --execute needs a root-coordinated quiet window.
 python3 scripts/lazy-milestones.py run --engines /evidence/engines.json \
   --inputs /absolute/new-inputs/manifest.json --states learned --reps 3 \
   --cases zero-request-control network base acorn-jquery \
   --exec-stamp /toolchain/exec-stamp --exec-stamp-sha256 SHA256 \
+  --flush-proof /evidence/new-functional-probe/flush-proof.json \
+  --functional-proof /evidence/new-functional-programs/functional-proof.json \
   --output /evidence/new-measurements --execute
 ```
 
@@ -145,3 +162,19 @@ sample JSON retains exact commands, clocks/intervals, output, native proof,
 resource limits and cache footprint. A failed equality or pure-hit condition
 stops the run while preserving raw evidence. No measurement should be claimed
 until functional checks and independent review have completed.
+
+The execution monitor uses a bounded timeout/kill/reap path even if a child
+closes stdout/stderr early. Malformed markers and read errors preserve raw and
+JSON evidence before rejection. `scripts/lazy-milestones-check.py` exercises
+these paths with fake functional children, plus missing counters, request/event
+mismatches and the explicit zero control; it runs no engine or benchmark.
+
+Initial functional evidence is under
+`/data/ferro-agents/lazy-advantage-20261031/milestones/`: `functional-probe-v2`,
+`functional-programs-v2`, and `failure-checks-v1`. The failed
+`functional-programs-v1` is retained: strict cache proof caught an initial
+runtime-seed directory-permission error. The seed helper now preserves 0700
+directories/0600 files and verifies copied hashes. No timed result used that
+failed setup. Source inputs v1/v2 have identical program bytes; v2 explicitly
+records positive/zero native-request expectations and pending flush verification
+as source metadata. A normal plan links actual functional/flush proof hashes.
