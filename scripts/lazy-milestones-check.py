@@ -26,6 +26,14 @@ import json,os,sys,time
 scenario=open(sys.argv[-1]).read().strip()
 if scenario=='closed-pipes':
     os.close(1);os.close(2);time.sleep(60)
+if scenario=='continuous-output':
+    while True: os.write(1,b'x'*1024+b'\\n')
+if scenario in {'leader-exited','escaped-pipe'}:
+    pid=os.fork()
+    if pid: os._exit(0)
+    if scenario=='escaped-pipe':os.setsid()
+    open(sys.argv[-1]+'.pid','w').write(str(os.getpid()))
+    time.sleep(60);os._exit(0)
 if scenario in {'malformed','read-error'}:
     print('MILESTONE {bad',flush=True);time.sleep(60)
 for stage in ['first_js','library_ready','first_result','program_done']:
@@ -43,7 +51,8 @@ runargs=SimpleNamespace(cpu=1,timeout=0.25,allow_contended=True,rsswrap=m.DEFAUL
                         exec_stamp=args.exec_stamp,exec_stamp_sha256=args.exec_stamp_sha256)
 if m.sha(args.exec_stamp)!=args.exec_stamp_sha256 or m.sha(runargs.rsswrap)!=m.RSSWRAP_SHA:raise RuntimeError('helper mismatch')
 checks=[]
-for scenario in ['malformed','closed-pipes','read-error','missing-native','event-no-request','request-no-event','zero-allowed']:
+for scenario in ['malformed','closed-pipes','continuous-output','leader-exited','escaped-pipe',
+                 'read-error','missing-native','event-no-request','request-no-event','zero-allowed']:
     d=args.output/scenario;d.mkdir();source=d/'scenario.txt';source.write_text(scenario)
     case=dict(case=scenario,path=str(source.resolve()),sha256=m.sha(source),stages=m.STAGES,iterations=0,
               native_request_expectation='zero' if scenario=='zero-allowed' else 'positive')
@@ -63,12 +72,19 @@ for scenario in ['malformed','closed-pipes','read-error','missing-native','event
         m.os.read=original
     elapsed=time.monotonic()-began
     record=json.loads((d/'sample.json').read_text())
+    # An intentionally setsid-escaped fake is outside the original process
+    # group; this test owns its exact PID and removes it after checking the
+    # controller's hard drain bound. Frozen classic workloads spawn no children.
+    if scenario=='escaped-pipe':
+        owned=int(source.with_name(source.name+'.pid').read_text())
+        try:os.kill(owned,9)
+        except ProcessLookupError:pass
     if scenario=='zero-allowed':
         if error:raise RuntimeError('explicit zero control rejected: '+error)
     elif not error:raise RuntimeError('fault accepted: '+scenario)
     if elapsed>6:raise RuntimeError('cleanup wait unbounded: '+scenario)
     if not (d/'sample.stdout').exists() or not (d/'sample.stderr').exists():raise RuntimeError('raw evidence missing')
-    if scenario in {'malformed','closed-pipes'} and not record['timed_out']:raise RuntimeError('timeout not recorded')
+    if scenario in {'malformed','closed-pipes','continuous-output','leader-exited','escaped-pipe'} and not record['timed_out']:raise RuntimeError('timeout not recorded')
     if scenario=='read-error' and not record['stream_error']:raise RuntimeError('read failure not recorded')
     # start_new_session confines every child to this group. A killed group may
     # briefly contain an adopted zombie, so record rather than infer live work

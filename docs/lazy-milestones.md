@@ -164,7 +164,9 @@ stops the run while preserving raw evidence. No measurement should be claimed
 until functional checks and independent review have completed.
 
 The execution monitor uses a bounded timeout/kill/reap path even if a child
-closes stdout/stderr early. Malformed markers and read errors preserve raw and
+closes stdout/stderr early. A separate one-second post-kill drain deadline and
+checks inside reads prevent inherited pipes or continuous output from starving
+the deadline. Malformed markers and read errors preserve raw and
 JSON evidence before rejection. `scripts/lazy-milestones-check.py` exercises
 these paths with fake functional children, plus missing counters, request/event
 mismatches and the explicit zero control; it runs no engine or benchmark.
@@ -178,3 +180,15 @@ directories/0600 files and verifies copied hashes. No timed result used that
 failed setup. Source inputs v1/v2 have identical program bytes; v2 explicitly
 records positive/zero native-request expectations and pending flush verification
 as source metadata. A normal plan links actual functional/flush proof hashes.
+
+Learned eager visits require a program-native loading phase and absence of the
+source-compiler phase on the supported builds. Functional verification runs a
+second eager process as well as a second lazy process. QuickJS rows explicitly
+record `source-per-process`, even in a learned-Ferro comparison.
+
+The initial functional/fault artifacts came from intermediate controller
+snapshots; exact SHA-matched copies are preserved under the evidence
+`milestones/provenance/` directory. Later changes added proof gating, summaries
+and bounded-drain/eager-hit verification. Fresh final-source proof is required
+before normal measurements; earlier proof is not relabeled as testing a later
+monitor.

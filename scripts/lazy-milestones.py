@@ -196,7 +196,7 @@ def counters(path):
     return found
 
 
-def run_one(args, engine, case, cache, prefix, expected_native=None, validate=True, perf=True):
+def run_one(args, engine, case, cache, prefix, expected_native=None, expected_eager=False, validate=True, perf=True):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     if prefix.with_suffix('.json').exists():
         raise RuntimeError('sample already exists: ' + str(prefix))
@@ -233,16 +233,20 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
     os.set_blocking(exec_read, False)
     selector.register(exec_stream, selectors.EVENT_READ, 'exec')
     last_empty_ns = start
-    timed_out = False; marker_errors = []
+    timed_out = False; marker_errors = []; drain_deadline = None
     stream_error = None
     try:
         while selector.get_map() or process.poll() is None:
             if not timed_out and time.monotonic_ns() - start > args.timeout * 1_000_000_000:
                 timed_out = True
+                drain_deadline = time.monotonic_ns()+1_000_000_000
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+            if drain_deadline and time.monotonic_ns()>=drain_deadline:
+                stream_error='post-kill pipe drain exceeded1s'
+                break
             # Poll emptiness even before the first marker. This bounds receipt
             # uncertainty without pretending that a receipt is a JS clock sample.
             if not process.stdout.closed and not pending:
@@ -252,6 +256,9 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
             for key, _ in selector.select(0.005):
                 while True:
                     before_read = time.monotonic_ns()
+                    if ((not timed_out and before_read-start>args.timeout*1_000_000_000)
+                            or (drain_deadline and before_read>=drain_deadline)):
+                        break
                     try:
                         block = os.read(key.fileobj.fileno(), 65536)
                     except BlockingIOError:
@@ -288,7 +295,7 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
     except BaseException as error:
         stream_error = repr(error)
     finally:
-        if process.poll() is None:
+        if stream_error or timed_out or process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -340,6 +347,8 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
                   native_events=native,native_requests=requests,native_hits=sum(n['result']=='hit' for n in native),
                   compiler_attempts=sum(n['compiler_attempts'] for n in native),
                   top_unit_mapped='lazy unit: mapped from the cache' in err,
+                  eager_native_mapped=bool(re.search(r'^ferroscript-load program native\s',err,re.M)) and
+                      not bool(re.search(r'^ferroscript-load ferroscript\s',err,re.M)),
                   active_builds_start=busy, load_average=Path('/proc/loadavg').read_text().split()[:3],
                   environment={k:v for k,v in env.items() if k.startswith('FERROSCRIPT_')},
                   logs=dict(stdout=str(prefix.with_suffix('.stdout')), stderr=str(prefix.with_suffix('.stderr'))),
@@ -378,6 +387,8 @@ def run_one(args, engine, case, cache, prefix, expected_native=None, validate=Tr
                 or [n['batch'] for n in native] != expected_native or not record['top_unit_mapped']):
             raise RuntimeError('not a pure learned native hit: '+str(prefix))
         if len(requests)!=len(native):raise RuntimeError('learned native requests must match hit events exactly')
+    if expected_eager and not record['eager_native_mapped']:
+        raise RuntimeError('eager learned visit did not prove native mapping without source compilation')
     return record
 
 
@@ -501,8 +512,10 @@ def measure(args):
                             if engine['mode']=='lazy':expected=ids
                         elif state=='runtime_only':
                             seed_runtime(seeds[engine['name']],cache)
-                    r=run_one(args,engine,case,cache,d/'sample',expected_native=expected)
-                    r.update(phase='trial',state=state,repetition=rep+1)
+                    r=run_one(args,engine,case,cache,d/'sample',expected_native=expected,
+                              expected_eager=state=='learned' and engine['kind']=='ferro' and engine['mode']=='eager')
+                    r.update(phase='trial',state=state,repetition=rep+1,
+                             engine_cache_state='source-per-process' if engine['kind']=='quickjs-ng' else state)
                     identity=(r['result'],r['unmarked_stdout_sha256'],[(m['stage'],m['value']) for m in r['milestones']])
                     if case['case'] in identities and identities[case['case']]!=identity:
                         save(args.output/'mismatch.json',r);raise RuntimeError('cross-engine observable output mismatch')
@@ -558,15 +571,17 @@ def verify(args):
             if engine['kind']=='ferro':
                 seed_runtime(seeds[engine['name']],cache)
             r=run_one(args,engine,case,cache,d/'first',perf=False)
-            if engine['kind']=='ferro' and engine['mode']=='lazy':
-                ids=list(dict.fromkeys(n['batch'] for n in r['native_events']))
-                r=run_one(args,engine,case,cache,d/'learned',perf=False,expected_native=ids)
+            if engine['kind']=='ferro':
+                ids=list(dict.fromkeys(n['batch'] for n in r['native_events'])) if engine['mode']=='lazy' else None
+                r=run_one(args,engine,case,cache,d/'learned',perf=False,expected_native=ids,
+                          expected_eager=engine['mode']=='eager')
             observed=(r['result'],r['unmarked_stdout_sha256'],[(m['stage'],m['value']) for m in r['milestones']])
             if identity is not None and identity!=observed:
                 raise RuntimeError('functional engine output mismatch for '+name)
             identity=observed
             proof['records'].append(dict(case=name,engine=engine['name'],result=r['result'],native_hits=r['native_hits'],
                 compiler_attempts=r['compiler_attempts'],request_trace_count=len(r['native_requests']),
+                eager_native_mapped=r['eager_native_mapped'],
                 stages=[m['stage'] for m in r['milestones']],source_sha256=case['sha256'],logs=r['logs']))
             save(args.output/'functional-proof.json',proof)
             print('FUNCTIONAL',name,engine['name'],'ok','native',r['native_hits'],r['compiler_attempts'],flush=True)
@@ -581,6 +596,7 @@ def summarize(args):
     rows=[]
     for (case,state,engine),rr in sorted(groups.items()):
         row=dict(case=case,state=state,engine=engine,samples=len(rr),result=rr[0]['result'],
+                 engine_cache_state=rr[0]['engine_cache_state'],
                  native_hits=[r['native_hits'] for r in rr],compiler_attempts=[r['compiler_attempts'] for r in rr],
                  contended_samples=sum(bool(r['active_builds_start']) for r in rr),milestones={})
         for key in ['instructions','cycles','user_s','system_s','peak_rss_mib','wall_s',
