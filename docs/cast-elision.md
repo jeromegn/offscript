@@ -32,16 +32,16 @@ checks unnecessary:
   check only needs the null test.
 - **Re-casts after a test.** The DSL's idiom is
   `if ref_test!(x, T) { ... x as T ... }`, which tests `x` and then checks it
-  again at every use (`strict_equal` checks each operand three times on its
+  again at every use (`strict_equal` checks both operands twice on its
   Number path).
 - **Accesses of non-null references.** `struct.get`, `struct.set`,
   `array.get`, `array.set` and `array.len` null-check their reference even
   when its type is non-nullable (an upstream TODO in `translate_struct_get`).
 
-GC array element accesses added about 17 instructions of their own: the
-index check, then the array's byte size computed with a 64-bit
-multiplication whose high half traps, two overflow-checked additions and the
-object's end, to check that the object lies in the GC heap.
+A GC array element access took about 17 instructions: the index check, then
+the array's byte size computed with a 64-bit multiplication whose high half
+traps, two overflow-checked additions and the object's end, to check that
+the object lies in the GC heap, then the load.
 
 ### Census
 
@@ -64,7 +64,7 @@ the Cranelift facts below find).
 | `br_on_cast_fail` | 3 | 3 | 3 | 3 |
 | `ref.as_non_null` | 4 | 2,582 | 27 | 5,260 |
 
-Every type the runtime declares is final, so no check ever reached
+Every cast and test target is a final type, so no check ever reached
 Wasmtime's `is_subtype` libcall.
 
 What Cranelift does with the unit runtime's sites after this change, counted
@@ -149,8 +149,9 @@ A typical program unit (app-objects) has 30 casts (19 answered by facts),
    function became a leaf without a stack frame for spills.
 
 The facts cost a hash lookup per cast, test, `if`, `br_if` and `i32.eqz` and
-an entry per established fact, freed with the function; the compile
-instruction counts below do not move.
+an entry per established fact, freed with the function. Ferroscript's own
+compile gains the narrowing walk (+0.1% instructions below); Wasmtime
+compiles less code.
 
 ## Results
 
@@ -199,24 +200,29 @@ instructions. Its run's peak RSS fell from 139 to 121 MiB.
 
 ### Which part did what
 
-The same workloads with the parts enabled one at a time (test262-profile
-builds, whose Cranelift output is the release build's; instructions per
-iteration against a build with the source narrowing and none of the
-Cranelift parts, which has 3.7-5.4% fewer than trunk):
+Parts added one at a time, instructions per iteration against trunk, all
+test262-profile builds (their Cranelift output is the release build's, and
+they share the host code); the Cranelift parts were switched with a
+temporary environment variable that is not in this branch:
 
-| Parts | app-objects | richards | deltablue | micro-props |
-| --- | ---: | ---: | ---: | ---: |
-| static types | -0.0% | -0.0% | -0.0% | -0.0% |
-| + facts | -4.8% | -11.1% | -9.4% | -8.7% |
-| + no kind check | -8.7% | -15.7% | -15.8% | -15.8% |
-| + no null checks on accesses | -13.5% | -20.6% | -20.2% | -19.8% |
-| + array elements (release, against trunk) | -32.9% | | | -28.9% |
-| every cast unchecked (unsound, measurement only) | -15.0% | -22.5% | -22.6% | -24.0% |
+| Parts | app-objects | richards | deltablue | micro-props | micro-arrays |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| trunk | 2,606 M | 111.1 M | 196.3 M | 140.4 M | 89.3 M |
+| source narrowing | -5.7% | -4.7% | -4.8% | -3.8% | -1.3% |
+| + facts | -10.2% | -15.2% | -13.7% | -12.2% | -9.7% |
+| + no kind check | -14.0% | -19.6% | -19.9% | -19.0% | -15.8% |
+| + no null checks on accesses | -18.5% | -24.3% | -24.0% | -22.9% | -17.6% |
+| + array elements (this branch) | -32.8% | -31.7% | -29.3% | -28.8% | -21.8% |
+| every remaining cast unchecked (unsound, measurement only) | -34.2% | -33.6% | -32.0% | -33.0% | -24.2% |
 
-Static types add nothing on top of the source narrowing, which already
-turned those casts into null tests. The last row removes every remaining
-`ref.cast` check: the casts this branch still performs are worth 1.5-4% of
-these workloads' instructions.
+The static-type shortcut adds nothing on top of the source narrowing, which
+already turned those casts into null tests; without the narrowing, the
+Cranelift parts but the array change (release builds, interleaved with
+trunk) measured -18.6% on app-objects, -24.3% on richards and -22.9% on
+micro-props, the same as with it: both remove the same checks, and the
+narrowing also saves the bytes. The last row skips every `ref.cast` check
+this branch still performs: they are worth 1.4-4.2% of these workloads'
+instructions.
 
 ## Remaining costs
 
@@ -225,8 +231,9 @@ these workloads' instructions.
   branches that do not dominate each other, so they are not shared), the
   header's type index and the expected index, and a comparison. A test's
   result is materialized as 0 or 1 and branched on again by its `if`;
-  translating `ref.test` followed by `if`/`br_if` as one branch would save
-  about four instructions per test.
+  translating `ref.test` followed by `if`/`br_if` as one branch should save
+  about four instructions per test (not measured; the translator reads one
+  operator at a time).
 - Facts are only positive: after `ref.test` fails nothing is recorded, and
   a test against `null` does not make the value non-null in its
   alternative.
