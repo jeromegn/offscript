@@ -29,7 +29,10 @@ fn global_lexicals_exist_before_source_execution_without_becoming_object_propert
 }
 
 fn request(source: &str, harness: &str) -> conformance::Outcome {
-    let request = Request { source: source.into(), harness: harness.into(), strict: false, raw: false };
+    let request = Request {
+        source: source.into(), harness: harness.into(), strict: false, raw: false,
+        module: false, path: String::new(),
+    };
     match conformance::compile(&request).unwrap() {
         Ok(artifact) => conformance::execute(&artifact.wasm).unwrap(),
         Err(outcome) => outcome,
