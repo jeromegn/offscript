@@ -1,0 +1,147 @@
+# Equivalent-program milestone measurements
+
+`scripts/lazy-milestones.py` is an independent research harness for comparing
+classic JavaScript programs in release Ferroscript eager/lazy and standard
+native QuickJS-ng 0.16.2. It does not modify a gate, existing benchmark runner,
+adapter, pin or ledger. Measurement results belong in a new external evidence
+directory; existing evidence is never overwritten.
+
+The first checkpoint implements source freezing, launch/exec clocks, streamed
+markers, output checks, cache-state preparation and native-hit requirements.
+Functional flush verification and timed comparisons are still pending. No
+performance improvement is claimed by the harness implementation itself.
+
+## Identical programs
+
+`freeze` verifies the preserved input manifest and creates immutable scripts:
+
+- Acorn **8.19.0** parses jQuery **3.7.1**, with locations, ranges, tokens and
+  comments. There is one first parse and three subsequent parses. The first
+  result marker reports token/comment counts before the AST digest walk;
+  `first_verified` reports the complete digest. Later work includes three
+  parses and final verification. First and final digests must match.
+- Network and 2.6 MB YouTube base scripts use the exact frozen inert DOM shim.
+  Their result is a public capability check after top-level initialization.
+  These are **startup-only** workloads: no layout, network, video playback or
+  invented sustained work. They have no `later_batch` marker.
+- `zero-request-control` contains an unused function and inline print markers.
+  It isolates startup/descriptor costs with no native batch request and is
+  explicitly a control, not a successful target-program optimization.
+
+All engines receive the same script bytes, fixed iteration count, marker
+statements and digest checks. There are no iteration environment variables or
+engine-specific JavaScript branches. The frozen Acorn assembly comes from the
+preserved manifest, whose source literally identifies 8.19.0; an older verbal
+description of 8.15.0 must not be used for these inputs. Libraries and input
+text are neither downloaded nor patched by this harness.
+
+## Three clocks and buffering
+
+The controller records monotonic time immediately before `Popen`. This includes
+the common perf/rsswrap/taskset launch chain. A separate common helper,
+`bench/milestones/exec-stamp.c`, writes a monotonic timestamp and PID through an
+inherited pipe immediately before `execve` of the engine. Its boundary includes
+the short pipe write/close, exec, dynamic loader, engine initialization, source
+compilation or native cache loading, and execution. It excludes perf setup.
+Both clocks are reported; neither is called the exact first CPU instruction.
+
+Each milestone's external clock is the controller's stdout receipt. Receipt is
+an upper bound on emission, with scheduling, pipe and reader delay. The runner
+records an interval from its most recent empty-pipe observation to receipt,
+polling at 5 ms. Coalesced markers share a receipt and must not be assigned
+fabricated submillisecond separation. Internal `Date.now` offsets start after
+the first inline print and report work within the program, at millisecond
+granularity; they cannot measure pre-entry compilation.
+
+Both hosts explicitly flush print: Ferroscript `guest_print` writes and flushes
+stdout, and the pinned QuickJS-ng `js_print` calls `fflush(stdout)`. A separate
+functional probe prints, performs 250 ms of Date-based work, then prints again.
+It requires separated receipts and verifies that the exec-timestamp FD survives
+the common launcher. Probe elapsed values are buffering checks, not benchmark
+results. No PTY, preload, `std.out.flush`, or engine-specific program work is
+added. The new C source is built and hashed outside a benchmark window; the
+existing `bench/rsswrap.c` and its binary remain untouched.
+
+## Program/resource measurements
+
+The controller enters one bounded memory scope before measured trials, avoiding
+a systemd RPC on every launch. Per-trial commands use the same perf, hashed
+existing rsswrap, taskset and exec-stamp helper for both engines. Whole-chain
+user instructions/cycles include the small common launcher/helper work; no
+empty-program subtraction is silently applied. Child user/system CPU and
+kernel HWM come from rsswrap, avoiding Python's inherited RSS floor. Program
+done and observed chain exit are separate markers.
+
+Normal measurements use `FERROSCRIPT_TIMINGS=0`, `LOAD_TIMINGS=1` and
+`LAZY_STATS=1`. TIMINGS diagnostics require separate evidence and their RSS
+must not enter normal memory comparisons. The runner records logical cache
+contents and allocated file blocks, including aliases; these do not establish
+physical write traffic, unique disk extents or guest live heap.
+
+## Cache and source provenance
+
+Each executable/mode/case has private caches. The states are:
+
+- `all_empty`: no runtime, source/top-unit or native-batch application cache.
+- `runtime_only`: copy only verified `runtime-*` artifacts from a separate
+  warm.js seed; source/top units and lazy/native bodies remain absent. Optional
+  engine runtimes not used by warm.js can remain cold.
+- `learned`: record a separate full workload population, then use fresh
+  processes. Lazy trials require the same native batch sequence, successful
+  native hits, zero compiler attempts and top-unit cache mapping. A populated
+  cache directory or rounded compile=0 is insufficient proof.
+
+QuickJS-ng parses/compiles source in each new process; no persistent process
+cache or compiled bytecode is assumed. A future bytecode variant would be a
+separate named configuration with preparation costs. OS caches are never
+globally flushed, so application-cache states are not called cold disk.
+
+Engine manifests require binary SHA256, source identity and build provenance.
+QuickJS-ng must identify version 0.16.2 and standard unpatched sources, rather
+than Bowser's patched engine. Configured batch sizes are explicit engine
+metadata, become part of the configuration identity, and are never selected
+through inherited shell flags. Other Ferroscript codegen flags and preload
+settings are cleared. Normal trials require at least three repetitions and
+rotate engine order. Output digests, milestone value/order, and unmarked output
+must match across engines. Markers' clocks are excluded from semantic equality.
+
+## Invocation
+
+Prepare immutable inputs without running an engine:
+
+```sh
+python3 scripts/lazy-milestones.py freeze --output /absolute/new-inputs
+```
+
+An engine manifest contains an `engines` array. Each entry has `name`, `kind`
+(`ferro` or `quickjs-ng`), `binary`, `sha256`, `source_commit`, `build`, and
+`flags` (normally empty). Ferro entries have `mode` (`eager` or `lazy`) and an
+optional explicit `batch_bytes`. QuickJS-ng entries additionally have
+`version: "0.16.2"` and `standard_unpatched: true`. It is launched with
+`--script`. Engine names and paths are recorded in every result.
+
+```sh
+# Root freezes this helper and records compiler flags/version and source hash.
+cc -O2 -Wall -Wextra -Werror -std=c11 -o /toolchain/exec-stamp \
+  bench/milestones/exec-stamp.c
+
+# Functional setup only; run before a quiet benchmark window, never during it.
+python3 scripts/lazy-milestones.py probe --engines /evidence/engines.json \
+  --exec-stamp /toolchain/exec-stamp --exec-stamp-sha256 SHA256 \
+  --output /evidence/new-functional-probe
+
+# Default action prints a plan; --execute needs a root-coordinated quiet window.
+python3 scripts/lazy-milestones.py run --engines /evidence/engines.json \
+  --inputs /absolute/new-inputs/manifest.json --states learned --reps 3 \
+  --cases zero-request-control network base acorn-jquery \
+  --exec-stamp /toolchain/exec-stamp --exec-stamp-sha256 SHA256 \
+  --output /evidence/new-measurements --execute
+```
+
+The default evidence input origin is the preserved native-cache input manifest
+under `/data/ferro-agents/lazy-native-cache-20261031/harness/`. The new source
+manifest records its hash, every source hash and the assembler hash. Measured
+sample JSON retains exact commands, clocks/intervals, output, native proof,
+resource limits and cache footprint. A failed equality or pure-hit condition
+stops the run while preserving raw evidence. No measurement should be claimed
+until functional checks and independent review have completed.
