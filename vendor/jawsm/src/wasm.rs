@@ -25783,15 +25783,26 @@ pub fn generate_module() -> WatModule {
         }
 
         // propertymap_set replaced the global object's property `name` with
-        // `property`: a cache entry for the name now reads and writes it.
+        // `property`. The program's per-name records (src/global_records.rs)
+        // may hold the old one whatever this cache holds, so the epoch
+        // changes. Ordinary writes change a property's value in place.
         fn fs_global_read_replace(name: i32, property: Property) {
-            if ref_test!(fs_global_read_properties, null) { return; }
-            let records: PropertyEntriesArray = fs_global_read_properties as PropertyEntriesArray;
+            fs_global_read_epoch += 1;
+        }
+
+        // The global read cache's record for `name` in the current epoch: the
+        // global object's own property that an object-backed binding reads,
+        // or null (a lexical binding, a name not cached, no cache). The
+        // program keeps it while the epoch lasts (src/global_records.rs).
+        fn fs_global_record(name: i32) -> Nullable<Property> {
+            if ref_test!(fs_global_read_properties, null) { return null; }
             let set: i32 = (name ^ (name >> 9)) & 255;
             let way: i32 = fs_global_reads_offset + set * 32;
             let at: i32 = set * 2;
             if memory::<i32>[way] != name { way = way + 16; at = at + 1; }
-            if memory::<i32>[way] == name && !ref_test!(records[at], null) { records[at] = property; }
+            if memory::<i32>[way] != name || memory::<i32>[way + 8] != fs_global_read_epoch { return null; }
+            let record: Nullable<Property> = fs_global_read_properties[at];
+            return record;
         }
 
         fn fs_global_read(scope: Scope, name: i32) -> anyref {

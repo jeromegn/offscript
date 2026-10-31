@@ -132,10 +132,13 @@ impl Repl {
                 let trim = line.trim();
                 if trim.starts_with("(global $") {
                     let name = trim.split_whitespace().nth(1).unwrap();
-                    if (name.starts_with("$fs_template_site_") || name.starts_with("$fs_regexp_site_"))
+                    if (name.starts_with("$fs_template_site_")
+                        || name.starts_with("$fs_regexp_site_")
+                        || name.starts_with(crate::global_records::RECORD_PREFIX))
                         && !self.shared.contains_key(name)
                     {
-                        // Each new cell owns its fresh template and regex literal sites.
+                        // Each new cell owns its fresh template and regex literal
+                        // sites, and the global records of names it reads first.
                         lines.push(line.to_owned());
                     } else {
                         skipped_depth = depth;

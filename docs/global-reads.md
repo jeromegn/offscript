@@ -81,18 +81,37 @@ reads the record, its value and checks it is not an accessor. Lexical entries
 keep a null record and their scope slot.
 
 A record stays current because the global object's dictionary map replaces a
-property record only in `propertymap_set`, which updates a cached record of
-that name (`fs_global_read_replace`), and removes one only in
-`propertymap_delete`, which changes the epoch; a realm switch changes the epoch
-too, and the array is per realm, so a hit is always the running realm's
-current record. Writes through the cache (`fs_global_cached_write`) update the
-record in place. A global that is only assigned, never read, used to miss on
+property record only in `propertymap_set` and removes one only in
+`propertymap_delete`, and both change the epoch (`fs_global_read_replace`); a
+realm switch changes the epoch too, and the array is per realm, so a hit is
+always the running realm's current record. Ordinary writes, including those
+through the cache (`fs_global_cached_write`), change a property's value in
+place. A global that is only assigned, never read, used to miss on
 every write (the cache was filled by reads); the slow write now fills it
 (`fs_global_write_fill`) under the same conditions as a read.
 
 The array is 512 references (2 KiB plus header) per realm, allocated on the
 first fill. A stale record (after an epoch change) keeps its property alive
 until the way is refilled: at most 512 per realm.
+
+## Records in the program
+
+The runtime's hit is still a call of about 90 instructions (stack check,
+hash and ways, the record array's element access, the accessor test). After
+every pass that reads `i32.const name; call $fs_global_get` (typeof, direct
+calls, typed calls), src/global_records.rs gives each name the program
+reads a reader function, `$fs_global_read_<name>`, and two globals: the
+name's record and the epoch it was taken in. The program's reads call the
+reader, so a site stays one call, and Wasmtime inlines the reader at hot
+sites. A reader whose epoch is current returns the record's value unless it
+became an accessor; with a null record (a lexical binding, or a name the
+runtime cache does not hold) it is `fs_global_get`. Otherwise it is
+`fs_global_get`, after which it keeps `fs_global_record`, the runtime
+cache's record for the name, and the epoch. Records are valid for exactly
+the epoch, so a record taken in one realm is never used in another; the
+globals are agent-wide (src/realms.rs) and each REPL cell owns those of the
+names it reads first. Whole programs rewrite their own functions only, not
+the runtime's preludes; units rewrite all of theirs.
 
 ## Large scopes
 
@@ -169,8 +188,6 @@ splay -0.7%, raytrace -0.3%, crypto -0.1%, navier-stokes +0.0%; outputs -0.1%
 - Scopes the binding optimizer keeps by name (lexical, catch and class scopes,
   functions with try statements) still look their own and outer bindings up by
   name; agent/bindings-lexical resolves those to slots.
-- Global function calls still read the binding each time, through a call into
-  the runtime: about 90 instructions of a hit (stack check, hash and ways,
-  the record array's element access, the accessor test). Per-site caches in
-  the compiled code (a record and an epoch in the unit's own globals) would
-  make a hit about 25 instructions without a call.
+- A global read is about 29 instructions on a record hit: two epoch loads
+  (the runtime's is imported), the record, its value and the accessor test.
+  Global writes and lexical global reads still take the runtime's call.

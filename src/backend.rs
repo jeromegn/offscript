@@ -852,6 +852,17 @@ pub(crate) fn finish_with_partition(
         && matches!(partition, Partition::Whole))
     .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
     .transpose()?;
+    // After every pass that reads `i32.const name; call $fs_global_get`. A
+    // runtime's own functions keep the runtime's read (its units have theirs).
+    let record_stats = (matches!(partition, Partition::Whole) && crate::global_records::available(&module)).then(|| {
+        let program: std::collections::BTreeSet<String> = translator
+            .program_functions
+            .map(|start| translator.translated_functions[start..].to_vec())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        time("global records", || crate::global_records::run(&mut module, Some(&program)))
+    });
     let split_stats = time("function splitting", || crate::function_splitting::split(&mut module))?;
     if let Partition::Runtime(_) = partition {
         // Units drop calls to the markers without seeing their bodies.
@@ -936,6 +947,9 @@ pub(crate) fn finish_with_partition(
             header.push(format!(";; Function splitting: {split_stats:?}\n"));
         }
         header.push(format!(";; Late cleanup: {cleanup_stats:?}\n"));
+        if let Some(stats) = &record_stats {
+            header.push(format!(";; Global records: {stats:?}\n"));
+        }
         if let Some(stats) = call_argument_stats {
             header.push(format!(";; JS scalar argument ABI: {stats:?}\n"));
         }
