@@ -62,6 +62,52 @@ shipping validation.
   fixtures also evaluated consecutively by the REPL regression, checking
   warmed old readers/writers against later lexical declarations and TDZ.
 
-New validation and gate results are recorded below after execution. Broad
-Test262 and the merge/performance gate belong to the integrator; no new
-performance or memory claim is made by this lane.
+## Recovery validation
+
+On `4a7770c5`, the focused JavaScript selection passed all 28 cases from 14
+scripts in both `default` and `unoptimized` compiler configurations:
+
+```sh
+FERROSCRIPT_JS_THREADS=2 FERROSCRIPT_JS_VARIANTS=default,unoptimized \
+  scripts/agent-cargo.sh test --test js_regressions -- \
+  global-record global-read global-lexical global-var global_descriptors
+```
+
+The relevant integration selection was:
+
+```sh
+scripts/agent-cargo.sh test --test global_tdz --test repl
+```
+
+Its first build found an existing stale `Request` initializer in
+`tests/global_tdz.rs`. Commit `7b6c6ef0` supplies the current `module: false`
+and empty `path` fields without changing the adapter or runner. All three
+global TDZ tests then passed. REPL passed two tests but failed both the new
+cross-script test and the existing state-retention test on undefined fresh
+constructor-site imports (`repl::$fs_new_site_repl_1_0` and
+`repl::$fs_new_site_repl_4_0`). These failures occur at linking, before the
+lexical assertions can run. The new fixture retains its constructor/class
+coverage; this lane makes no REPL runtime change. An integrator-owned
+constructor-site repair is required before the full REPL target can pass.
+Logs: `target/global-lexicals-integration.log` and the isolated rerun
+`target/global-lexicals-repl.log`. The latter used:
+
+```sh
+scripts/agent-cargo.sh test --test repl -- \
+  global_records_observe_lexicals_declared_by_later_cells
+```
+
+All wrapper commands above use these resource settings:
+
+```sh
+export FERROSCRIPT_AGENT_BUILD_SLOTS=1 CARGO_BUILD_JOBS=2
+export FERROSCRIPT_AGENT_UNIT_SLOTS=1 RUST_TEST_THREADS=2
+export FERROSCRIPT_AGENT_TEST_SLOTS=1 FERROSCRIPT_AGENT_TEST_JOBS=2
+export FERROSCRIPT_AGENT_TEST_MEMORY_MAX=4G
+```
+
+`git diff --check` and `scripts/agents.py check --path . --base test262/trunk`
+pass. Broad Test262 and the merge/performance gate belong to the integrator;
+no new performance or resident-memory claim is made by this lane. New
+Test262 validation has not run while the integrator's full baseline owns the
+test slot.
