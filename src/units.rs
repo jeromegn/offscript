@@ -906,6 +906,20 @@ fn compile_unit(
     drop(forking);
     let mut lazy = lazy.map(|(mut selection, scripts, options)| {
         translator.lazy_candidates = std::mem::take(&mut selection.candidates);
+        // Eager compilation makes these names canonical before any code
+        // runs. Preserve that ordering when their bodies are deferred: a
+        // later batch must not change a previously map-local property's key.
+        let mut names: Vec<_> = std::mem::take(&mut selection.names).into_iter().collect();
+        names.sort_unstable();
+        let first = translator.module.data.len();
+        for name in names {
+            translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+        }
+        if crate::lazy::stats() {
+            let added = &translator.module.data[first..];
+            eprintln!("ferroscript-lazy: predeclared {} static names ({} UTF-16 bytes)",
+                added.len(), added.iter().map(|(_, bytes)| bytes.len()).sum::<usize>());
+        }
         LazyUnit { selection, scripts, options, identities: vec![None; sources.len()] }
     });
     let lowering = crate::timings::phase("lower");
