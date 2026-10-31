@@ -953,7 +953,8 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             crate::call_arguments::lower(module, Some(base))?;
         }
-        crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers)?;
+        let helpers = runtime.manifest.functions.get("$fs_direct_target").is_some();
+        crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None)?;
     }
     Ok(())
 }

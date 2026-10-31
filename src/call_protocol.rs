@@ -70,6 +70,8 @@ pub(crate) struct Stats {
     pub sites: usize,
     /// Built-ins (created by the runtime's install code) marked.
     pub builtins: usize,
+    /// Call sites that call a marked function directly when its check holds.
+    pub direct: usize,
 }
 
 /// What `landing_pads` changed.
@@ -274,12 +276,17 @@ fn executed(module: &WatModule, name: &str) -> Option<String> {
 
 /// Mark the creation sites of functions that cannot observe the protocol.
 /// Runs after `function_tables` (creation sites hold code indices) and
-/// `call_arguments`. For a unit, `base` is the code table's runtime length
-/// and `imported` the runtime's observers (`runtime_observers`).
+/// `call_arguments`. For a unit, `base` is the code table's runtime length,
+/// `imported` the runtime's observers (`runtime_observers`) and
+/// `unit_helpers` whether the runtime has the direct-call helper. In a
+/// whole program or a runtime, `program` names the program's own functions,
+/// the only ones whose call sites become direct (a unit's are all its own).
 pub(crate) fn mark(
     module: &mut WatModule,
     base: Option<usize>,
     imported: &BTreeSet<String>,
+    unit_helpers: bool,
+    program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
     let Some(table) = module.function_tables.get("$fs_js_code_table") else {
         return Ok(Stats::default());
@@ -422,7 +429,193 @@ pub(crate) fn mark(
         let body = module.get_function_mut(&name).unwrap().body.clone();
         stats.sites += patch(&mut body.borrow_mut(), &marks, &builtins);
     }
+    stats.direct = direct_calls(module, &entries, base, &marks, unit_helpers, program);
     Ok(stats)
+}
+
+/// The marked functions a call through a name may reach directly: name id
+/// (the data offset of its UTF-16 text) -> code index and scalar body. A JS
+/// function `$f-N` is named `f`; only names with one such function count.
+fn direct_targets(
+    module: &WatModule,
+    entries: &[String],
+    base: usize,
+    marks: &BTreeMap<i32, i32>,
+) -> HashMap<i32, (i32, String)> {
+    let mut by_name: HashMap<String, Vec<(i32, String)>> = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let Ok(code) = i32::try_from(index + base) else { continue };
+        if !marks.contains_key(&code) {
+            continue;
+        }
+        let bare = entry.trim_start_matches('$');
+        let body = format!("fs_scalar_body_{bare}");
+        let Some((name, number)) = bare.rsplit_once('-') else { continue };
+        if number.parse::<u32>().is_err() || module.get_function(&body).is_none() {
+            continue;
+        }
+        by_name.entry(name.to_owned()).or_default().push((code, body));
+    }
+    let mut targets = HashMap::new();
+    for (offset, bytes) in &module.data {
+        if bytes.len() % 2 != 0 {
+            continue;
+        }
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        let Ok(name) = String::from_utf16(&units) else { continue };
+        if let Some([target]) = by_name.get(&name).map(Vec::as_slice)
+            && let Ok(offset) = i32::try_from(*offset)
+        {
+            targets.insert(offset, target.clone());
+        }
+    }
+    targets
+}
+
+/// The name id of a JS binding local (`$fs_binding_<id>`, `$fs_lexical_<id>_...`).
+fn binding_name(local: &str) -> Option<i32> {
+    let rest = local.strip_prefix("$fs_binding_").or_else(|| local.strip_prefix("$fs_lexical_"))?;
+    rest.split('_').next()?.parse().ok()
+}
+
+const DIRECT_CALLEE: &str = "$fs_direct_callee";
+const DIRECT_RESULT: &str = "$fs_direct_result";
+
+/// Call a marked function directly where the callee is read through a name
+/// that only one marked function has (a function declaration, mostly): the
+/// call checks the value it read (`fs_direct_target`: the code index of that
+/// function, and the frontend's realm and strictness test) and calls the
+/// function's scalar body with the callee's scope; any other value takes the
+/// ordinary call. Since the check is on the value read, it holds whatever
+/// rebinds the name. Returns the sites rewritten.
+fn direct_calls(
+    module: &mut WatModule,
+    entries: &[String],
+    base: usize,
+    marks: &BTreeMap<i32, i32>,
+    unit_helpers: bool,
+    program: Option<&BTreeSet<String>>,
+) -> usize {
+    // A unit sees the runtime's helpers through its manifest only.
+    if module.get_function("fs_call_scalar").is_none()
+        || !(unit_helpers || module.get_function("fs_direct_target").is_some())
+    {
+        return 0;
+    }
+    let targets = direct_targets(module, entries, base, marks);
+    if targets.is_empty() {
+        return 0;
+    }
+    let names: Vec<String> = module
+        .all_functions()
+        .iter()
+        .filter(|function| !module.is_frozen(&function.name) && calls_scalar(&function.body.borrow()))
+        // In a whole program, only its own functions (and their scalar
+        // bodies): see `mark`'s `program`.
+        .filter(|function| {
+            program.is_none_or(|program| {
+                let name = function.name.trim_start_matches("fs_scalar_body_");
+                program.contains(name)
+            })
+        })
+        .map(|function| function.name.clone())
+        .collect();
+    let mut total = 0;
+    for name in names {
+        let body = module.get_function(&name).unwrap().body.clone();
+        let mut callees: HashMap<String, i32> = HashMap::new();
+        let mut sites = 0;
+        tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
+            match &instruction {
+                W::LocalSet(local) | W::LocalTee(local) => {
+                    let id = match rewriter.output() {
+                        [.., W::I32Const(id), W::Call(read)]
+                            if matches!(read.as_str(), "$get_variable" | "$fs_global_get") =>
+                        {
+                            Some(*id)
+                        }
+                        [.., W::LocalGet(binding)] => binding_name(binding),
+                        _ => None,
+                    };
+                    match id {
+                        Some(id) => callees.insert(local.clone(), id),
+                        None => callees.remove(local),
+                    };
+                }
+                W::Call(call) if call == "$fs_call_scalar" => {
+                    let arguments = rewriter.arguments(&instruction);
+                    let target = match arguments.as_slice() {
+                        [func, this, rest @ ..]
+                            if this.as_slice() == [W::ref_null_any()]
+                                && rest.iter().all(|a| duplicable(a)) =>
+                        {
+                            match func.as_slice() {
+                                [W::LocalGet(local)] => callees.get(local).and_then(|id| targets.get(id)),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((code, scalar)) = target {
+                        let arguments = arguments.concat();
+                        let mut generic = arguments.clone();
+                        generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
+                        let mut direct = vec![
+                            W::local_get(DIRECT_CALLEE),
+                            W::struct_get("$Function", "$scope"),
+                            W::ref_null_any(),
+                        ];
+                        // The operands after the callee and the receiver.
+                        let operands = rewriter.arguments(&instruction);
+                        direct.extend(operands[2..].concat());
+                        direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+                        let mut code_list = operands[0].clone();
+                        code_list.extend([
+                            W::i32_const(*code),
+                            W::call("$fs_direct_target"),
+                            W::local_tee(DIRECT_CALLEE),
+                            W::ref_test(tarnik_ast::WasmType::NullRef),
+                            W::r#if(generic, Some(direct)),
+                            W::local_get(DIRECT_RESULT),
+                        ]);
+                        rewriter.replace_call_with_arguments(&instruction, code_list);
+                        sites += 1;
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+            Some(instruction)
+        });
+        if sites != 0 {
+            let function = module.get_function_mut(&name).unwrap();
+            function.add_local_exact(DIRECT_CALLEE, tarnik_ast::WasmType::ref_null("$Function"));
+            function.add_local_exact(DIRECT_RESULT, tarnik_ast::WasmType::Anyref);
+            total += sites;
+        }
+    }
+    total
+}
+
+/// An operand both branches of a direct call site can evaluate (one runs):
+/// a local or a global (pooled constants are), a constant, or a local
+/// Number boxed, which is unobservable.
+fn duplicable(operand: &[W]) -> bool {
+    match operand {
+        [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
+        [W::LocalGet(_), W::Call(name)] => name == "$fs_box_number",
+        _ => false,
+    }
+}
+
+fn calls_scalar(list: &[W]) -> bool {
+    list.iter().any(|w| {
+        matches!(w, W::Call(name) if name == "$fs_call_scalar") || {
+            let mut found = false;
+            children(w, |block| found |= calls_scalar(&block.borrow()));
+            found
+        }
+    })
 }
 
 /// Whether a marked body can count its own call: it is entered only through
@@ -557,6 +750,48 @@ fn install_budget_helpers(module: &mut WatModule) {
 "
     )));
     module.add_function(exit);
+    // The callee of a direct call site (`direct_calls`), or null for the
+    // ordinary call: a Function with the expected code, marked, of the
+    // running realm and strictness (the frontend's fast-path test).
+    let mut target = tarnik_ast::WatFunction::new("fs_direct_target");
+    target.add_param("$func", &tarnik_ast::WasmType::Anyref);
+    target.add_param("$code", &tarnik_ast::WasmType::I32);
+    target.add_result(tarnik_ast::WasmType::ref_null("$Function"));
+    target.add_local_exact("$function", tarnik_ast::WasmType::r#ref("$Function"));
+    target.add_instruction(W::Identifier(format!(
+        "block $fs_direct_other (result anyref)
+           local.get $func
+           br_on_cast_fail $fs_direct_other anyref (ref $Function)
+           local.tee $function
+           struct.get $Function $func
+           local.get $code
+           i32.ne
+           if
+             ref.null $Function
+             return
+           end
+           local.get $function
+           struct.get $Function $strict
+           global.get $fs_realm_tag
+           global.get $global_strict_mode
+           i32.or
+           i32.const {PLAIN}
+           i32.or
+           i32.xor
+           i32.const -223
+           i32.and
+           if
+             ref.null $Function
+             return
+           end
+           local.get $function
+           return
+         end
+         drop
+         ref.null $Function
+"
+    )));
+    module.add_function(target);
 }
 
 /// Give every landing pad its frame's call level back (docs/call-protocol.md):
