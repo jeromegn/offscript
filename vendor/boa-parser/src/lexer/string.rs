@@ -140,6 +140,14 @@ impl StringLiteral {
             // FerroScript: plain ASCII text up to the next quote, escape or
             // line end in one step; the loop below handles that character.
             cursor.take_ascii_run(stop, &mut buf)?;
+            // FerroScript: a common escape sequence of ASCII characters in
+            // one step too (`ReadChar::take_simple_escape`); none of them is
+            // restricted in strict mode.
+            if let Some(unit) = cursor.take_simple_escape()? {
+                escape_sequence |= EscapeSequence::OTHER;
+                buf.push(unit);
+                continue;
+            }
             let ch_start_pos = cursor.pos();
             let ch = cursor.next_char()?;
 

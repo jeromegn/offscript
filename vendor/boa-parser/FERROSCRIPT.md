@@ -38,3 +38,12 @@ taken right after one (`cursor.span_since`) ended at the token before it,
 so a concise arrow body ending in a regular expression or a template with
 substitutions (`a => /x/`, ``a => `${a}` ``) had its text cut short for
 `Function.prototype.toString`.
+
+String literals also take an escape sequence of ASCII characters in one
+step when it is a `SingleEscapeCharacter`, an identity escape, `\0` not
+before a digit, `\xHH` or `\uHHHH` (`ReadChar::take_simple_escape`); octal,
+non-octal decimal and `\u{...}` escapes, line continuations and escapes
+split by the input's buffer take the general path. The literal's units, its
+escape flags and the cursor's position are the same. YouTube's inline
+scripts have 26,824 `\uHHHH` escapes, which cost about 450 instructions
+each one character at a time.

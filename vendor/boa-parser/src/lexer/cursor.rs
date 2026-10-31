@@ -189,6 +189,21 @@ impl<R: ReadChar> Cursor<R> {
         Ok(taken)
     }
 
+    /// FerroScript: takes a simple escape sequence that follows (see
+    /// `ReadChar::take_simple_escape`), with the position after it.
+    pub(crate) fn take_simple_escape(&mut self) -> Result<Option<u16>, Error> {
+        if self.peeked[0].is_some() {
+            return Ok(None);
+        }
+        let Some((unit, length)) = self.iter.take_simple_escape()? else {
+            return Ok(None);
+        };
+        let line = self.pos.line_number();
+        let column = self.pos.column_number() + length as u32;
+        self.pos = Position::new(line, column);
+        Ok(Some(unit))
+    }
+
     pub(crate) fn next_char(&mut self) -> Result<Option<u32>, Error> {
         let _timer = Profiler::global().start_event("cursor::next_char()", "Lexing");
 

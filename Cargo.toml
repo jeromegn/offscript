@@ -106,6 +106,7 @@ tarnik = { path = "vendor/tarnik" }
 wast = { path = "vendor/wast" }
 boa_ast = { path = "vendor/boa-ast" }
 boa_parser = { path = "vendor/boa-parser" }
+boa_interner = { path = "vendor/boa-interner" }
 # The ECMAScript regex engine that validates literals and, compiled to Wasm,
 # runs in every program (crates/regex-engine).
 regress = { path = "vendor/regress" }
