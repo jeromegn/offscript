@@ -245,6 +245,7 @@ run.
    observe it: a function that uses `new.target`, `super`, direct `eval`,
    or a derived class. Otherwise pass a shared constant. This saves 32
    bytes of garbage per `new`, about 22% of `new P(x, y)`'s allocation.
+   (Implemented with the constructor's prototype cache; see Step 2 below.)
 3. **Funnel access.** Route every read of `Object.properties` through a few
    runtime functions: the DSL, the raw WAT in `src/*.rs`
    (`construction.rs`, `lookups.rs`, `compact_properties.rs`, temporal and
@@ -517,3 +518,73 @@ Remaining costs and limits:
 - Enumerating such keys (`Object.keys`, for-in, `JSON.stringify`) makes a
   string from memory when the 128-entry reverse cache misses
   (`offset_to_string`), where an interned key reused its string.
+
+## Step 2: construction (implemented)
+
+Every `new` site of a program (`translate_new`) keeps a `NewSite`, created by
+its first ordinary construction: the constructor it last saw, that
+constructor's `FunctionMetadata`, and its prototype. Constructions that
+`fs_should_defer_receiver_allocation` sends elsewhere (derived classes,
+Proxies) are unchanged, and so are the runtime preludes' `new` sites
+(nearly all errors), which keep the uncached code.
+
+- **Metadata, shared.** Only a derived constructor's `super()` changes a
+  call's metadata (`fs_call_super`), and derived constructors never reach
+  the cache, so one metadata object per site serves every construction of
+  the same constructor there: no allocation per `new`. A callee sees the
+  same `new.target` as before.
+- **Prototype.** A constructor whose own `prototype` is a non-writable,
+  non-configurable object (every class's, and the builtins') keeps it in the
+  site, and the hit is inline at the site: compare the constructor with the
+  site's `fast` one, allocate, set the prototype. An ordinary function's
+  `prototype` is writable: the site keeps the property's record and its
+  slot in the function's map (`fs_new_instance`), and takes the record's
+  value while the map still holds that record there, so an assignment (the
+  record's value changes) is seen, and a redefinition or any change that
+  moves the record makes the site look the prototype up again
+  (`fs_constructor_prototype`) and find the record anew. Bound functions and
+  programs with other realms always take the general path. This replaces
+  the class-only site cache that `construction.rs` installed for `new`
+  through a class's own name.
+- **Layout.** Sizing an instance's slots from the site's earlier instances
+  (measured after each of a site's first constructions) changed nothing below
+  seven properties, where the slot array's allocation size class is the
+  same, and saved 32 bytes per object from seven to eleven (188 to 156
+  bytes for seven), for about 30 bytes of code per site. It is not
+  included. The store side of `this.x = v` (the setter check along the
+  prototype chain, the shape transition) is agent/performance-8's set-site
+  cache.
+- **Cost.** One global per `new` site (null until the site runs), about 70
+  bytes of code per site, and one `NewSite` (about 40 bytes) per site that
+  ran, which keeps its last constructor and that constructor's metadata
+  alive. A whole `print(1)` module grows by 500 bytes (the helpers).
+
+Measured on release builds of trunk fd4ce150 and this branch, instructions
+per construction (`instructions:u`, 2,000,000 constructions in a function,
+minus a run without them):
+
+| | trunk | branch |
+| --- | ---: | ---: |
+| `new E()`, `function E() {}` | 1,512 | 929 (-39%) |
+| `new K(o)`, one property | 2,869 | 2,287 (-20%) |
+| `new P(o, i)`, two properties | 4,203 | 3,621 (-14%) |
+| five properties | 8,937 | 8,355 (-7%) |
+| eight properties | 12,775 | 12,193 (-5%) |
+| `new C()`, class with an empty constructor | 1,019 | 967 (-5%) |
+| class with one property | 2,353 | 2,300 (-2%) |
+
+Zoo (`scripts/perf-gate.py`, whole modules): raytrace -4.6% instructions,
+deltablue -1.3%, splay -0.9%, richards, navier-stokes and crypto unchanged;
+outputs +0.1% to +0.4%. Linked `scripts/bench.py` workloads, instructions per
+iteration: tooling-acorn -5.2%, the others within 0.7% (app-classes, -objects,
+-vdom, -functional, -json, -mapset, -templating, -text, micro-props,
+-strings, tooling-marked, -babel-parser, octane-typescript). Peak RSS moved
+by -10% to +13% per workload, but the trunk binary's own startup RSS varied
+by 4 MiB between two recordings, and on octane-typescript, whose live set is
+the same on both (60.6 MB after the largest collection) and whose garbage is
+12 MB smaller with shared metadata, one collection fewer let the copying
+collector's heap grow to 360 MB instead of 310 MB: a growth-timing effect of
+the heap policy, not retained memory. Most of what remains of `new K(o)` is the call
+(`fs_call_scalar`), the first store (performance-8), the two allocations of
+an object and its property map (step 4 folds them), and collection.
+

@@ -76,6 +76,9 @@ pub struct Manifest {
     pub counters: BTreeMap<String, u32>,
     pub template_source: u64,
     pub template_sites: usize,
+    /// The runtime's `new` sites, whose globals units' sites follow.
+    #[serde(default)]
+    pub new_sites: usize,
     /// Hash of the runtime Wasm; part of every unit's import namespace.
     pub id: String,
     /// The Wasm's `wasm_check`, which a load compares instead of `id`:
@@ -470,6 +473,7 @@ fn unit_baseline_from(
         manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
     translator.tagged_template_source = manifest.template_source;
     translator.tagged_template_site_count = manifest.template_sites;
+    translator.new_sites = manifest.new_sites;
     // Fold the runtime's final configuration, not the pre-pass values.
     for global in manifest.globals.iter() {
         if let (Some(value), Some(local)) =
@@ -551,6 +555,7 @@ impl Runtime {
         manifest.counters = state.counters.into_iter().collect();
         manifest.template_source = state.template_source;
         manifest.template_sites = state.template_sites;
+        manifest.new_sites = state.new_sites;
         let baseline = unit_baseline(variant, options, &manifest)?;
         let fingerprint = fingerprint(&baseline.module);
         manifest.fingerprint = fingerprint.clone();
@@ -763,6 +768,7 @@ fn describe(
         counters: BTreeMap::new(),
         template_source: 0,
         template_sites: 0,
+        new_sites: 0,
         id: String::new(),
         wasm_check: 0,
         types,

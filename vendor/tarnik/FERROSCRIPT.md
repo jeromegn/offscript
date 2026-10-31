@@ -11,3 +11,6 @@ Local changes:
 - Make `&&` and `||` short-circuit, with 0/1 results, instead of lowering
   them to `i32.and`/`i32.or` of both operands. `if`/`while` conditions that
   chain `&&` branch once per operand. See `docs/tarnik-logical-operators.md`.
+- Lower `!=` between references to `ref.eq` followed by `i32.eqz`. It was
+  lowered to `ref.eq` alone, so every such comparison in the runtime tested
+  equality (`tests/reference_comparisons.rs`).

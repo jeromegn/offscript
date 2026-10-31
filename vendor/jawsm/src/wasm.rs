@@ -451,6 +451,26 @@ pub fn generate_module() -> WatModule {
             strict: mut i32,
         }
 
+        // A `new` site's memory of the constructor it last saw: its metadata,
+        // shared by every construction there (only a derived constructor's
+        // super() changes metadata, and derived constructors never reach the
+        // site's cache); its prototype, when that can never change (a
+        // non-writable, non-configurable object, as every class's is: `fast`
+        // is then the constructor, which the site compares inline), or else
+        // the record of its own `prototype` property, which holds the
+        // current value while the function's map still has it in `slot`.
+        // Created on the site's first construction; it keeps one constructor
+        // alive.
+        struct NewSite {
+            constructor: mut Nullable<Function>,
+            fast: mut Nullable<Function>,
+            metadata: mut Nullable<FunctionMetadata>,
+            prototype: mut anyref,
+            map: mut Nullable<PropertyMap>,
+            record: mut Nullable<Property>,
+            slot: mut i32,
+        }
+
         // Materialized only by Function.prototype.bind; ordinary functions do
         // not pay for a bound target, argument list, or receiver field.
         struct BoundFunctionRecord {
@@ -1183,6 +1203,82 @@ pub fn generate_module() -> WatModule {
                    current_constructor: constructor,
                };
            }
+
+        fn fs_new_site() -> NewSite {
+            return NewSite { constructor: null, fast: null, metadata: null, prototype: null, map: null, record: null, slot: 0 };
+        }
+
+        // The site's cache for `constructor`, which fs_should_defer_receiver_
+        // allocation let through (not derived, not a Proxy).
+        fn fs_new_site_fill(site: NewSite, constructor: Function) {
+            site.constructor = constructor;
+            site.metadata = fs_create_constructor_metadata(constructor);
+            fs_new_site_record(site, constructor);
+        }
+
+        // Where the constructor's `prototype` is, when it is a data property
+        // of an unbound function in a program without other realms.
+        fn fs_new_site_record(site: NewSite, constructor: Function) {
+            site.fast = null;
+            site.map = null;
+            site.record = null;
+            if fs_realm_count != 0 || constructor.builtin & 16 != 0 { return; }
+            let map: PropertyMap = fs_function_properties(constructor);
+            if !ref_test!(map.shape, null) { return; }
+            let entries: PropertyEntriesArray = map.entries;
+            let key: i32 = data!("prototype");
+            let i: i32 = 0;
+            while i < map.size {
+                let candidate: Property = entries[i] as Property;
+                if candidate.key == key {
+                    let value: anyref = candidate.value;
+                    if ref_test!(value, AccessorMethod) { return; }
+                    if candidate.flags & (PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE) == 0 && is_object(value) {
+                        site.prototype = value;
+                        site.fast = constructor;
+                        return;
+                    }
+                    site.map = map;
+                    site.record = candidate;
+                    site.slot = i;
+                    return;
+                }
+                i += 1;
+            }
+        }
+
+        // OrdinaryCreateFromConstructor for an ordinary `new` site that missed
+        // its inline hit: the prototype from the site's record while the
+        // constructor's map still holds it, otherwise from
+        // fs_constructor_prototype.
+        fn fs_new_instance(site_value: Nullable<NewSite>, constructor_value: Nullable<Function>) -> Object {
+            let site: NewSite = site_value as NewSite;
+            let constructor: Function = constructor_value as Function;
+            if site.constructor != constructor_value { fs_new_site_fill(site, constructor); }
+            let instance: Object = create_object();
+            if !ref_test!(site.fast, null) {
+                instance.own_prototype = site.prototype;
+                return instance;
+            }
+            let record: Nullable<Property> = site.record;
+            let properties: anyref = constructor.properties;
+            if !ref_test!(record, null) && fs_realm_count == 0 && ref_test!(properties, PropertyMap) {
+                let map: Nullable<PropertyMap> = properties as PropertyMap;
+                let slot: i32 = site.slot;
+                if map == site.map && slot < (map as PropertyMap).size {
+                    let entries: PropertyEntriesArray = (map as PropertyMap).entries;
+                    let held: Nullable<Property> = entries[slot];
+                    if held == record {
+                        initialize_instance_prototype(instance, (record as Property).value);
+                        return instance;
+                    }
+                }
+            }
+            initialize_instance_prototype(instance, fs_constructor_prototype(constructor));
+            // The map changed: find the record again.
+            if !ref_test!(record, null) { fs_new_site_record(site, constructor); }
+            return instance;
+        }
 
         fn fs_current_constructor(meta: anyref) -> anyref {
             if ref_test!(meta, null) {

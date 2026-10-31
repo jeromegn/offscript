@@ -452,6 +452,7 @@ fn start_scripts_options(
     let script_count = scripts.len();
     let late_preludes: Vec<&boa_ast::Script> = temporal_prelude.iter().chain(&intl_prelude).collect();
     let _lowering = crate::timings::phase("lower");
+    translator.prelude = true;
     for (index, script) in scripts.into_iter().enumerate() {
         if index == temporal_index {
             for prelude in &late_preludes {
@@ -461,6 +462,7 @@ fn start_scripts_options(
             }
             // The program's own scripts follow the preludes.
             translator.program_functions = Some(translator.translated_functions.len());
+            translator.prelude = false;
         }
         if Some(index) == program_start {
             if let Some(init) = translator.function_stack.last_mut() {
@@ -490,6 +492,7 @@ fn start_scripts_options(
                 .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
         }
     }
+    translator.prelude = false;
     Ok(translator)
 }
 
@@ -638,6 +641,7 @@ pub(crate) struct RuntimeState {
     pub counters: std::collections::HashMap<String, u32>,
     pub template_source: u64,
     pub template_sites: usize,
+    pub new_sites: usize,
 }
 
 pub(crate) fn finish_with_partition(
@@ -897,6 +901,7 @@ pub(crate) fn finish_with_partition(
         state.counters = translator.function_name_counters.clone();
         state.template_source = translator.tagged_template_source;
         state.template_sites = translator.tagged_template_site_count;
+        state.new_sites = translator.new_sites;
     }
     // Encoded from the syntax trees, unless that fails (`encode`) or text
     // is wanted anyway.
@@ -949,7 +954,7 @@ pub(crate) fn finish_with_partition(
         if let Some(stats) = number_stats {
             header.push(format!(";; JS numeric locals: {stats:?}\n"));
         }
-        if let Some(stats) = construction_stats.filter(|stats| stats.constructors + stats.sites != 0) {
+        if let Some(stats) = construction_stats.filter(|stats| stats.constructors != 0) {
             header.push(format!(";; JS class construction: {stats:?}\n"));
         }
         if let Some(stats) = call_protocol_stats {
