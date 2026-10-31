@@ -343,7 +343,9 @@ Linking before running keeps each link state a function of the scripts
 alone: an inline script, compiled at load, comes after every external one
 and changes nothing they depend on, and no script has run yet, so no map
 has interned one of their names under a local key (the condition that
-makes a dynamic unit's names unlinkable). Data placed at the end of memory,
+makes a dynamic unit's names unlinkable) and no key has become a run-time
+name (docs/runtime-split.md, "Canonical names"), which the link record's
+digest of the name table would not match. Data placed at the end of memory,
 which grows by the unit's pages, makes the placement independent of the
 data's size.
 

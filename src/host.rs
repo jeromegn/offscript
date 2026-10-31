@@ -319,6 +319,8 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
         crate::load_timings::mark("scripts");
         page.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
         crate::load_timings::mark("event loop");
+        crate::timings::gc_report(&store);
+        crate::timings::runtime_names_report(&mut store, &runtime);
         let Some(wasmtime::Extern::Global(counted)) = page.get_export(&mut store, crate::units::PAGE_FAILURES) else {
             bail!("expected a page unit");
         };
@@ -432,6 +434,7 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             drop(instantiated);
             if page == 0 {
                 crate::timings::gc_report(&store);
+                crate::timings::runtime_names_report(&mut store, &runtime);
                 crate::load_timings::mark("top level");
                 if crate::load_timings::enabled() {
                     report_instance_memory(&mut store, &runtime, &instance);

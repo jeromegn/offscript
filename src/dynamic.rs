@@ -362,6 +362,180 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         )))]);
     }
 
+    // Run-time names (docs/object-model.md, docs/runtime-split.md). The
+    // runtime appends a property key that is not a name to the linked-unit
+    // name table itself, so a host crossing per name is never needed: the
+    // host and the runtime allocate from one arena whose bounds are these
+    // globals, so every name's offset is above the earlier ones', and both
+    // keep the table's capacity and the index's entry count here.
+    for name in [
+        "$fs_arena_start",
+        "$fs_arena_end",
+        "$fs_unit_names_capacity",
+        "$fs_unit_index_count",
+        "$fs_runtime_name_count",
+        "$fs_runtime_name_units",
+    ] {
+        global(module, name, T::I32, true, W::I32Const(0));
+    }
+    // Bytes from the arena, which grows by whole pages when it runs out (the
+    // rest of the old pages is left, as the host's arena does); 0 when
+    // memory cannot grow.
+    crate::ecmascript::raw(
+        module,
+        "fs_arena_allocate",
+        &[("$bytes", T::I32)],
+        Some(T::I32),
+        &[("$pages", T::I32), ("$previous", T::I32), ("$at", T::I32)],
+        "local.get $bytes i32.const 3 i32.add i32.const -4 i32.and local.set $bytes
+         global.get $fs_arena_start local.get $bytes i32.add global.get $fs_arena_end i32.gt_u
+         global.get $fs_arena_start i32.eqz i32.or
+         if
+           local.get $bytes i32.const 65535 i32.add i32.const 16 i32.shr_u local.tee $pages
+           i32.eqz if i32.const 1 local.set $pages end
+           local.get $pages memory.grow local.tee $previous i32.const -1 i32.eq if i32.const 0 return end
+           local.get $previous i32.const 16 i32.shl global.set $fs_arena_start
+           local.get $previous local.get $pages i32.add i32.const 16 i32.shl global.set $fs_arena_end
+         end
+         global.get $fs_arena_start local.set $at
+         local.get $at local.get $bytes i32.add global.set $fs_arena_start
+         local.get $at",
+    );
+    // A linked-unit name index's helpers: insert (offset, length) into an
+    // index of `size` 8-byte slots with a free slot (at most half full), and
+    // build one from the first `count` entries of an ordered name table,
+    // hashing each name's units in memory as fs_string_hash does.
+    crate::ecmascript::raw(
+        module,
+        "fs_name_index_insert",
+        &[("$index", T::I32), ("$size", T::I32), ("$offset", T::I32), ("$length", T::I32), ("$hash", T::I32)],
+        None,
+        &[("$slot", T::I32)],
+        "local.get $hash local.get $size call $fs_index_slot local.set $slot
+         block $done loop $next
+           local.get $index local.get $slot i32.const 3 i32.shl i32.add i32.load i32.eqz br_if $done
+           local.get $slot i32.const 1 i32.add local.tee $slot local.get $size i32.eq
+           if i32.const 0 local.set $slot end
+           br $next
+         end end
+         local.get $index local.get $slot i32.const 3 i32.shl i32.add local.get $offset i32.store
+         local.get $index local.get $slot i32.const 3 i32.shl i32.add local.get $length i32.store offset=4",
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_name_index_build",
+        &[("$index", T::I32), ("$size", T::I32), ("$table", T::I32), ("$count", T::I32)],
+        None,
+        &[("$entry", T::I32), ("$offset", T::I32), ("$length", T::I32), ("$hash", T::I32), ("$i", T::I32)],
+        "local.get $index i32.const 0 local.get $size i32.const 3 i32.shl memory.fill
+         block $done loop $next
+           local.get $entry local.get $count i32.ge_u br_if $done
+           local.get $table local.get $entry i32.const 3 i32.shl i32.add local.tee $offset
+           i32.load offset=8 local.set $length
+           local.get $offset i32.load offset=4 local.set $offset
+           i32.const -2128831035 local.set $hash
+           i32.const 0 local.set $i
+           block $hashed loop $unit
+             local.get $i local.get $length i32.ge_u br_if $hashed
+             local.get $hash local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u
+             i32.xor i32.const 16777619 i32.mul local.set $hash
+             local.get $i i32.const 1 i32.add local.set $i br $unit
+           end end
+           local.get $index local.get $size local.get $offset local.get $length local.get $hash
+           call $fs_name_index_insert
+           local.get $entry i32.const 1 i32.add local.set $entry br $next
+         end end",
+    );
+    let mut name_function = WatFunction::new("fs_runtime_name");
+    name_function.add_param("$name", &T::r#ref("$String"));
+    name_function.add_result(T::I32);
+    for local in ["$length", "$at", "$table", "$count", "$capacity", "$fresh", "$size", "$index", "$rebuild"] {
+        name_function.add_local_exact(local, T::I32);
+    }
+    // At most 16,384 names of 1 to 64 units, 262,144 units (512 KiB of text)
+    // in all, kept for the store's lifetime: with the table and the index,
+    // and the copies their growth leaves in the arena, at most about 2 MiB.
+    // Past the budget, keys stay map-local as before. Keys that look like ids
+    // ("1001") are registered too: interned map-locally instead, thousands of
+    // them fill the interned filter until every dynamic unit's names hit it.
+    // A name already registered (a caller whose lookup is older than the
+    // registration, such as a parse's key cache) gets its offset. Every
+    // allocation happens before the table changes, so a failure leaves it
+    // consistent and turns registration off.
+    name_function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $name struct.get $String $length local.tee $length
+         i32.eqz if i32.const 0 return end
+         local.get $length i32.const 64 i32.gt_u if i32.const 0 return end
+         global.get $fs_runtime_name_count i32.const 16384 i32.ge_u if i32.const 0 return end
+         global.get $fs_runtime_name_units local.get $length i32.add i32.const 262144 i32.gt_u
+         if i32.const 0 return end
+         local.get $name call $get_data_offset_str local.tee $at if local.get $at return end
+         global.get $fs_unit_names local.tee $table
+         if local.get $table i32.load local.set $count end
+         local.get $count i32.const 1 i32.add global.get $fs_unit_names_capacity i32.gt_u
+         if
+           local.get $count i32.const 1 i32.add i32.const 1 i32.shl local.tee $capacity
+           i32.const 64 i32.lt_u if i32.const 64 local.set $capacity end
+         end
+         i32.const 0 local.set $size
+         global.get $fs_string_index_size
+         if
+           global.get $fs_unit_index_size local.set $size
+           global.get $fs_unit_index_count i32.eqz
+           local.get $count i32.const 1 i32.add i32.const 1 i32.shl local.get $size i32.gt_u i32.or
+           if
+             i32.const 1 local.set $rebuild
+             local.get $count i32.const 1 i32.add i32.const 2 i32.shl local.tee $size
+             i32.const 3 i32.shl call $fs_arena_allocate local.tee $index
+             i32.eqz if i32.const 16384 global.set $fs_runtime_name_count i32.const 0 return end
+           end
+         end
+         local.get $capacity
+         if
+           local.get $capacity i32.const 3 i32.shl i32.const 4 i32.add call $fs_arena_allocate local.tee $fresh
+           i32.eqz if i32.const 16384 global.set $fs_runtime_name_count i32.const 0 return end
+         end
+         local.get $length i32.const 1 i32.shl call $fs_arena_allocate local.tee $at
+         i32.eqz if i32.const 16384 global.set $fs_runtime_name_count i32.const 0 return end
+         local.get $name local.get $at call $fs_string_store_utf16
+         local.get $capacity
+         if
+           local.get $table
+           if
+             local.get $fresh i32.const 4 i32.add local.get $table i32.const 4 i32.add
+             local.get $count i32.const 3 i32.shl memory.copy
+           end
+           local.get $fresh local.set $table
+           local.get $fresh global.set $fs_unit_names
+           local.get $capacity global.set $fs_unit_names_capacity
+         end
+         local.get $table i32.const 4 i32.add local.get $count i32.const 3 i32.shl i32.add local.get $at i32.store
+         local.get $table i32.const 8 i32.add local.get $count i32.const 3 i32.shl i32.add local.get $length i32.store
+         local.get $count i32.const 1 i32.add local.set $count
+         local.get $table local.get $count i32.store
+         global.get $fs_unit_data_start i32.eqz if local.get $at global.set $fs_unit_data_start end
+         global.get $fs_string_index_size
+         if
+           local.get $rebuild
+           if
+             local.get $index local.get $size local.get $table local.get $count call $fs_name_index_build
+             local.get $index global.set $fs_unit_index_offset
+             local.get $size global.set $fs_unit_index_size
+           else
+             global.get $fs_unit_index_offset local.get $size local.get $at local.get $length
+             local.get $name call $fs_string_hash call $fs_name_index_insert
+           end
+           local.get $count global.set $fs_unit_index_count
+         end
+         global.get $fs_runtime_name_count i32.const 1 i32.add global.set $fs_runtime_name_count
+         global.get $fs_runtime_name_units local.get $length i32.add global.set $fs_runtime_name_units
+         local.get $at",
+    )));
+    module
+        .get_function_mut("fs_runtime_name")
+        .context("run-time name stub")?
+        .replace(name_function);
+
     // Record strings that property maps intern under map-local keys.
     let interning = "get_or_create_interned_string";
     let original = module.get_function(interning).context("interning")?.clone();
@@ -944,14 +1118,6 @@ pub(crate) struct State {
     runtime: wasmtime::Instance,
     variant: Variant,
     options: crate::JavascriptOptions,
-    /// Free space for dynamic units' data and the relocated name tables.
-    arena: (u32, u32),
-    /// Capacity in entries of the relocated ordered name table, or zero while
-    /// the program unit's own table is still in use.
-    table_capacity: u32,
-    /// Entries in the relocated hash index, or zero while the program unit's
-    /// own index is still in use.
-    index_count: u32,
     /// Entries of units already linked, by kind and source, so a program
     /// that evaluates the same source again reuses its unit. A unit depends
     /// only on names that stay canonical, so an entry never goes stale.
@@ -963,13 +1129,21 @@ pub(crate) struct State {
     linked: std::collections::HashMap<u64, Vec<Linked>>,
     linked_hasher: std::hash::RandomState,
     /// The linked-unit name table as last read or written (`link_names`):
-    /// its address, its count, and its names, which requests share.
+    /// its address, its count, and its names, which requests share. The
+    /// table only grows (the host appends a unit's names, the runtime its
+    /// run-time names) and keeps its order when it moves, so a read extends
+    /// the list by the entries added since.
     names: Option<(u32, u32, std::sync::Arc<Vec<(u32, Vec<u8>)>>)>,
     /// This store, and the generation of `names`: a list read from memory
     /// starts one; `register_names` only appends to it
     /// (`DynamicRequest::names_key`).
     id: u64,
     names_generation: u64,
+    /// SHA-256 chained over the table's first `digest_read` entries (offset,
+    /// text): a script unit links only into a store whose names are the ones
+    /// it was compiled against, including names registered at run time.
+    names_digest: [u8; 32],
+    digest_read: usize,
     /// Host keys of the modules compiled into this store; a module is
     /// compiled once, and later imports get its key.
     modules: std::collections::HashSet<String>,
@@ -985,9 +1159,6 @@ impl State {
             runtime,
             variant,
             options,
-            arena: (0, 0),
-            table_capacity: 0,
-            index_count: 0,
             linked: Default::default(),
             linked_hasher: Default::default(),
             names: None,
@@ -996,6 +1167,8 @@ impl State {
                 STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             names_generation: 0,
+            names_digest: [0; 32],
+            digest_read: 0,
             modules: Default::default(),
         }
     }
@@ -1276,7 +1449,7 @@ fn compile(
             }
         };
         crate::timings::size("dynamic unit data", unit.data.len());
-        let (start, end) = caller.data().dynamic.as_ref().unwrap().arena;
+        let (start, end) = arena_bounds(caller, runtime)?;
         if unit.data.len() as u64 <= u64::from(end - start) {
             break unit;
         }
@@ -1297,12 +1470,8 @@ fn compile(
     };
     let module = crate::timings::time("dynamic unit: Wasmtime compile", || crate::units::quick_module(caller.engine(), &unit.wasm))
         .map_err(Failure::Trap)?;
-    let data_start = {
-        let state = caller.data_mut().dynamic.as_mut().unwrap();
-        let start = state.arena.0;
-        state.arena.0 += (unit.data.len() as u32 + 3) & !3;
-        start
-    };
+    let (data_start, end) = arena_bounds(caller, runtime)?;
+    set_arena(caller, runtime, data_start + ((unit.data.len() as u32 + 3) & !3), end)?;
     memory
         .write(&mut *caller, data_start as usize, &unit.data)
         .map_err(|error| Failure::Trap(error.into()))?;
@@ -1331,16 +1500,18 @@ fn compile(
 /// A script compiled to be linked into a store at the link state the store
 /// had when it was compiled (docs/lazy-compilation.md, "Linked script
 /// units"): its data goes at `data_start`, its functions after the code
-/// tables' `table_length` entries, and it may name the `names` canonical
-/// names linked before it. Its code embeds all three, so it links only into
-/// a store in that state; its native code can be cached for any such store.
+/// tables' `table_length` entries, and it may name the canonical names
+/// linked or registered at run time before it (their digest). Its code
+/// embeds all three, so it links only into a store in that state; its native
+/// code can be cached for any such store.
 pub struct ScriptUnit {
     pub wasm: Vec<u8>,
     pub data: Vec<u8>,
     pub names: Vec<(u32, Vec<u8>)>,
     pub data_start: u32,
     pub table_length: u32,
-    pub names_before: u32,
+    /// The `names_digest` of the store it was compiled against.
+    pub names_digest: [u8; 32],
 }
 
 /// The parts of a store's link state a script unit depends on. Its data
@@ -1348,15 +1519,15 @@ pub struct ScriptUnit {
 /// the placement does not depend on the data's size.
 fn link_state(
     store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
-) -> Result<(wasmtime::Instance, wasmtime::Memory, std::sync::Arc<Vec<(u32, Vec<u8>)>>, u32, u32)> {
+) -> Result<(wasmtime::Instance, wasmtime::Memory, [u8; 32], u32, u32)> {
     let runtime = store.as_context().data().dynamic.as_ref().context("dynamic state")?.runtime;
     let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
-    let names = link_names(store, runtime, memory)?;
+    let digest = names_digest(store, runtime, memory)?;
     let table_length = runtime
         .get_table(&mut *store, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*store) as u32);
     let data_start = u32::try_from(memory.data_size(&*store))?;
-    Ok((runtime, memory, names, data_start, table_length))
+    Ok((runtime, memory, digest, data_start, table_length))
 }
 
 /// Compile `source` as a script (`DynamicKind::Script`) for the store's
@@ -1370,8 +1541,8 @@ pub fn compile_script_unit(
         (state.variant, state.options)
     };
     {
-        let (_, _, names, data_start, table_length) = link_state(store)?;
-        let names_before = names.len() as u32;
+        let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
+        let names = link_names(store, runtime, memory)?;
         let names_key = {
             let state = store.as_context().data().dynamic.as_ref().context("dynamic state")?;
             (state.id, state.names_generation)
@@ -1400,7 +1571,7 @@ pub fn compile_script_unit(
             Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
             Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
         };
-        Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names, data_start, table_length, names_before })
+        Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names, data_start, table_length, names_digest })
     }
 }
 
@@ -1414,9 +1585,9 @@ pub fn link_script_unit(
     unit: &ScriptUnit,
     module: &wasmtime::Module,
 ) -> Result<wasmtime::Func> {
-    let (runtime, memory, names, data_start, table_length) = link_state(store)?;
+    let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     ensure!(
-        data_start == unit.data_start && table_length == unit.table_length && names.len() as u32 == unit.names_before,
+        data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest,
         "the store is not in the link state the unit was compiled for"
     );
     // A string a map interned under its own key cannot become canonical.
@@ -1436,13 +1607,10 @@ pub fn link_script_unit(
     memory
         .write(&mut *store, data_start as usize, &unit.data)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    {
-        // The rest of the new pages is arena for later units' tables and data.
-        let end = data_start + u32::try_from(pages * 65_536)?;
-        let mut context = store.as_context_mut();
-        let state = context.data_mut().dynamic.as_mut().unwrap();
-        state.arena = ((data_start + unit.data.len() as u32 + 3) & !3, end);
-    }
+    // The rest of the new pages is arena for later units' tables and data,
+    // and for run-time names.
+    let end = data_start + u32::try_from(pages * 65_536)?;
+    set_arena(store, runtime, (data_start + unit.data.len() as u32 + 3) & !3, end)?;
     register_names(store, runtime, memory, names.as_deref().unwrap_or(&unit.names))?;
     let instance =
         wasmtime::Instance::new(&mut *store, module, &imports).map_err(|error| anyhow::anyhow!("{error:#}"))?;
@@ -1459,8 +1627,9 @@ pub fn link_script_unit(
 /// A script unit's link record for the cache: everything but its Wasm.
 pub fn encode_script_unit(unit: &ScriptUnit) -> Vec<u8> {
     let mut out = Vec::with_capacity(32 + unit.data.len());
-    out.extend(b"fslink1\0");
-    for value in [unit.data_start, unit.table_length, unit.names_before, unit.names.len() as u32] {
+    out.extend(b"fslink2\0");
+    out.extend(unit.names_digest);
+    for value in [unit.data_start, unit.table_length, unit.names.len() as u32] {
         out.extend(value.to_le_bytes());
     }
     for (offset, name) in &unit.names {
@@ -1481,10 +1650,12 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
         *at += 4;
         Some(value)
     };
-    if bytes.get(..8)? != b"fslink1\0" {
+    if bytes.get(..8)? != b"fslink2\0" {
         return None;
     }
-    let (data_start, table_length, names_before, count) = (word(&mut at)?, word(&mut at)?, word(&mut at)?, word(&mut at)?);
+    let names_digest: [u8; 32] = bytes.get(8..40)?.try_into().ok()?;
+    at = 40;
+    let (data_start, table_length, count) = (word(&mut at)?, word(&mut at)?, word(&mut at)?);
     let mut names = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let offset = word(&mut at)?;
@@ -1494,7 +1665,7 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
     }
     let length = word(&mut at)? as usize;
     let data = bytes.get(at..at + length)?.to_vec();
-    (at + length == bytes.len()).then_some(ScriptUnit { wasm: Vec::new(), data, names, data_start, table_length, names_before })
+    (at + length == bytes.len()).then_some(ScriptUnit { wasm: Vec::new(), data, names, data_start, table_length, names_digest })
 }
 
 /// The host key of the module `specifier` names from the module keyed
@@ -1736,8 +1907,9 @@ fn arena(
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
-    let (start, end) = caller.as_context().data().dynamic.as_ref().unwrap().arena;
-    if (end - start) as usize >= bytes {
+    let runtime = caller.as_context().data().dynamic.as_ref().unwrap().runtime;
+    let (start, end) = arena_bounds(caller, runtime)?;
+    if start != 0 && (end - start) as usize >= bytes {
         return Ok(start);
     }
     let pages = bytes.div_ceil(65_536).max(1) as u64;
@@ -1746,8 +1918,31 @@ fn arena(
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     let start = u32::try_from(previous * 65_536)?;
     let end = u32::try_from((previous + pages) * 65_536)?;
-    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().arena = (start, end);
+    set_arena(caller, runtime, start, end)?;
     Ok(start)
+}
+
+/// The free arena, shared with the runtime, which allocates run-time names
+/// from it (`fs_arena_allocate`): bump-allocating from one pointer keeps every
+/// name's offset above the earlier ones'.
+fn arena_bounds(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+) -> Result<(u32, u32)> {
+    Ok((
+        global_i32(caller, runtime, "fs_arena_start")? as u32,
+        global_i32(caller, runtime, "fs_arena_end")? as u32,
+    ))
+}
+
+fn set_arena(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    start: u32,
+    end: u32,
+) -> Result<()> {
+    set_global_i32(caller, runtime, "fs_arena_start", start)?;
+    set_global_i32(caller, runtime, "fs_arena_end", end)
 }
 
 /// Allocate arena space that is not handed to a unit.
@@ -1757,33 +1952,24 @@ fn allocate(
     bytes: usize,
 ) -> Result<u32> {
     let start = arena(caller, memory, bytes)?;
-    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().arena.0 += (bytes as u32 + 3) & !3;
+    let runtime = caller.as_context().data().dynamic.as_ref().unwrap().runtime;
+    let (_, end) = arena_bounds(caller, runtime)?;
+    set_arena(caller, runtime, start + ((bytes as u32 + 3) & !3), end)?;
     Ok(start)
 }
 
-/// The names a program and its earlier dynamic units made canonical: those
-/// in the runtime's linked-unit name table.
-fn link_names(
+/// Entries `from..to` of the linked-unit name table: (offset, UTF-16 bytes).
+fn read_names(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
-) -> Result<std::sync::Arc<Vec<(u32, Vec<u8>)>>> {
-    let table = global_i32(caller, runtime, "fs_unit_names")? as u32;
-    if table == 0 {
-        return Ok(Default::default());
-    }
+    from: usize,
+    to: usize,
+) -> Result<Vec<(u32, Vec<u8>)>> {
+    let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
     let data = memory.data(&*caller);
-    let count = read_u32(data, table as usize)?;
-    // The table only grows (`register_names`) or moves, so the same address
-    // and count mean the same names.
-    if let Some((at, cached, names)) = &caller.as_context().data().dynamic.as_ref().unwrap().names {
-        if *at == table && *cached == count {
-            return Ok(names.clone());
-        }
-    }
-    let table = table as usize;
-    let mut names = Vec::with_capacity(count as usize);
-    for i in 0..count as usize {
+    let mut names = Vec::with_capacity(to.saturating_sub(from));
+    for i in from..to {
         let offset = read_u32(data, table + 4 + i * 8)?;
         let length = read_u32(data, table + 8 + i * 8)? as usize;
         let start = offset as usize;
@@ -1792,12 +1978,105 @@ fn link_names(
             data.get(start..start + length * 2).context("name out of bounds")?.to_vec(),
         ));
     }
-    let names = std::sync::Arc::new(names);
+    Ok(names)
+}
+
+/// The linked-unit name table's address and entry count.
+fn name_table(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+) -> Result<(u32, u32)> {
+    let table = global_i32(caller, runtime, "fs_unit_names")? as u32;
+    if table == 0 {
+        return Ok((0, 0));
+    }
+    Ok((table, read_u32(memory.data(&*caller), table as usize)?))
+}
+
+/// The names a program, its earlier dynamic units and its run-time names
+/// made canonical (the linked-unit name table), which requests share. The
+/// table only grows, by the host's `register_names` and the runtime's
+/// `fs_runtime_name`, and keeps its order when either moves it, so the
+/// store's list is extended by the entries added since it was last read,
+/// in place and in the same generation (`DynamicRequest::names_key`): the
+/// compiler threads' layers then grow by those entries too. A list that no
+/// longer matches the table's start is read again in a new generation.
+fn link_names(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+) -> Result<std::sync::Arc<Vec<(u32, Vec<u8>)>>> {
+    let (table, count) = name_table(caller, runtime, memory)?;
+    if table == 0 {
+        return Ok(Default::default());
+    }
+    let cached = caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names.take();
+    let (mut names, fresh) = match cached {
+        Some((_, cached, names)) if cached == count => {
+            caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names = Some((table, count, names.clone()));
+            return Ok(names);
+        }
+        Some((_, cached, names)) if cached < count && cached as usize == names.len() => {
+            // The last entry read must still be where it was.
+            let last = match names.last() {
+                Some((offset, _)) => {
+                    let at = table as usize + 4 + (cached as usize - 1) * 8;
+                    read_u32(memory.data(&*caller), at)? == *offset
+                }
+                None => true,
+            };
+            if last { (names, false) } else { (Default::default(), true) }
+        }
+        _ => (Default::default(), true),
+    };
+    let from = if fresh { 0 } else { names.len() };
+    let added = read_names(caller, runtime, memory, from, count as usize)?;
+    // The store's cache is the only holder once requests are done.
+    std::sync::Arc::make_mut(&mut names).extend(added);
     let mut context = caller.as_context_mut();
     let state = context.data_mut().dynamic.as_mut().unwrap();
-    state.names = Some((table as u32, count, names.clone()));
-    state.names_generation += 1;
+    if fresh {
+        state.names_generation += 1;
+    }
+    state.names = Some((table, count, names.clone()));
     Ok(names)
+}
+
+/// The digest of the linked-unit name table (`State::names_digest`), hashing
+/// only the entries added since the last call, from memory in place.
+fn names_digest(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+) -> Result<[u8; 32]> {
+    use sha2::Digest;
+    let (table, count) = name_table(caller, runtime, memory)?;
+    let (table, count) = (table as usize, count as usize);
+    let (read, previous) = {
+        let state = caller.as_context().data().dynamic.as_ref().unwrap();
+        (state.digest_read, state.names_digest)
+    };
+    if count <= read {
+        return Ok(previous);
+    }
+    let data = memory.data(&*caller);
+    let mut digest = sha2::Sha256::new();
+    digest.update(previous);
+    for i in read..count {
+        let offset = read_u32(data, table + 4 + i * 8)?;
+        let length = read_u32(data, table + 8 + i * 8)? as usize;
+        let start = offset as usize;
+        digest.update(offset.to_le_bytes());
+        digest.update((length as u32 * 2).to_le_bytes());
+        digest.update(data.get(start..start + length * 2).context("name out of bounds")?);
+    }
+    let digest: [u8; 32] = digest.finalize().into();
+    let mut context = caller.as_context_mut();
+    let state = context.data_mut().dynamic.as_mut().unwrap();
+    state.names_digest = digest;
+    state.digest_read = count;
+    Ok(digest)
 }
 
 /// Add a unit's new names to the linked-unit name table and hash index. Both
@@ -1813,41 +2092,41 @@ fn register_names(
         return Ok(());
     }
     let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
+    // The store's list, brought up to date and owned, so that the names can
+    // be appended to it in place below.
     let existing = link_names(caller, runtime, memory)?;
-    // Owned, so that the names can be appended in place below: the store's
-    // cache is the only other holder once requests are done.
     caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names = None;
     let mut existing = std::sync::Arc::try_unwrap(existing).unwrap_or_else(|shared| (*shared).clone());
-    let count = existing.len() + names.len();
+    let first = existing.len();
+    let count = first + names.len();
     if global_i32(caller, runtime, "fs_unit_data_start")? == 0 {
         set_global_i32(caller, runtime, "fs_unit_data_start", names[0].0)?;
     }
+    if let Some((last, _)) = existing.last() {
+        ensure!(names.iter().all(|(offset, _)| offset > last), "names out of order");
+    }
     // The ordered table: count, then (offset, length) pairs by offset.
-    let capacity = caller.as_context().data().dynamic.as_ref().unwrap().table_capacity as usize;
+    let capacity = global_i32(caller, runtime, "fs_unit_names_capacity")? as usize;
     let table = if table != 0 && capacity >= count {
         table
     } else {
         let capacity = (count * 2).max(64);
-        let table = allocate(caller, memory, 4 + capacity * 8)? as usize;
-        caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().table_capacity = capacity as u32;
-        let mut bytes = Vec::with_capacity(existing.len() * 8);
-        for (offset, name) in &existing {
-            bytes.extend(offset.to_le_bytes());
-            bytes.extend((name.len() as u32 / 2).to_le_bytes());
+        let moved = allocate(caller, memory, 4 + capacity * 8)? as usize;
+        set_global_i32(caller, runtime, "fs_unit_names_capacity", capacity as u32)?;
+        if first != 0 {
+            let entries = memory.data(&*caller)[table + 4..table + 4 + first * 8].to_vec();
+            memory
+                .write(&mut *caller, moved + 4, &entries)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
         }
-        memory
-            .write(&mut *caller, table + 4, &bytes)
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        set_global_i32(caller, runtime, "fs_unit_names", table as u32)?;
-        table
+        set_global_i32(caller, runtime, "fs_unit_names", moved as u32)?;
+        moved
     };
     let mut entries = Vec::with_capacity(names.len() * 8);
     for (offset, name) in names {
-        ensure!(existing.last().is_none_or(|(last, _)| last < offset), "names out of order");
         entries.extend(offset.to_le_bytes());
         entries.extend((name.len() as u32 / 2).to_le_bytes());
     }
-    let first = existing.len();
     memory
         .write(&mut *caller, table + 4 + first * 8, &entries)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -1863,9 +2142,10 @@ fn register_names(
     if size == 0 {
         return Ok(());
     }
-    let state_count = caller.as_context().data().dynamic.as_ref().unwrap().index_count as usize;
-    let (index, size) = if state_count != 0 && (count * 2) <= size {
-        (global_i32(caller, runtime, "fs_unit_index_offset")? as usize, size)
+    let state_count = global_i32(caller, runtime, "fs_unit_index_count")? as usize;
+    if state_count != 0 && (count * 2) <= size {
+        let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
+        insert(caller, memory, index, size, names)?;
     } else {
         // Rebuild with every name at a load of at most one quarter.
         let slots = count * 4;
@@ -1875,16 +2155,12 @@ fn register_names(
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
         set_global_i32(caller, runtime, "fs_unit_index_size", slots as u32)?;
-        caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().index_count = 0;
-        insert(caller, memory, index, slots, &existing[..first])?;
-        (index, slots)
-    };
-    insert(caller, memory, index, size, names)?;
-    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().index_count = count as u32;
+        insert(caller, memory, index, slots, &existing)?;
+    }
+    set_global_i32(caller, runtime, "fs_unit_index_count", count as u32)?;
     Ok(())
 }
 
-/// Insert names into a linear-probing index laid out as `lookups::string_index`.
 fn insert(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     memory: wasmtime::Memory,

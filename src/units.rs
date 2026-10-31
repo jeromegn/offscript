@@ -2024,8 +2024,9 @@ pub struct DynamicRequest {
     pub in_parameter_expressions: bool,
     pub parameters: String,
     pub body: String,
-    /// Names the program has already made canonical: its units' and earlier
-    /// dynamic units'. The runtime's own come from the manifest. Shared with
+    /// Names the program has already made canonical: its units', earlier
+    /// dynamic units' and its run-time names. The runtime's own come from the
+    /// manifest. Shared with
     /// the store's cache of them (`dynamic::link_names`).
     pub names: std::sync::Arc<Vec<(u32, Vec<u8>)>>,
     /// Which store's names these are, and the generation of its name list:
@@ -3314,6 +3315,78 @@ mod tests {
                 stdout
             })
             .collect()
+    }
+
+    /// Keys a script created at run time (JSON.parse, computed keys, a
+    /// global property) become run-time names (fs_runtime_name), so a later
+    /// dynamic unit that names them directly gets the same keys: reads,
+    /// writes, `in`, descriptors, delete, prototypes, globals, `with`,
+    /// spread and Proxy targets, without duplicate keys. Inline page scripts
+    /// reading a JSON-created config were refused before. (The bug lane's
+    /// acceptance test, branch agent/realworld-bugs-late-names.)
+    #[test]
+    fn dynamic_units_find_keys_maps_created_at_run_time() {
+        let script = r#"// Run-time keys: JSON.parse, computed keys, split, global properties.
+var config = JSON.parse('{"apiKeyZz": 7, "nested": {"flagQq": true, "listWw": [1, 2]}, "dropMe": 1, "order1": "a"}');
+var counts = {}; "alphaX betaX gammaX".split(" ").forEach(function (w, i) { counts[w + "Zz"] = i; });
+var proto = JSON.parse('{"protoKeyZz": "inherited", "methodZz": null}');
+proto.methodZz = function () { return "called " + this.selfZz; };
+var child = Object.create(proto); child["self" + "Zz"] = "child";
+globalThis["glob" + "Zz"] = 5;
+var accessor = {}; Object.defineProperty(accessor, "get" + "Zz", { get: function () { return "got"; }, enumerable: true, configurable: true });
+var target = JSON.parse('{"proxiedZz": 3}');
+var src = "var out = [];\nfunction add(label, value) { out.push(label + \"=\" + (typeof value === \"object\" && value !== null ? JSON.stringify(value) : String(value))); }\nadd(\"read\", config.apiKeyZz);\nadd(\"nested\", config.nested.flagQq + \",\" + config.nested.listWw.length);\nconfig.apiKeyZz = 8;\nadd(\"write\", config.apiKeyZz + \" \" + Object.keys(config).join(\"|\"));\nadd(\"computed\", config[\"apiKey\" + \"Zz\"]);\nadd(\"in\", (\"apiKeyZz\" in config) + \" \" + config.hasOwnProperty(\"apiKeyZz\") + \" \" + Object.prototype.hasOwnProperty.call(config, \"apiKey\" + \"Zz\"));\nadd(\"descriptor\", Object.getOwnPropertyDescriptor(config, \"apiKeyZz\"));\nadd(\"delete\", (delete config.dropMe) + \" \" + (\"dropMe\" in config) + \" \" + Object.keys(config).join(\"|\"));\nconfig.newKeyZz = 1;\nadd(\"json\", JSON.stringify(config));\nadd(\"counts\", counts.alphaXZz + counts.betaXZz + counts.gammaXZz);\ncounts.betaXZz += 10;\nadd(\"counts2\", JSON.stringify(counts));\nadd(\"proto\", child.protoKeyZz + \" \" + child.methodZz() + \" \" + (\"protoKeyZz\" in child) + \" \" + child.hasOwnProperty(\"protoKeyZz\"));\nadd(\"global\", globZz + \" \" + typeof globZz + \" \" + globalThis.globZz);\nglobZz = 6;\nadd(\"global2\", globZz + \" \" + globalThis[\"glob\" + \"Zz\"]);\nadd(\"accessor\", accessor.getZz);\nvar { apiKeyZz, order1 } = config;\nadd(\"destructure\", apiKeyZz + order1);\nadd(\"assign\", Object.assign({}, config).apiKeyZz);\nadd(\"spread\", ({ ...config }).apiKeyZz);\nadd(\"optional\", config?.nested?.flagQq);\nwith (config) { add(\"with\", apiKeyZz); }\nvar p = new Proxy(target, {}); add(\"proxy\", p.proxiedZz);\np.proxiedZz = 4; add(\"proxy2\", target.proxiedZz + \" \" + Object.keys(target).join());\nObject.defineProperty(config, \"apiKeyZz\", { value: 9, writable: false });\nadd(\"define\", config.apiKeyZz + \" \" + Object.getOwnPropertyDescriptor(config, \"apiKeyZz\").writable);\nvar fresh = { apiKeyZz: 1 }; fresh.flagQq = 2; add(\"fresh\", JSON.stringify(fresh));\nvar parsedAgain = JSON.parse('{\"apiKeyZz\": 11}'); add(\"parsedAgain\", parsedAgain.apiKeyZz + \" \" + Object.keys(parsedAgain));\nvar keys = []; for (var k in config) keys.push(k); add(\"forin\", keys.join(\"|\"));\nprint(out.join(\"\\n\"));\n";
+(0, eval)(src);
+"#;
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[script, "print(1);"]);
+            assert_eq!(outputs[0], "read=7\nnested=true,2\nwrite=8 apiKeyZz|nested|dropMe|order1\ncomputed=8\nin=true true true\ndescriptor={\"value\":8,\"writable\":true,\"enumerable\":true,\"configurable\":true}\ndelete=true false apiKeyZz|nested|order1\njson={\"apiKeyZz\":8,\"nested\":{\"flagQq\":true,\"listWw\":[1,2]},\"order1\":\"a\",\"newKeyZz\":1}\ncounts=3\ncounts2={\"alphaXZz\":0,\"betaXZz\":11,\"gammaXZz\":2}\nproto=inherited called child true false\nglobal=5 number 5\nglobal2=6 6\naccessor=got\ndestructure=8a\nassign=8\nspread=8\noptional=true\nwith=8\nproxy=3\nproxy2=4 proxiedZz\ndefine=9 false\nfresh={\"apiKeyZz\":1,\"flagQq\":2}\nparsedAgain=11 apiKeyZz\nforin=apiKeyZz|nested|order1|newKeyZz\n", "{options:?}");
+        }
+    }
+
+    /// Run-time names (docs/object-model.md): keys that look like numbers
+    /// keep array-index order; a parse's key cache meets a key registered
+    /// since; keys past the budget (16,384 names) and longer than 64 units
+    /// stay map-local beside registered ones without duplicate keys; and
+    /// eval code names a run-time name, while one naming a key that stayed
+    /// map-local is refused (TypeError) rather than compiled wrong.
+    #[test]
+    fn runtime_names_order_budget_and_later_units() {
+        let script = r#"function show() { print(Array.prototype.join.call(arguments, ' ')); }
+var o = {}; o['b'] = 1; o[String(10)] = 2; o['2'] = 3; o['x' + 1] = 4; o['4294967295'] = 5; o['01'] = 6;
+show(Object.keys(o).join());
+var j = JSON.parse('{"b":1,"10":2,"2":3,"4294967294":4,"-1":5,"1.5":6}');
+show(Object.keys(j).join(), JSON.stringify(j));
+var key = function (prefix, i) { return prefix + i; };
+var first = JSON.parse('{"cacheQq": 1}');
+var other = {}; other[key('cache', 'Rr')] = 2;
+var second = JSON.parse('{"cacheRr": 3, "cacheQq": 4}');
+show(first[key('cache', 'Qq')], other[key('cache', 'Rr')], second[key('cache', 'Rr')], Object.keys(second).join());
+var big = {}, many = [];
+for (var i = 0; i < 20000; i++) { big[key('n', i)] = i; var m = {}; m[key('m', i)] = i; many.push(m); }
+var long = 'L'.repeat(70); big[long] = 'long';
+var sum = 0;
+for (var i = 0; i < 20000; i++) sum += big[key('n', i)] + many[i][key('m', i)];
+show(Object.keys(big).length, sum, big[long], key('n', 19999) in big, Object.keys(many[19999]).join());
+delete big[key('n', 19999)]; delete big[key('n', 5)];
+show(Object.keys(big).length, key('n', 19999) in big, key('n', 5) in big, big[key('n', 6)], big[key('n', 19998)]);
+(0, eval)('show(big.n7, many[3].m3, second.cacheRr, other.cacheRr, big[long], JSON.stringify(Object.keys(big).slice(0, 2)))');
+try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
+"#;
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, crate::JavascriptOptions::default()] {
+            let outputs = run_units(options, &[script, "print(1);"]);
+            assert_eq!(
+                outputs[0],
+                "2,10,b,x1,4294967295,01\n\
+                 2,10,4294967294,b,-1,1.5 {\"2\":3,\"10\":2,\"4294967294\":4,\"b\":1,\"-1\":5,\"1.5\":6}\n\
+                 1 2 3 cacheRr,cacheQq\n\
+                 20001 399980000 long true m19999\n\
+                 19999 false false 6 19998\n\
+                 7 3 3 2 long [\"n0\",\"n1\"]\n\
+                 TypeError\n",
+                "{options:?}"
+            );
+        }
     }
 
     /// Everything of a baseline that forking a unit reads.
