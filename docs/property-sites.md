@@ -3,7 +3,88 @@
 Lane: performance-8. Named property reads, method reads and stores get a
 private 24-byte cell each (`lookups::read_sites`, docs/object-model.md "How
 lookups use it"). This note covers where those cells now apply and what they
-cache.
+cache. The sections after the summary follow the branch's commits; their
+numbers were taken at each step, on trunk `52b4fc1e`.
+
+## Summary
+
+Release builds on trunk `60e0f4c6` against this branch rebased onto it,
+user-space instructions per iteration (N iterations minus zero, the default
+`run` of a `.js` file, which links it as a script unit as Bowser does):
+
+| Workload | Trunk | Branch | Change |
+| --- | ---: | ---: | ---: |
+| `tooling-acorn` | 15.84 G | 7.43 G | -53% |
+| `tooling-babel-parser` | 27.80 G | 9.62 G | -65% |
+| `octane-typescript` (one iteration) | 60.55 G | 26.29 G | -57% |
+| `tooling-esprima` | 17.14 G | 10.24 G | -40% |
+| `tooling-source-map` | 15.95 G | 13.34 G | -16% |
+| `app-classes` | 750.7 M | 611.7 M | -19% |
+| `app-json` | 6.594 G | 5.979 G | -9.3% |
+| `app-objects` | 2.599 G | 2.482 G | -4.5% |
+| `micro-props` | 138.8 M | 91.3 M | -34% |
+
+Per operation, instructions per iteration of `for (...) { BODY }` in a
+function minus the empty loop (`t = i`, 137-138), unit mode, release
+(`o = new P(1, 2)` with `P.prototype.m`; `c = new K9()` nine classes deep
+with `mN` on the N-th; `big` an 80-key dictionary):
+
+| Kind | Body | Trunk | Branch |
+| --- | --- | ---: | ---: |
+| own read | `t = o.x` | 65 | 28 |
+| own store | `o.x = i` | 361 | 183 |
+| dictionary own read | `t = big.k40` | 442 | 12 |
+| dictionary store | `big.k40 = i` | 1,081 | 273 |
+| prototype read | `t = o.m` | 714 | 239 |
+| method call, prototype | `t = o.m()` | 883 | 232 |
+| class method, 1 / 4 / 7 / 9 levels up | `t = c.m9()` ... `c.m1()` | 869 / 1,699 / 2,533 / 3,087 | 289 / 747 / 881 / 969 |
+| `Object.prototype` read, 2 levels up | `t = o.hasOwnProperty` | 877 | 417 |
+| first store in a constructor | `new K(o)` minus `new E(o)` | 1,971 | 407 |
+| constructor with 2 / 6 stores | `new P(i, o)`, `new Q(i)` | 4,085 / 10,052 | 2,130 / 3,247 |
+| three adds to a literal | `t = {}; t.a = i; t.b = i; t.c = i` | 4,635 | 1,311 |
+| keyed read, keyed store | `o[keys[i & 1]]`, `= i` | 1,589 / 1,812 | 637 / 1,047 |
+| `hasOwnProperty` | `o.hasOwnProperty('x')` | 2,416 | 888 |
+| function property | `t = P.prototype` | 588 | 416 |
+| string / Array length | `s.length`, `a.length` | 320 / 315 | 217 / 112 |
+| string method | `s.charCodeAt(1)` | 2,744 | 739 |
+| getter on a literal | `t = g.v` | 722 | 598 |
+| 4 shapes at one site | `t = objs[i & 3].x` | 663 | 553 |
+| literal, `in` | `{a: i, b: o}`, `'x' in o` | 962 / 166 | 968 / 167 |
+
+The perf gate's Zoo drivers (whole modules, which had cells before this
+branch), same trunk: deltablue -18.2% instructions, richards -13.5%,
+raytrace -6.1%, splay -4.5%, crypto -1.3%, navier-stokes 0.0%; whole-module
+compiles +0.1-0.5% instructions, the minimal program's Wasm +0.5% (4.3 KB of
+runtime code). Splay's wall-clock score fell 16% in that run, but its GC
+counters (collections, surviving bytes) are identical to trunk's and
+alternating runs of one binary on the loaded host scored 967-1,979.
+
+Units pay for their cells in code: each site passes its cell's address
+(`i32.const`), about 5 bytes. `tooling-acorn`'s unit grows 2.5% (947 KB ->
+971 KB) and its compile 4.5% (1.86 G -> 1.94 G instructions);
+`octane-typescript`'s 3.7% (3.98 MB -> 4.12 MB) and 4.2%. The cells
+themselves are zeroed memory after the unit's data, 24 bytes a site (at
+about 5 code bytes a site, TypeScript's 149 KB suggest some 30 K sites,
+0.7 MB of cells, resident as they are written).
+
+What remains, by kind:
+
+- **Object creation** (`new E(o)` is 1,390 instructions with no property at
+  all; a literal's two transitions and three allocations) belongs to the
+  object-model lane, as does the values array a first property allocates.
+- **Hits are dependent loads**: Object, map, shape, keys, values; the
+  object-model proposal's folded layout removes two of them. Wasmtime's GC
+  array accesses cost about 15 instructions each for their bounds checks.
+- **Deep prototype reads** walk the prototype pointers to the holder, about
+  35 instructions a level, because the cell cannot hold the holder itself.
+- **Adds that shadow a writable prototype property**, and anything whose
+  chain holds a Proxy or another exotic object, take the general path.
+- **Polymorphic own reads** (one site, several shapes with the name at
+  different slots) re-find the slot through the shared slot cache; the
+  profiles of the target workloads show few (TypeScript about 0.1 M of
+  59 M own reads per iteration), so there is no per-site polymorphic cache.
+- **Name-keyed variables** (`get_variable_slow`, `variablemap_get`) and call
+  dispatch are now larger than property access in these profiles.
 
 ## Script units
 
@@ -263,12 +344,12 @@ Anything else, including a transition that is not the shape's last one,
 misses to `set_property_value_miss`, which also consults the chain cache.
 
 Per `new` (unit mode, `t = new K(o)` minus `t = new E(o)` with an empty `E`,
-release): the first store costs 1,973 instructions on trunk; 667 with the
-third step's add cache and 415 with this path (test262-profile build), of
-which the values array's allocation is most. Per iteration, test262-profile
-build: `tooling-acorn` -1.5%, `tooling-babel-parser` -2.1%,
-`octane-typescript` -0.15%; `micro-props` +1.3% (its own stores pay for the
-longer function).
+release): the first store costs 1,973 instructions on trunk `52b4fc1e`, 667
+with the third step's add cache and 407 with this path (on trunk
+`60e0f4c6`: 1,971 -> 407), of which the values array's allocation is most.
+Per iteration, test262-profile build: `tooling-acorn` -1.5%,
+`tooling-babel-parser` -2.1%, `octane-typescript` -0.15%; `micro-props`
++1.3% (its own stores pay for the longer function).
 
 Not cached: an add whose prototype has the name as a writable data property
 (`K.prototype.o = null; this.o = o` shadows it). That needs attribute changes
