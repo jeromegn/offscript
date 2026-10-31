@@ -66,3 +66,73 @@ Full evidence: `warm-compact-first/{REPORT.md,results.json,summary.json,plan.jso
 sha256.json}`, with raw per-trial logs. The initial result leaves the explicit
 lazy-over-eager goal open. Shared-stub/runtime work and a separately named full
 tier are follow-up hypotheses, not claimed improvements.
+
+## Supplementary cached QuickJS control
+
+The corrected v3 fixture also runs as a classic global script from prepared
+QuickJS bytecode. This materially changes the large-startup comparison: source
+compilation on every QuickJS process is not its only possible deployment model.
+No Ferro row was measured in this supplementary window, so it establishes the
+cached-QJS baseline rather than a final interleaved engine ranking.
+
+Controller `e25f62dc1e5cd7e4883f2f081f6b1a9b61ba657c` (SHA256
+`6c19b4c0519f53081b6fedb3239b02de036f1737d58c7d4e48e97d8a72cce0eb`)
+ran all36 trials successfully with zero active-build observations. The stock
+binary above uses `--script`; helper source and known-bytecode modes share the
+same pinned core/flags and helper executable SHA256
+`d649716e11435ed4080db2a1b49a27f00bedfa622ae99608c2fdbb595e322285`.
+The v3 source manifest is SHA256
+`951f2cfec95f96ec90fa5d9babc716248a980426422d33150d9761aaf5f97c9e`.
+All rows use identical programs, common prepared cwd, CPU9/controller0 and
+normal TIMINGS=0; the helper requires exact source1/bytecode0 top-level compile
+proofs as well as successful exit, output and milestone checks.
+
+Each cell is a three-trial median, stock source / helper source / known bytecode.
+
+| Program | First JS ms | First result ms | Program done ms | Chain exit ms | Instructions M | Peak MiB |
+| --- | --- | --- | --- | --- | --- | --- |
+| Network startup | 1.950 / 1.966 / 0.976 | 2.124 / 2.166 / 1.186 | 2.129 / 2.171 / 1.186 | 8.460 / 8.449 / 7.440 | 22.171 / 22.171 / 7.499 | 4.004 / 4.012 / 3.707 |
+| YouTube base startup | 141.264 / 141.025 / 19.159 | 145.121 / 144.989 / 23.965 | 145.130 / 144.999 / 23.976 | 160.109 / 160.458 / 37.281 | 1909.492 / 1909.385 / 180.880 | 34.852 / 34.859 / 26.441 |
+| Acorn/jQuery | 9.613 / 9.896 / 2.319 | 317.073 / 319.028 / 296.160 | 1556.964 / 1556.601 / 1605.806 | 1698.278 / 1700.311 / 1750.812 | 21146.650 / 21153.955 / 21192.374 | 152.777 / 152.801 / 151.813 |
+
+Bytecode reaches Acorn's first parse result sooner, but does not improve the
+complete program in this sample. First verified medians are462.104/463.417/
+451.514ms and the later three-parse batch medians are1094/1095/1143ms. Both the
+favorable first milestone and unfavorable later work remain visible; the bounded
+retained-first-AST behavior is unchanged. Full ranges, cycles, CPU and receipt
+intervals are in `warm-classic-qjs-first/summary.json`.
+
+Known bytecode is explicit artifact distribution, with full controller SHA
+preflight outside per-process clocks and no source reopening by the loader.
+It does not implement Ferro's automatic source-keyed invalidation policy.
+Preparation compilation/serialization/fsync costs are separate, not free:
+the helper's functional diagnostic preparation records include base1.895G
+instructions/43.90MiB HWM. Those preparation wall observations are not normal
+timing claims. Base artifacts occupy9,632,521bytes versus2,678,079source bytes;
+Acorn1,092,248 versus537,265bytes, retaining source/debug information. No OS
+cache flush was performed. Full evidence is `warm-classic-qjs-first/` and the
+separate `qjs-classic-validation/run-2/` artifact index under the campaign root.
+
+## Incomplete batch-size cohorts
+
+The borrowed release's exploratory runtime-only source-cold base observations
+were eager24.549s/1016.86MiB, lazy16KiB12.021s/395.00MiB,
+lazy64KiB13.798s/400.72MiB and lazy256KiB19.011s/406.21MiB. These are single
+observations, not repeated latency claims. Batch modules include3679/5306/10102
+functions respectively, so smaller batches reduce uncalled-neighbor compilation
+for this startup. Acorn uses all361 deferred functions at every tested size.
+
+The 16KiB learned series stopped on its first base visit:28 hits/3 compiler
+attempts. A separately prepared64/256KiB cohort then stopped on base256
+repetition3:2 hits/4 attempts,74.419G instructions and6.470s chain exit, despite
+successful guest output. All successful visits and both failed samples remain;
+neither incomplete cohort is summarized using only successful rows.
+
+Read-only record comparison recovered originals only after exact population-SHA
+matching. In the256KiB failure, batch starts/table lengths matched, but positive
+canonical-name dependencies moved4bytes, correctly rejecting embedded addresses.
+Equal rounded batch starts alone do not prove stable runtime-name dependencies.
+The lazy-over-eager goal remains open; final balanced selection needs robust
+fresh-process coverage and repeated cold/warm evidence on the final candidate.
+See `batch-cold-screen-first/REPORT.md`, `batch-warm-screen-first/` and
+`batch-warm-64-256-independent/{REPORT.md,forensics-b256/comparison.json}`.
