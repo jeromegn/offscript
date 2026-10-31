@@ -88,8 +88,10 @@ where
 
 /// Rewrites the program's global reads. `program`: the functions that are
 /// the program's own in a whole module or runtime (None: all of them, a
-/// unit).
-pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>) -> Stats {
+/// unit). `lexical`: the global lexical names the script itself declares,
+/// whose records would always be null (their reads and writes keep the
+/// runtime's calls).
+pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>) -> Stats {
     let mut stats = Stats::default();
     let mut names = BTreeMap::<i32, Uses>::new();
     for function in module.functions_mut() {
@@ -100,7 +102,7 @@ pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>) ->
         }
         let mut references = BTreeSet::new();
         global_references(&function.body.borrow(), &mut references);
-        let mut rewrite = Rewrite { names: &mut names, references: &references, stats: &mut stats };
+        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, stats: &mut stats };
         rewrite.list(&mut function.body.borrow_mut());
     }
     for (&name, uses) in &names {
@@ -152,6 +154,7 @@ fn global_references(list: &[W], references: &mut BTreeSet<String>) {
 struct Rewrite<'a> {
     names: &'a mut BTreeMap<i32, Uses>,
     references: &'a BTreeSet<String>,
+    lexical: &'a BTreeSet<i32>,
     stats: &'a mut Stats,
 }
 
@@ -163,6 +166,7 @@ impl Rewrite<'_> {
                 W::Call(callee) if callee == READ => {
                     if let Some(&W::I32Const(name)) = out.last()
                         && name > 0
+                        && !self.lexical.contains(&name)
                     {
                         out.pop();
                         out.push(W::call(format!("${}", reader(name))));
@@ -174,6 +178,7 @@ impl Rewrite<'_> {
                 W::Call(callee) if callee == RESOLVE => {
                     if let Some(&W::I32Const(name)) = out.last()
                         && name > 0
+                        && !self.lexical.contains(&name)
                     {
                         out.pop();
                         out.push(W::call(format!("${}", resolver(name))));
@@ -186,6 +191,7 @@ impl Rewrite<'_> {
                 W::Call(callee) if callee == REFERENCE_GET => {
                     if let [.., W::LocalGet(reference), W::I32Const(name)] = out.as_slice()
                         && *name > 0
+                        && !self.lexical.contains(name)
                         && self.references.contains(reference)
                     {
                         let name = *name;
@@ -202,7 +208,7 @@ impl Rewrite<'_> {
                 W::Call(callee) if callee == REFERENCE_PUT => {
                     let at = (out.len().saturating_sub(4)..out.len().saturating_sub(1)).rev().find(|&at| {
                         at > 0
-                            && matches!(&out[at], W::I32Const(name) if *name > 0)
+                            && matches!(&out[at], W::I32Const(name) if *name > 0 && !self.lexical.contains(name))
                             && matches!(&out[at - 1], W::LocalGet(reference) if self.references.contains(reference))
                             && out[at + 1..].iter().all(|w| matches!(w, W::LocalGet(_) | W::Call(_)))
                     });

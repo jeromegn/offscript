@@ -1465,6 +1465,10 @@ pub struct WasmTranslator {
     /// Where the program's own functions start in `translated_functions`
     /// (the runtime's JavaScript preludes come first), when there is one.
     pub program_functions: Option<usize>,
+    /// The global lexical (`let`, `const`, `class`) names this script
+    /// declares at its top level: its references to them keep the runtime's
+    /// global reads (src/global_records.rs).
+    pub global_lexical_names: std::collections::BTreeSet<i32>,
     /// Host-supplied type hints keyed by the address of a parsed function
     /// body; translation records each matched function under its Wasm name
     /// in `translated_function_hints`.
@@ -1656,6 +1660,7 @@ impl WasmTranslator {
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             program_functions: None,
+            global_lexical_names: Default::default(),
             function_hints: HashMap::new(),
             translated_function_hints: HashMap::new(),
             strict_hinted_functions: HashSet::new(),
@@ -1963,6 +1968,7 @@ impl WasmTranslator {
                 ]);
             }
             for (name, var_type) in &lexical_names {
+                self.global_lexical_names.insert(*name);
                 self.current_function().add_instructions(vec![
                     W::local_get("$scope"), W::i32_const(*name), W::i32_const(*var_type),
                     W::call("$fs_predeclare_global_lexical"),
