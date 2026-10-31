@@ -512,6 +512,22 @@ pub(crate) fn translate_script(
     translate_script_showing(translator, script, source, None)
 }
 
+/// `translate_script` for a program's own script, returning its identity
+/// when a function of it needs its text (`jawsm::script_identity`).
+pub(crate) fn translate_user_script(
+    translator: &mut WasmTranslator,
+    script: &boa_ast::Script,
+    source: &str,
+) -> Result<Option<(u64, u32)>> {
+    let identity = translator
+        .translate_script_showing(script, source, None)
+        .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+    if let Some(identity) = identity {
+        crate::script_sources::register_identified(identity, source);
+    }
+    Ok(identity)
+}
+
 /// `translate_script` for a program's own script whose functions report
 /// `shown` rather than the parsed `source` (see `jawsm::ShownSource`).
 pub(crate) fn translate_script_showing(
@@ -1029,6 +1045,7 @@ pub(crate) fn finish_with_partition(
         legacy_wat,
         wat,
         wasm,
+        lazy_program: None,
     })
 }
 

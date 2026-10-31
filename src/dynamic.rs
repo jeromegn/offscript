@@ -1147,6 +1147,9 @@ pub(crate) struct State {
     /// Host keys of the modules compiled into this store; a module is
     /// compiled once, and later imports get its key.
     modules: std::collections::HashSet<String>,
+    /// The lazily compiled program linked into this store (lazy.rs), found
+    /// and pinned at instantiation, before its first lazy call.
+    lazy: Option<std::sync::Arc<crate::lazy::Program>>,
 }
 
 impl State {
@@ -1170,6 +1173,7 @@ impl State {
             names_digest: [0; 32],
             digest_read: 0,
             modules: Default::default(),
+            lazy: None,
         }
     }
 }
@@ -1191,7 +1195,10 @@ pub(crate) fn enable(
     options: crate::JavascriptOptions,
 ) -> Result<()> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    store.data_mut().dynamic = Some(Box::new(State::new(runtime, variant, options)));
+    let lazy = crate::lazy::pinned(store, &runtime).map_err(convert)?;
+    let mut state = State::new(runtime, variant, options);
+    state.lazy = lazy;
+    store.data_mut().dynamic = Some(Box::new(state));
     let compiler = wasmtime::Func::wrap(
         &mut *store,
         |mut caller: wasmtime::Caller<'_, crate::host::Host>,
@@ -1311,13 +1318,15 @@ fn compile(
     parameters: i32,
     body: i32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
-    let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     let (runtime, variant, options) = {
         let state = caller.data().dynamic.as_ref().context("dynamic state")?;
         (state.runtime, state.variant, state.options)
     };
     let kind_and_flags = kind;
     let flags = kind >> 8;
+    if kind & 0xff == crate::lazy::LAZY_KIND {
+        return compile_lazy(caller, runtime, variant, options, at as u32);
+    }
     let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
     let memory = runtime
         .get_memory(&mut *caller, "memory")
@@ -1471,6 +1480,138 @@ fn compile(
     // extends in place.
     let DynamicRequest { parameters, body, names, .. } = request;
     drop(names);
+    let entry = link_unit(caller, runtime, memory, &unit)?;
+    let state = caller.data_mut().dynamic.as_mut().unwrap();
+    if let Some(hash) = key_hash {
+        state.linked.entry(hash).or_default().push(Linked { kind_and_flags, parameters, body, entry });
+    }
+    Ok(entry)
+}
+
+/// Compile and link the batch holding lazy function `id` of the store's
+/// lazily compiled program (lazy.rs); its entry installs the batch's
+/// bodies. The program is the one whose key the program unit stored in
+/// `$fs_lazy_key` when it linked.
+fn compile_lazy(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    id: u32,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let started = std::time::Instant::now();
+    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let key = runtime
+        .get_global(&mut *caller, "global/fs_lazy_key")
+        .context("runtime without lazy compilation")?
+        .get(&mut *caller)
+        .i64()
+        .context("lazy key type")? as u64;
+    let program = {
+        let state = caller.data_mut().dynamic.as_mut().unwrap();
+        match &state.lazy {
+            Some(program) if program.key == key => program.clone(),
+            _ => {
+                let Some(program) = crate::lazy::lookup(key) else {
+                    crate::units::report(&anyhow::anyhow!("no lazily compiled program {key:016x}"));
+                    return Err(Failure::Report(UNSUPPORTED));
+                };
+                state.lazy = Some(program.clone());
+                program
+            }
+        }
+    };
+    let Some(function) = program.functions.get(id as usize) else {
+        crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
+        return Err(Failure::Report(UNSUPPORTED));
+    };
+    let batch = function.batch;
+    let text: usize = program.batches[batch as usize]
+        .iter()
+        .map(|&id| {
+            let candidate = &program.functions[id as usize].candidate;
+            (candidate.end - candidate.start) as usize
+        })
+        .sum();
+    let names = link_names(caller, runtime, memory)?;
+    let names_key = {
+        let state = caller.data().dynamic.as_ref().unwrap();
+        (state.id, state.names_generation)
+    };
+    let table_length = runtime
+        .get_table(&mut *caller, "table/fs_js_code_table")
+        .map_or(0, |table| table.size(&*caller) as usize);
+    let mut reserve = 16 * 1024 + 3 * text;
+    let mut request = crate::lazy::LazyRequest {
+        program: program.clone(),
+        batch,
+        names,
+        names_key,
+        data_start: 0,
+        table_length,
+    };
+    let compiling = std::time::Instant::now();
+    let unit = loop {
+        request.data_start = arena(caller, memory, reserve)?;
+        let reply = crate::timings::time("lazy batch", || {
+            crate::units::on_compiler_thread(|| {
+                crate::units::runtime(variant, options).map(|runtime| runtime.compile_lazy(&request))
+            })
+        })?;
+        let unit = match reply {
+            Ok(unit) => unit,
+            Err(DynamicError::Syntax(message) | DynamicError::Unsupported(message)) => {
+                crate::units::report(&anyhow::anyhow!("lazy batch {batch}: {message}"));
+                if crate::lazy::stats() {
+                    eprintln!("ferroscript-lazy: batch {batch} failed: {message}");
+                }
+                return Err(Failure::Report(UNSUPPORTED));
+            }
+        };
+        let (start, end) = arena_bounds(caller, runtime)?;
+        if unit.data.len() as u64 <= u64::from(end - start) {
+            break unit;
+        }
+        reserve = unit.data.len() + 4096;
+    };
+    let compiled = compiling.elapsed();
+    drop(request);
+    let linking = std::time::Instant::now();
+    let entry = link_unit_tier(caller, runtime, memory, &unit, crate::lazy::full_tier())?;
+    if crate::lazy::stats() {
+        eprintln!(
+            "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes",
+            program.batches[batch as usize].len(),
+            compiled.as_secs_f64() * 1e3,
+            linking.elapsed().as_secs_f64() * 1e3,
+            started.elapsed().as_secs_f64() * 1e3,
+            unit.wasm.len(),
+        );
+    }
+    Ok(entry)
+}
+
+/// Link a compiled dynamic unit into the store: check its names against
+/// the runtime's filter, compile it with Wasmtime (the quick tier), place its
+/// data, make its names canonical, instantiate it and return its entry.
+fn link_unit(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    unit: &crate::units::DynamicUnit,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    link_unit_tier(caller, runtime, memory, unit, false)
+}
+
+/// `link_unit`, compiling with the engine's full optimization when `full`.
+fn link_unit_tier(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    unit: &crate::units::DynamicUnit,
+    full: bool,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
     let names = match interned_names(memory.data(&*caller), filter, &unit.names, &unit.wasm) {
@@ -1480,8 +1621,14 @@ fn compile(
             return Err(Failure::Report(UNSUPPORTED));
         }
     };
-    let module = crate::timings::time("dynamic unit: Wasmtime compile", || crate::units::quick_module(caller.engine(), &unit.wasm))
-        .map_err(Failure::Trap)?;
+    let module = crate::timings::time("dynamic unit: Wasmtime compile", || {
+        if full {
+            wasmtime::Module::new(caller.engine(), &unit.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+        } else {
+            crate::units::quick_module(caller.engine(), &unit.wasm)
+        }
+    })
+    .map_err(Failure::Trap)?;
     let (data_start, end) = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, data_start + ((unit.data.len() as u32 + 3) & !3), end)?;
     memory
@@ -1502,10 +1649,6 @@ fn compile(
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
         .map_err(Failure::Trap)?;
-    let state = caller.data_mut().dynamic.as_mut().unwrap();
-    if let Some(hash) = key_hash {
-        state.linked.entry(hash).or_default().push(Linked { kind_and_flags, parameters, body, entry });
-    }
     Ok(entry)
 }
 

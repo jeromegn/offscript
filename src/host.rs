@@ -223,6 +223,37 @@ pub fn run_cached_program(
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
+/// Runs `source` compiled lazily (docs/lazy-compilation.md): its unit's
+/// native code and descriptors are mapped from the private cache when this
+/// build stored them for the same source and configuration, and otherwise
+/// compiled and stored; its deferred functions' batches are compiled while it
+/// runs, in either case.
+pub fn run_lazy_program(
+    source: &str,
+    lazy: &crate::lazy::LazyOptions,
+    options: RunOptions,
+) -> anyhow::Result<String> {
+    (|| -> Result<String> {
+        let js = crate::JavascriptOptions::default();
+        let engine = run_engine(&options)?;
+        let (module, _program) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
+            Some(cached) => cached,
+            None => {
+                let artifact = crate::timings::time("compile", || crate::units::compile_program_lazy(source, js, lazy))
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                crate::load_timings::mark("ferroscript");
+                let module = crate::units::cached_lazy_module_for(&engine, &artifact.wasm, source, js, lazy)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))
+                    .context("Wasmtime validation/compilation")?;
+                (module, artifact.lazy_program.context("lazy artifact descriptors")?)
+            }
+        };
+        crate::load_timings::mark("program native");
+        run_module(&engine, &module, options)
+    })()
+    .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
 /// One script of a page, in document order (`run_page`).
 pub enum PageScript<'a> {
     /// The page unit's script with this index: an external script, compiled

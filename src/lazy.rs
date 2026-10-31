@@ -1,0 +1,1256 @@
+//! Lazy compilation (docs/lazy-compilation.md, "Lazy compilation"): a
+//! program unit compiles its scripts' top level and the functions that may
+//! run at load, and each other function's body on its first call, in
+//! batches compiled as dynamic units against the running store.
+//!
+//! - **Selection** (`select`, before translation): which functions to
+//!   defer. A deferred function is an outermost ordinary function,
+//!   function expression, arrow or method whose body depends on nothing
+//!   but its own text, its strictness and the bindings it names: no direct
+//!   `eval` or `with` inside it, no `super`, no private name of an enclosing
+//!   class, no `new.target` in an arrow. Immediately invoked functions and
+//!   functions a profile says ran at load stay eager. Each records the names
+//!   its body may resolve beyond itself (its free names).
+//! - **Stubs** (`jawsm::lazy`): the function's creation is unchanged; its
+//!   body becomes a call of `fs_lazy_enter`. The binding optimizer keeps the
+//!   free names in Scope storage, as if the body were there, and reports
+//!   where each resolves from the closure's scope (`Program`).
+//! - **Batches** (`units::Runtime::compile_lazy`): deferred functions in
+//!   source order, about `batch_bytes` of text each. The first call of any
+//!   of them compiles the batch from the script's text, its free names
+//!   resolved as the stub's were, and installs each body: the closure being
+//!   called is pointed at it (and marked plain when the body is), so later
+//!   calls of that closure skip the stub.
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use anyhow::{Context, Result};
+use boa_ast::{
+    Expression, Script,
+    expression::{Call, Identifier},
+    function::{
+        ArrowFunction, ClassElement, ClassElementName, FormalParameterList, FunctionBody,
+        FunctionDeclaration, FunctionExpression,
+    },
+    operations::{ContainsSymbol, contains},
+    property::MethodDefinitionKind,
+    statement::With,
+    visitor::{VisitWith, Visitor},
+};
+use boa_interner::{Interner, Sym};
+use jawsm::lazy::{LazyCandidate, LazyKind};
+use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
+
+use crate::environments::OuterBinding;
+
+/// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
+pub(crate) const LAZY_KIND: i32 = 10;
+pub(crate) const KEY_EXPORT: &str = "ferroscript.lazy.key";
+
+/// Transfer ownership to the runtime before any user code or lazy call.
+/// The externref root lasts with the store, including stores with generic
+/// host data; one runtime accepts only one lazy program namespace.
+pub(crate) fn pin<T: 'static>(
+    store: &mut wasmtime::Store<T>,
+    runtime: &wasmtime::Instance,
+    unit: &wasmtime::Instance,
+) -> wasmtime::Result<()> {
+    let Some(key) = unit.get_global(&mut *store, KEY_EXPORT) else { return Ok(()) };
+    let key = key.get(&mut *store).i64().ok_or_else(|| wasmtime::format_err!("lazy program key type"))? as u64;
+    if let Some(previous) = pinned(store, runtime)? {
+        wasmtime::ensure!(previous.key == key, "a runtime supports only one lazy program");
+        return Ok(());
+    }
+    let program = lookup(key).ok_or_else(|| wasmtime::format_err!("lazy descriptors unavailable; retain the compiling Artifact until instantiation"))?;
+    let root = runtime.get_global(&mut *store, "global/fs_lazy_program").ok_or_else(|| wasmtime::format_err!("runtime without lazy descriptor root"))?;
+    let reference = wasmtime::ExternRef::new(&mut *store, program)?;
+    root.set(store, wasmtime::Val::ExternRef(Some(reference)))
+}
+
+pub(crate) fn pinned<T: 'static>(
+    store: &mut wasmtime::Store<T>,
+    runtime: &wasmtime::Instance,
+) -> wasmtime::Result<Option<Arc<Program>>> {
+    let Some(root) = runtime.get_global(&mut *store, "global/fs_lazy_program") else { return Ok(None) };
+    let value = root.get(&mut *store);
+    let Some(Some(reference)) = value.externref() else { return Ok(None) };
+    Ok(reference.data(&*store)?.and_then(|data| data.downcast_ref::<Arc<Program>>()).cloned())
+}
+
+/// What a host may tune; `from_env` reads the experiment's variables.
+#[derive(Clone, Debug)]
+pub struct LazyOptions {
+    /// Close a batch once its functions' text reaches this many bytes.
+    pub batch_bytes: usize,
+    /// Keep functions with less text than this eager.
+    pub min_bytes: usize,
+    /// Starts (line, column) of functions to keep eager, from a profile.
+    pub eager: Option<Arc<HashSet<(u32, u32)>>>,
+}
+
+impl Default for LazyOptions {
+    fn default() -> Self {
+        Self { batch_bytes: 64 * 1024, min_bytes: 0, eager: None }
+    }
+}
+
+impl LazyOptions {
+    /// `FERROSCRIPT_LAZY_BATCH_BYTES`, `FERROSCRIPT_LAZY_MIN_BYTES` and
+    /// `FERROSCRIPT_LAZY_EAGER` (a file of `line column` pairs, one per
+    /// line: where functions that ran at load start).
+    pub fn from_env() -> Result<Self> {
+        let mut options = Self::default();
+        let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<usize>().ok());
+        if let Some(bytes) = number("FERROSCRIPT_LAZY_BATCH_BYTES") {
+            options.batch_bytes = bytes.max(1);
+        }
+        if let Some(bytes) = number("FERROSCRIPT_LAZY_MIN_BYTES") {
+            options.min_bytes = bytes;
+        }
+        if let Some(path) = std::env::var_os("FERROSCRIPT_LAZY_EAGER") {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.to_string_lossy()))?;
+            let mut eager = HashSet::new();
+            for line in text.lines() {
+                let fields: Vec<u32> = line.split_whitespace().filter_map(|field| field.parse().ok()).collect();
+                if let [line, column, ..] = fields[..] {
+                    eager.insert((line, column));
+                }
+            }
+            options.eager = Some(Arc::new(eager));
+        }
+        Ok(options)
+    }
+}
+
+static OUT_OF_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Units compiled from now on run in another process (`compile`, Test262's
+/// separate compile step), which has no descriptors: `forced` is off.
+pub fn set_out_of_process() {
+    OUT_OF_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether program units are compiled lazily without being asked
+/// (`FERROSCRIPT_LAZY=1`): a test configuration. Such units run only in the
+/// process that compiled them, so caches keyed by source skip them.
+pub fn forced() -> bool {
+    static FORCED: OnceLock<bool> = OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var_os("FERROSCRIPT_LAZY").is_some_and(|value| value != "0"))
+        && !OUT_OF_PROCESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `FERROSCRIPT_LAZY_TIER=full`: compile batches with the engine's full
+/// optimization rather than the quick tier that code a program waits for
+/// gets (`units::quick_module`).
+pub(crate) fn full_tier() -> bool {
+    static FULL: OnceLock<bool> = OnceLock::new();
+    *FULL.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_TIER").is_ok_and(|tier| tier == "full"))
+}
+
+/// `FERROSCRIPT_LAZY_STATS=1`: what was deferred, and each batch compiled.
+pub(crate) fn stats() -> bool {
+    static STATS: OnceLock<bool> = OnceLock::new();
+    *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_LAZY_STATS").is_some())
+}
+
+/// A deferred function as selection found it.
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate {
+    pub script: u32,
+    /// Its text: bytes of the script's source, and where it starts in
+    /// UTF-16 units.
+    pub start: u32,
+    pub end: u32,
+    pub start_unit: u32,
+    pub kind: LazyKind,
+    /// A declaration whose name the script binds globally (at its top
+    /// level), which its body therefore reads globally too.
+    pub global_name: bool,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct SelectionStats {
+    pub functions: usize,
+    pub deferred: usize,
+    pub deferred_bytes: usize,
+    pub invoked: usize,
+    pub profiled: usize,
+    pub small: usize,
+    pub unsupported: usize,
+}
+
+/// The functions selection chose, keyed by the address of their parsed
+/// body as the translator looks them up.
+#[derive(Default)]
+pub(crate) struct Selection {
+    pub candidates: HashMap<usize, LazyCandidate>,
+    pub found: Vec<Candidate>,
+    pub stats: SelectionStats,
+    /// Static binding/property names a deferred body will use. They must
+    /// become canonical before user code can intern the same text locally.
+    /// Values that are only string literals stay deferred with their bodies.
+    pub names: HashSet<Sym>,
+    /// Per script: whether it has a nested-name set (no `with`, no direct
+    /// eval), and so resolves other names globally.
+    pub nested: Vec<bool>,
+}
+
+/// Byte and UTF-16 offsets of the parser's positions (line, column in code
+/// points; lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029).
+struct SourceIndex<'a> {
+    source: &'a str,
+    /// Each line's start: byte offset and UTF-16 offset.
+    lines: Vec<(usize, usize)>,
+    ascii: bool,
+}
+
+impl<'a> SourceIndex<'a> {
+    fn new(source: &'a str) -> Self {
+        let ascii = source.is_ascii();
+        let mut lines = vec![(0, 0)];
+        let mut units = 0;
+        let mut chars = source.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            units += c.len_utf16();
+            match c {
+                '\r' => {
+                    if let Some(&(_, '\n')) = chars.peek() {
+                        chars.next();
+                        units += 1;
+                    }
+                    let next = chars.peek().map_or(source.len(), |&(at, _)| at);
+                    lines.push((next, units));
+                }
+                '\n' | '\u{2028}' | '\u{2029}' => lines.push((at + c.len_utf8(), units)),
+                _ => {}
+            }
+        }
+        Self { source, lines, ascii }
+    }
+
+    /// (byte, UTF-16 unit) of a position.
+    fn offsets(&self, position: boa_ast::Position) -> (usize, usize) {
+        let line = (position.line_number() as usize).saturating_sub(1).min(self.lines.len() - 1);
+        let (byte, unit) = self.lines[line];
+        let column = position.column_number().saturating_sub(1) as usize;
+        if self.ascii {
+            return (byte + column, unit + column);
+        }
+        let mut at = byte;
+        let mut units = unit;
+        for c in self.source[byte..].chars().take(column) {
+            at += c.len_utf8();
+            units += c.len_utf16();
+        }
+        (at, units)
+    }
+}
+
+/// Bindings a deferred body cannot reproduce: dynamic environments, or a
+/// computed instance field's hidden binding named during class lowering.
+/// Scan nested functions too, since they compile with a deferred parent.
+fn needs_eager_bindings<N: VisitWith>(node: &N) -> bool {
+    struct Scan;
+    impl<'ast> Visitor<'ast> for Scan {
+        type BreakTy = ();
+        fn visit_with(&mut self, _: &'ast With) -> ControlFlow<()> {
+            ControlFlow::Break(())
+        }
+        fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
+            if matches!(element, ClassElement::FieldDefinition(field)
+                if matches!(field.name(), boa_ast::property::PropertyName::Computed(_)))
+            {
+                return ControlFlow::Break(());
+            }
+            element.visit_with(self)
+        }
+        fn visit_call(&mut self, call: &'ast Call) -> ControlFlow<()> {
+            let mut callee = call.function();
+            while let Expression::Parenthesized(inner) = callee {
+                callee = inner.expression();
+            }
+            if matches!(callee, Expression::Identifier(identifier) if identifier.sym() == Sym::EVAL) {
+                return ControlFlow::Break(());
+            }
+            call.visit_with(self)
+        }
+    }
+    node.visit_with(&mut Scan).is_break()
+}
+
+/// Collect captures and static names in one walk, including nested bodies.
+/// Property names are not captures; string values are neither kind of name.
+fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>) {
+    struct Collect<'a> {
+        identifiers: &'a mut HashSet<Sym>,
+        canonical: &'a mut HashSet<Sym>,
+    }
+    impl<'ast> Visitor<'ast> for Collect<'_> {
+        type BreakTy = ();
+        fn visit_identifier(&mut self, identifier: &'ast Identifier) -> ControlFlow<()> {
+            self.identifiers.insert(identifier.sym());
+            self.canonical.insert(identifier.sym());
+            ControlFlow::Continue(())
+        }
+        fn visit_private_name(&mut self, name: &'ast boa_ast::function::PrivateName) -> ControlFlow<()> {
+            // A class owned by a deferred body can declare private
+            // callables whose description is passed as a bare name offset.
+            self.canonical.insert(name.description());
+            ControlFlow::Continue(())
+        }
+        fn visit_property_name(&mut self, name: &'ast boa_ast::property::PropertyName) -> ControlFlow<()> {
+            if let boa_ast::property::PropertyName::Literal(key) = name {
+                self.canonical.insert(*key);
+            }
+            name.visit_with(self)
+        }
+        fn visit_property_access_field(&mut self, field: &'ast boa_ast::expression::access::PropertyAccessField) -> ControlFlow<()> {
+            if let boa_ast::expression::access::PropertyAccessField::Const(key) = field {
+                self.canonical.insert(*key);
+            }
+            field.visit_with(self)
+        }
+        fn visit_binary(&mut self, binary: &'ast boa_ast::expression::operator::Binary) -> ControlFlow<()> {
+            use boa_ast::expression::{literal::Literal, operator::binary::{BinaryOp, RelationalOp}};
+            // The translator can lower a literal key of `in` to a bare
+            // canonical offset rather than constructing a string value.
+            if binary.op() == BinaryOp::Relational(RelationalOp::In) {
+                if let Expression::Literal(Literal::String(key)) = binary.lhs() {
+                    self.canonical.insert(*key);
+                }
+            }
+            binary.visit_with(self)
+        }
+    }
+    let _ = node.visit_with(&mut Collect { identifiers, canonical });
+}
+
+struct Select<'a> {
+    script: u32,
+    index: SourceIndex<'a>,
+    options: &'a LazyOptions,
+    /// The names some declaration of the script binds below its top level
+    /// (`jawsm::global_names`); others resolve globally and need no slot.
+    nested: Option<HashSet<Sym>>,
+    /// Bodies of functions called where they are created (an immediately
+    /// invoked function expression runs at once).
+    invoked: HashSet<usize>,
+    /// Inside a `with` body, a class field initializer or a static block.
+    blocked: usize,
+    selection: &'a mut Selection,
+}
+
+impl Select<'_> {
+    /// Defer the function with `params` and `body`, or report why not.
+    fn consider(&mut self, kind: LazyKind, name: Option<Sym>, params: &FormalParameterList, body: &FunctionBody) -> bool {
+        self.selection.stats.functions += 1;
+        let Some(span) = body.source_span() else { return false };
+        if self.blocked > 0 {
+            self.selection.stats.unsupported += 1;
+            return false;
+        }
+        let key = std::ptr::from_ref(body) as usize;
+        if self.invoked.contains(&key) {
+            self.selection.stats.invoked += 1;
+            return false;
+        }
+        let start = span.start();
+        if self
+            .options
+            .eager
+            .as_ref()
+            .is_some_and(|eager| eager.contains(&(start.line_number(), start.column_number())))
+        {
+            self.selection.stats.profiled += 1;
+            return false;
+        }
+        let supported = !needs_eager_bindings(params)
+            && !needs_eager_bindings(body)
+            && !contains(params, ContainsSymbol::Super)
+            && !contains(body, ContainsSymbol::Super)
+            && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
+            && boa_ast::operations::all_private_identifiers_valid(body, Vec::new())
+            && !(kind == LazyKind::Arrow
+                && (contains(params, ContainsSymbol::NewTarget) || contains(body, ContainsSymbol::NewTarget)));
+        if !supported {
+            self.selection.stats.unsupported += 1;
+            return false;
+        }
+        let (start_byte, start_unit) = self.index.offsets(span.start());
+        let (end_byte, _) = self.index.offsets(span.end());
+        if end_byte <= start_byte || end_byte > self.index.source.len() {
+            self.selection.stats.unsupported += 1;
+            return false;
+        }
+        if end_byte - start_byte < self.options.min_bytes {
+            self.selection.stats.small += 1;
+            return false;
+        }
+        // The names the body may resolve beyond itself: every identifier in
+        // it, but its parameters and (without parameter expressions, which
+        // see the scope outside the body's) its own declarations, which
+        // shadow outer bindings everywhere inside. A non-arrow function's
+        // `arguments` is its own; an arrow's is its enclosing function's.
+        let mut free_names = HashSet::new();
+        collect_names(params, &mut free_names, &mut self.selection.names);
+        collect_names(body, &mut free_names, &mut self.selection.names);
+        if let Some(name) = name {
+            self.selection.names.insert(name);
+        }
+        let parameters: HashSet<Sym> = boa_ast::operations::bound_names(params).into_iter().map(|name| name.sym()).collect();
+        let declared: HashSet<Sym> = boa_ast::operations::var_declared_names(body)
+            .into_iter()
+            .map(|name| name.sym())
+            .chain(boa_ast::operations::lexically_declared_names(body).into_iter().map(|name| name.sym()))
+            .collect();
+        free_names.retain(|name| !parameters.contains(name) && (params.has_expressions() || !declared.contains(name)));
+        let global_name = kind == LazyKind::Declaration
+            && name.is_some_and(|name| {
+                self.nested.as_ref().is_some_and(|nested| !nested.contains(&name))
+                    && !parameters.contains(&name)
+                    && !declared.contains(&name)
+            });
+        if kind != LazyKind::Arrow || !boa_ast::operations::contains_arguments(body) && !boa_ast::operations::contains_arguments(params) {
+            free_names.remove(&Sym::ARGUMENTS);
+        }
+        if let Some(nested) = &self.nested {
+            free_names.retain(|name| nested.contains(name) || *name == Sym::ARGUMENTS);
+        }
+        let mut free: Vec<Sym> = free_names.into_iter().collect();
+        free.sort_unstable();
+        let candidate = u32::try_from(self.selection.found.len()).unwrap_or(u32::MAX);
+        self.selection.found.push(Candidate {
+            script: self.script,
+            start: start_byte as u32,
+            end: end_byte as u32,
+            start_unit: start_unit as u32,
+            kind,
+            global_name,
+        });
+        self.selection.candidates.insert(key, LazyCandidate { candidate, free });
+        self.selection.stats.deferred += 1;
+        self.selection.stats.deferred_bytes += end_byte - start_byte;
+        true
+    }
+}
+
+/// Whether a method's computed name parses on its own, as the method's
+/// text does in its batch (`({[name]() {...}})`): it must not depend on the
+/// context around the method (`yield` or `await` expressions, an enclosing
+/// class's private names).
+fn computed_name_stands_alone(name: &Expression) -> bool {
+    !contains(name, ContainsSymbol::YieldExpression)
+        && !contains(name, ContainsSymbol::AwaitExpression)
+        && !contains(name, ContainsSymbol::Super)
+        && !contains(name, ContainsSymbol::NewTarget)
+        && boa_ast::operations::all_private_identifiers_valid(name, Vec::new())
+}
+
+/// The body of a function expression or arrow called where it is created
+/// (`(function () {})()`, `!function () {}()`, `(() => {})()`, and
+/// `(function () {}).call(...)` or `.apply(...)`).
+fn invoked_body(callee: &Expression, interner: &Interner) -> Option<usize> {
+    let mut callee = callee;
+    while let Expression::Parenthesized(inner) = callee {
+        callee = inner.expression();
+    }
+    match callee {
+        Expression::FunctionExpression(function) => Some(std::ptr::from_ref(function.body()) as usize),
+        Expression::ArrowFunction(function) => Some(std::ptr::from_ref(function.body()) as usize),
+        Expression::PropertyAccess(boa_ast::expression::access::PropertyAccess::Simple(access)) => {
+            let boa_ast::expression::access::PropertyAccessField::Const(field) = access.field() else { return None };
+            let field = interner.resolve_expect(*field).utf8()?;
+            if field != "call" && field != "apply" {
+                return None;
+            }
+            let mut target = access.target();
+            while let Expression::Parenthesized(inner) = target {
+                target = inner.expression();
+            }
+            match target {
+                Expression::FunctionExpression(function) => Some(std::ptr::from_ref(function.body()) as usize),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+struct SelectVisitor<'a, 'b> {
+    select: Select<'a>,
+    interner: &'b Interner,
+}
+
+impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
+    type BreakTy = ();
+
+    fn visit_call(&mut self, call: &'ast Call) -> ControlFlow<()> {
+        if let Some(body) = invoked_body(call.function(), self.interner) {
+            self.select.invoked.insert(body);
+            // A function expression passed to one is most likely called by
+            // it at once: UMD's `(function (root, factory) {...})(this,
+            // function (exports) {...})`.
+            for argument in call.args() {
+                let mut argument = argument;
+                while let Expression::Parenthesized(inner) = argument {
+                    argument = inner.expression();
+                }
+                match argument {
+                    Expression::FunctionExpression(function) => {
+                        self.select.invoked.insert(std::ptr::from_ref(function.body()) as usize);
+                    }
+                    Expression::ArrowFunction(function) => {
+                        self.select.invoked.insert(std::ptr::from_ref(function.body()) as usize);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        call.visit_with(self)
+    }
+
+    fn visit_with(&mut self, with: &'ast With) -> ControlFlow<()> {
+        let _ = self.visit_expression(with.expression());
+        self.select.blocked += 1;
+        let result = self.visit_statement(with.statement());
+        self.select.blocked -= 1;
+        result
+    }
+
+    fn visit_function_declaration(&mut self, function: &'ast FunctionDeclaration) -> ControlFlow<()> {
+        if self.select.consider(LazyKind::Declaration, Some(function.name().sym()), function.parameters(), function.body()) {
+            return ControlFlow::Continue(());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_function_expression(&mut self, function: &'ast FunctionExpression) -> ControlFlow<()> {
+        if self.select.consider(LazyKind::Expression, None, function.parameters(), function.body()) {
+            return ControlFlow::Continue(());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_arrow_function(&mut self, function: &'ast ArrowFunction) -> ControlFlow<()> {
+        if self.select.consider(LazyKind::Arrow, None, function.parameters(), function.body()) {
+            return ControlFlow::Continue(());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_object_method_definition(
+        &mut self,
+        method: &'ast boa_ast::expression::literal::ObjectMethodDefinition,
+    ) -> ControlFlow<()> {
+        let plain = matches!(
+            method.kind(),
+            MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set
+        ) && match method.name() {
+            boa_ast::property::PropertyName::Computed(name) => computed_name_stands_alone(name),
+            boa_ast::property::PropertyName::Literal(_) => true,
+        };
+        if plain && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
+            // A computed name is evaluated where the method is created.
+            if let boa_ast::property::PropertyName::Computed(name) = method.name() {
+                let _ = self.visit_expression(name);
+            }
+            return ControlFlow::Continue(());
+        }
+        method.visit_with(self)
+    }
+
+    fn visit_class_element(&mut self, element: &'ast ClassElement) -> ControlFlow<()> {
+        match element {
+            ClassElement::MethodDefinition(method) => {
+                let plain = matches!(
+                    method.kind(),
+                    MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set
+                );
+                let named = match method.name() {
+                    ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) => {
+                        computed_name_stands_alone(name)
+                    }
+                    ClassElementName::PropertyName(boa_ast::property::PropertyName::Literal(_)) => true,
+                    ClassElementName::PrivateName(_) => false,
+                };
+                if plain && named && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
+                    if let ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) = method.name() {
+                        let _ = self.visit_expression(name);
+                    }
+                    return ControlFlow::Continue(());
+                }
+                element.visit_with(self)
+            }
+            // Field initializers and static blocks run as part of the class.
+            _ => {
+                self.select.blocked += 1;
+                let result = element.visit_with(self);
+                self.select.blocked -= 1;
+                result
+            }
+        }
+    }
+}
+
+/// Choose the functions of `scripts` to defer.
+pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions) -> Selection {
+    let mut selection = Selection::default();
+    for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
+        let nested = jawsm::global_names::nested_bindings(script);
+        selection.nested.push(nested.is_some());
+        let mut visitor = SelectVisitor {
+            select: Select {
+                script: index as u32,
+                index: SourceIndex::new(source),
+                options,
+                nested,
+                invoked: HashSet::new(),
+                blocked: 0,
+                selection: &mut selection,
+            },
+            interner,
+        };
+        let _ = script.visit_with(&mut visitor);
+    }
+    selection
+}
+
+/// One script of a lazily compiled program.
+pub(crate) struct ProgramScript {
+    /// Its text, kept by the script registry (`Function.prototype.toString`).
+    pub text: crate::script_sources::Registered,
+    pub identity: (u64, u32),
+    /// Whether reads of `undefined` compile to the value.
+    pub undefined_constant: bool,
+    /// Whether the script had a nested-name set (no `with`, no direct
+    /// eval): a batch then resolves other names globally, as the script did.
+    pub nested: bool,
+}
+
+/// A deferred function, as its batch compiles it.
+pub(crate) struct Function {
+    pub candidate: Candidate,
+    pub enclosing_strict: bool,
+    pub strict: bool,
+    pub expected_arguments: i32,
+    /// Its free names that do not resolve globally (`Program::free`, from
+    /// `free.0`, `free.1` of them).
+    pub free: (u32, u32),
+    pub batch: u32,
+}
+
+/// Where a free name resolves from a closure's scope, as the binding
+/// optimizer placed it (`OuterBinding`), in 8 bytes; `NONE` when it did not
+/// (the name is then found by name from the closure's scope).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Placed {
+    depth: u16,
+    /// 0: none, 1: a slot, 2: by name from `depth` environments up; bit 2:
+    /// the binding holds the uninitialized marker first; bit 3: the
+    /// environment's entries are fixed.
+    kind: u8,
+    flags: u8,
+    slot: u32,
+}
+
+impl Placed {
+    pub const NONE: Self = Self { depth: 0, kind: 0, flags: 0, slot: 0 };
+
+    pub fn new(binding: Option<OuterBinding>) -> Self {
+        match binding {
+            Some(OuterBinding::Slot { depth, slot, binding, fixed }) => match (u16::try_from(depth), u32::try_from(slot), u8::try_from(binding.flags)) {
+                (Ok(depth), Ok(slot), Ok(flags)) => Self {
+                    depth,
+                    kind: 1 | (u8::from(binding.tdz) << 2) | (u8::from(fixed) << 3),
+                    flags,
+                    slot,
+                },
+                _ => Self::NONE,
+            },
+            Some(OuterBinding::Dynamic { depth }) => match u16::try_from(depth) {
+                Ok(depth) => Self { depth, kind: 2, flags: 0, slot: 0 },
+                Err(_) => Self::NONE,
+            },
+            None => Self::NONE,
+        }
+    }
+
+    /// The binding of key `id`.
+    pub fn get(self, id: i32) -> Option<OuterBinding> {
+        match self.kind & 3 {
+            1 => Some(OuterBinding::Slot {
+                depth: usize::from(self.depth),
+                slot: self.slot as usize,
+                binding: crate::environments::Binding { id, flags: i32::from(self.flags), tdz: self.kind & 4 != 0 },
+                fixed: self.kind & 8 != 0,
+            }),
+            2 => Some(OuterBinding::Dynamic { depth: usize::from(self.depth) }),
+            _ => None,
+        }
+    }
+}
+
+/// A program unit's deferred functions, by lazy id, and their batches.
+pub struct Program {
+    pub(crate) key: u64,
+    pub(crate) scripts: Vec<ProgramScript>,
+    pub(crate) functions: Vec<Function>,
+    /// Every function's free names: the key (the canonical name's offset)
+    /// and where it resolves.
+    pub(crate) free: Vec<(i32, Placed)>,
+    pub(crate) batches: Vec<Vec<u32>>,
+}
+
+impl Program {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
+            + self.scripts.iter().map(|script| script.text.retained_bytes()).sum::<usize>()
+            + self.functions.capacity() * std::mem::size_of::<Function>()
+            + self.free.capacity() * std::mem::size_of::<(i32, Placed)>()
+            + self.batches.capacity() * std::mem::size_of::<Vec<u32>>()
+            + self.batches.iter().map(|batch| batch.capacity() * std::mem::size_of::<u32>()).sum::<usize>()
+    }
+    pub fn functions(&self) -> usize {
+        self.functions.len()
+    }
+
+    /// The free names of function `id`.
+    pub(crate) fn free(&self, id: u32) -> &[(i32, Placed)] {
+        let (start, count) = self.functions[id as usize].free;
+        &self.free[start as usize..(start + count) as usize]
+    }
+
+    pub fn batches(&self) -> usize {
+        self.batches.len()
+    }
+}
+
+/// Group lazy ids into batches of about `bytes` of text, in source order.
+pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>> {
+    let mut order: Vec<u32> = (0..functions.len() as u32).collect();
+    order.sort_by_key(|&id| {
+        let candidate = &functions[id as usize].candidate;
+        (candidate.script, candidate.start)
+    });
+    let mut batches: Vec<Vec<u32>> = Vec::new();
+    let mut size = 0;
+    let mut script = None;
+    for id in order {
+        let candidate = &functions[id as usize].candidate;
+        let length = (candidate.end - candidate.start) as usize;
+        if batches.is_empty() || size >= bytes || script != Some(candidate.script) {
+            batches.push(Vec::new());
+            size = 0;
+            script = Some(candidate.script);
+        }
+        size += length;
+        functions[id as usize].batch = (batches.len() - 1) as u32;
+        batches.last_mut().unwrap().push(id);
+    }
+    batches
+}
+
+#[derive(Default)]
+struct Programs {
+    live: HashMap<u64, std::sync::Weak<Program>>,
+    recent: std::collections::VecDeque<Arc<Program>>,
+    recent_bytes: usize,
+}
+
+/// Weak lookup for live artifact/store owners, plus a bounded convenience
+/// cache. Evicting the cache never makes a live artifact undiscoverable.
+fn programs() -> &'static Mutex<Programs> {
+    static PROGRAMS: OnceLock<Mutex<Programs>> = OnceLock::new();
+    PROGRAMS.get_or_init(Mutex::default)
+}
+
+const PROGRAMS: usize = 256;
+const PROGRAM_BYTES: usize = 64 << 20;
+
+/// Keep a compiled program's descriptors for the stores that run it; its
+/// unit names `key` when it links (`$fs_lazy_key`). A key is a hash of the
+/// unit's sources and configuration, so programs with one key are the same.
+pub(crate) fn register(program: Program) -> Arc<Program> {
+    let mut programs = programs().lock().unwrap_or_else(|error| error.into_inner());
+    programs.live.retain(|_, known| known.strong_count() != 0);
+    // Repeated compilation of the same deterministic key shares the live
+    // owner; replacing its weak entry could strand an older live artifact.
+    let program = programs.live.get(&program.key).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| Arc::new(program));
+    if programs.live.capacity() > 4 * programs.live.len().max(PROGRAMS) {
+        let capacity = programs.live.len().max(PROGRAMS);
+        programs.live.shrink_to(capacity);
+    }
+    if let Some(position) = programs.recent.iter().position(|known| known.key == program.key) {
+        let old = programs.recent.remove(position).unwrap();
+        programs.recent_bytes -= old.retained_bytes();
+    }
+    programs.live.insert(program.key, Arc::downgrade(&program));
+    programs.recent_bytes += program.retained_bytes();
+    programs.recent.push_back(program.clone());
+    while programs.recent.len() > PROGRAMS || programs.recent_bytes > PROGRAM_BYTES {
+        let old = programs.recent.pop_front().unwrap();
+        programs.recent_bytes -= old.retained_bytes();
+    }
+    program
+}
+
+/// The program registered under `key`, or else the descriptors the private
+/// cache keeps under it (`units::compile_program_lazy`), whose scripts'
+/// text must be registered (a unit run from a file with embedded sources).
+pub(crate) fn lookup(key: u64) -> Option<Arc<Program>> {
+    let found = programs().lock().unwrap_or_else(|error| error.into_inner()).live.get(&key).and_then(std::sync::Weak::upgrade);
+    found.or_else(|| crate::units::cached_lazy_program(key).map(register))
+}
+
+const MAGIC: &[u8; 8] = b"FSLAZY01";
+
+/// A program's descriptors as bytes (`decode`), for the cache: everything
+/// but its scripts' text, which a visit registers itself.
+pub(crate) fn encode(program: &Program) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64 + program.functions.len() * 40 + program.free.len() * 12);
+    let u32s = |out: &mut Vec<u8>, values: &[u32]| values.iter().for_each(|value| out.extend(value.to_le_bytes()));
+    out.extend(MAGIC);
+    out.extend(program.key.to_le_bytes());
+    u32s(&mut out, &[program.scripts.len() as u32]);
+    for script in &program.scripts {
+        out.extend(script.identity.0.to_le_bytes());
+        u32s(&mut out, &[script.identity.1]);
+        out.push(u8::from(script.undefined_constant) | (u8::from(script.nested) << 1));
+    }
+    u32s(&mut out, &[program.functions.len() as u32]);
+    for function in &program.functions {
+        let candidate = &function.candidate;
+        let kind = match candidate.kind {
+            LazyKind::Declaration => 0,
+            LazyKind::Expression => 1,
+            LazyKind::Arrow => 2,
+            LazyKind::Method => 3,
+        };
+        u32s(&mut out, &[candidate.script, candidate.start, candidate.end, candidate.start_unit]);
+        out.push(kind | (u8::from(candidate.global_name) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4));
+        u32s(&mut out, &[function.expected_arguments as u32, function.free.0, function.free.1, function.batch]);
+    }
+    u32s(&mut out, &[program.free.len() as u32]);
+    for (key, placed) in &program.free {
+        out.extend(key.to_le_bytes());
+        out.extend(placed.depth.to_le_bytes());
+        out.push(placed.kind);
+        out.push(placed.flags);
+        u32s(&mut out, &[placed.slot]);
+    }
+    u32s(&mut out, &[program.batches.len() as u32]);
+    for batch in &program.batches {
+        u32s(&mut out, &[batch.len() as u32]);
+        u32s(&mut out, batch);
+    }
+    out
+}
+
+/// `encode`'s inverse, with each script's text from the script registry;
+/// None if the bytes are not a program's or a script is not registered.
+pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
+    struct Reader<'a>(&'a [u8]);
+    impl Reader<'_> {
+        fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+            let (head, rest) = self.0.split_first_chunk::<N>()?;
+            self.0 = rest;
+            Some(*head)
+        }
+        fn u8(&mut self) -> Option<u8> {
+            Some(self.take::<1>()?[0])
+        }
+        fn u32(&mut self) -> Option<u32> {
+            Some(u32::from_le_bytes(self.take()?))
+        }
+        fn u64(&mut self) -> Option<u64> {
+            Some(u64::from_le_bytes(self.take()?))
+        }
+    }
+    let mut reader = Reader(bytes);
+    if &reader.take::<8>()? != MAGIC {
+        return None;
+    }
+    let key = reader.u64()?;
+    let mut scripts = Vec::new();
+    for _ in 0..reader.u32()? {
+        let identity = (reader.u64()?, reader.u32()?);
+        let flags = reader.u8()?;
+        let text = crate::script_sources::retain(identity)?;
+        scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0 });
+    }
+    let count = reader.u32()? as usize;
+    let mut functions = Vec::with_capacity(count.min(bytes.len() / 40));
+    for _ in 0..count {
+        let (script, start, end, start_unit) = (reader.u32()?, reader.u32()?, reader.u32()?, reader.u32()?);
+        let flags = reader.u8()?;
+        let kind = match flags & 3 {
+            0 => LazyKind::Declaration,
+            1 => LazyKind::Expression,
+            2 => LazyKind::Arrow,
+            _ => LazyKind::Method,
+        };
+        let expected_arguments = reader.u32()? as i32;
+        let free = (reader.u32()?, reader.u32()?);
+        let batch = reader.u32()?;
+        functions.push(Function {
+            candidate: Candidate { script, start, end, start_unit, kind, global_name: flags & 4 != 0 },
+            enclosing_strict: flags & 8 != 0,
+            strict: flags & 16 != 0,
+            expected_arguments,
+            free,
+            batch,
+        });
+    }
+    let count = reader.u32()? as usize;
+    let mut free = Vec::with_capacity(count.min(bytes.len() / 12));
+    for _ in 0..count {
+        let key = reader.u32()? as i32;
+        let depth = u16::from_le_bytes(reader.take()?);
+        let (kind, flags) = (reader.u8()?, reader.u8()?);
+        let slot = reader.u32()?;
+        free.push((key, Placed { depth, kind, flags, slot }));
+    }
+    let mut batches = Vec::new();
+    for _ in 0..reader.u32()? {
+        let count = reader.u32()? as usize;
+        let mut batch = Vec::with_capacity(count.min(bytes.len() / 4));
+        for _ in 0..count {
+            batch.push(reader.u32()?);
+        }
+        batches.push(batch);
+    }
+    let valid = reader.0.is_empty()
+        && functions.iter().all(|function| {
+            (function.candidate.script as usize) < scripts.len()
+                && (function.batch as usize) < batches.len()
+                && (function.free.0 as usize + function.free.1 as usize) <= free.len()
+                && scripts[function.candidate.script as usize].text.get(function.candidate.start as usize..function.candidate.end as usize).is_some()
+        })
+        && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
+    valid.then_some(Program { key, scripts, functions, free, batches })
+}
+
+/// The text a batch parses for one function, and the UTF-16 units of
+/// wrapper before the function's own text.
+pub(crate) fn wrapped(kind: LazyKind, text: &str) -> (String, u32) {
+    match kind {
+        LazyKind::Method => (format!("({{{text}\n}});"), 2),
+        _ => (format!("({text}\n);"), 1),
+    }
+}
+
+/// Runtime support (installed in a separately compiled runtime): the lazy
+/// bodies by id, the stubs' entry and the host compile of a batch.
+pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {
+    use tarnik_ast::Global;
+    for (name, ty, init) in [
+        ("$fs_lazy_bodies", T::Anyref, W::ref_null_any()),
+        ("$fs_lazy_key", T::I64, W::I64Const(0)),
+        ("$fs_lazy_program", T::Ref("extern".into(), tarnik_ast::Nullable::True), W::ref_null(T::Ref("extern".into(), tarnik_ast::Nullable::True))),
+    ] {
+        module.globals.insert(name.into(), Global { name: name.into(), ty, mutable: true, init: vec![init] });
+    }
+    let utf16 = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let throw = |module: &mut WatModule, message: &str| {
+        let (name, _) = module.add_data(utf16("TypeError"));
+        let (text, _) = module.add_data(utf16(message));
+        format!(
+            "i32.const {name} i32.const {text} i32.const {} call $new_static_string call $convert_static_string_to_string call $create_error throw $JSException",
+            message.encode_utf16().count()
+        )
+    };
+    let unavailable = throw(module, "Lazy compilation is not available");
+    let failed = throw(module, "Lazy compilation of this function failed");
+    // Install a batch's body for `id`: a Function whose code is the body and
+    // whose strictness word says whether it is plain. The array has one
+    // slot per lazy function of the program (`count`).
+    crate::ecmascript::raw(
+        module,
+        "fs_lazy_install",
+        &[("$id", T::I32), ("$body", T::Anyref), ("$count", T::I32)],
+        None,
+        &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$grown", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$length", T::I32)],
+        "global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array
+         ref.is_null if (result i32) i32.const 0 else local.get $array array.len end local.set $length
+         local.get $id local.get $length i32.ge_u
+         if
+           ref.null any
+           local.get $count local.get $id i32.const 1 i32.add
+           local.get $count local.get $id i32.gt_u select
+           array.new $JSArgs local.set $grown
+           local.get $length
+           if
+             local.get $grown i32.const 0 local.get $array i32.const 0 local.get $length
+             array.copy $JSArgs $JSArgs
+           end
+           local.get $grown global.set $fs_lazy_bodies
+           local.get $grown local.set $array
+         end
+         local.get $array local.get $id local.get $body array.set $JSArgs",
+    );
+    // Compile the batch holding `id` through the host and run its entry,
+    // which installs the batch's bodies.
+    crate::ecmascript::raw(
+        module,
+        "fs_lazy_compile",
+        &[("$id", T::I32)],
+        None,
+        &[("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True)), ("$strict", T::I32)],
+        &format!(
+            "global.get $fs_dynamic_compiler ref.is_null if {unavailable} end
+             i32.const {LAZY_KIND} local.get $id i32.const 0 i32.const 0
+             global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+             call_ref $fs_dynamic_compile_type local.tee $entry ref.is_null if {failed} end
+             global.get $global_strict_mode local.set $strict
+             local.get $entry ref.cast (ref $fs_dynamic_entry_type) call_ref $fs_dynamic_entry_type drop
+             local.get $strict global.set $global_strict_mode"
+        ),
+    );
+    // The body installed for `id`, compiling its batch first if needed.
+    crate::ecmascript::raw(
+        module,
+        "fs_lazy_body",
+        &[("$id", T::I32)],
+        Some(T::r#ref("$Function")),
+        &[("$array", T::Ref("$JSArgs".into(), tarnik_ast::Nullable::True)), ("$body", T::Anyref), ("$pass", T::I32)],
+        &format!(
+            "loop $again
+               block $missing
+                 global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $array ref.is_null br_if $missing
+                 local.get $id local.get $array array.len i32.ge_u br_if $missing
+                 local.get $array local.get $id array.get $JSArgs local.tee $body ref.is_null br_if $missing
+                 local.get $body ref.cast (ref $Function) return
+               end
+               local.get $pass if {failed} end
+               i32.const 1 local.set $pass
+               local.get $id call $fs_lazy_compile
+               br $again
+             end
+             unreachable"
+        ),
+    );
+    // A stub's entry: the body for `id`; the closure being called (the
+    // protocol's current function, which a stub's closures always get)
+    // takes the body's code, and its plain mark when the body has it, if
+    // its code is still the stub's (`code`, -1 when code is not indexed);
+    // then the call proceeds in the body.
+    let heal = if function_tables {
+        format!(
+            "local.get $code i32.const 0 i32.ge_s
+             if
+               local.get $current ref.test (ref $Function)
+               if
+                 local.get $current ref.cast (ref $Function) local.tee $closure struct.get $Function $func
+                 local.get $code i32.eq
+                 if
+                   local.get $closure local.get $body struct.get $Function $func struct.set $Function $func
+                   local.get $closure
+                   local.get $closure struct.get $Function $strict
+                   local.get $body struct.get $Function $strict i32.const {plain} i32.and i32.or
+                   struct.set $Function $strict
+                 end
+               end
+             end",
+            plain = crate::call_protocol::PLAIN
+        )
+    } else {
+        String::new()
+    };
+    // A plain body counts its own call (docs/stack-overflow.md), which the
+    // protocol around the stub's unmarked closure counted already: give that
+    // level back, so the call counts once, as it does once healed.
+    let count = format!(
+        "local.get $body struct.get $Function $strict i32.const {plain} i32.and
+         if global.get $fs_call_budget i32.const 1 i32.add global.set $fs_call_budget end",
+        plain = crate::call_protocol::PLAIN
+    );
+    let call = if function_tables {
+        "return_call_indirect $fs_js_code_table (type $JSFunc)"
+    } else {
+        "return_call_ref $JSFunc"
+    };
+    crate::ecmascript::raw(
+        module,
+        "fs_lazy_enter",
+        &[
+            ("$scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$meta", T::Anyref),
+            ("$current", T::Anyref),
+            ("$id", T::I32),
+            ("$code", T::I32),
+        ],
+        Some(T::Anyref),
+        &[("$body", T::Ref("$Function".into(), tarnik_ast::Nullable::True)), ("$closure", T::Ref("$Function".into(), tarnik_ast::Nullable::True))],
+        &format!(
+            "local.get $id call $fs_lazy_body local.set $body
+             {heal}
+             {count}
+             local.get $scope local.get $this local.get $arguments local.get $meta
+             local.get $body struct.get $Function $func
+             {call}"
+        ),
+    );
+    Ok(())
+}
+
+/// What a batch compile needs from the store (`dynamic::compile`).
+pub struct LazyRequest {
+    pub program: Arc<Program>,
+    pub batch: u32,
+    pub names: Arc<Vec<(u32, Vec<u8>)>>,
+    pub names_key: (u64, u64),
+    pub data_start: u32,
+    pub table_length: usize,
+}
+
+/// The outer bindings each stub's free names resolve to, by stub name and
+/// key, from the binding optimizer.
+pub(crate) type Resolved = BTreeMap<String, BTreeMap<i32, OuterBinding>>;
+
+#[cfg(test)]
+mod tests {
+    use crate::units::{Variant, testing};
+
+    /// Compile `source` lazily against the runtime of `options` and run it
+    /// in a fresh store that can compile batches; its output.
+    fn run_lazy(options: crate::JavascriptOptions, source: &str, lazy: &super::LazyOptions) -> String {
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], lazy)
+        })
+        .expect("lazy unit");
+        let program = artifact.lazy_program.as_ref().expect("lazy descriptor owner");
+        assert!(program.functions() > 0, "the semantic fixture must emit real lazy stubs");
+        eprintln!("lazy-test: deferred {} functions in {} batches (batch_bytes={}, optimized={})", program.functions(), program.batches(), lazy.batch_bytes, options.optimize_bindings);
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
+        let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+        assert!(matches!(result, Ok(0)), "lazy unit failed: {result:?}; output: {stdout}");
+        stdout
+    }
+
+    fn run_eager(options: crate::JavascriptOptions, source: &str) -> String {
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {})
+        }).expect("eager unit");
+        assert!(artifact.lazy_program.is_none(), "eager comparison requires FERROSCRIPT_LAZY unset");
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
+        let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+        assert!(matches!(result, Ok(0)), "eager fixture failed: {result:?}; output: {stdout}");
+        stdout
+    }
+
+    #[test]
+    fn recovery_fixtures_match_eager_with_real_stubs() {
+        let fixtures = [
+            ("closures", include_str!("../tests/js/lazy-recovery-closures.js")),
+            ("protocol", include_str!("../tests/js/lazy-recovery-protocol.js")),
+            ("reflection", include_str!("../tests/js/lazy-recovery-reflection.js")),
+            ("fallback", include_str!("../tests/js/lazy-recovery-fallback.js")),
+        ];
+        for (name, source) in fixtures {
+            let source = if name == "fallback" { format!("var lazyRecoveryDynamic = true;\n{source}") } else { source.to_owned() };
+            for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+                let eager = run_eager(options, &source);
+                assert_eq!(eager, format!("lazy recovery {name} ok\n"));
+                for batch_bytes in [64 * 1024, 1] {
+                    eprintln!("lazy-recovery-fixture: {name}, optimized={}, batch_bytes={batch_bytes}", options.optimize_bindings);
+                    let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                    assert_eq!(run_lazy(options, &source, &lazy), eager, "{name}, {options:?}, batch_bytes={batch_bytes}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn artifacts_and_stores_own_descriptors_past_registry_eviction() {
+        let options = crate::JavascriptOptions::default();
+        let compile = || crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                &["var lazyLifetimeBase = 41; function lazyLifetimeDeferred() { return lazyLifetimeBase + 1; }", "__fsDrain();"],
+                &super::LazyOptions::default(),
+            )
+        }).unwrap();
+        let artifact = compile();
+        let program = artifact.lazy_program.as_ref().unwrap();
+        assert!(program.functions() > 0, "the test must actually defer a function");
+        let weak = std::sync::Arc::downgrade(program);
+        let repeated = compile();
+        assert!(std::sync::Arc::ptr_eq(program, repeated.lazy_program.as_ref().unwrap()));
+        drop(repeated);
+        let key = program.key;
+        for number in 1..=super::PROGRAMS + 1 {
+            super::register(super::Program {
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
+            });
+        }
+        assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));
+        let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        assert!(std::sync::Arc::ptr_eq(program, &super::pinned(&mut store, &runtime).unwrap().unwrap()));
+        drop(artifact);
+        assert!(weak.upgrade().is_some(), "the store owns descriptors before the first call");
+        let unit = crate::dynamic::compile_script_unit(&mut store, "print(lazyLifetimeDeferred());").unwrap();
+        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        assert_eq!(store.data().stdout, b"42\n");
+        drop(store);
+        assert!(weak.upgrade().is_none(), "dropping the store releases its descriptor roots");
+    }
+
+    #[test]
+    fn program_keys_separate_runtime_variants_and_empty_selections_are_owned() {
+        let options = crate::JavascriptOptions::default();
+        let lazy = super::LazyOptions::default();
+        let script = crate::units::lazy_key(Variant::Script, &["print(1);"], options, &lazy);
+        let test262 = crate::units::lazy_key(Variant::Test262, &["print(1);"], options, &lazy);
+        assert_ne!(script, test262);
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&["print(1);"], &lazy)
+        }).unwrap();
+        let program = artifact.lazy_program.as_ref().expect("zero-deferral cache sentinel");
+        assert_eq!(program.functions(), 0);
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(store.data().stdout, b"1\n");
+    }
+
+    /// Deferred functions behave as eager ones, in both configurations and
+    /// with every function in a batch of its own: bindings of every kind,
+    /// closures healed one by one, `this`, `arguments`, `new.target`,
+    /// methods and classes, identity and `toString`, recursion and the call
+    /// depth guard, template sites, nested generators and async functions,
+    /// defaults, eval in an eager callee, globals and loops.
+    #[test]
+    fn deferred_functions_behave_as_eager_ones() {
+        let source = include_str!("lazy_semantics.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for batch_bytes in [64 * 1024, 1] {
+                let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                assert_eq!(run_lazy(options, source, &lazy), "ok\n", "batch of {batch_bytes} bytes, {options:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_static_names_are_available_before_their_first_call() {
+        let source = include_str!("../tests/js/lazy-deferred-names.js");
+        // Reverse the first-use order in separate stores. A batch must not
+        // depend on another batch making its property names canonical.
+        let reversed = source.replace(
+            "right(object) === 7 && left(object) === 3",
+            "left(object) === 3 && right(object) === 7",
+        );
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for source in [source, reversed.as_str()] {
+                for batch_bytes in [64 * 1024, 1] {
+                    let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                    assert_eq!(run_lazy(options, source, &lazy), "ok\n", "batch of {batch_bytes} bytes, {options:?}");
+                }
+            }
+        }
+    }
+}

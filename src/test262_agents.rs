@@ -147,7 +147,9 @@ fn run(
     let (unit, id, runtime_wasm) = compile(source)?;
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let runtime_module = runtime_module(engine, &id, runtime_wasm)?;
-    let module = wasmtime::Module::new(engine, &unit).map_err(convert)?;
+    // Keep the artifact's deferred-body descriptors alive until the runtime
+    // has taken its own reference during instantiation.
+    let module = wasmtime::Module::new(engine, &unit.wasm).map_err(convert)?;
     let mut host = Host::default();
     host.shared.cluster = Some(hub.cluster.clone());
     host.agent = Some(Role {
@@ -160,6 +162,14 @@ fn run(
     let (runtime_instance, instance) =
         crate::units::instantiate(&mut store, &linker, &runtime_module, &module).map_err(convert)?;
     crate::shared_memory::enable(&mut store, &runtime_instance)?;
+    // Workers can compile deferred bodies too. Without their own compiler
+    // callback a first lazy call ends the worker before it can send reports.
+    crate::dynamic::enable(
+        &mut store,
+        runtime_instance,
+        crate::units::Variant::Test262,
+        crate::conformance::compile_options(),
+    )?;
     let entry = instance
         .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
         .map_err(convert)?;
@@ -169,7 +179,7 @@ fn run(
     Ok(())
 }
 
-type Compiled = (Vec<u8>, String, Arc<Vec<u8>>);
+type Compiled = (crate::Artifact, String, Arc<Vec<u8>>);
 type Job = (String, std::sync::mpsc::Sender<Result<Compiled>>);
 
 /// Compile an agent's unit on a process-wide compiler thread, which has the
@@ -191,7 +201,7 @@ fn compile(source: &str) -> Result<Compiled> {
                         let runtime = crate::units::runtime(crate::units::Variant::Test262, options)?;
                         let unit = runtime.compile(&[PRELUDE, &source, EPILOGUE], |_, _| {})?;
                         let shared = wasm.get_or_insert_with(|| Arc::new(runtime.wasm.clone())).clone();
-                        Ok((unit.wasm, runtime.manifest.id.clone(), shared))
+                        Ok((unit, runtime.manifest.id.clone(), shared))
                     })();
                     let _ = reply.send(result);
                 }

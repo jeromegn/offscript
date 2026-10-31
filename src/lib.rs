@@ -43,6 +43,7 @@ mod ir;
 mod javascript;
 mod global_records;
 mod late_cleanup;
+pub mod lazy;
 mod lexical_locals;
 mod linear_buffers;
 pub mod load_timings;
@@ -88,7 +89,7 @@ pub use host::{
     Execution, GC_HEAP_GROWTH_TARGET_PERCENT, GUEST_THREAD_STACK_BYTES, GcHeapPolicy, MAX_CALL_DEPTH_EXPORT,
     MICROTASK_BUDGET_EXPORT, RECOMMENDED_STACK_PER_CALL, RunOptions, WASM_STACK_BYTES,
     configure_gc_heap, configure_gc_heap_policy, execute, execute_javascript, execute_javascript_module,
-    guest_thread_builder, run_cached_program, run_page, run_program, run_program_for,
+    guest_thread_builder, run_cached_program, run_lazy_program, run_page, run_program, run_program_for,
     set_max_call_depth, set_microtask_budget, PageScript, runtime_config, with_guest_stack,
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
@@ -103,6 +104,9 @@ pub struct Artifact {
     pub legacy_wat: String,
     pub wat: String,
     pub wasm: Vec<u8>,
+    /// Deferred-body descriptors owned by a lazy artifact. Keep this handle
+    /// until the unit is instantiated; serialized Wasm alone has no owner.
+    pub lazy_program: Option<std::sync::Arc<lazy::Program>>,
 }
 
 static WAT_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
