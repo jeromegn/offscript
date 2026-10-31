@@ -135,15 +135,15 @@ recordable.
 
 **A shared chain cache.** Each site has one cell, so a site that sees
 receivers of one shape with different prototypes, as base-class code does
-for its subclasses' instances, would record and walk on every change. 1,024
-entries of 24 bytes after the other lookup caches (`fs_chain_entry`, keyed by
+for its subclasses' instances, would record and walk on every change. A
+direct-mapped table of 24-byte entries after the other lookup caches (`fs_chain_entry`, keyed by
 receiver shape, first prototype identity and name, with the epoch, mode and
 hint) hold every recorded chain; a site that misses its cell copies a current
-entry (`fs_chain_lookup`) before recording. That cut `octane-typescript`'s
-chain recordings from 6.2 M to 1.3 M watched maps per iteration.
+entry (`fs_chain_lookup`) before recording. With 1,024 entries that cut
+`octane-typescript`'s chain recordings from 6.2 M to 1.3 M watched maps per
+iteration (see below for the size).
 
-The cache is bounded (24 KB of linear memory, entries overwritten by later
-ones), holds no references, and its entries die with the epoch. A program
+The cache is bounded (entries are overwritten by later ones), holds no references, and its entries die with the epoch. A program
 that keeps changing watched maps (adding methods to prototypes it also reads
 through, in a loop) invalidates every watched record each time and falls back
 to recording again, which costs about what the complete lookup did.
@@ -231,3 +231,21 @@ generic path as before. test262-profile build, unit mode, per iteration with
 
 `micro-props` 109.7 M -> 90.6 M (-17%), `app-objects` -0.8%, acorn and
 babel -0.6 to -0.7%.
+
+## The chain cache's size
+
+At 1,024 entries, `octane-typescript` (hundreds of classes, each field added
+in base-class constructors for every subclass) still recorded 305 K adds and
+watched 1.27 M maps per iteration: entries for different (shape, prototype,
+name) triples evicted each other. Measured with the counting build, per
+iteration (test262-profile build, instructions for the whole iteration):
+
+| Entries (bytes) | Recorded adds | Watched maps | Adds through the general path | Instructions |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,024 (24 KB) | 305 K | 1,272 K | 498 K | 28.80 G |
+| 2,048 (48 KB) | 68 K | 284 K | 261 K | 28.19 G (-2.1%) |
+| 4,096 (96 KB) | 8.7 K | 43 K | 202 K | 28.03 G (-2.7%) |
+
+The cache now has 4,096 entries. It is linear memory of the runtime
+instance, untouched (and so not resident) until entries are written, at most
+96 KB per store.

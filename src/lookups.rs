@@ -462,7 +462,7 @@ pub(crate) fn install(
         .context("slot cache alignment overflow")?
         & !3;
     // Two 512-entry slot caches, then the global read cache's 256 two-way
-    // sets of 16-byte entries, then the prototype chain cache's 1,024
+    // sets of 16-byte entries, then the prototype chain cache's 4,096
     // entries of 24 bytes (fs_chain_entry).
     let cache_end = cache_start
         .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)
@@ -495,10 +495,10 @@ pub(crate) fn install(
     Ok(())
 }
 
-/// The prototype chain cache: 1,024 entries of six words, keyed by
+/// The prototype chain cache: 4,096 entries of six words, keyed by
 /// receiver shape, first prototype and name (vendor/jawsm/src/wasm.rs,
 /// fs_chain_entry).
-const CHAIN_CACHE_BYTES: usize = 1024 * 24;
+const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some(instruction) = cursor.next() {

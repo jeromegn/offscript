@@ -28478,7 +28478,7 @@ pub fn generate_module() -> WatModule {
         // fs_watch_chain. Entries of earlier epochs are dead.
         fn fs_chain_entry(shape_word: i32, first: i32, name: i32) -> i32 {
             let h: i32 = (shape_word * -1640531535) ^ (first * -2048144777) ^ (name * 668265263);
-            return fs_chain_cache_offset + ((h ^ (h >> 16)) & 1023) * 24;
+            return fs_chain_cache_offset + ((h ^ (h >> 16)) & 4095) * 24;
         }
 
         // Copy the chain cache's record for `object` (whose shape word is
