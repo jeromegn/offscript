@@ -1526,13 +1526,17 @@ fn translate_binary(
                 WasmType::F32 => WatInstruction::F32Ne,
                 WasmType::F64 => WatInstruction::F64Ne,
                 WasmType::I8 | WasmType::I16 => WatInstruction::I32Ne,
-                WasmType::I31Ref => WatInstruction::RefEq,
-                WasmType::Anyref => WatInstruction::RefEq,
-                WasmType::NullRef => WatInstruction::RefEq,
-                WasmType::Ref(_, _) => WatInstruction::RefEq,
-                WasmType::Array { .. } => WatInstruction::RefEq,
-                WasmType::Struct(_) => WatInstruction::RefEq,
-                WasmType::Func { .. } => WatInstruction::RefEq,
+                WasmType::I31Ref
+                | WasmType::Anyref
+                | WasmType::NullRef
+                | WasmType::Ref(_, _)
+                | WasmType::Array { .. }
+                | WasmType::Struct(_)
+                | WasmType::Func { .. } => {
+                    // ref.eq, negated: there is no ref.ne.
+                    current_block.push(WatInstruction::RefEq);
+                    WatInstruction::I32Eqz
+                }
                 WasmType::Tag { .. } => todo!("translate_binary: WasmType::Tag(_) "),
             };
 

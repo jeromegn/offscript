@@ -1,0 +1,5 @@
+same getter ok
+other getter TypeError
+["get","set","enumerable","configurable"]
+gopd other TypeError
+8193 a 8192
