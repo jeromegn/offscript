@@ -700,17 +700,42 @@ pub struct Program {
     /// and where it resolves.
     pub(crate) free: Vec<(i32, Placed)>,
     pub(crate) batches: Vec<Vec<u32>>,
+    /// Exact load input, only when the retained scripts were verified
+    /// against it. Descriptor-only recovery keeps the full-text fallback.
+    pub(crate) input_identity: Option<crate::units::LazyIdentity>,
     /// Strong identity for native batches, computed once without retaining
     /// an additional source/descriptor representation.
     pub(crate) native_digest: OnceLock<[u8; 32]>,
 }
 
 impl Program {
+    pub(crate) fn matches_sources(&self, sources: &[&str]) -> bool {
+        self.scripts.len() == sources.len() && self.scripts.iter().zip(sources).all(|(script, source)| {
+            // Owned CLI source shares this allocation with the registry.
+            // Other callers still require exact bytes, not a 64-bit hash.
+            std::ptr::eq::<str>(&*script.text, *source) || &*script.text == *source
+        })
+    }
+
+    /// Reuse an encoding already needed for publication or cache decoding.
+    /// The identity family belongs to the Program, so sharing a live owner
+    /// can never replace a fallback digest with a verified-input digest.
+    pub(crate) fn seed_native_digest(&self, descriptors: &[u8]) {
+        if let Some(identity) = self.input_identity {
+            self.native_digest.get_or_init(|| identity.native_digest(descriptors));
+        }
+    }
+
     pub(crate) fn native_digest(&self) -> [u8; 32] {
         *self.native_digest.get_or_init(|| {
             use sha2::Digest;
+            let descriptors = encode(self);
+            if let Some(identity) = self.input_identity {
+                return identity.native_digest(&descriptors);
+            }
             let mut digest = sha2::Sha256::new();
-            digest.update(encode(self));
+            digest.update(b"ferroscript lazy native descriptors v2\0");
+            digest.update(descriptors);
             for script in &self.scripts {
                 digest.update((script.text.len() as u64).to_le_bytes());
                 digest.update(script.text.as_bytes());
@@ -944,7 +969,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
                 && scripts[function.candidate.script as usize].text.get(function.candidate.start as usize..function.candidate.end as usize).is_some()
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
-    valid.then_some(Program { key, scripts, functions, free, batches, native_digest: OnceLock::new() })
+    valid.then_some(Program { key, scripts, functions, free, batches, input_identity: None, native_digest: OnceLock::new() })
+}
+
+/// Decode against the actual load inputs, not only the short registry key.
+/// Hash the bytes just read, once; retain only the fixed-size identities.
+pub(crate) fn decode_identified(bytes: &[u8], identity: crate::units::LazyIdentity, sources: &[&str]) -> Option<Program> {
+    let mut program = decode(bytes)?;
+    if program.key != identity.key() as u64 || !program.matches_sources(sources) {
+        return None;
+    }
+    program.input_identity = Some(identity);
+    program.seed_native_digest(bytes);
+    Some(program)
 }
 
 /// The text a batch parses for one function, and the UTF-16 units of
@@ -1130,6 +1167,81 @@ pub(crate) type Resolved = BTreeMap<String, BTreeMap<i32, OuterBinding>>;
 mod tests {
     use crate::units::{Variant, testing};
 
+    fn identity_program(sources: &[&str]) -> super::Program {
+        let identity = crate::units::lazy_identity(Variant::Script, sources,
+            crate::JavascriptOptions::default(), &super::LazyOptions::default());
+        let scripts = sources.iter().map(|source| {
+            let identity = crate::script_sources::register(source);
+            super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
+                undefined_constant: false, nested: false }
+        }).collect();
+        super::Program { key: identity.key() as u64, scripts, functions: Vec::new(), free: Vec::new(),
+            batches: Vec::new(), input_identity: Some(identity), native_digest: Default::default() }
+    }
+
+    #[test]
+    fn native_identity_reuses_verified_inputs_and_actual_descriptor_bytes() {
+        let sources = ["var lazyIdentityAlpha = '\u{1f9ca}';", "var lazyIdentityBeta = 2;"];
+        let program = identity_program(&sources);
+        let identity = program.input_identity.unwrap();
+        let bytes = super::encode(&program);
+        let decoded = super::decode_identified(&bytes, identity, &sources).unwrap();
+        assert_eq!(decoded.native_digest(), program.native_digest(), "cold and cached identity");
+        // Both the pointer fast proof and separately allocated equal bytes
+        // qualify; a reordered, missing or mismatching source never does.
+        let retained: Vec<&str> = program.scripts.iter().map(|script| &*script.text).collect();
+        assert!(super::decode_identified(&bytes, identity, &retained).is_some());
+        let copied: Vec<String> = sources.iter().map(|source| source.to_string()).collect();
+        let copied: Vec<&str> = copied.iter().map(String::as_str).collect();
+        assert!(super::decode_identified(&bytes, identity, &copied).is_some());
+        for wrong in [&sources[..1], &[sources[1], sources[0]][..], &[sources[0], "var lazyIdentityBeta = 3;"][..]] {
+            assert!(super::decode_identified(&bytes, identity, wrong).is_none());
+        }
+        let mut altered = bytes.clone();
+        // A currently unused script flag decodes to the same fields. The
+        // strong identity must still bind the actual bytes that were read.
+        altered[32] ^= 0x80;
+        let changed = super::decode_identified(&altered, identity, &sources).unwrap();
+        assert_eq!(super::encode(&changed), bytes);
+        assert_ne!(changed.native_digest(), decoded.native_digest());
+        let wrong_identity = crate::units::lazy_identity(Variant::Test262, &sources,
+            crate::JavascriptOptions::default(), &super::LazyOptions::default());
+        assert!(super::decode_identified(&bytes, wrong_identity, &sources).is_none());
+
+        // Simulate a descriptor's short registry identity resolving another
+        // script. Even a matching program key cannot seed the strong digest.
+        let other = identity_program(&["var lazyIdentityOther = 1;", sources[1]]);
+        let mut collision = super::encode(&other);
+        collision[8..16].copy_from_slice(&program.key.to_le_bytes());
+        assert!(super::decode_identified(&collision, identity, &sources).is_none());
+    }
+
+    #[test]
+    fn native_identity_preserves_descriptor_only_live_owners() {
+        let sources = ["var lazyIdentityFallbackOwner = 1;"];
+        let program = identity_program(&sources);
+        let identity = program.input_identity.unwrap();
+        let bytes = super::encode(&program);
+        let fallback = super::register(super::decode(&bytes).unwrap());
+        let fallback_digest = fallback.native_digest();
+        assert_ne!(fallback_digest, program.native_digest(), "fallback has a separate domain");
+        let verified = super::decode_identified(&bytes, identity, &sources).unwrap();
+        let shared = super::register(verified);
+        assert!(std::sync::Arc::ptr_eq(&fallback, &shared));
+        shared.seed_native_digest(&bytes);
+        assert!(shared.input_identity.is_none());
+        assert_eq!(shared.native_digest(), fallback_digest);
+
+        // A verified owner may also precede descriptor-only recovery.
+        let sources = ["var lazyIdentityVerifiedOwner = 2;"];
+        let program = super::register(identity_program(&sources));
+        let bytes = super::encode(&program);
+        program.seed_native_digest(&bytes);
+        let shared = super::register(super::decode(&bytes).unwrap());
+        assert!(std::sync::Arc::ptr_eq(&program, &shared));
+        assert_eq!(shared.native_digest(), program.native_digest());
+    }
+
     /// Compile `source` lazily against the runtime of `options` and run it
     /// in a fresh store that can compile batches; its output.
     fn run_lazy(options: crate::JavascriptOptions, source: &str, lazy: &super::LazyOptions) -> String {
@@ -1232,7 +1344,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));

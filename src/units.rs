@@ -1292,9 +1292,30 @@ fn finish_unit(
     })
 }
 
-/// The key of a lazily compiled program (lazy.rs): what its unit and its
-/// descriptors are a function of. Two compiles with one key are the same.
-pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> i64 {
+/// Full source/configuration identity. The guest and descriptor registry
+/// still use its short key; native batches must retain all 256 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LazyIdentity([u8; 32]);
+
+impl LazyIdentity {
+    pub(crate) fn key(self) -> i64 {
+        i64::from_le_bytes(self.0[..8].try_into().unwrap())
+    }
+
+    pub(crate) fn native_digest(self, descriptors: &[u8]) -> [u8; 32] {
+        use sha2::Digest;
+        let mut digest = sha2::Sha256::new();
+        digest.update(b"ferroscript lazy native input v2\0");
+        digest.update(self.0);
+        digest.update(sha2::Sha256::digest(descriptors));
+        digest.finalize().into()
+    }
+}
+
+/// What a lazy unit and its descriptors are a function of, including the
+/// exact ordered source bytes. Do not discard this digest after extracting
+/// the registry key: native lookup would have to hash the text again.
+pub(crate) fn lazy_identity(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> LazyIdentity {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
@@ -1309,8 +1330,11 @@ pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::Javas
         digest.update((source.len() as u64).to_le_bytes());
         digest.update(source.as_bytes());
     }
-    let bytes: [u8; 32] = digest.finalize().into();
-    i64::from_le_bytes(bytes[..8].try_into().unwrap())
+    LazyIdentity(digest.finalize().into())
+}
+
+pub(crate) fn lazy_key(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> i64 {
+    lazy_identity(variant, sources, options, lazy).key()
 }
 
 /// Give each stub its code index, describe the deferred functions for their
@@ -1390,7 +1414,7 @@ fn lazy_program(
     }
     let batches = crate::lazy::batches(&mut functions, options.batch_bytes);
     // The key: what the descriptors are a function of.
-    let key = lazy_key(runtime.variant, sources, runtime.options, options);
+    let identity = lazy_identity(runtime.variant, sources, runtime.options, options);
     if crate::lazy::stats() {
         let stats = &selection.stats;
         let deferred: usize = functions.iter().map(|function| (function.candidate.end - function.candidate.start) as usize).sum();
@@ -1415,7 +1439,12 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    Ok(crate::lazy::register(crate::lazy::Program { key: key as u64, scripts, functions, free, batches, native_digest: Default::default() }))
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches,
+        input_identity: Some(identity), native_digest: Default::default() };
+    // The source registry uses a shorter reflection identity. Never bind
+    // its text to the strong input digest without checking the actual text.
+    ensure!(program.matches_sources(sources), "lazy script source identity collision");
+    Ok(crate::lazy::register(program))
 }
 
 /// A program unit's data of at least this many bytes is not printed.
@@ -3600,6 +3629,7 @@ pub fn compile_program_lazy(
         if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(program.key as i64, None))
     {
             let descriptors = crate::lazy::encode(program);
+            program.seed_native_digest(&descriptors);
             if descriptors.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
                 let _ = store.write(&name, &descriptors);
             }
@@ -3639,14 +3669,16 @@ pub fn cached_lazy_module(
     lazy: &crate::lazy::LazyOptions,
 ) -> Option<(wasmtime::Module, std::sync::Arc<crate::lazy::Program>)> {
     let store = FileStore::open()?;
-    let key = lazy_key(Variant::Script, &[source, LAZY_DRAIN], options, lazy);
+    let sources = [source, LAZY_DRAIN];
+    let identity = lazy_identity(Variant::Script, &sources, options, lazy);
+    let key = identity.key();
     let descriptors = store.read(&lazy_cache_name(key, None)?, LAZY_DESCRIPTOR_LIMIT)?;
     let module = map_native(engine, &store, &lazy_cache_name(key, Some(engine))?)?;
     for source in [source, LAZY_DRAIN] {
         crate::script_sources::register(source);
     }
-    let program = crate::lazy::decode(&descriptors)?;
-    let program = (program.key == key as u64).then(|| crate::lazy::register(program))?;
+    let program = crate::lazy::decode_identified(&descriptors, identity, &sources)?;
+    let program = crate::lazy::register(program);
     crate::load_timings::note("lazy unit: mapped from the cache");
     Some((module, program))
 }
