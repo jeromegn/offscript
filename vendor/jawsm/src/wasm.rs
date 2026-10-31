@@ -6413,7 +6413,23 @@ pub fn generate_module() -> WatModule {
 
         fn Object_hasOwnProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
+            // A plain Object and a string key, which needs no ToPropertyKey:
+            // the key's name in the receiver's own map.
+            let argument: anyref = first_argument_or_null(arguments);
+            if ref_test!(this, Object) {
+                if ref_test!(argument, String) || ref_test!(argument, StaticString) {
+                    let object: Object = this as Object;
+                    if ref_test!(object.value, null) {
+                        let key_offset: i32 = fs_string_key_offset(argument);
+                        if key_offset > 0 {
+                            let map: PropertyMap = object.properties;
+                            if !ref_test!(map.shape, null) { return new_boolean(fs_compact_slot(map, key_offset) >= 0); }
+                            return new_boolean(!ref_test!(propertymap_get(map, key_offset), null));
+                        }
+                    }
+                }
+            }
+            let key: anyref = ToPropertyKey(argument);
             let value: anyref = ToObject(this);
             return new_boolean(fs_has_own_key(value, key));
         }
@@ -29901,7 +29917,25 @@ pub fn generate_module() -> WatModule {
             set_property_or_array_value(target, new_number(index), value);
         }
 
+        // A string property key's name offset, or 0 for a string the module's
+        // names lack: a String or StaticString is its own property key, so it
+        // needs no ToPropertyKey, and a StaticString no conversion to String.
+        fn fs_string_key_offset(key: anyref) -> i32 {
+            if ref_test!(key, StaticString) { return get_data_offset_static_str(key as StaticString); }
+            return get_data_offset_str(key as String);
+        }
+
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
+            // A plain Object read by a name (`table[key]`): the ordinary walk
+            // with the key's name offset.
+            if ref_test!(target, Object) {
+                if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
+                    if ref_test!((target as Object).value, null) {
+                        let key_offset: i32 = fs_string_key_offset(prop_name);
+                        if key_offset > 0 { return fs_get_property_value_walk(target, key_offset); }
+                    }
+                }
+            }
             // The key expression has already run, but its ToPropertyKey
             // conversion must follow the null/undefined receiver check.
             if is_null_or_undefined(target) {
@@ -30042,6 +30076,17 @@ pub fn generate_module() -> WatModule {
             // index is invalid, and nothing else happens.
             if ref_test!(prop_name, Number) && ref_test!(target, Object) {
                 if fs_is_uint8array(target) { fs_set_numeric_index(target, (prop_name as Number).value, value); return; }
+            }
+            // A plain Object stored to by a name: set_property_value with the
+            // key's name offset, as set_property_value_str would after
+            // ToPropertyKey.
+            if ref_test!(target, Object) {
+                if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
+                    if ref_test!((target as Object).value, null) {
+                        let key_offset: i32 = fs_string_key_offset(prop_name);
+                        if key_offset > 0 { set_property_value(target, key_offset, value); return; }
+                    }
+                }
             }
 
             if ref_test!(target, Array) && !ref_test!(prop_name, Symbol) {

@@ -185,4 +185,55 @@ check(dict.d5, 19, 'read-only dictionary property');
 Object.defineProperty(dict, 'd5', { set: function (v) { log.push('d5=' + v); }, configurable: true });
 storeD5(dict, 'set');
 check(log[log.length - 1], 'd5=set', 'dictionary setter');
+
+// Keyed reads and stores with string keys, and hasOwnProperty.
+var keyed = { alpha: 1, beta: 2 };
+var keyNames = ['alpha', 'beta', 'gam' + 'ma', '0', '__proto__', 'toString'];
+function readKey(o, k) { return o[k]; }
+function writeKey(o, k, v) { o[k] = v; return o; }
+check(repeat(10, function () { return readKey(keyed, keyNames[0]); }), 1, 'keyed read, literal key');
+check(readKey(keyed, 'be' + 'ta'), 2, 'keyed read, computed key');
+check(readKey(keyed, keyNames[2]), undefined, 'keyed read, absent computed key');
+writeKey(keyed, keyNames[2], 3);
+check(keyed.gamma, 3, 'keyed store, computed key');
+check(readKey(keyed, 'gamma'), 3, 'keyed read after the store');
+check(readKey(keyed, keyNames[4]), Object.prototype, 'keyed __proto__');
+check(readKey(keyed, keyNames[5]), Object.prototype.toString, 'keyed inherited');
+var fromArray = Object.create([10, 20, 30]);
+check(readKey(fromArray, keyNames[3]), 10, 'keyed index on an Array prototype');
+check(readKey(fromArray, 'length'), 3, 'keyed length on an Array prototype');
+var notAName = 'n' + Math.floor(1.5) + 'x' + 'yz';
+writeKey(keyed, notAName, 'dynamic');
+check(readKey(keyed, notAName), 'dynamic', 'keyed dynamic name');
+check(Object.keys(keyed).join(), 'alpha,beta,gamma,n1xyz', 'keyed key order');
+var typed = new Uint8Array(2);
+writeKey(typed, '1', 7);
+check(readKey(typed, '1'), 7, 'typed array string index');
+check(readKey(typed, '-0'), undefined, 'typed array -0');
+var wrapper = new String('ab');
+check(readKey(wrapper, '1'), 'b', 'String object index');
+var proxied2 = new Proxy({}, { get: function (t, k) { return 'p:' + k; } });
+check(readKey(proxied2, 'alpha'), 'p:alpha', 'Proxy keyed read');
+var setterObject = { set alpha(v) { log.push('alpha=' + v); } };
+writeKey(setterObject, keyNames[0], 5);
+check(log[log.length - 1], 'alpha=5', 'keyed store calls a setter');
+var hop = Object.prototype.hasOwnProperty;
+check(keyed.hasOwnProperty(keyNames[0]), true, 'hasOwnProperty');
+check(keyed.hasOwnProperty('toString'), false, 'hasOwnProperty inherited');
+check(keyed.hasOwnProperty(notAName), true, 'hasOwnProperty dynamic name');
+check(hop.call(big, 'k41'), true, 'hasOwnProperty dictionary');
+check(hop.call(big, 'k40'), true, 'hasOwnProperty dictionary accessor');
+check(hop.call([1], '0'), true, 'hasOwnProperty array index');
+check(hop.call([1], 'length'), true, 'hasOwnProperty array length');
+check(hop.call('ab', '1'), true, 'hasOwnProperty string index');
+check(hop.call(wrapper, 'length'), true, 'hasOwnProperty String object length');
+check(hop.call(typed, '1'), true, 'hasOwnProperty typed array index');
+check(hop.call({ 1: 'x' }, 1), true, 'hasOwnProperty number key');
+var sym = Symbol('s'); var withSymbol = {}; withSymbol[sym] = 1;
+check(hop.call(withSymbol, sym), true, 'hasOwnProperty symbol key');
+var keyObject = { toString: function () { return 'alpha'; } };
+check(hop.call(keyed, keyObject), true, 'hasOwnProperty object key');
+var threw2 = false;
+try { hop.call(null, 'x'); } catch (error) { threw2 = error instanceof TypeError; }
+check(threw2, true, 'hasOwnProperty on null');
 print('ok');

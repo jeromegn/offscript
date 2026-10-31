@@ -202,3 +202,25 @@ loop (143):
 Per iteration: `tooling-acorn` 8.92 G -> 8.52 G (-4.5%),
 `tooling-babel-parser` 11.06 G -> 10.64 G (-3.8%), `micro-props` 116.8 M
 -> 109.7 M (-6.1%), `app-objects` -0.4%.
+
+## String keys
+
+`o[k]` with a String or StaticString key on a plain Object, and
+`o.hasOwnProperty(k)` on one, converted the key with ToPropertyKey
+(ToPrimitive, then ToString, which copies a StaticString into a new String)
+before looking up its name offset by hashing the copy. A string is its own
+property key, so these now look up the offset directly
+(`fs_string_key_offset`: a StaticString's units are hashed in place) and
+read with the ordinary walk, store with `set_property_value`, or test the
+own map; keys the names lack, other key types and other receivers take the
+generic path as before. test262-profile build, unit mode, per iteration with
+`keys = ['x', 'y']`:
+
+| Body | Before | After |
+| --- | ---: | ---: |
+| `t = o[keys[i & 1]]` | 1,722 | 768 |
+| `o[keys[i & 1]] = i` | 1,814 | 1,041 |
+| `t = o.hasOwnProperty('x')` | 2,107 | 1,025 |
+
+`micro-props` 109.7 M -> 90.6 M (-17%), `app-objects` -0.8%, acorn and
+babel -0.6 to -0.7%.
