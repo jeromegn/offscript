@@ -1571,7 +1571,7 @@ fn compile_lazy(
     let mut attempts = 0;
     let compiling = std::time::Instant::now();
     let unit = loop {
-        let data_start = arena(caller, memory, reserve)?;
+        let data_start = lazy_arena(caller, memory, reserve)?;
         let lookup = std::time::Instant::now();
         cache = crate::units::lazy_native_cache::Cache::new(
             caller.engine(), variant, options, &program, batch, data_start, table_length,
@@ -2195,6 +2195,52 @@ fn arena(
     Ok(start)
 }
 
+/// Lazy native code embeds absolute data addresses. Quantize unit placement
+/// so small intervening run-time-name allocations often keep the same cache
+/// key. This does not relocate code or relax any dependency/address guard.
+const LAZY_DATA_ALIGNMENT: u32 = 256;
+
+fn aligned_lazy_start(start: u32, end: u32, bytes: usize) -> Option<u32> {
+    if start == 0 { return None; }
+    let aligned = start.checked_add(LAZY_DATA_ALIGNMENT - 1)? & !(LAZY_DATA_ALIGNMENT - 1);
+    ((end.checked_sub(aligned)? as usize) >= bytes).then_some(aligned)
+}
+
+/// Check address arithmetic before memory growth, leaving arena state intact
+/// on overflow or a failed grow. A fresh Wasm page is already aligned: adding
+/// worst-case padding to `bytes` here could allocate an unnecessary page.
+fn fresh_lazy_region(previous: u64, bytes: usize) -> Result<(u64, u32, u32)> {
+    let pages = u64::try_from(bytes.div_ceil(65_536).max(1)).context("lazy arena size overflow")?;
+    let start = previous.checked_mul(65_536).context("lazy arena address overflow")?;
+    let end = previous.checked_add(pages).and_then(|end| end.checked_mul(65_536))
+        .context("lazy arena address overflow")?;
+    Ok((pages, u32::try_from(start).context("lazy arena address overflow")?,
+        u32::try_from(end).context("lazy arena address overflow")?))
+}
+
+fn lazy_arena(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    memory: wasmtime::Memory,
+    bytes: usize,
+) -> Result<u32> {
+    let runtime = caller.as_context().data().dynamic.as_ref().unwrap().runtime;
+    let (start, end) = arena_bounds(caller, runtime)?;
+    ensure!(start <= end, "invalid lazy arena bounds");
+    if let Some(aligned) = aligned_lazy_start(start, end, bytes) {
+        if aligned != start {
+            set_global_i32(caller, runtime, "fs_arena_start", aligned)?;
+        }
+        return Ok(aligned);
+    }
+    let previous = memory.size(&*caller);
+    let (pages, start, end) = fresh_lazy_region(previous, bytes)?;
+    let actual = memory.grow(&mut *caller, pages).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    // This is a store-owned (not SharedMemory) memory under exclusive access.
+    ensure!(actual == previous, "lazy arena memory changed while growing");
+    set_arena(caller, runtime, start, end)?;
+    Ok(start)
+}
+
 /// The free arena, shared with the runtime, which allocates run-time names
 /// from it (`fs_arena_allocate`): bump-allocating from one pointer keeps every
 /// name's offset above the earlier ones'.
@@ -2566,6 +2612,86 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lazy_placement_checks_alignment_capacity_and_address_limits() {
+        assert_eq!(super::aligned_lazy_start(0, 65_536, 1), None);
+        assert_eq!(super::aligned_lazy_start(65_536, 65_792, 256), Some(65_536));
+        assert_eq!(super::aligned_lazy_start(65_540, 66_048, 256), Some(65_792));
+        // Unaligned space can fit while aligned space cannot. Do not publish
+        // a cursor beyond the region or add padding to the next fresh grow.
+        assert_eq!(super::aligned_lazy_start(65_540, 65_796, 256), None);
+        assert_eq!(super::aligned_lazy_start(65_540, 65_792, 0), Some(65_792));
+        assert_eq!(super::aligned_lazy_start(1000, 900, 1), None);
+        assert_eq!(super::aligned_lazy_start(u32::MAX - 3, u32::MAX, 1), None);
+        assert_eq!(super::aligned_lazy_start(256, u32::MAX, usize::MAX), None);
+        assert_eq!(super::fresh_lazy_region(1, 65_536).unwrap(), (1, 65_536, 131_072));
+        assert_eq!(super::fresh_lazy_region(1, 65_537).unwrap(), (2, 65_536, 196_608));
+        assert_eq!(super::fresh_lazy_region(65_534, 1).unwrap(), (1, 0xfffe0000, 0xffff0000));
+        assert!(super::fresh_lazy_region(65_535, 1).is_err());
+        assert!(super::fresh_lazy_region(u64::MAX, 1).is_err());
+        assert!(super::fresh_lazy_region(1, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn lazy_placement_failed_growth_keeps_the_arena_cursor() {
+        use crate::units::testing;
+        let options = crate::JavascriptOptions::default();
+        let wasm = testing::units(crate::units::Variant::Script, options, &["0;"]).remove(0);
+        let (mut store, runtime, result) = testing::start(options, &wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        let limited = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, Some(1))).unwrap();
+        super::set_arena(&mut store, runtime, 4, 128).unwrap();
+        assert!(super::lazy_arena(&mut store, limited, 128).is_err());
+        assert_eq!(super::arena_bounds(&mut store, runtime).unwrap(), (4, 128));
+        assert_eq!(limited.size(&store), 1);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn lazy_native_placement_tolerates_variable_names_and_keeps_boundary_guards() {
+        use crate::units::{Variant, testing};
+        let fixture = include_str!("../tests/js/lazy-native-placement.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let source = format!("// placement cache process {}\n{fixture}", std::process::id());
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 2);
+            let mut visits: Vec<_> = (0..=6).map(|digits| (80, digits, if digits == 0 { 0 } else { 2 })).collect();
+            // The same short-name variation can cross another alignment
+            // boundary. First cache learns the new base; second cache has the
+            // same base but must reject its now-moved positive dependency.
+            visits.extend([(208, 0, 2), (208, 6, 0), (208, 6, 2), (80, 0, 1)]);
+            for (padding, digits, expected_hits) in visits {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let first = format!("var key = 'closure_listenable_' + '7'.repeat({digits}); var target = {{}}; target[key] = 1; print(lazyPlacementFirst().join('|'));");
+                let mut entries = Vec::new();
+                for driver in [first.as_str(), "print(lazyPlacementSecond());"] {
+                    let unit = super::compile_script_unit(&mut store, driver).unwrap();
+                    let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                    entries.push(super::link_script_unit(&mut store, &unit, &module).unwrap());
+                }
+                let memory = runtime.get_memory(&mut store, "memory").unwrap();
+                let start = super::arena(&mut store, memory, 65_536).unwrap();
+                let (_, end) = super::arena_bounds(&mut store, runtime).unwrap();
+                assert_eq!(start % 65_536, 0);
+                super::set_arena(&mut store, runtime, start + padding, end).unwrap();
+                entries[0].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                // A fresh, equal second region isolates the positive-name
+                // guard from the first unit's variable absolute address.
+                let next = super::arena(&mut store, memory, 65_536).unwrap();
+                assert_eq!(next % 65_536, 0);
+                entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert_eq!(store.data().stdout, b"alignment-first-value|Request timed out\nRequest timed out\n");
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, expected_hits, "padding={padding}, digits={digits}, options={options:?}");
+                assert_eq!(state.lazy_translation_attempts, 2 - expected_hits, "padding={padding}, digits={digits}, options={options:?}");
+            }
+        }
+    }
+
     #[test]
     fn lazy_native_borrowed_name_filter_preserves_values_and_order() {
         let names: Vec<_> = ["before", "map-local-value", "after"].into_iter().enumerate()
