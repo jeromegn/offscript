@@ -1,4 +1,18 @@
 use ferroscript::repl::Repl;
+
+#[test]
+fn global_records_observe_lexicals_declared_by_later_cells() {
+    let mut repl = Repl::new(Some(2 * 1024 * 1024)).unwrap();
+    for (name, expected) in [
+        ("setup", "global record cross-script setup ok\n"),
+        ("shadow", "global record cross-script shadow ok\n"),
+    ] {
+        let source = std::fs::read_to_string(format!("tests/js/global-record-cross-script-{name}.js")).unwrap();
+        assert_eq!(repl.evaluate(&source).unwrap(), expected);
+    }
+    assert_eq!(repl.evaluate("console.log(readCrossScriptRecord()); console.log(readCrossScriptClass() === CrossScriptClass);").unwrap(), "43\ntrue\n");
+}
+
 #[test]
 fn cells_retain_state_functions_and_identity_without_replay() {
     let mut r = Repl::new(Some(2 * 1024 * 1024)).unwrap();
