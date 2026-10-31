@@ -177,13 +177,17 @@ branch, user-space instructions. Loaded host (load 30 to 80 on 32 CPUs).
 
 | Workload | Instructions | Score | Output bytes | Compile instructions |
 | --- | ---: | ---: | ---: | ---: |
-| richards | -38.6% | +67.9% | -0.5% | +0.1% |
-| deltablue | -35.3% | +36.3% | -0.5% | +0.1% |
-| raytrace | -31.4% | +39.8% | -0.5% | +0.1% |
-| crypto | -29.8% | +33.8% | -0.4% | +0.1% |
-| splay | -29.4% | +32.2% | -0.6% | +0.1% |
-| navier-stokes | -27.6% | +17.8% | -0.5% | +0.1% |
+| richards | -39.0% | +45.8% | -0.5% | +0.1% |
+| deltablue | -35.6% | +37.1% | -0.5% | +0.1% |
+| raytrace | -31.4% | +60.9% | -0.5% | +0.1% |
+| crypto | -31.0% | +39.5% | -0.4% | +0.1% |
+| splay | -29.0% | +11.1% | -0.6% | +0.1% |
+| navier-stokes | -27.5% | +25.5% | -0.5% | +0.1% |
 | minimal program | | | -0.6% (939,070 to 933,205) | +0.1% |
+
+(The final branch, with the Spectre clamp of change 6. Before the clamp:
+richards -38.6%, deltablue -35.3%, raytrace -31.4%, crypto -29.8%, splay
+-29.4%, navier-stokes -27.6%.)
 
 ### Benchmark-lane workloads
 
@@ -204,8 +208,14 @@ equal.
 | micro-arrays | 88.4 M to 69.0 M (-22.0%) | -10.1% | -11.9% |
 | tooling-typescript-transpile (three repetitions) | 5.199 G to 3.662 G (-29.6%) | -26.1% | -5.7% |
 
+These are before the Spectre clamp, which adds 0.1-0.8% instructions to
+them (app-objects 1.750 G, app-classes 0.728 G, micro-arrays 69.5 M,
+micro-props 99.9 M, micro-strings 310.7 M; interleaved with the unclamped
+build) and leaves their units' native code unchanged.
+
 The separately compiled runtime: Wasm 1,453,177 to 1,442,632 bytes (-0.7%),
-native code 11,918,272 to 11,520,856 bytes (-3.3%). The TypeScript unit
+native code 11,918,272 to 11,488,088 bytes (-3.6%; 11,520,856 before the
+clamp, whose constant offsets now fold). The TypeScript unit
 (9 MB of source): Wasm 15,342,820 to 15,212,014 bytes (-0.9%), native code
 102.4 to 96.5 MB; Wasmtime's compile of it on one CPU took 81.8 s with a
 3,358 MiB phase peak before and 44.2 s with 1,503 MiB after (one compile
@@ -244,15 +254,20 @@ instructions.
 `tests/js/cast-facts.js` runs values of every type through the same
 comparisons, property reads, guards and `try` blocks, checks that casts of
 the wrong receiver still throw, and reads arrays and strings at both ends
-(its expected counts are Node's). The merge gate's tests pass
-(`--lib`, `js_regressions` in both configurations with 426 scripts, and the
-native integration tests), as do the stratified Test262 sample (559
-variants) and 27,242 files (53,209 variants) of built-ins and language
-directories (Array, String, Object, Proxy, Reflect, JSON, Map, Set, Symbol,
-BigInt, Function, Promise, Iterator, TypedArray, RegExp.prototype, Number,
-Math, DataView, ArrayBuffer, classes, equality, typeof, calls, destructuring,
-arguments objects and others), each in both configurations: 53,128 variants
-pass in each, and no variant that passes on trunk fails.
+(its expected counts are Node's). On the final branch:
+
+- the full Test262 selection (91,698 variants) in the shipping
+  configuration: 91,595 pass, and every variant's status equals the trunk
+  statuses (`trunk-status.json`) exactly; before the review follow-ups, the
+  same held except one variant that fails either way (a crash on trunk, a
+  timeout on the loaded host). The stratified sample (559 variants) passes
+  in both configurations, as did, before the follow-ups, 27,242 files
+  (53,209 variants) of built-ins and language directories in both;
+- the merge gate's tests: `--lib`, `js_regressions` in both configurations
+  (428 cases) and the native integration tests;
+- `js_regressions` in both configurations with Wasmtime's inliner on
+  (the harness compiles without it, as does the Test262 executor, while the
+  CLI's whole modules and runtime inline): 428 cases pass.
 
 ### Stress tests
 
