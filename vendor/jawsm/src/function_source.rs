@@ -21,6 +21,7 @@
 
 use boa_ast::{Position, Span};
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use tarnik_ast::{WatInstruction as W, WatModule, cursor::InstructionsCursor};
 
 /// Descriptor addresses are stored as word indices in the 23 bits of
@@ -69,6 +70,11 @@ struct Site {
     start: u32,
     end: u32,
     arity: i32,
+    /// A lazy closure's shared trampoline reads this extra word after the
+    /// ordinary 16-byte reflection descriptor. It is part of the site key:
+    /// identical script text loaded twice can have different lazy ids.
+    /// Encoded as id + 1 so the option fits existing descriptor padding.
+    lazy: Option<NonZeroU32>,
 }
 
 /// The descriptors a translator has handed out, until the module's data is
@@ -80,7 +86,7 @@ pub struct SourceTable {
     pub(crate) runtime_functions: usize,
     scripts: Vec<(u64, u32)>,
     sites: Vec<Site>,
-    by_site: HashMap<(usize, u32, u32, i32), usize>,
+    by_site: HashMap<(usize, u32, u32, i32, Option<NonZeroU32>), usize>,
 }
 
 impl SourceTable {
@@ -105,11 +111,11 @@ impl SourceTable {
 
     /// The placeholder operand for a descriptor: the complement of its index,
     /// which no address or arity can be.
-    fn site(&mut self, script: usize, start: u32, end: u32, arity: i32) -> i32 {
+    fn site(&mut self, script: usize, start: u32, end: u32, arity: i32, lazy: Option<NonZeroU32>) -> i32 {
         let next = self.sites.len();
-        let index = *self.by_site.entry((script, start, end, arity)).or_insert(next);
+        let index = *self.by_site.entry((script, start, end, arity, lazy)).or_insert(next);
         if index == next {
-            self.sites.push(Site { script, start, end, arity });
+            self.sites.push(Site { script, start, end, arity, lazy });
         }
         !(index as i32)
     }
@@ -161,6 +167,14 @@ impl FunctionSources {
     /// The placeholder operand for the function written at `span`, which takes
     /// `arity` parameters before the first default or rest parameter.
     pub(crate) fn placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32) -> i32 {
+        self.placeholder_kind(table, span, arity, None)
+    }
+
+    pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32, id: NonZeroU32) -> i32 {
+        self.placeholder_kind(table, span, arity, Some(id))
+    }
+
+    fn placeholder_kind(&mut self, table: &mut SourceTable, span: Span, arity: i32, lazy: Option<NonZeroU32>) -> i32 {
         let script = *self.script.get_or_insert_with(|| match self.fragment {
             Some((_, _, identity)) => table.script(identity),
             None => table.script(script_identity(self.shown.as_ref().map_or(&self.source, |shown| &shown.0))),
@@ -168,7 +182,7 @@ impl FunctionSources {
         let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
         if let Some((prefix, base, (_, length))) = self.fragment {
             let at = |position| (base + offsets.unit(position).saturating_sub(prefix)).min(length);
-            return table.site(script, at(span.start()), at(span.end()), arity);
+            return table.site(script, at(span.start()), at(span.end()), arity, lazy);
         }
         // Offsets past an insertion move with the text that follows it.
         let shift = |unit: u32| match &self.shown {
@@ -178,7 +192,7 @@ impl FunctionSources {
         let length = table.scripts[script].1;
         let start = shift(offsets.unit(span.start())).min(length);
         let end = shift(offsets.unit(span.end())).min(length);
-        table.site(script, start, end, arity)
+        table.site(script, start, end, arity, lazy)
     }
 }
 
@@ -260,12 +274,26 @@ impl Offsets {
 /// metadata that follows it, and give every closure sequence its descriptor's
 /// address. Does nothing when no function has a descriptor.
 pub fn resolve(module: &mut WatModule, table: &SourceTable) -> Result<(), String> {
+    resolve_kind(module, table, false).map(|_| ())
+}
+
+/// Include lazy ids when their extended descriptors fit the existing word
+/// address range. Otherwise keep the original layout and separate stubs.
+/// The boolean tells the caller whether it may share the lazy entry code.
+pub fn resolve_lazy(module: &mut WatModule, table: &SourceTable) -> Result<bool, String> {
+    resolve_kind(module, table, true)
+}
+
+fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Result<bool, String> {
     if table.sites.is_empty() {
-        return Ok(());
+        return Ok(shared);
     }
     // One header per script, then the descriptors of its sites.
     let mut blob = Vec::new();
     let mut offsets = vec![0_usize; table.sites.len()];
+    // Ordinary sites are already deduplicated. Only fallback lazy sites
+    // need their old identity restored, ignoring the extra lazy id.
+    let mut legacy = (!shared && table.sites.iter().any(|site| site.lazy.is_some())).then(HashMap::new);
     for (script, &(hash, length)) in table.scripts.iter().enumerate() {
         let header = blob.len();
         blob.extend_from_slice(&(hash as u32).to_le_bytes());
@@ -273,31 +301,56 @@ pub fn resolve(module: &mut WatModule, table: &SourceTable) -> Result<(), String
         blob.extend_from_slice(&length.to_le_bytes());
         blob.extend_from_slice(&0_u32.to_le_bytes());
         debug_assert_eq!(blob.len() - header, HEADER_BYTES);
+        if let Some(legacy) = &mut legacy { legacy.clear(); }
         for (index, site) in table.sites.iter().enumerate().filter(|(_, site)| site.script == script) {
+            if let Some(legacy) = &mut legacy {
+                let key = (site.start, site.end, site.arity);
+                if let Some(offset) = legacy.get(&key) {
+                    offsets[index] = *offset;
+                    continue;
+                }
+                legacy.insert(key, blob.len());
+            }
             offsets[index] = blob.len();
             blob.extend_from_slice(&site.start.to_le_bytes());
             blob.extend_from_slice(&site.end.to_le_bytes());
             blob.extend_from_slice(&((blob.len() - header) as u32 - 8).to_le_bytes());
             blob.extend_from_slice(&site.arity.to_le_bytes());
+            if let Some(id) = site.lazy.filter(|_| shared) {
+                blob.extend_from_slice(&(id.get() - 1).to_le_bytes());
+            }
         }
     }
     debug_assert!(blob.len() >= HEADER_BYTES + DESCRIPTOR_BYTES);
-    let (base, _) = module.add_data(blob);
+    drop(legacy);
+    // Match add_data's actual placement, including an existing equal blob.
+    // Reuse that lookup when publishing instead of hashing the blob twice.
+    let existing = module.data_offset_of(&blob);
+    let base = existing.unwrap_or(module.data_offset);
     let mut words = Vec::with_capacity(offsets.len());
-    for offset in offsets {
-        let word = (base + offset) / 4;
-        if word >= WORD_LIMIT {
-            return Err("function source descriptors lie beyond the addressable data".into());
-        }
+    let fits = offsets.iter().all(|offset| {
+        let Some(address) = base.checked_add(*offset) else { return false; };
+        let word = address / 4;
+        if word >= WORD_LIMIT { return false; }
         words.push(word as i32);
+        true
+    });
+    if !fits {
+        if !shared { return Err("function source descriptors lie beyond the addressable data".into()); }
+        drop(blob);
+        drop(offsets);
+        drop(words);
+        return resolve_kind(module, table, false);
     }
+    drop(offsets);
+    if existing.is_none() { module._add_data_raw(base, blob); } else { drop(blob); }
     let keys = module.function_keys();
     let mut cursor = module.cursor();
     for key in keys.into_iter().skip(table.runtime_functions) {
         cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
         patch(&mut cursor, &words)?;
     }
-    Ok(())
+    Ok(shared)
 }
 
 fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32]) -> Result<(), String> {

@@ -277,7 +277,8 @@ mod finally;
 mod function_source;
 #[doc(hidden)]
 pub mod global_names;
-pub use function_source::{ShownSource, SourceTable, resolve as resolve_function_sources, script_identity};
+pub use function_source::{ShownSource, SourceTable, resolve as resolve_function_sources,
+    resolve_lazy as resolve_lazy_function_sources, script_identity};
 mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;

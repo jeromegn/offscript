@@ -47,6 +47,7 @@ use crate::environments::OuterBinding;
 /// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
 pub(crate) const LAZY_KIND: i32 = 10;
 pub(crate) const KEY_EXPORT: &str = "ferroscript.lazy.key";
+pub(crate) const SHARED_FACTORY: &str = "$fs_new_lazy_function_at";
 
 /// Transfer ownership to the runtime before any user code or lazy call.
 /// The externref root lasts with the store, including stores with generic
@@ -1032,6 +1033,83 @@ pub(crate) fn wrapped(kind: LazyKind, text: &str) -> (String, u32) {
     }
 }
 
+/// Captures and source sites have been resolved using the distinct temporary
+/// stubs. Replace their creation sites, then discard the stub definitions
+/// before assigning code indices. The original scope operand remains on the
+/// stack; the factory creates the same distinct JavaScript Function.
+pub(crate) fn share_stubs(module: &mut WatModule, stubs: &[jawsm::lazy::LazyStub]) -> Result<()> {
+    if stubs.is_empty() { return Ok(()); }
+    let names: HashSet<&str> = stubs.iter().map(|stub| stub.function.as_str()).collect();
+    let mut seen = HashSet::with_capacity(names.len());
+    let raw_names = |text: &str| text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+        .any(|word| word.strip_prefix('$').is_some_and(|name| names.contains(name)));
+    anyhow::ensure!(!module.exports.iter().any(|(_, kind, name)| kind == "func" && names.contains(name.trim_start_matches('$'))),
+        "lazy stub is exported before sharing");
+    anyhow::ensure!(!module.function_tables.values().any(|table| table.functions.iter().any(|name| names.contains(name.trim_start_matches('$')))),
+        "lazy stub already has a table entry before sharing");
+    for global in module.globals.values() {
+        anyhow::ensure!(!global.init.iter().any(|instruction| match instruction {
+            W::RefFunc(name) => names.contains(name.trim_start_matches('$')),
+            W::Identifier(text) => raw_names(text),
+            _ => false,
+        }), "lazy stub has a global initializer reference before sharing");
+    }
+    fn rewrite<'a>(list: &mut tarnik_ast::InstructionsList, names: &HashSet<&'a str>, seen: &mut HashSet<&'a str>) -> Result<()> {
+        let mut read = 0;
+        let mut write = 0;
+        while read < list.len() {
+            let stub = match &list[read] {
+                W::RefFunc(name) => names.get(name.trim_start_matches('$')).copied(),
+                W::Call(name) | W::ReturnCall(name) if names.contains(name.trim_start_matches('$')) => {
+                    anyhow::bail!("lazy stub has a direct call before sharing");
+                }
+                W::Identifier(text) if text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+                    .any(|word| word.strip_prefix('$').is_some_and(|name| names.contains(name))) => {
+                    anyhow::bail!("lazy stub has a raw reference before sharing");
+                }
+                _ => None,
+            };
+            if let Some(stub) = stub {
+                let Some([W::RefFunc(_), W::RefNull(T::Anyref), W::Call(create), W::I32Const(strict),
+                    W::I32Const(site), W::Call(with_site)]) = list.get(read..read + 6) else {
+                    anyhow::bail!("lazy stub creation changed before sharing");
+                };
+                anyhow::ensure!(create == "$new_function" && with_site == "$fs_function_with_site" && *site >= 0,
+                    "lazy stub creation or source site changed before sharing");
+                let (strict, site) = (*strict, *site);
+                for instruction in [W::i32_const(strict), W::i32_const(site), W::call(SHARED_FACTORY)] {
+                    list[write] = instruction;
+                    write += 1;
+                }
+                seen.insert(stub);
+                read += 6;
+            } else {
+                let mut result = Ok(());
+                crate::late_cleanup::for_each_list(&list[read], |nested| {
+                    if result.is_ok() { result = rewrite(nested, names, seen); }
+                });
+                result?;
+                if read != write { list.swap(read, write); }
+                read += 1;
+                write += 1;
+            }
+        }
+        list.truncate(write);
+        Ok(())
+    }
+    for function in module.functions_mut() {
+        if names.contains(function.name.as_str()) { continue; }
+        rewrite(&mut function.body.borrow_mut(), &names, &mut seen)?;
+    }
+    anyhow::ensure!(seen.len() == names.len(), "lazy stub lost its creation site before sharing");
+    let mut removed = 0;
+    module.retain_defined_functions(|function| {
+        if names.contains(function.name.as_str()) { removed += 1; false } else { true }
+    });
+    anyhow::ensure!(removed == stubs.len(), "lazy stub definitions changed before sharing");
+    Ok(())
+}
+
 /// After table/scalar lowering and protocol marking, replace only the
 /// compiler's body installer sequences. Keep the final JSArgs adapter index
 /// and its PLAIN bit; the temporary Function's scope/arity are never observed.
@@ -1312,6 +1390,34 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
              {call}"
         ),
     );
+    if function_tables {
+        // This real factory anchors the shared JSFunc in the runtime's code
+        // table. Keep structured ref.func/global.get instructions so table
+        // lowering and protocol observation see them directly.
+        let mut trampoline = tarnik_ast::WatFunction::new("fs_lazy_trampoline");
+        for (name, ty) in [("$scope", T::r#ref("$Scope")), ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)] {
+            trampoline.add_param(name, &ty);
+        }
+        trampoline.add_result(T::Anyref);
+        trampoline.add_local_exact("$current", T::r#ref("$Function"));
+        trampoline.add_instructions(vec![
+            W::global_get("$current_function"), W::ref_cast(T::r#ref("$Function")), W::local_set("$current"),
+            W::local_get("$scope"), W::local_get("$this"), W::local_get("$arguments"), W::local_get("$meta"),
+            W::local_get("$current"),
+            W::Identifier("local.get $current struct.get $Function $builtin i32.const 6 i32.shr_u i32.const 8388607 i32.and i32.const 2 i32.shl i32.load offset=16".into()),
+            W::local_get("$current"), W::struct_get("$Function", "$func"), W::return_call(jawsm::lazy::LAZY_ENTER),
+        ]);
+        module.add_function(trampoline);
+        let mut factory = tarnik_ast::WatFunction::new(SHARED_FACTORY.trim_start_matches('$'));
+        factory.add_param("$scope", &T::r#ref("$Scope"));
+        factory.add_param("$strict", &T::I32);
+        factory.add_param("$site", &T::I32);
+        factory.add_result(T::r#ref("$Function"));
+        factory.add_instructions(vec![W::local_get("$scope"), W::ref_func("$fs_lazy_trampoline"), W::ref_null_any(),
+            W::call("$new_function"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
+        module.add_function(factory);
+    }
     Ok(())
 }
 
@@ -1473,6 +1579,68 @@ mod tests {
         assert_eq!(body.call(&mut store, 64).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 64);
         eprintln!("lazy body records: {count} ids, sparse {sparse} bytes, dense {dense} bytes including GC headers");
         assert!(body.call(&mut store, count).is_err(), "missing id must take the compile/failure path");
+    }
+
+    #[test]
+    fn shared_lazy_stubs_preserve_duplicate_script_sites() {
+        let source = include_str!("../tests/js/lazy-shared-source-sites.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
+            optimize_call_arguments: false, ..crate::JavascriptOptions::default()
+        }, crate::JavascriptOptions::UNOPTIMIZED] {
+            for batch_bytes in [1, 64 * 1024] {
+                let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
+                let artifact = crate::units::on_compiler_thread(|| {
+                    crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, source, "__fsDrain();"], &lazy)
+                }).unwrap();
+                assert!(artifact.lazy_program.as_ref().unwrap().functions() >= 2);
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(store.data().stdout, b"shared lazy sites ok\n");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_lazy_source_sites_fall_back_at_the_address_limit() {
+        fn translated() -> jawsm::WasmTranslator {
+            let source = "function lazySourceBoundary() { return null; }";
+            let mut interner = boa_interner::Interner::default();
+            let scripts: Vec<_> = (0..2).map(|_| {
+                boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
+                    .parse_script(&boa_ast::scope::Scope::default(), &mut interner).unwrap()
+            }).collect();
+            let selection = super::select(&scripts, &[source, source], &interner, &super::LazyOptions::default());
+            let mut translator = jawsm::WasmTranslator::new(interner, tarnik_ast::WatModule::new());
+            translator.lazy_candidates = selection.candidates;
+            for script in &scripts { translator.translate_script_with_source(script, source).unwrap(); }
+            translator.exit_function();
+            assert_eq!(translator.lazy_stubs.len(), 2);
+            translator
+        }
+        let mut normal = translated();
+        assert!(jawsm::resolve_lazy_function_sources(&mut normal.module, &normal.source_table).unwrap());
+        let extended = normal.module.data.last().unwrap().1.clone();
+        assert_eq!(extended.len(), 16 + 2 * 20);
+
+        // No large allocation: only the prospective data address is high.
+        // Omitting lazy words alone is insufficient; the duplicate legacy
+        // site must be deduplicated too or its second address is out of range.
+        let mut boundary = translated();
+        boundary.module.data_offset = (1 << 25) - 32;
+        assert!(!jawsm::resolve_lazy_function_sources(&mut boundary.module, &boundary.source_table).unwrap());
+        assert_eq!(boundary.module.data.last().unwrap().1.len(), 16 + 16);
+        let mut plain = translated();
+        jawsm::resolve_function_sources(&mut plain.module, &plain.source_table).unwrap();
+        assert_eq!(plain.module.data.last().unwrap().1, boundary.module.data.last().unwrap().1);
+
+        // add_data may find the exact extended blob at an earlier address.
+        // In that case sharing remains valid despite the high current cursor.
+        let mut existing = translated();
+        existing.module.add_data(extended);
+        let segments = existing.module.data.len();
+        existing.module.data_offset = (1 << 25) - 32;
+        assert!(jawsm::resolve_lazy_function_sources(&mut existing.module, &existing.source_table).unwrap());
+        assert_eq!(existing.module.data.len(), segments);
     }
 
     /// Compile `source` lazily against the runtime of `options` and run it

@@ -1164,8 +1164,15 @@ fn finish_unit(
     };
     // After every name and table: no literal's address depends on the
     // functions' source descriptors (jawsm::function_source).
-    jawsm::resolve_function_sources(&mut module, &translator.source_table)
-        .map_err(anyhow::Error::msg)?;
+    let shared_stubs = if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
+        jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?
+    } else {
+        jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
+        false
+    };
+    if shared_stubs {
+        crate::lazy::share_stubs(&mut module, &stubs)?;
+    }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -1187,7 +1194,7 @@ fn finish_unit(
     }
     let lazy_program = match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
-            lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources)
+            lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs)
         })?),
         _ => None,
     };
@@ -1350,10 +1357,11 @@ fn lazy_program(
     runtime: &Runtime,
     base: usize,
     sources: &[&str],
+    shared_stubs: bool,
 ) -> Result<std::sync::Arc<crate::lazy::Program>> {
     // A stub heals the closure it was called for when the closure's code is
     // still the stub's: its own code index, known now.
-    if runtime.options.optimize_function_tables {
+    if runtime.options.optimize_function_tables && !shared_stubs {
         let table = module.function_tables.get("$fs_js_code_table").context("lazy stubs without a code table")?;
         let positions: HashMap<&str, usize> = table
             .functions
