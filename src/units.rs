@@ -1469,7 +1469,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches, coalesced,
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), coalesced,
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -2913,14 +2913,14 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
 fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let program = &request.program;
-    let ids = program.batches.get(request.batch as usize).context("lazy batch")?;
+    let ids = program.batch(request.batch as usize).context("lazy batch")?;
     // Each function's text, wrapped to parse on its own, with the
     // strictness of the code around it.
     let mut interner = Interner::default();
     let mut parsed = Vec::with_capacity(ids.len());
     let parsing = crate::timings::phase("lazy parse");
-    for &id in ids {
-        let function = &program.functions[id as usize];
+    for id in ids.iter() {
+        let function = program.function(id as usize).context("lazy function")?;
         let script = &program.scripts[function.candidate.script as usize];
         let text = script
             .text
@@ -2955,7 +2955,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let mut installs = Vec::with_capacity(parsed.len());
     let mut outer = BTreeMap::new();
     for (id, wrapped, prefix, script) in &parsed {
-        let function = &program.functions[*id as usize];
+        let function = program.function(*id as usize).context("lazy function")?;
         let info = &program.scripts[function.candidate.script as usize];
         let kind = function.candidate.kind;
         let (name, params, body, scopes) = lazy_function(script, kind)?;
@@ -2968,11 +2968,11 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             if let (Some(name), true) = (name, function.candidate.global_name) {
                 nested.remove(&name.sym());
             }
-            for (key, _) in free {
+            for (key, _) in free.iter() {
                 // A unit's name, or the runtime's (the view's data holds them).
-                let name = store_name(&request.names, *key)
+                let name = store_name(&request.names, key)
                     .or_else(|| {
-                        let bytes = &translator.module.data.iter().find(|(offset, _)| *offset as i64 == i64::from(*key))?.1;
+                        let bytes = &translator.module.data.iter().find(|(offset, _)| *offset as i64 == i64::from(key))?.1;
                         let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
                         String::from_utf16(&units).ok()
                     })
@@ -3003,7 +3003,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         // The keys are canonical names of the store, which this unit's
         // names resolve to as well.
         let table: BTreeMap<i32, crate::environments::OuterBinding> =
-            free.iter().filter_map(|(key, placed)| placed.get(*key).map(|binding| (*key, binding))).collect();
+            free.iter().filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
         outer.insert(wat.clone(), table);
         installs.push((*id, wat, function.strict, function.expected_arguments));
     }
@@ -3012,7 +3012,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
     // when its body is (the stub's closures then take the mark too).
-    let count = i32::try_from(program.functions.len())?;
+    let count = i32::try_from(program.functions())?;
     let init = translator.function_stack.last_mut().context("lazy unit top level")?;
     for (id, wat, strict, length) in &installs {
         init.add_instructions(vec![
@@ -3103,9 +3103,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         // These direct keys reach outer-binding lowering without an add_data
         // lookup. The first identifier-cache insertion otherwise resolves
         // through add_data; a unit fork starts with an empty identifier cache.
-        for &id in ids {
-            for (offset, _) in program.free(id) {
-                if let Ok(offset) = usize::try_from(*offset) { offsets.insert(offset); }
+        for id in ids.iter() {
+            for (offset, _) in program.free(id).iter() {
+                if let Ok(offset) = usize::try_from(offset) { offsets.insert(offset); }
             }
         }
         let mut offsets: Vec<_> = offsets.iter().copied().collect();
@@ -3695,7 +3695,7 @@ pub fn compile_program_lazy(
 /// The script after a lazily compiled program's own: the microtask drain.
 const LAZY_DRAIN: &str = "__fsDrain();";
 /// Descriptor files have their own bound, independent of native code.
-const LAZY_DESCRIPTOR_LIMIT: u64 = 64 << 20;
+pub(crate) const LAZY_DESCRIPTOR_LIMIT: u64 = 64 << 20;
 
 /// The initial lazy module has its own tier: batch optimization and eager
 /// programs are independent. Read once so lookup and publication agree.
@@ -3745,7 +3745,7 @@ fn lazy_bootstrap_cache_name(key: i64, engine: &wasmtime::Engine, tier: LazyBoot
 /// A lazily compiled program's descriptors from the private cache.
 pub(crate) fn cached_lazy_program(key: u64) -> Option<crate::lazy::Program> {
     let bytes = FileStore::open()?.read(&lazy_cache_name(key as i64, None)?, LAZY_DESCRIPTOR_LIMIT)?;
-    crate::lazy::decode(&bytes).filter(|program| program.key == key)
+    crate::lazy::decode_cached(bytes).filter(|program| program.key == key)
 }
 
 /// A lazily compiled program's native code and descriptors from the
@@ -3776,7 +3776,7 @@ fn cached_lazy_module_with_tier(
     for source in [source, LAZY_DRAIN] {
         crate::script_sources::register(source);
     }
-    let program = crate::lazy::decode_identified(&descriptors, identity, &sources)?;
+    let program = crate::lazy::decode_cached_identified(descriptors, identity, &sources)?;
     // Use the same stable process policy and actual options as the source key.
     // Descriptor-only recovery separately validates the flagged group itself.
     if !program.matches_policy(lazy) { return None; }
@@ -4091,13 +4091,13 @@ mod tests {
                 "opposite-policy child artifacts must not satisfy this cold lookup");
             let artifact = compile_program_lazy(&source, options, &policy).unwrap();
             let program = artifact.lazy_program.as_ref().unwrap();
-            assert_eq!(program.functions.len(), 3);
+            assert_eq!(program.functions(), 3);
             let merged = selected && !overlapping;
-            assert_eq!(program.batches.len(), if merged { 1 } else { 2 });
+            assert_eq!(program.batches(), if merged { 1 } else { 2 });
             assert_eq!(program.coalesced, merged);
             assert_eq!(program.full_tier(), merged);
             if overlapping {
-                let mut spans: Vec<_> = program.functions.iter().map(|f| (f.candidate.start, f.candidate.end)).collect();
+                let mut spans: Vec<_> = program.owned().functions.iter().map(|f| (f.candidate.start, f.candidate.end)).collect();
                 spans.sort_unstable();
                 assert!(spans.windows(2).any(|pair| pair[1].0 < pair[0].1), "fixture must contain a real selected overlap");
                 assert_eq!(&crate::lazy::encode(program)[..8], b"FSLAZY01");
@@ -4218,6 +4218,101 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn cached_descriptor_views_compile_and_native_replay() {
+        const CHILD: &str = "FERROSCRIPT_DESCRIPTOR_VIEW_TEST_CHILD";
+        const SOURCE: &str = "FERROSCRIPT_DESCRIPTOR_VIEW_TEST_SOURCE";
+        if let Ok(stage) = std::env::var(CHILD) {
+            let options = if std::env::var("FERROSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS").unwrap() == "default" {
+                crate::JavascriptOptions::default()
+            } else { crate::JavascriptOptions::UNOPTIMIZED };
+            let mut text = format!("// descriptor view test {}\n", std::env::var(SOURCE).unwrap());
+            for i in 0..513 { text.push_str(&format!("function descriptorUnused{i}(n) {{ return n+{i}; }}\n")); }
+            text.push_str("function descriptorOuter(seed) { return function descriptorInner(n) { 'use strict'; return seed+n; }; }\nvar makeDescriptor = descriptorOuter; var descriptorClosure = makeDescriptor(40);\nif (descriptorClosure(2) !== 42 || descriptorClosure(3) !== 43 || descriptorClosure.name !== 'descriptorInner' || descriptorClosure.length !== 1 || descriptorClosure.toString().indexOf('seed+n') < 0 || descriptorClosure === makeDescriptor(40)) throw new Error('descriptor semantics');\nprint('descriptor views ok');");
+            let source = crate::script_sources::register_owned(text);
+            let lazy = crate::lazy::LazyOptions::default();
+            assert!(lazy.coalescing(), "exercise policy-on large legacy fallback");
+            let engine = testing::engine();
+            let (module, program) = if stage == "populate" {
+                let artifact = compile_program_lazy(&source, options, &lazy).unwrap();
+                let program = artifact.lazy_program.unwrap();
+                assert!(matches!(program.tables, crate::lazy::Tables::Owned(_)));
+                let module = cached_lazy_module_for(engine, &artifact.wasm, &source, options, &lazy).unwrap();
+                (module, program)
+            } else {
+                let pair = cached_lazy_module(engine, &source, options, &lazy).expect("actual cached bootstrap");
+                assert!(matches!(pair.1.tables, crate::lazy::Tables::Encoded(_)), "fresh process must actually use Encoded");
+                pair
+            };
+            assert!(program.functions() > 512 && !program.coalesced);
+            assert!((0..program.functions()).any(|id| program.free(id as u32).iter().next().is_some()), "real captured free records");
+            let weak = std::sync::Arc::downgrade(&program);
+            let program_key = program.key;
+            let linked = testing::linked(Variant::Script, options);
+            let linker = crate::host::linker(engine).unwrap();
+            let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+            let (instance, unit) = instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&program, &crate::lazy::pinned(&mut store, &instance).unwrap().unwrap()));
+            drop(program); // The runtime's root owns the backing before the first call.
+            for number in 1..=300 {
+                crate::lazy::register(crate::lazy::Program {
+                    key: program_key.wrapping_add(number), scripts: Vec::new(),
+                    tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
+                        functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
+                    }), coalesced: false, input_identity: None, native_digest: Default::default(),
+                });
+            }
+            assert!(weak.upgrade().is_some(), "Store pin survives recent-cache eviction");
+            crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+            let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+            assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+            assert_eq!(store.data().stdout, b"descriptor views ok\n");
+            let state = store.data().dynamic.as_ref().unwrap();
+            if stage == "replay" {
+                assert!(state.lazy_native_hits > 0); assert_eq!(state.lazy_translation_attempts, 0);
+            } else {
+                assert_eq!(state.lazy_native_hits, 0); assert!(state.lazy_translation_attempts > 0);
+            }
+            eprintln!("descriptor-view real {stage}: functions={}, hits={}, attempts={}, optimized={}",
+                weak.upgrade().unwrap().functions(), state.lazy_native_hits, state.lazy_translation_attempts, options.optimize_bindings);
+            drop(store);
+            assert!(weak.upgrade().is_none(), "Store drop releases evicted descriptor backing");
+            return;
+        }
+        // Every child is a fresh process; no live Owned registry owner may hide
+        // the cached representation. These are private test-only cache files.
+        for variant in ["default", "unoptimized"] {
+            let cache = std::env::temp_dir().join(format!("ferroscript-descriptor-views-{}-{variant}", std::process::id()));
+            std::fs::create_dir(&cache).unwrap();
+            for stage in ["populate", "replay", "miss"] {
+                if stage == "miss" {
+                    let mut removed = 0;
+                    for file in std::fs::read_dir(cache.join("runtimes")).unwrap() {
+                        let file = file.unwrap(); let name = file.file_name(); let name = name.to_string_lossy();
+                        if name.contains("-B") && (name.ends_with(".cwasm") || name.ends_with(".link")) {
+                            std::fs::remove_file(file.path()).unwrap(); removed += 1;
+                        }
+                    }
+                    assert!(removed > 0, "force a real native-cache miss without removing descriptors/top/runtime");
+                }
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "units::tests::cached_descriptor_views_compile_and_native_replay", "--nocapture", "--test-threads=1"])
+                    .env(CHILD, stage).env(SOURCE, format!("{}-{variant}", std::process::id()))
+                    .env("FERROSCRIPT_DESCRIPTOR_VIEW_TEST_OPTIONS", variant)
+                    .env("FERROSCRIPT_CACHE_DIR", &cache).env("FERROSCRIPT_LAZY_NATIVE_CACHE", "1")
+                    .env("FERROSCRIPT_LAZY_COALESCE", "1").env("FERROSCRIPT_LAZY_BOOTSTRAP_TIER", "full")
+                    .env_remove("FERROSCRIPT_LAZY").env_remove("FERROSCRIPT_LAZY_BATCH_BYTES")
+                    .env_remove("FERROSCRIPT_LAZY_MIN_BYTES").env_remove("FERROSCRIPT_LAZY_EAGER")
+                    .env_remove("FERROSCRIPT_LAZY_TIER").env_remove("FERROSCRIPT_TEST262_CACHE_DIR")
+                    .env_remove("FERROSCRIPT_TEST262_CACHE_PARENT").env_remove("FERROSCRIPT_TEST262_CACHE_FAILURE")
+                    .status().unwrap();
+                assert!(status.success(), "{variant}/{stage}");
+            }
+            std::fs::remove_dir_all(cache).unwrap();
+        }
+    }
+
+    #[test]
     fn lazy_global_records_track_inherited_names_and_emit_local_readers() {
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
             optimize_call_arguments: false, ..crate::JavascriptOptions::default()
@@ -4236,7 +4331,7 @@ mod tests {
                 let name = runtime.manifest.data_end + 64;
                 let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
                 let request = crate::lazy::LazyRequest {
-                    batch: program.functions[0].batch,
+                    batch: program.function_batch(0).unwrap(),
                     names_key: (program.key, 1),
                     program,
                     names: std::sync::Arc::new(vec![(name, bytes.clone())]),
@@ -4369,7 +4464,7 @@ print('later lexical records ok');
             let program = artifact.lazy_program.context("deferred property body")?;
             assert_eq!(program.functions(), 1);
             let request = crate::lazy::LazyRequest {
-                batch: program.functions[0].batch,
+                batch: program.function_batch(0).unwrap(),
                 program,
                 // This body has no outer free bindings. Let its own unit
                 // place the property names after the runtime's data.
