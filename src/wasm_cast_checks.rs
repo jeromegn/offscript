@@ -805,3 +805,147 @@ fn native_registry_concurrent_registration_and_drop() {
         }
     });
 }
+
+// Passive element initialization calls ref.func once for every element,
+// including duplicate and imported references. The startup path must select
+// the same code as later exports/ref.func, without changing function identity.
+const STARTUP_FUNCREFS: &str = r#"(module
+  (type $F (func (param i32) (result i32)))
+  (import "host" "add3" (func $host (type $F)))
+  (import "wasm" "add4" (func $foreign (type $F)))
+  (table (export "table") 8 funcref)
+  (func $add (export "add") (type $F) (param i32) (result i32)
+    (i32.add (local.get 0) (i32.const 1)))
+  (func $hidden (type $F) (param i32) (result i32)
+    (i32.add (local.get 0) (i32.const 2)))
+  (global $same (ref $F) (ref.func $add))
+  (global $started (export "started") (mut i32) (i32.const 0))
+  (elem (i32.const 0) func $add $add $host $foreign)
+  (elem $passive (ref $F)
+    (ref.func $hidden) (ref.func $add) (ref.func $hidden) (ref.func $foreign))
+  (func $start
+    (table.init $passive (i32.const 4) (i32.const 0) (i32.const 4))
+    (global.set $started (i32.add
+      (i32.add
+        (call_indirect (type $F) (i32.const 10) (i32.const 0))
+        (call_indirect (type $F) (i32.const 10) (i32.const 2)))
+      (i32.add
+        (call_indirect (type $F) (i32.const 10) (i32.const 4))
+        (call_indirect (type $F) (i32.const 10) (i32.const 7))))))
+  (start $start)
+  (func (export "run") (param $index i32) (param $value i32) (result i32)
+    (call_indirect (type $F) (local.get $value) (local.get $index)))
+  (func (export "same") (result (ref $F)) (global.get $same))
+  (func (export "hidden") (result (ref $F)) (ref.func $hidden))
+  (func (export "host_ref") (result (ref $F)) (ref.func $host))
+  (func (export "foreign_ref") (result (ref $F)) (ref.func $foreign))
+  (func (export "drop") (elem.drop $passive))
+  (func (export "copy") (param i32)
+    (table.init $passive (i32.const 4) (i32.const 0) (local.get 0))))"#;
+
+#[test]
+fn native_startup_funcrefs_preserve_identity_and_imports() {
+    for exports_only in [false, true] {
+        let mut config = crate::runtime_config();
+        config.compiler_inlining(wasmtime::Inlining::No);
+        config.cranelift_opt_level(OptLevel::None);
+        config.ferroscript_host_entries_for_exports_only(exports_only);
+        let engine = Engine::new(&config).unwrap();
+        let provider = Module::new(&engine, r#"(module
+          (func (export "add4") (param i32) (result i32)
+            (i32.add (local.get 0) (i32.const 4))))"#).unwrap();
+        let bytes = Module::new(&engine, STARTUP_FUNCREFS).unwrap().serialize().unwrap();
+        let mut foreign_store = Store::new(&engine, 0usize);
+        let foreign_host = wasmtime::Func::wrap(&mut foreign_store, |x: i32| x + 3);
+        for _ in 0..3 {
+            // SAFETY: private bytes serialized above by this engine.
+            let module = unsafe { Module::deserialize(&engine, &bytes) }.unwrap();
+            let mut store = Store::new(&engine, 0usize);
+            let foreign = Instance::new(&mut store, &provider, &[]).unwrap()
+                .get_func(&mut store, "add4").unwrap();
+            let host = wasmtime::Func::wrap(&mut store, |mut caller: Caller<'_, usize>, x: i32| {
+                *caller.data_mut() += 1;
+                x + 3
+            });
+            assert!(Instance::new(&mut store, &module, &[foreign_host.into(), foreign.into()]).is_err());
+            assert_eq!(*store.data(), 0, "wrong-store imports must fail before startup");
+            let instance = Instance::new(&mut store, &module, &[host.into(), foreign.into()]).unwrap();
+            drop(module); // The instance and Store must pin the selected code.
+            assert_eq!(*store.data(), 1);
+            assert_eq!(instance.get_global(&mut store, "started").unwrap().get(&mut store).unwrap_i32(), 50);
+            let table = instance.get_table(&mut store, "table").unwrap();
+            let add = instance.get_func(&mut store, "add").unwrap();
+            let same = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "same").unwrap();
+            let hidden = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "hidden").unwrap();
+            let host_ref = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "host_ref").unwrap();
+            let foreign_ref = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "foreign_ref").unwrap();
+            let run = instance.get_typed_func::<(i32, i32), i32>(&mut store, "run").unwrap();
+            let mut pointers = Vec::new();
+            for index in 0..8 {
+                pointers.push(table.get(&mut store, index).unwrap().unwrap_func().unwrap().to_raw(&mut store));
+            }
+            assert_eq!(pointers[0], pointers[1]);
+            assert_eq!(pointers[0], pointers[5]);
+            assert_eq!(pointers[0], add.to_raw(&mut store));
+            // Imports are copied into instance-local VMFunctionImport records;
+            // their raw addresses need not equal the source handles' addresses.
+            assert_eq!(pointers[2], host_ref.call(&mut store, ()).unwrap().to_raw(&mut store));
+            assert_eq!(pointers[3], foreign_ref.call(&mut store, ()).unwrap().to_raw(&mut store));
+            assert_eq!(pointers[3], pointers[7]);
+            assert_eq!(pointers[4], pointers[6]);
+            assert_ne!(pointers[0], pointers[4]);
+            for _ in 0..8 {
+                assert_eq!(same.call(&mut store, ()).unwrap().to_raw(&mut store), pointers[0]);
+                assert_eq!(hidden.call(&mut store, ()).unwrap().to_raw(&mut store), pointers[4]);
+                for (index, addend) in [1, 1, 3, 4, 2, 1, 2, 4].into_iter().enumerate() {
+                    assert_eq!(run.call(&mut store, (index as i32, 20)).unwrap(), 20 + addend);
+                }
+            }
+            // The hidden function has no host entry under exports-only policy;
+            // only Wasm calls it. Exported and imported host entries still work.
+            assert_eq!(add.typed::<i32, i32>(&store).unwrap().call(&mut store, 30).unwrap(), 31);
+            instance.get_typed_func::<(), ()>(&mut store, "drop").unwrap().call(&mut store, ()).unwrap();
+            let copy = instance.get_typed_func::<i32, ()>(&mut store, "copy").unwrap();
+            copy.call(&mut store, 0).unwrap();
+            assert_eq!(trap_of(copy.call(&mut store, 1).unwrap_err()), Trap::TableOutOfBounds);
+            assert_eq!(run.call(&mut store, (4, 30)).unwrap(), 32);
+        }
+        let other_engine = self::engine(wasmtime::Inlining::No, OptLevel::None);
+        let mut other_store = Store::new(&other_engine, ());
+        assert!(Instance::new(&mut other_store, &provider, &[]).is_err());
+    }
+}
+
+#[test]
+fn native_startup_funcrefs_preserve_traps_and_host_errors() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    let trapping = Module::new(&engine, r#"(module
+      (type $F (func)) (table 1 funcref)
+      (func $trap unreachable)
+      (elem $passive func $trap $trap)
+      (func $start
+        (table.init $passive (i32.const 0) (i32.const 1) (i32.const 1))
+        (call_indirect (type $F) (i32.const 0)))
+      (start $start))"#).unwrap();
+    let host_error = Module::new(&engine, r#"(module
+      (type $F (func)) (import "host" "fail" (func $fail))
+      (table 1 funcref) (elem (i32.const 0) func $fail)
+      (func $start (call_indirect (type $F) (i32.const 0)))
+      (start $start))"#).unwrap();
+    let good = Module::new(&engine, r#"(module
+      (func $f (export "f") (result i32) (i32.const 42))
+      (elem func $f $f))"#).unwrap();
+    let mut store = Store::new(&engine, 0usize);
+    let fail = wasmtime::Func::wrap(&mut store, |mut caller: Caller<'_, usize>| -> wasmtime::Result<()> {
+        *caller.data_mut() += 1;
+        wasmtime::bail!("startup host error")
+    });
+    for n in 1..=3 {
+        assert_eq!(trap_of(Instance::new(&mut store, &trapping, &[]).unwrap_err()), Trap::UnreachableCodeReached);
+        let error = Instance::new(&mut store, &host_error, &[fail.into()]).unwrap_err();
+        assert!(format!("{error:#}").contains("startup host error"));
+        assert_eq!(*store.data(), n);
+        let instance = Instance::new(&mut store, &good, &[]).unwrap();
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "f").unwrap().call(&mut store, ()).unwrap(), 42);
+    }
+}
