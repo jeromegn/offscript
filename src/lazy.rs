@@ -88,11 +88,13 @@ pub struct LazyOptions {
     pub min_bytes: usize,
     /// Starts (line, column) of functions to keep eager, from a profile.
     pub eager: Option<Arc<HashSet<(u32, u32)>>>,
+    /// Initial scripts to compile eagerly (for host-provided setup code).
+    pub eager_prefix: usize,
 }
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: 64 * 1024, min_bytes: 0, eager: None }
+        Self { batch_bytes: 64 * 1024, min_bytes: 0, eager: None, eager_prefix: 0 }
     }
 }
 
@@ -109,6 +111,7 @@ impl LazyOptions {
         if let Some(bytes) = number("FERROSCRIPT_LAZY_MIN_BYTES") {
             options.min_bytes = bytes;
         }
+        if let Some(count) = number("FERROSCRIPT_LAZY_EAGER_PREFIX") { options.eager_prefix=count; }
         if let Some(path) = std::env::var_os("FERROSCRIPT_LAZY_EAGER") {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.to_string_lossy()))?;
             let mut eager = HashSet::new();
@@ -600,6 +603,7 @@ pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, 
     for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
         let nested = jawsm::global_names::nested_bindings(script);
         selection.nested.push(nested.is_some());
+        if index < options.eager_prefix { continue; }
         let mut visitor = SelectVisitor {
             select: Select {
                 script: index as u32,

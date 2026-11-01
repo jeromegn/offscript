@@ -16,7 +16,7 @@ pub fn compile(scripts: &[&str]) -> Result<Compilation> {
     crate::units::on_compiler_thread(|| {
         let (result, phases) = crate::timings::capture(|| {
             let runtime = crate::units::runtime(crate::units::Variant::Browser, Default::default())?;
-            let unit = runtime.compile_page_lazy(scripts, &crate::lazy::LazyOptions::default())?;
+            let unit = runtime.compile_page_lazy(scripts, &crate::lazy::LazyOptions::from_env()?)?;
             Ok::<_, anyhow::Error>((runtime.wasm.clone(), unit))
         });
         let (runtime, unit) = result?;

@@ -1349,6 +1349,7 @@ pub(crate) fn lazy_identity(variant: Variant, sources: &[&str], options: crate::
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }
     if let Some(eager) = &lazy.eager {
         let mut eager: Vec<_> = eager.iter().copied().collect();
         eager.sort_unstable();
