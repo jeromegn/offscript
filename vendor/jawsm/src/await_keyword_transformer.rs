@@ -266,7 +266,11 @@ fn transform<'a>(cursor: &mut InstructionsCursor<'a>, keys: Vec<FunctionKey>) {
 }
 
 fn transform_inner<'a>(cursor: &mut InstructionsCursor<'a>, key: FunctionKey) {
-    if uses_await_or_yield(cursor, Some(key)) {
+    let uses_suspension = {
+        let function = cursor.get_function_by_key_unchecked(key);
+        uses_await_or_yield(&function.body.borrow())
+    };
+    if uses_suspension {
         // Before the state type captures the function's locals.
         spill_block_operands(cursor.module_mut(), key);
         add_join_points(cursor.module_mut(), key);
@@ -1959,36 +1963,28 @@ fn create_state_type(func: &WatFunction) -> WasmType {
     ])
 }
 
-fn uses_await_or_yield(cursor: &mut InstructionsCursor, key: Option<FunctionKey>) -> bool {
-    if let Some(key) = key {
-        cursor.set_current_function_by_key(key).unwrap();
-    }
-
-    while let Some(instr) = cursor.next() {
-        match instr {
-            instr if instr.is_block_type() => {
-                let mut iterator = cursor.enter_block().unwrap();
-
-                while iterator.next(cursor) {
-                    if uses_await_or_yield(cursor, None) {
-                        return true;
-                    }
-                }
-
-                cursor.exit_block();
-            }
-            W::Call(name)
-                if name == "$__await__"
-                    || name == "$__await_drop__"
-                    || is_generator_suspension(&name) =>
-            {
-                return true;
-            }
-            _ => {}
+/// Read-only presence check: traversing a mutation cursor clones every
+/// instruction and structured arm. Borrow the lists instead; keep the same
+/// call-opcode test and depth-first arm order, stopping at the first marker.
+fn uses_await_or_yield(instructions: &[W]) -> bool {
+    instructions.iter().any(|instruction| match instruction {
+        W::Call(name) => name == "$__await__"
+            || name == "$__await_drop__"
+            || is_generator_suspension(name),
+        W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+            uses_await_or_yield(&instructions.borrow())
         }
-    }
-
-    false
+        W::If { then, r#else } => {
+            uses_await_or_yield(&then.borrow())
+                || r#else.as_ref().is_some_and(|arm| uses_await_or_yield(&arm.borrow()))
+        }
+        W::Try { try_block, catches, catch_all } => {
+            uses_await_or_yield(&try_block.borrow())
+                || catches.iter().any(|(_, arm)| uses_await_or_yield(&arm.borrow()))
+                || catch_all.as_ref().is_some_and(|arm| uses_await_or_yield(&arm.borrow()))
+        }
+        _ => false,
+    })
 }
 
 /// Generator coroutine suspensions. Async generator bodies use the await and
@@ -2046,6 +2042,106 @@ mod tests {
     };
 
     use crate::{test_helpers::assert_functions_eq, wat_converter::parse_wat_function};
+
+    fn presence_arm(list: InstructionsList) -> std::rc::Rc<std::cell::RefCell<InstructionsList>> {
+        std::rc::Rc::new(std::cell::RefCell::new(list))
+    }
+
+    #[test]
+    fn suspension_presence_matches_recursive_cursor_oracle_at_deep_nesting() {
+        // The previous production detector itself recursed once per arm
+        // (48a await_keyword_transformer.rs:1973); the cursor's explicit stack
+        // did not eliminate that Rust recursion. Retain it here as an oracle.
+        fn old(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>, key: Option<tarnik_ast::FunctionKey>) -> bool {
+            if let Some(key) = key { cursor.set_current_function_by_key(key).unwrap(); }
+            while let Some(instruction) = cursor.next() {
+                match instruction {
+                    instruction if instruction.is_block_type() => {
+                        let mut arms = cursor.enter_block().unwrap();
+                        while arms.next(cursor) { if old(cursor, None) { return true; } }
+                        cursor.exit_block();
+                    }
+                    W::Call(name) if name == "$__await__" || name == "$__await_drop__"
+                        || super::is_generator_suspension(&name) => return true,
+                    _ => {}
+                }
+            }
+            false
+        }
+        // Compiler threads already use16MiB. Exercise both absent/present
+        // worst-depth walks without assuming a source/parser nesting limit.
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            for depth in [0, 1, 128, 4096] {
+                for present in [false, true] {
+                    let mut body = vec![W::Call(if present { "$__await__" } else { "$ordinary" }.into())];
+                    for _ in 0..depth {
+                        body = vec![W::Block { label: "$deep".into(), signature: Default::default(), instructions: presence_arm(body) }];
+                    }
+                    assert_eq!(super::uses_await_or_yield(&body), present);
+                    let mut module = WatModule::new();
+                    let mut function = WatFunction::new("presence");
+                    function.set_body(body);
+                    module.add_function(function);
+                    let key = module.function_keys()[0];
+                    let mut cursor = module.cursor();
+                    assert_eq!(old(&mut cursor, Some(key)), present, "depth={depth}");
+                }
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn suspension_presence_matches_only_exact_call_opcodes() {
+        for marker in ["$__await__", "$__await_drop__", "$__yield__", "$__yield_drop__",
+            "$__yield_delegate__", "$__yield_await__", "$__yield_await_drop__",
+            "$__yield_async__", "$__yield_async_drop__"] {
+            assert!(super::uses_await_or_yield(&[W::Call(marker.into())]));
+            for instruction in [W::CallRef(marker.into()), W::ReturnCall(marker.into()),
+                W::Identifier(marker.into()), W::LocalGet(marker.into())] {
+                assert!(!super::uses_await_or_yield(&[instruction]));
+            }
+            for name in [format!("{marker}-suffix"), format!("prefix-{marker}"), marker[1..].into()] {
+                assert!(!super::uses_await_or_yield(&[W::Call(name)]));
+            }
+        }
+        assert!(!super::uses_await_or_yield(&[]));
+    }
+
+    #[test]
+    fn suspension_presence_descends_into_every_structured_arm() {
+        let marker = || presence_arm(vec![W::Call("$__yield__".into())]);
+        let empty = || presence_arm(Vec::new());
+        for instruction in [
+            W::Block { label: "$b".into(), signature: Default::default(), instructions: marker() },
+            W::Loop { label: "$l".into(), instructions: marker() },
+            W::If { then: marker(), r#else: None },
+            W::If { then: empty(), r#else: Some(marker()) },
+            W::Try { try_block: marker(), catches: Vec::new(), catch_all: None },
+            W::Try { try_block: empty(), catches: vec![("$tag".into(), empty()), ("$other".into(), marker())], catch_all: None },
+            W::Try { try_block: empty(), catches: vec![("$tag".into(), empty())], catch_all: Some(marker()) },
+        ] {
+            let nested = W::Block { label: "$outer".into(), signature: Default::default(), instructions: presence_arm(vec![instruction]) };
+            assert!(super::uses_await_or_yield(&[nested]));
+        }
+        let absent = W::Try { try_block: empty(), catches: vec![("$__await__".into(), empty())], catch_all: Some(empty()) };
+        assert!(!super::uses_await_or_yield(&[absent]));
+    }
+
+    #[test]
+    fn suspension_presence_short_circuits_without_borrowing_later_arms() {
+        let blocked = presence_arm(vec![W::Call("$__yield__".into())]);
+        let _exclusive = blocked.borrow_mut();
+        let marker = || presence_arm(vec![W::Call("$__await__".into())]);
+        // Visiting a later arm would panic while it has an exclusive borrow.
+        // This checks actual short-circuit behavior, not a mirrored traversal.
+        assert!(super::uses_await_or_yield(&[W::Call("$__await__".into()),
+            W::Loop { label: "$later".into(), instructions: blocked.clone() }]));
+        assert!(super::uses_await_or_yield(&[W::If { then: marker(), r#else: Some(blocked.clone()) }]));
+        assert!(super::uses_await_or_yield(&[W::Try { try_block: marker(),
+            catches: vec![("$tag".into(), blocked.clone())], catch_all: Some(blocked.clone()) }]));
+        assert!(super::uses_await_or_yield(&[W::Try { try_block: presence_arm(Vec::new()),
+            catches: vec![("$first".into(), marker()), ("$later".into(), blocked.clone())], catch_all: Some(blocked.clone()) }]));
+    }
 
     #[test]
     fn test_nested_block_transformation() {
