@@ -2642,7 +2642,7 @@ fn register_hashed_names<'a>(
         return Ok(());
     }
     let state_count = global_i32(caller, runtime, "fs_unit_index_count")? as usize;
-    if state_count == first && (count * 2) <= size {
+    if state_count != 0 && state_count == first && (count * 2) <= size {
         let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
         insert(caller, memory, index, size, names)?;
     } else {
