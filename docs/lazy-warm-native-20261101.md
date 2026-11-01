@@ -153,3 +153,41 @@ test incorrectly expected an imported function's raw pointer to equal its
 source handle. Wasmtime copies imports into instance-local records; the test
 now checks repeated references within that instance and observable cross-module
 calls. No production change was needed for that test correction.
+
+## Borrow canonical singleton keys with no indexed references
+
+A subsequent change targets the remaining inner key copies. The
+measured production83 `map_types` phase is 6.680 M instructions for twelve base
+batches; it includes all registration, map construction and metadata
+canonicalization, not just key hashing. Registration already holds one write
+lock for the whole module. No lock change is proposed.
+
+For a module-origin singleton, the existing `TypeTrace` traversal now checks
+for any indexed reference. A zero-reference key is unchanged by canonicalization,
+so the lookup borrows its exact one-element type slice instead of copying the
+signature or field buffer. All indexed singletons and multi-member groups use
+the existing path. On a miss the borrowed type is fallibly cloned into an owned
+key before original copies and registry mutation; there is no second lookup.
+Hash/Eq, group/member identity, refcounts, rollback, locks and retained layouts
+are unchanged. Host singleton registration retains its original path.
+
+Historical shared-trampoline58ef artifacts contain 778 eligible nonempty inner
+buffers across twelve batches (716 function signatures, 62 structs). Their 71
+distinct modeled identities all occur in the saved runtime/top. This motivates
+avoiding copy/allocation/free work on hits, but is not current83 hit traffic or
+an instruction/RSS forecast. Classification replaces canonicalization's traversal
+on eligible hits; misses add a read-only classification pass. Full hashing,
+equality, per-module maps and final metadata canonicalization remain.
+
+The evidence and bounded cost model are in
+`/data/ferro-agents/lazy-warm-fix-20261101/native/type-registration-followup.md`.
+A focused source regression adds generic-reference signatures, mutability
+distinctions, indexed fallback and a same-layout two-member brand group with no
+indexed fields; anchored/unanchored native reloads also drop public Modules
+before execution. Independent source review found no blocker. All eleven
+`wasm_cast_checks` tests pass in `native/borrowed-singleton-v1.log`, including
+the existing empty signatures, subtype/recursive groups, wrong imports,
+concurrent reload/drop, cast traps, GC and startup error recovery. Diff and
+agent path checks pass. Fallible miss allocation/rollback ordering was checked
+in source; there is no injected host-allocation failure test or new OOM claim.
+Release performance remains unmeasured.
