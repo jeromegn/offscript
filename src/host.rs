@@ -15,8 +15,6 @@ pub(crate) struct Host {
     pub stream_output: bool,
     pub import_calls: u64,
     pub setup_time: std::time::Duration,
-    /// Link state for source compiled while the program runs.
-    pub dynamic: Option<Box<crate::dynamic::State>>,
     pub embedded: crate::embedding::State,
     /// SharedArrayBuffer support (docs/atomics.md); empty until used.
     pub shared: crate::shared_memory::State,

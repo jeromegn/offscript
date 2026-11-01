@@ -9,6 +9,7 @@ mod guest {
 mod codecs;
 pub(crate) mod native;
 mod native_runtime;
+pub mod page;
 use guest::raw;
 
 pub(crate) fn phase(name: &'static str, start: std::time::Instant) {

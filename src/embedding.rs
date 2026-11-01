@@ -1,6 +1,7 @@
 //! Capability-free runtime services for hosts with their own Wasmtime store.
 //! No files, networking, shell, or credentials are exposed by this adapter.
 pub struct State {
+    pub(crate) dynamic: Option<Box<crate::dynamic::State>>,
     weak: std::sync::OnceLock<std::sync::Arc<crate::host::WeakDeaths>>,
     pub(crate) temporal: Option<Box<crate::temporal::Zones>>,
     pub(crate) weak_limit: usize,
@@ -11,7 +12,7 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit }
     }
 
     pub(crate) fn weak(&self) -> &std::sync::Arc<crate::host::WeakDeaths> {
@@ -23,6 +24,11 @@ pub trait Host: 'static {
     fn ferroscript_mut(&mut self) -> &mut State;
     /// The embedding host accounts resources and checks interruption here.
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
+    /// Reject source compilation before any source or module path is read.
+    fn allow_dynamic(&self, _kind: crate::units::DynamicKind) -> bool { true }
+    /// Embedders can keep origin-specific native code off the CLI disk cache.
+    fn dynamic_disk_cache(&self) -> bool { true }
+
 }
 pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
@@ -50,3 +56,14 @@ mod tests {
         assert!(state.weak().reserve(state.weak_limit));
     }
 }
+
+/// Linked page runtime services. Only use for compiler-produced runtime modules;
+/// standalone untrusted Wasm apps must use `link` (no source-registry access).
+pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
+    crate::javascript::link_host(linker)?;
+    crate::script_sources::link(linker)?;
+    crate::engines::link_host(linker)?;
+    crate::temporal::link_host(linker)?;
+    crate::intl::link_host(linker)
+}
+pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, link_script_unit, ScriptUnit};

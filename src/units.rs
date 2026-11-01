@@ -30,6 +30,8 @@ const SCRATCH_BYTES: usize = 65_536 - 30_000;
 pub enum Variant {
     /// Ordinary scripts (`compile_javascript`).
     Script,
+    /// Sandboxed browser page with engine-independent document/I/O bridge.
+    Browser,
     /// The conformance executor's instrumented runtime.
     Test262,
 }
@@ -38,6 +40,7 @@ impl Variant {
     fn name(self) -> &'static str {
         match self {
             Variant::Script => "script",
+            Variant::Browser => "browser",
             Variant::Test262 => "test262",
         }
     }
@@ -349,7 +352,7 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
     match variant {
         // The conformance compiler always lowers with both call options.
         Variant::Test262 => (true, true),
-        Variant::Script => (
+        Variant::Script | Variant::Browser => (
             options.optimize_forwarding && options.optimize_bindings,
             options.optimize_call_arguments && options.optimize_function_tables,
         ),
@@ -382,6 +385,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
+    if variant == Variant::Browser { crate::browser::page::install(translator)?; }
     if variant == Variant::Test262 {
         crate::conformance::instrument(&mut translator.module)?;
     }
@@ -395,6 +399,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
 /// (`tests::baseline_regenerates_the_bodies_it_needs` checks both).
 const INSTALL_BODIES: &[&str] = &[
     "install_globals",
+    "log",
     "NumberToString",
     "exp",
     "get_or_create_interned_string",
@@ -592,6 +597,12 @@ impl Runtime {
     /// A page unit: `scripts` in document order, each with its own top-level
     /// function and entry (`PAGE_SCRIPT`), so a host runs them one at a time
     /// and can run inline scripts between them (docs/lazy-compilation.md).
+    pub fn compile_page_lazy(&self, scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
+        let mut sources = scripts.to_vec();
+        sources.push("__fsDrain();");
+        compile_unit(self, &sources, |_, _| {}, true, Some(lazy))
+    }
+
     pub fn compile_page(&self, scripts: &[&str]) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         // The microtask checkpoint after each script.
@@ -4092,7 +4103,7 @@ mod tests {
                     let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
                     assert_eq!(run.call(&mut store, ()).unwrap(), 0);
                     assert_eq!(store.data().stdout, expected);
-                    let state = store.data().dynamic.as_ref().unwrap();
+                    let state = store.data().embedded.dynamic.as_ref().unwrap();
                     if visit != 0 {
                         assert!(state.lazy_native_hits > 0);
                         assert_eq!(state.lazy_translation_attempts, 0, "learned batches survive bootstrap tier/config");

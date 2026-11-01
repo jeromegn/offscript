@@ -215,14 +215,14 @@ fn compile(engine: &wasmtime::Engine, spec: &Spec) -> Result<wasmtime::Module> {
 /// Instantiate engine `index` into the calling runtime's store and fill its
 /// slots. Only the runtime's trampolines call this, so the caller is the
 /// runtime instance.
-fn load(caller: &mut wasmtime::Caller<'_, crate::host::Host>, index: i32) -> Result<i32> {
+fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, index: i32) -> Result<i32> {
     let Some(spec) = usize::try_from(index).ok().and_then(|index| ENGINES.get(index)) else {
         return Ok(0);
     };
     let started = std::time::Instant::now();
     let module = module(caller.engine(), index as usize)?;
     let compiled = started.elapsed();
-    let export = |caller: &mut wasmtime::Caller<'_, crate::host::Host>, name: &str| {
+    let export = |caller: &mut wasmtime::Caller<'_, T>, name: &str| {
         caller.get_export(name).with_context(|| format!("the runtime lacks {name}"))
     };
     let memory = export(caller, &memory_export(spec))?
@@ -234,8 +234,10 @@ fn load(caller: &mut wasmtime::Caller<'_, crate::host::Host>, index: i32) -> Res
     // The engine's memory is the runtime's placeholder, grown to the
     // engine's minimum; its other imports are the host functions it needs.
     let mut linker = wasmtime::Linker::new(caller.engine());
-    if let Some(host) = spec.host {
-        host(&mut linker).map_err(wasm)?;
+    match spec.key() {
+        "Temporal" => crate::temporal::link_host(&mut linker).map_err(wasm)?,
+        "Intl" => crate::intl::link_host(&mut linker).map_err(wasm)?,
+        _ => {}
     }
     for import in module.imports() {
         if let wasmtime::ExternType::Memory(ty) = import.ty() {
@@ -279,11 +281,11 @@ fn load(caller: &mut wasmtime::Caller<'_, crate::host::Host>, index: i32) -> Res
 }
 
 /// Provide `ferroscript:engines` `load` to every runtime.
-pub(crate) fn link_host(linker: &mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()> {
+pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap(
         LOAD_MODULE,
         LOAD_NAME,
-        |mut caller: wasmtime::Caller<'_, crate::host::Host>, index: i32| -> wasmtime::Result<i32> {
+        |mut caller: wasmtime::Caller<'_, T>, index: i32| -> wasmtime::Result<i32> {
             load(&mut caller, index).map_err(|error| wasmtime::Error::msg(format!("{error:#}")))
         },
     )?;
