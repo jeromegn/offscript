@@ -200,3 +200,22 @@ pub(crate) fn resident_bytes(address: usize) -> Option<u64> {
     }
     None
 }
+
+#[cfg(test)]
+mod embedding_tests {
+    #[test]
+    fn in_memory_capture_is_nested_bounded_and_does_not_escape_its_thread() {
+        let (_, rows) = super::capture(|| super::time("outer", || {
+            super::time("inner", || ());
+            for _ in 0..300 { super::record("extra", std::time::Instant::now()); }
+        }));
+        assert_eq!(rows.len(), 256);
+        assert_eq!(rows[0].name, "outer");
+        assert_eq!(rows[0].depth, 0);
+        assert_eq!(rows[1].name, "inner");
+        assert_eq!(rows[1].depth, 1);
+        assert!(rows[0].duration_ms >= rows[1].duration_ms);
+        let (_, rows) = super::capture(|| std::thread::spawn(|| super::time("other", || ())).join().unwrap());
+        assert!(rows.is_empty());
+    }
+}

@@ -36,3 +36,17 @@ pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::temporal::link_host(linker)?;
     crate::intl::link_host(linker)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn weak_record_quota_includes_live_and_undrained_records() {
+        let state = super::State::with_weak_limit(1);
+        assert!(state.weak().reserve(state.weak_limit));
+        assert!(!state.weak().reserve(state.weak_limit));
+        drop(crate::host::Sentinel { kind: 0, id: 42, order: 0, deaths: state.weak().clone() });
+        assert!(!state.weak().reserve(state.weak_limit));
+        assert_eq!(state.weak().pop_slot(), Some(42));
+        assert!(state.weak().reserve(state.weak_limit));
+    }
+}
