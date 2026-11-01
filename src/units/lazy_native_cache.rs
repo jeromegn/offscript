@@ -150,6 +150,9 @@ pub(crate) struct Record {
     dependency_count: usize,
     native: [u8; 32],
     pub wasm_bytes: usize,
+    /// Computed from these validated bytes, never trusted from disk. Reused
+    /// during validation/filtering/index insertion, then freed with this record.
+    name_hashes: std::sync::OnceLock<Box<[u32]>>,
 }
 
 impl Record {
@@ -163,6 +166,12 @@ impl Record {
             let start = (offset - self.data_start) as usize;
             (offset, &data[start..start + length])
         })
+    }
+
+    pub(crate) fn hashed_names(&self) -> impl ExactSizeIterator<Item = (u32, &[u8], u32)> + Clone {
+        let hashes = self.name_hashes.get_or_init(|| self.names()
+            .map(|(_, text)| crate::dynamic::name_hash(text)).collect());
+        self.names().zip(hashes.iter()).map(|((offset, text), &hash)| (offset, text, hash))
     }
 
     pub(crate) fn is_value(&self, offset: u32) -> bool {
@@ -275,7 +284,8 @@ fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
     let values = ranges.end..ranges.end + values.len();
     let data = values.end..values.end + data.len();
     let dependencies = dependencies_start..payload.len();
-    Some(Record { bytes, data_start, ranges, values, data, dependencies, dependency_count, native, wasm_bytes })
+    Some(Record { bytes, data_start, ranges, values, data, dependencies, dependency_count, native, wasm_bytes,
+        name_hashes: Default::default() })
 }
 
 #[cfg(test)]
@@ -322,6 +332,15 @@ mod tests {
         let record = super::decode(bytes, 100).unwrap();
         assert_eq!(record.bytes.as_ptr(), pointer);
         assert_eq!(record.bytes.capacity(), capacity);
+        assert!(record.name_hashes.get().is_none());
+        let hashed = record.hashed_names().collect::<Vec<_>>();
+        let hashes = record.name_hashes.get().unwrap().as_ptr();
+        assert_eq!(hashed.iter().map(|(offset, _, _)| *offset).collect::<Vec<_>>(), [100, 102, 104, 106, 108, 110]);
+        for ((offset, text, hash), (expected, bytes)) in hashed.iter().zip(&unit.names) {
+            assert_eq!((*offset, *text, *hash), (*expected, bytes.as_slice(), crate::dynamic::name_hash(bytes)));
+        }
+        assert_eq!(record.hashed_names().collect::<Vec<_>>(), hashed);
+        assert_eq!(record.name_hashes.get().unwrap().as_ptr(), hashes, "reuse only the compact hashes, not copied text");
         let owned = record.bytes.as_ptr_range();
         for (_, text) in record.names().chain(record.dependencies()) {
             assert!(text.as_ptr() >= owned.start && text.as_ptr_range().end <= owned.end);
