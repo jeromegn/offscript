@@ -2342,10 +2342,11 @@ pub(crate) fn optimize(
             if typed.separate.is_none() {
                 continue;
             }
-            let input = function.body.borrow().clone();
-            let Ok(plain) =
+            let plain = {
+                let input = function.body.borrow();
                 context.analyze(&function.locals, function.results.len(), &input, None, false, false, None)
-            else {
+            };
+            let Ok(plain) = plain else {
                 continue;
             };
             if context
@@ -2399,16 +2400,20 @@ pub(crate) fn optimize(
             continue;
         };
         let typed_caller = typed_calls && strict.contains(name);
-        let input = function.body.borrow().clone();
-        let mut outcome = match context.analyze(
-            &function.locals,
-            function.results.len(),
-            &input,
-            None,
-            typed_caller,
-            false,
-            None,
-        ) {
+        // Analysis owns its output; release the body borrow before specialization.
+        let analyzed = {
+            let input = function.body.borrow();
+            context.analyze(
+                &function.locals,
+                function.results.len(),
+                &input,
+                None,
+                typed_caller,
+                false,
+                None,
+            )
+        };
+        let mut outcome = match analyzed {
             Ok(outcome) => outcome,
             Err(reason) => {
                 *stats.skipped_reasons.entry(reason).or_default() += 1;
