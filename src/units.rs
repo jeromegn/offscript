@@ -378,6 +378,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
 }
 
 fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::JavascriptOptions) -> Result<()> {
+    translator.legacy_timers = variant != Variant::Browser;
     // The runtime carries the async generator driver and its helpers, so
     // units may use async iteration.
     translator.has_async_iteration = true;

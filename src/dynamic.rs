@@ -2825,6 +2825,7 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    use crate::embedding::Host as _;
     #[test]
     fn runtime_import_context_dynamic_and_lazy_helpers() {
         use crate::units::{Variant, testing};

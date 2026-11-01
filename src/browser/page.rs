@@ -89,13 +89,14 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     ] {
         let key = super::data(m, callback);
         let params = if args {vec![("$p",T::I32),("$n",T::I32)]} else {vec![]};
-        raw(m,name,&params,Some(T::I32),&[("$error",T::Anyref)],"i32.const 0");
+        raw(m,name,&params,Some(T::I32),&[("$error",T::Anyref),("$status",T::I32)],"i32.const 0");
         let arguments = if args {"local.get $p local.get $n call $br_decode call $create_arguments_1"}else{"call $create_arguments_0"};
-        let body=format!("global.get $global_scope ref.as_non_null i32.const {key} call $get_variable ref.null any {arguments} ref.null any call $call_function drop");
+        let result = if name == "page_event" { "call $ToInt32 local.set $status" } else { "drop" };
+        let body=format!("global.get $global_scope ref.as_non_null i32.const {key} call $get_variable ref.null any {arguments} ref.null any call $call_function {result}");
         m.get_function_mut(name).unwrap().set_body(vec![
             W::r#try(vec![W::Identifier(crate::allocator::flat_body(&body))],vec![("$JSException".into(),vec![
                 W::local_set("$error"),W::local_get("$error"),W::i32_const(10),W::call("$fs_http_log_value"),W::i32_const(-1),W::r#return()
-            ])],None),W::i32_const(0),
+            ])],None),W::local_get("$status"),
         ]);
     }
     for name in ["page_init","page_alloc","page_free","page_set_eval_allowed","page_compile","page_import_bytecode","page_execute","page_event","page_complete","page_import_complete","page_jobs","page_heap_stats"] {
