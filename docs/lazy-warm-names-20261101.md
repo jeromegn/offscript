@@ -15,7 +15,8 @@ An empty map-local filter returns without per-name iteration; a nonempty filter
 retains the existing two-bit guard, value-only exclusion and key-name rejection.
 
 Scratch ownership is one optional boxed u32 array in the current link record:
-four bytes per new name,8,848 bytes cumulatively across the measured12 requests,
+four bytes per new name plus a fixed OnceLock header per record; 8,848 bytes
+cumulatively across the measured 12 requests,
 with only the active record live. Worst-case scratch is at most32MiB under the64MiB
 record cap (name ranges consume eight bytes each). It allocates no name strings and retains no
 record beyond its existing link lifetime. The record remains bounded at64MiB;
@@ -89,3 +90,38 @@ The headroom layout/overflow test passed 1/1 across 0/1/32/128/255/256/4095/4096
 4097 initial names. Small/unused helper output equals the compact index byte for
 byte. Shipping JS, focused optimized Test262 and quiet A/B remain pending for
 this second checkpoint.
+
+## Qualification and remaining capacity questions
+
+At runtime source 37c40f04, all selected checks completed before the coordinator's
+quiet window: native tests 8/8, headroom/overflow 1/1, allocation boundaries 2/2,
+and ordinary JS 8/8 (four fixtures in both compiler configurations). Optimized
+forced-lazy Test262 passed 194/194 with exact status equality to the frozen
+370f1e85 ledger: Function toString/name/length/property-order paths. Seven batch
+processes show positive deferred selection and 208 actual cold native misses /
+compiler attempts, with no disabled probes, fallback rows or truncated stderr.
+The explicit native unit fixture supplies hit/replay proof; the cold Test262
+selection does not. Protected-file check against 0e7cc69a passed.
+
+The 256-name minimum is an unmeasured amortization heuristic, not an established
+optimal cutoff. At that boundary, spare capacity adds at least 4 KiB while a
+first-append rebuild would write at least 8 KiB and hash/probe at least 256 texts.
+The first-append reuse assertion is nonvacuous: a real store has at least 256
+initial names and retains its original index address after adding another name.
+It also proves the original ordered table remains unchanged and stale-marker
+repair restores all exact lookups before subsequent runtime growth.
+
+Large inputs can still cross the new index resize threshold. An extra runtime
+name at that point allocates a new index, moves later data placement and may
+turn a former native hit into a safe miss. The minimum only preserves small
+layouts; it does not guarantee placement stability for every large case. An
+explicit large near-capacity resize/hit/miss test remains required before this
+headroom candidate is accepted. The coordinator is measuring host-hash reuse
+without capacity first. No performance or lower-RSS result is claimed here.
+
+Two additional cost caveats remain for A/B: the zero-filter shortcut reads a
+fixed 8 KiB, which can cost more than per-name checks for very small requests;
+and nonnative hashed iterators compute lazily, so eliminating unused hashes in
+cloned offset/length-only passes depends on compiler optimization. Computed-once
+hash reuse is guaranteed only for Record-backed native names. Positive dependency
+hashing remains unchanged. No new tests or engines run during quiet windows.
