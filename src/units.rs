@@ -3042,10 +3042,10 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
     // After every pass that recognizes generic global reads, as finish_unit.
-    // Deferred batches keep readers only for names read inside loops, so
-    // one-shot names do not add local globals/helpers/native metadata.
+    // Only Full-selected deferred batches get loop readers. Quick batches keep
+    // the generic reads without the selection walk or added code/root metadata.
     let mut record_census = None;
-    if crate::global_records::offered(
+    if program.full_tier() && crate::global_records::offered(
         |name| manifest.functions.get(name).is_some(),
         |name| manifest.globals.get(name).is_some(),
     ) {
@@ -4217,8 +4217,42 @@ mod tests {
         }
     }
 
+    // Tier controls are process-stable OnceLocks. Exercise them in separate
+    // child test processes rather than mutating the concurrent test environment.
+    fn lazy_global_records_test_mode(test: &str, modes: &[&str]) -> Option<String> {
+        const CHILD: &str = "FERROSCRIPT_LAZY_RECORDS_TEST_MODE";
+        if let Ok(mode) = std::env::var(CHILD) {
+            assert!(modes.contains(&mode.as_str()));
+            assert_eq!(crate::lazy::full_tier(), mode == "full");
+            assert_eq!(crate::lazy::LazyOptions::default().coalescing(), mode == "coalesced");
+            return Some(mode);
+        }
+        for mode in modes {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture"])
+                .env(CHILD, mode)
+                .env("FERROSCRIPT_LAZY_TIER", if *mode == "full" { "full" } else { "quick" })
+                .env("FERROSCRIPT_LAZY_COALESCE", if *mode == "coalesced" { "1" } else { "0" })
+                .env_remove("FERROSCRIPT_LAZY_BATCH_BYTES")
+                .env_remove("FERROSCRIPT_LAZY_MIN_BYTES")
+                .env_remove("FERROSCRIPT_LAZY_EAGER")
+                .status().unwrap();
+            assert!(status.success(), "{test}: {mode}");
+        }
+        None
+    }
+
     #[test]
     fn lazy_global_records_track_inherited_names_and_emit_local_readers() {
+        let Some(mode) = lazy_global_records_test_mode(
+            "units::tests::lazy_global_records_track_inherited_names_and_emit_local_readers",
+            &["quick", "full", "coalesced"],
+        ) else { return; };
+        let coalesced = mode == "coalesced";
+        let full = mode != "quick";
+        // The normal partition starts a new batch before the function after
+        // reaching 64 KiB, so the first padded body must itself reach that bound.
+        let padding = if coalesced { "p".repeat(65_536) } else { String::new() };
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
             optimize_call_arguments: false, ..crate::JavascriptOptions::default()
         }] {
@@ -4227,12 +4261,15 @@ mod tests {
                 // Include the actual mutation fixture: direct eval anywhere
                 // in its initial script would prevent global-name proof and
                 // make a semantic-only lazy replay vacuous for this pass.
-                let source = format!("{}\nfunction lazyRecordInherited(n) {{ var value; for (var i = 0; i < n; i++) value = lazyRecordExternal; return value; }}\nfunction lazyRecordCold() {{ return lazyRecordColdExternal; }}",
+                let source = format!("{}\nfunction lazyRecordInherited(n) {{ /*{padding}*/ var value; for (var i = 0; i < n; i++) value = lazyRecordExternal; return value; }}\nfunction lazyRecordCold() {{ /*{padding}*/ return lazyRecordColdExternal; }}",
                     include_str!("../tests/js/lazy-global-records.js"));
                 let artifact = runtime.compile_lazy_program(&[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
                 let program = artifact.lazy_program.context("deferred global body")?;
                 assert!(program.functions() > 1);
                 assert_eq!(program.batches(), 1);
+                assert_eq!(program.coalesced, coalesced);
+                assert_eq!(program.full_tier(), full);
+                assert_eq!(&crate::lazy::encode(&program)[..8], if coalesced { b"FSLAZY02" } else { b"FSLAZY01" });
                 let name = runtime.manifest.data_end + 64;
                 let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
                 let request = crate::lazy::LazyRequest {
@@ -4271,11 +4308,11 @@ mod tests {
                         _ => {}
                     }
                 }
-                assert!(imports.contains("func/fs_global_record"));
-                assert!(imports.contains("global/fs_global_read_epoch"));
-                assert!(functions.contains(&format!("fs_global_read_{name}")), "deferred body must get its own reader");
-                assert!(globals.contains(&format!("fs_global_record_{name}")));
-                assert!(globals.contains(&format!("fs_global_record_{name}_epoch")));
+                assert_eq!(imports.contains("func/fs_global_record"), full);
+                assert_eq!(imports.contains("global/fs_global_read_epoch"), full);
+                assert_eq!(functions.contains(&format!("fs_global_read_{name}")), full, "only Full bodies get local readers");
+                assert_eq!(globals.contains(&format!("fs_global_record_{name}")), full);
+                assert_eq!(globals.contains(&format!("fs_global_record_{name}_epoch")), full);
                 assert!(!imports.contains(&format!("global/fs_global_record_{name}")), "record belongs to this instance");
                 let key = |text: &str| {
                     let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -4284,15 +4321,17 @@ mod tests {
                         .expect("actual fixture's canonical key")
                 };
                 for text in ["Math", "lazyRecordProperty", "lazyRecordShadow"] {
-                    assert!(functions.contains(&format!("fs_global_read_{}", key(text))), "actual {text} reader must be optimized");
+                    assert_eq!(functions.contains(&format!("fs_global_read_{}", key(text))), full, "actual {text} reader follows tier");
                 }
                 assert!(!functions.contains(&format!("fs_global_read_{}", key("lazyRecordColdExternal"))), "one-shot reads must not add a helper");
                 assert!(!globals.contains(&format!("fs_global_record_{}", key("lazyRecordColdExternal"))), "one-shot reads must not retain a record");
                 assert!(!functions.iter().any(|name| ["fs_global_put_", "fs_global_resolve_", "fs_global_reference_get_"].iter().any(|prefix|
                     name.strip_prefix(prefix).is_some_and(|suffix| suffix.parse::<i32>().is_ok()))), "deferred assignments stay generic");
                 let (helpers, bytes) = crate::global_records::reader_wasm_stats(&compiled.unit.wasm)?;
-                assert_eq!(helpers, 4, "three fixture loop names plus the inherited loop name");
-                assert!(bytes > 0, "diagnostic census counts encoded reader bodies");
+                assert_eq!(helpers, if full { 4 } else { 0 }, "Full: three fixture loop names plus inherited name; Quick: none");
+                assert_eq!(bytes > 0, full, "Quick emits no reader bodies");
+                let records = globals.iter().filter(|name| name.starts_with("fs_global_record_")).count();
+                assert_eq!(records, if full { 8 } else { 0 }, "Quick retains no local records or epochs");
                 Ok(())
             }).unwrap();
         }
@@ -4301,6 +4340,11 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn lazy_global_records_preserve_mutation_across_native_replays() {
+        let Some(mode) = lazy_global_records_test_mode(
+            "units::tests::lazy_global_records_preserve_mutation_across_native_replays",
+            &["quick", "full"],
+        ) else { return; };
+        let full = mode == "full";
         let fixtures = [
             (include_str!("../tests/js/global-record-readers.js"), "global record readers ok\n"),
             (include_str!("../tests/js/global-record-writers.js"), "global record writers ok\n"),
@@ -4316,6 +4360,7 @@ mod tests {
                     &[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default(),
                 )).unwrap();
                 assert!(artifact.lazy_program.as_ref().unwrap().functions() > 0);
+                assert_eq!(artifact.lazy_program.as_ref().unwrap().full_tier(), full);
                 for visit in 0..3 {
                     let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
                     assert_eq!(result.unwrap(), 0, "{options:?}, visit={visit}");
@@ -4330,7 +4375,10 @@ mod tests {
                     if expected == "lazy global records ok\n" {
                         // Eval belongs to a separate script so it does not
                         // disable global-name proof in the initial bodies.
-                        let script = r#"eval('let lazyRecordShadow = 90; lazyRecordCheck(lazyReadShadow() === 18, "eval lexical is local");');"#;
+                        let script = r#"
+lazyRecordCheck(lazyWriteShadow.toString() === 'function lazyWriteShadow(value) { lazyRecordShadow = value; }', 'source reflection');
+lazyRecordCheck(lazyWriteShadow.prototype.constructor === lazyWriteShadow, 'function identity');
+eval('let lazyRecordShadow = 90; lazyRecordCheck(lazyReadShadow() === 18, "eval lexical is local");');"#;
                         let unit = crate::dynamic::compile_script_unit(&mut store, script).unwrap();
                         let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
                         let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();

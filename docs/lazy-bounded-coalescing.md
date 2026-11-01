@@ -35,6 +35,10 @@ Full tier. Every other program keeps its existing groups and quick compiler
 behavior. `FERROSCRIPT_LAZY_TIER=full` still explicitly requests Full for every
 program, including ineligible ones.
 
+Full-selected batches also retain the guarded loop-global readers described in
+[Deferred loop readers](lazy-loop-records.md). Quick batches skip that optional
+pass and its metadata; this does not alter the coalescing or tier decision.
+
 The offline ordinary-program census found Acorn's 361 bodies / 183,105 source
 bytes in three requested groups; merging them adds no bodies on that measured
 workload. Network's single group is unchanged. Base's 11,468 bodies exceed both
