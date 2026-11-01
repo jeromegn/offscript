@@ -1145,22 +1145,21 @@ fn finish_unit(
         .filter(|(offset, _)| *offset >= data_start)
         .cloned()
         .collect();
-    let (table, index) = if options.optimize_lookups {
-        (
-            crate::lookups::ordered_names(&names)?,
-            Some(crate::lookups::string_index(&names)?),
-        )
+    let table = if options.optimize_lookups {
+        crate::lookups::ordered_names(&names)?
     } else {
-        (jawsm::generate_data_string(&names), None)
+        jawsm::generate_data_string(&names)
     };
     let (names_offset, _) = module.add_data(table);
-    let index = match index {
-        Some(index) => {
-            let size = index.len() / 8;
-            let (offset, _) = module.add_data(index);
-            Some((offset, size))
-        }
-        None => None,
+    let deferred_index = lazy.is_some() && options.optimize_lookups
+        && names.len() >= crate::lookups::LAZY_INDEX_MIN_NAMES;
+    let mut index = if options.optimize_lookups && !deferred_index {
+        let index = crate::lookups::string_index(&names)?;
+        let size = index.len() / 8;
+        let (offset, _) = module.add_data(index);
+        Some((offset, size))
+    } else {
+        None
     };
     // After every name and table: no literal's address depends on the
     // functions' source descriptors (jawsm::function_source).
@@ -1172,6 +1171,18 @@ fn finish_unit(
     };
     if shared_stubs {
         crate::lazy::share_stubs(&mut module, &stubs)?;
+    }
+    if deferred_index {
+        // Keep spare capacity after source descriptors: it cannot push their
+        // 23-bit word addresses out of range. The ordered table stays immutable
+        // (capacity zero) and moves on first append. This index may be updated
+        // in place, so never alias it with equal literal/descriptor data.
+        let bytes = crate::lookups::lazy_string_index(&names)?;
+        let size = bytes.len() / 8;
+        ensure!(module.data_offset.checked_add(bytes.len()).and_then(|end| end.checked_add(3))
+            .is_some_and(|end| end <= i32::MAX as usize), "lazy name index exceeds address space");
+        let (offset, _) = module._add_data_raw(module.data_offset, bytes);
+        index = Some((offset, size));
     }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.

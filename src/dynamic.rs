@@ -2753,7 +2753,7 @@ fn register_hashed_names<'a>(
         return Ok(());
     }
     let state_count = global_i32(caller, runtime, "fs_unit_index_count")? as usize;
-    if state_count != 0 && (count * 2) <= size {
+    if state_count != 0 && state_count == first && (count * 2) <= size {
         let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
         insert(caller, memory, index, size, names)?;
     } else {
@@ -3239,11 +3239,74 @@ mod tests {
     }
 
     #[test]
+    fn lazy_native_large_name_index_resize_misses_then_reuses_safely() {
+        use crate::units::{Variant, testing};
+        let options = crate::JavascriptOptions::default();
+        let declarations = (0..256).map(|i| format!("var nativeResizeSeed{i};")).collect::<String>();
+        let source = format!("// large resize boundary process {}\nvar nativeNameResizeExternalDriver = true;\n{declarations}\n{}",
+            std::process::id(), include_str!("../tests/js/lazy-warm-name-resize.js"));
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+        }).unwrap();
+        assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+        let mut placements = [None, None];
+        for (visit, append) in [false, false, true, true].into_iter().enumerate() {
+            let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            let memory = runtime.get_memory(&mut store, "memory").unwrap();
+            let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
+            assert!(initial_count >= 256, "exercise the actual spare-index path");
+            let setter = format!("var resizeKey = 'native-resize-key-' + '7'.repeat({}); var resizeTarget = {{}}; resizeTarget[resizeKey] = 1;", usize::from(append));
+            let mut entries = Vec::new();
+            for driver in [setter.as_str(), "print(nativeNameResizeBody());"] {
+                let unit = super::compile_script_unit(&mut store, driver).unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                entries.push(super::link_script_unit(&mut store, &unit, &module).unwrap());
+            }
+            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+            let old_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+            let (_, count) = super::name_table(&mut store, runtime, memory).unwrap();
+            let threshold = slots / 2;
+            assert!(threshold > count as usize);
+            let mut fillers = Vec::new();
+            for i in count as usize..threshold {
+                let bytes = super::utf16(&format!("native-resize-filler-{i}"));
+                let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                memory.write(&mut store, offset as usize, &bytes).unwrap();
+                fillers.push((offset, bytes));
+            }
+            super::register_names(&mut store, runtime, memory, super::borrowed_names(&fillers)).unwrap();
+            assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize, threshold);
+            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap(), old_index);
+            let start = super::arena(&mut store, memory, 65_536).unwrap();
+            let (_, end) = super::arena_bounds(&mut store, runtime).unwrap();
+            assert_eq!(start % 65_536, 0);
+            super::set_arena(&mut store, runtime, start + 80, end).unwrap();
+            entries[0].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize,
+                threshold + usize::from(append), "one new runtime key crosses the actual half-load boundary");
+            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() != old_index, append);
+            let (cursor, _) = super::arena_bounds(&mut store, runtime).unwrap();
+            let placement = super::aligned_lazy_start(cursor, end, 16_384).unwrap();
+            let index = usize::from(append);
+            assert_eq!(*placements[index].get_or_insert(placement), placement);
+            if append { assert_ne!(Some(placement), placements[0], "resize genuinely changes the data base"); }
+            entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(store.data().stdout, b"17|resize-deferred-result\n");
+            let state = store.data().dynamic.as_ref().unwrap();
+            assert_eq!(state.lazy_native_hits, visit % 2, "unchanged placement reuses; resized placement first misses");
+            assert_eq!(state.lazy_translation_attempts, 1 - visit % 2);
+        }
+    }
+
+    #[test]
     fn lazy_native_initial_name_index_and_runtime_growth() {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let fields = (0..128).map(|i| format!("nativeIndexField{i}:{i}")).collect::<Vec<_>>().join(",");
-            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
+            let reserve = (0..128).map(|i| format!("var initialIndexSpare{i};")).collect::<String>();
+            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; {reserve} function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
             let artifact = crate::units::on_compiler_thread(|| {
                 crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
                     &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
@@ -3253,7 +3316,10 @@ mod tests {
                 assert_eq!(result.unwrap(), 0);
                 let memory = runtime.get_memory(&mut store, "memory").unwrap();
                 let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
-                assert!(initial_count >= 128);
+                assert!(initial_count >= 256);
+                let initial_table = super::global_i32(&mut store, runtime, "fs_unit_names").unwrap() as usize;
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_names_capacity").unwrap(), 0);
+                let original_table = memory.data(&store)[initial_table..initial_table + 4 + initial_count as usize * 8].to_vec();
                 assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
                     if options.optimize_lookups { initial_count } else { 0 }, "initial index, {options:?}");
                 if options.optimize_lookups {
@@ -3273,6 +3339,32 @@ mod tests {
                     assert!(super::validate_native_names(&mut store, runtime, memory, super::hashed_names(super::borrowed_names(&empty.names)), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                }
+                let original_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                for (i, text) in ["native-first-append", "native-stale-rebuild"].into_iter().enumerate() {
+                    if i == 1 && options.optimize_lookups {
+                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
+                        let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                        memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
+                        super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                    }
+                    let bytes = super::utf16(text);
+                    let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                    memory.write(&mut store, offset as usize, &bytes).unwrap();
+                    super::register_names(&mut store, runtime, memory, [(offset, bytes.as_slice())].into_iter()).unwrap();
+                    assert_eq!(&memory.data(&store)[initial_table..initial_table + original_table.len()], original_table,
+                        "never append into source metadata's original ordered table");
+                    if options.optimize_lookups {
+                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                        if i == 0 { assert_eq!(index, original_index, "first append reuses the uniquely owned spare index"); }
+                        else {
+                            assert_ne!(index, original_index, "stale nonzero count must rebuild");
+                            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                            let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize + 2).unwrap();
+                            let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index: index as usize, slots };
+                            for (offset, text) in names { assert_eq!(view.find(&text, super::name_hash(&text)).unwrap(), Some(offset)); }
+                        }
+                    }
                 }
                 let driver = super::compile_script_unit(&mut store,
                     "for(var i=0;i<260;i++) nativeIndexObject['runtime-native-index-'+i]=i; print(nativeIndexBody()); print(nativeIndexObject['runtime-native-index-'+259]);").unwrap();
