@@ -27,5 +27,3 @@ check(deferredNames(32) === initialOrder, 'key order after first call');
 check(deferredNames(33) === initialOrder, 'key order after healed call');
 check(namesObject['warm-name-32'] === 34, 'mutation uses original key');
 check(Object.keys(namesObject).length === 130, 'no duplicate aliases');
-var dynamicRead = Function('object', 'return object["warm-name-32"]');
-check(dynamicRead(namesObject) === 34, 'dynamic compiler name view');

@@ -2986,7 +2986,9 @@ mod tests {
     #[test]
     fn lazy_native_warm_name_aliases_match_fresh_translation() {
         use crate::units::{Variant, testing};
-        let source = format!("// warm name aliases process {}\n{}", std::process::id(),
+        let source = format!("// warm name aliases process {}\n{}\n\
+            var dynamicRead = Function('object', 'return object[\"warm-name-32\"]');\n\
+            check(dynamicRead(namesObject) === 34, 'dynamic compiler name view');", std::process::id(),
             include_str!("../tests/js/lazy-warm-names.js"));
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let artifact = crate::units::on_compiler_thread(|| {

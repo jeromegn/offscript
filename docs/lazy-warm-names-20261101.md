@@ -32,12 +32,15 @@ claim to remove the whole names ceiling or measured application penalty.
 No production default, hash algorithm, index-slot dispersion or runtime-name
 reservation quantum is changed.
 
-Validation in progress. Focused native library selection8/8 passed, including
-explicit deferred execution and zero-translation native replay in both compiler
-configurations; the initial
-unfiltered library invocation was stopped and is not counted as validation.
-The selected JS fixture is running in both ordinary compiler configurations;
-its initial assertion was corrected to expect32 then33 after mutation. Failed
-fixture runs are retained and are not engine regressions or passing evidence.
+Focused native library selection passed 8/8, including explicit deferred
+execution and zero-translation native replay in both compiler configurations.
+The portable JS fixture passed 2/2 with default and unoptimized options. Function
+construction is checked in the explicit dynamic/native test because the ordinary
+whole-module runner does not support that constructor. The initial fixture
+incorrectly expected 32 again after incrementing it to 33; that assertion was
+corrected. Failed fixture attempts and the stopped unfiltered library invocation
+are retained, and are not counted as passing evidence or engine regressions.
+
+Quiet performance measurements and final optimized Test262 selection are pending.
 Evidence is outside the repository at
 `/data/ferro-agents/lazy-warm-fix-20261101/names/`.
