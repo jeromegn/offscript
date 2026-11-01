@@ -1749,18 +1749,15 @@ fn compile_lazy(
             }
         }
     };
-    let Some(function) = program.functions.get(id as usize) else {
+    let Some(batch) = program.function_batch(id as usize) else {
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
         return Err(Failure::Report(UNSUPPORTED));
     };
-    let batch = function.batch;
-    let text: usize = program.batches[batch as usize]
-        .iter()
-        .map(|&id| {
-            let candidate = &program.functions[id as usize].candidate;
-            (candidate.end - candidate.start) as usize
-        })
-        .sum();
+    let ids = program.batch(batch as usize).expect("validated lazy batch");
+    let text: usize = ids.iter().map(|id| {
+        let (start, end) = program.function_span(id as usize).expect("validated lazy span");
+        (end - start) as usize
+    }).sum();
     let table_length = runtime
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*caller) as usize);
@@ -1798,7 +1795,7 @@ fn compile_lazy(
                 &cached.module, |offset| cached.record.is_value(offset))?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
-                    program.batches[batch as usize].len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
+                    ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
                     started.elapsed().as_secs_f64() * 1e3, cached.record.wasm_bytes,
                     lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
                     cached.record.data().len(), cached.record.names().len());
@@ -1856,7 +1853,7 @@ fn compile_lazy(
     if crate::lazy::stats() {
         eprintln!(
             "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache miss, lookup {:.3} ms, native {:.3} ms, link {:.3} ms, persist {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
-            program.batches[batch as usize].len(),
+            ids.len(),
             compiled.as_secs_f64() * 1e3,
             (native_time + link_time).as_secs_f64() * 1e3,
             started.elapsed().as_secs_f64() * 1e3,
@@ -3425,7 +3422,7 @@ mod tests {
                 crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
                     &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
             }).unwrap();
-            assert!(!artifact.lazy_program.as_ref().unwrap().functions.is_empty());
+            assert!(artifact.lazy_program.as_ref().unwrap().functions() != 0);
             for visit in 0..2 {
                 let (store, _, result) = testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0, "visit={visit}, options={options:?}");

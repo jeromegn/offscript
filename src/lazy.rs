@@ -647,7 +647,7 @@ pub(crate) struct ProgramScript {
 }
 
 /// A deferred function, as its batch compiles it.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Function {
     pub candidate: Candidate,
     pub enclosing_strict: bool,
@@ -710,15 +710,108 @@ impl Placed {
     }
 }
 
+pub(crate) struct OwnedTables {
+    pub functions: Vec<Function>,
+    pub free: Vec<(i32, Placed)>,
+    pub batches: Vec<Vec<u32>>,
+}
+
+/// Only validated, large legacy descriptors use this representation. Bytes
+/// move from FileStore's read buffer; no decoded mirror or source copy is kept.
+pub(crate) struct EncodedTables {
+    bytes: Vec<u8>,
+    functions_start: u32,
+    functions_count: u32,
+    free_start: u32,
+    free_count: u32,
+    batch_headers: Vec<u32>,
+}
+
+pub(crate) enum Tables {
+    Owned(OwnedTables),
+    Encoded(EncodedTables),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BatchIds<'a> {
+    Owned(&'a [u32]),
+    Encoded(&'a [u8]),
+}
+
+impl BatchIds<'_> {
+    pub fn len(self) -> usize {
+        match self { Self::Owned(ids) => ids.len(), Self::Encoded(bytes) => bytes.len() / 4 }
+    }
+    pub fn iter(self) -> impl Iterator<Item = u32> + Clone {
+        (0..self.len()).map(move |i| match self {
+            Self::Owned(ids) => ids[i],
+            Self::Encoded(bytes) => word_at(bytes, i * 4).expect("validated batch word"),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FreeEntries<'a> {
+    Owned(&'a [(i32, Placed)]),
+    Encoded(&'a [u8]),
+}
+
+impl FreeEntries<'_> {
+    fn len(self) -> usize {
+        match self { Self::Owned(entries) => entries.len(), Self::Encoded(bytes) => bytes.len() / 12 }
+    }
+    pub fn iter(self) -> impl Iterator<Item = (i32, Placed)> + Clone {
+        (0..self.len()).map(move |i| match self {
+            Self::Owned(entries) => entries[i],
+            Self::Encoded(bytes) => {
+                let bytes = &bytes[i * 12..i * 12 + 12];
+                (word_at(bytes, 0).unwrap() as i32, Placed {
+                    depth: u16::from_le_bytes([bytes[4], bytes[5]]),
+                    kind: bytes[6], flags: bytes[7], slot: word_at(bytes, 8).unwrap(),
+                })
+            }
+        })
+    }
+    fn slice(self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Owned(entries) => Self::Owned(&entries[start..end]),
+            Self::Encoded(bytes) => Self::Encoded(&bytes[start * 12..end * 12]),
+        }
+    }
+}
+
+fn word_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+impl EncodedTables {
+    fn function_offset(&self, id: usize) -> Option<usize> {
+        (id < self.functions_count as usize).then_some(())?;
+        (self.functions_start as usize).checked_add(id.checked_mul(33)?)
+    }
+    fn function(&self, id: usize) -> Option<Function> {
+        let at = self.function_offset(id)?;
+        let bytes = self.bytes.get(at..at.checked_add(33)?)?;
+        let flags = bytes[16];
+        let kind = match flags & 3 {
+            0 => LazyKind::Declaration, 1 => LazyKind::Expression,
+            2 => LazyKind::Arrow, _ => LazyKind::Method,
+        };
+        Some(Function {
+            candidate: Candidate { script: word_at(bytes, 0)?, start: word_at(bytes, 4)?,
+                end: word_at(bytes, 8)?, start_unit: word_at(bytes, 12)?, kind, global_name: flags & 4 != 0 },
+            enclosing_strict: flags & 8 != 0, strict: flags & 16 != 0,
+            expected_arguments: word_at(bytes, 17)? as i32,
+            free: (word_at(bytes, 21)?, word_at(bytes, 25)?), batch: word_at(bytes, 29)?,
+        })
+    }
+}
+
 /// A program unit's deferred functions, by lazy id, and their batches.
 pub struct Program {
     pub(crate) key: u64,
     pub(crate) scripts: Vec<ProgramScript>,
-    pub(crate) functions: Vec<Function>,
-    /// Every function's free names: the key (the canonical name's offset)
-    /// and where it resolves.
-    pub(crate) free: Vec<(i32, Placed)>,
-    pub(crate) batches: Vec<Vec<u32>>,
+    pub(crate) tables: Tables,
     /// Validated once when compiled/decoded, never rescanned on a batch call.
     pub(crate) coalesced: bool,
     /// Exact load input, only when the retained scripts were verified
@@ -743,7 +836,11 @@ impl Program {
 
     fn matches_coalescing(&self, enabled: bool) -> bool {
         if self.coalesced { enabled }
-        else { !enabled || !coalescible(&self.functions, &self.batches) }
+        else { !enabled || match &self.tables {
+            Tables::Owned(tables) => !coalescible(&tables.functions, &tables.batches),
+            // Encoded is restricted to legacy counts above the shared cap.
+            Tables::Encoded(_) => true,
+        } }
     }
 
     fn same_definition(&self, other: &Self) -> bool {
@@ -759,7 +856,10 @@ impl Program {
             // still take the semantic comparison below.
             return true;
         }
-        self.functions == other.functions && self.free == other.free && self.batches == other.batches
+        self.functions() == other.functions() && self.batches() == other.batches()
+            && self.functions_iter().eq(other.functions_iter())
+            && self.all_free().iter().eq(other.all_free().iter())
+            && (0..self.batches()).all(|i| self.batch(i).unwrap().iter().eq(other.batch(i).unwrap().iter()))
             && self.scripts.len() == other.scripts.len()
             && self.scripts.iter().zip(&other.scripts).all(|(left, right)| {
                 left.identity == right.identity && left.undefined_constant == right.undefined_constant && left.nested == right.nested
@@ -768,11 +868,7 @@ impl Program {
     }
 
     pub(crate) fn matches_sources(&self, sources: &[&str]) -> bool {
-        self.scripts.len() == sources.len() && self.scripts.iter().zip(sources).all(|(script, source)| {
-            // Owned CLI source shares this allocation with the registry.
-            // Other callers still require exact bytes, not a 64-bit hash.
-            std::ptr::eq::<str>(&*script.text, *source) || &*script.text == *source
-        })
+        scripts_match_sources(&self.scripts, sources)
     }
 
     /// Reuse an encoding already needed for publication or cache decoding.
@@ -805,23 +901,78 @@ impl Program {
         std::mem::size_of::<Self>()
             + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
             + self.scripts.iter().map(|script| script.text.retained_bytes()).sum::<usize>()
-            + self.functions.capacity() * std::mem::size_of::<Function>()
-            + self.free.capacity() * std::mem::size_of::<(i32, Placed)>()
-            + self.batches.capacity() * std::mem::size_of::<Vec<u32>>()
-            + self.batches.iter().map(|batch| batch.capacity() * std::mem::size_of::<u32>()).sum::<usize>()
+            + match &self.tables {
+                Tables::Owned(tables) => tables.functions.capacity() * std::mem::size_of::<Function>()
+                    + tables.free.capacity() * std::mem::size_of::<(i32, Placed)>()
+                    + tables.batches.capacity() * std::mem::size_of::<Vec<u32>>()
+                    + tables.batches.iter().map(|batch| batch.capacity() * 4).sum::<usize>(),
+                Tables::Encoded(tables) => tables.bytes.capacity() + tables.batch_headers.capacity() * 4,
+            }
     }
     pub fn functions(&self) -> usize {
-        self.functions.len()
+        match &self.tables { Tables::Owned(tables) => tables.functions.len(), Tables::Encoded(tables) => tables.functions_count as usize }
+    }
+
+    pub(crate) fn function(&self, id: usize) -> Option<std::borrow::Cow<'_, Function>> {
+        match &self.tables {
+            Tables::Owned(tables) => tables.functions.get(id).map(std::borrow::Cow::Borrowed),
+            Tables::Encoded(tables) => tables.function(id).map(std::borrow::Cow::Owned),
+        }
+    }
+    fn functions_iter(&self) -> impl Iterator<Item = std::borrow::Cow<'_, Function>> {
+        (0..self.functions()).map(|id| self.function(id).expect("validated function"))
+    }
+    pub(crate) fn function_batch(&self, id: usize) -> Option<u32> {
+        match &self.tables {
+            Tables::Owned(tables) => tables.functions.get(id).map(|f| f.batch),
+            Tables::Encoded(tables) => word_at(&tables.bytes, tables.function_offset(id)? + 29),
+        }
+    }
+    pub(crate) fn function_span(&self, id: usize) -> Option<(u32, u32)> {
+        match &self.tables {
+            Tables::Owned(tables) => tables.functions.get(id).map(|f| (f.candidate.start, f.candidate.end)),
+            Tables::Encoded(tables) => {
+                let at = tables.function_offset(id)?;
+                Some((word_at(&tables.bytes, at + 4)?, word_at(&tables.bytes, at + 8)?))
+            }
+        }
+    }
+    fn all_free(&self) -> FreeEntries<'_> {
+        match &self.tables {
+            Tables::Owned(tables) => FreeEntries::Owned(&tables.free),
+            Tables::Encoded(tables) => {
+                let at = tables.free_start as usize;
+                FreeEntries::Encoded(&tables.bytes[at..at + tables.free_count as usize * 12])
+            }
+        }
     }
 
     /// The free names of function `id`.
-    pub(crate) fn free(&self, id: u32) -> &[(i32, Placed)] {
-        let (start, count) = self.functions[id as usize].free;
-        &self.free[start as usize..(start + count) as usize]
+    pub(crate) fn free(&self, id: u32) -> FreeEntries<'_> {
+        let (start, count) = self.function(id as usize).expect("validated function").free;
+        self.all_free().slice(start as usize, start as usize + count as usize)
     }
 
     pub fn batches(&self) -> usize {
-        self.batches.len()
+        match &self.tables { Tables::Owned(tables) => tables.batches.len(), Tables::Encoded(tables) => tables.batch_headers.len() }
+    }
+    pub(crate) fn batch(&self, index: usize) -> Option<BatchIds<'_>> {
+        match &self.tables {
+            Tables::Owned(tables) => tables.batches.get(index).map(|ids| BatchIds::Owned(ids)),
+            Tables::Encoded(tables) => {
+                let at = *tables.batch_headers.get(index)? as usize;
+                let count = word_at(&tables.bytes, at)? as usize;
+                Some(BatchIds::Encoded(tables.bytes.get(at + 4..at + 4 + count * 4)?))
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn owned(&self) -> &OwnedTables {
+        match &self.tables { Tables::Owned(tables) => tables, Tables::Encoded(_) => panic!("owned test fixture") }
+    }
+    #[cfg(test)]
+    fn owned_mut(&mut self) -> &mut OwnedTables {
+        match &mut self.tables { Tables::Owned(tables) => tables, Tables::Encoded(_) => panic!("owned test fixture") }
     }
 }
 
@@ -978,7 +1129,7 @@ const COALESCED_MAGIC: &[u8; 8] = b"FSLAZY02";
 /// A program's descriptors as bytes (`decode`), for the cache: everything
 /// but its scripts' text, which a visit registers itself.
 pub(crate) fn encode(program: &Program) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + program.functions.len() * 40 + program.free.len() * 12);
+    let mut out = Vec::with_capacity(64 + program.functions() * 40 + program.all_free().len() * 12);
     let u32s = |out: &mut Vec<u8>, values: &[u32]| values.iter().for_each(|value| out.extend(value.to_le_bytes()));
     if program.coalesced {
         out.extend(COALESCED_MAGIC);
@@ -993,8 +1144,8 @@ pub(crate) fn encode(program: &Program) -> Vec<u8> {
         u32s(&mut out, &[script.identity.1]);
         out.push(u8::from(script.undefined_constant) | (u8::from(script.nested) << 1));
     }
-    u32s(&mut out, &[program.functions.len() as u32]);
-    for function in &program.functions {
+    u32s(&mut out, &[program.functions() as u32]);
+    for function in program.functions_iter() {
         let candidate = &function.candidate;
         let kind = match candidate.kind {
             LazyKind::Declaration => 0,
@@ -1006,18 +1157,19 @@ pub(crate) fn encode(program: &Program) -> Vec<u8> {
         out.push(kind | (u8::from(candidate.global_name) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4));
         u32s(&mut out, &[function.expected_arguments as u32, function.free.0, function.free.1, function.batch]);
     }
-    u32s(&mut out, &[program.free.len() as u32]);
-    for (key, placed) in &program.free {
+    u32s(&mut out, &[program.all_free().len() as u32]);
+    for (key, placed) in program.all_free().iter() {
         out.extend(key.to_le_bytes());
         out.extend(placed.depth.to_le_bytes());
         out.push(placed.kind);
         out.push(placed.flags);
         u32s(&mut out, &[placed.slot]);
     }
-    u32s(&mut out, &[program.batches.len() as u32]);
-    for batch in &program.batches {
+    u32s(&mut out, &[program.batches() as u32]);
+    for index in 0..program.batches() {
+        let batch = program.batch(index).unwrap();
         u32s(&mut out, &[batch.len() as u32]);
-        u32s(&mut out, batch);
+        for id in batch.iter() { u32s(&mut out, &[id]); }
     }
     out
 }
@@ -1107,7 +1259,117 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
     if !valid || (coalesced && !valid_coalesced(&functions, &batches)) { return None; }
-    Some(Program { key, scripts, functions, free, batches, coalesced, input_identity: None, native_digest: OnceLock::new() })
+    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }), coalesced, input_identity: None, native_digest: OnceLock::new() })
+}
+
+fn scripts_match_sources(scripts: &[ProgramScript], sources: &[&str]) -> bool {
+    scripts.len() == sources.len() && scripts.iter().zip(sources).all(|(script, source)| {
+        // Owned CLI text shares this allocation. Other callers still need
+        // exact bytes, not merely the reflection registry's short identity.
+        std::ptr::eq::<str>(&*script.text, *source) || &*script.text == *source
+    })
+}
+
+fn decode_owned_input(bytes: &[u8], input: Option<(crate::units::LazyIdentity, &[&str])>) -> Option<Program> {
+    match input {
+        Some((identity, sources)) => decode_identified(bytes, identity, sources),
+        None => decode(bytes),
+    }
+}
+
+// Small/flagged records keep the existing Owned decoder. The retained-buffer
+// specialization is deliberately outside the coalescing eligibility envelope.
+fn large_legacy(bytes: &Vec<u8>) -> bool {
+    if bytes.capacity() as u64 > crate::units::LAZY_DESCRIPTOR_LIMIT || bytes.get(..8) != Some(MAGIC) { return false; }
+    let Some(scripts) = word_at(bytes, 16) else { return false; };
+    let Some(at) = (scripts as usize).checked_mul(13).and_then(|n| n.checked_add(20)) else { return false; };
+    word_at(bytes, at).is_some_and(|n| n as usize > 512 && n as usize > COALESCE_FUNCTIONS)
+}
+
+fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity, &[&str])>) -> Option<Program> {
+    if !large_legacy(&bytes) { return decode_owned_input(&bytes, input); }
+    let key = u64::from_le_bytes(bytes.get(8..16)?.try_into().ok()?);
+    let script_count = word_at(&bytes, 16)? as usize;
+    let functions_at = script_count.checked_mul(13)?.checked_add(20)?;
+    let functions_count = word_at(&bytes, functions_at)?;
+    let functions_start = functions_at.checked_add(4)?;
+    let functions_end = functions_start.checked_add((functions_count as usize).checked_mul(33)?)?;
+    bytes.get(functions_start..functions_end)?;
+    let free_count = word_at(&bytes, functions_end)?;
+    let free_start = functions_end.checked_add(4)?;
+    let free_end = free_start.checked_add((free_count as usize).checked_mul(12)?)?;
+    bytes.get(free_start..free_end)?;
+    let batch_count = word_at(&bytes, free_end)? as usize;
+    let mut at = free_end.checked_add(4)?;
+    if batch_count > bytes.len().checked_sub(at)? / 4 { return None; }
+    let mut batch_headers = Vec::with_capacity(batch_count);
+    let mut total_ids = 0usize;
+    for _ in 0..batch_count {
+        batch_headers.push(u32::try_from(at).ok()?);
+        let count = word_at(&bytes, at)? as usize;
+        total_ids = total_ids.checked_add(count)?;
+        at = at.checked_add(4)?;
+        let end = at.checked_add(count.checked_mul(4)?)?;
+        for id in bytes.get(at..end)?.chunks_exact(4) {
+            if u32::from_le_bytes(id.try_into().ok()?) >= functions_count { return None; }
+        }
+        at = end;
+    }
+    if at != bytes.len() { return None; }
+    // Wire headers and spare read/index capacity must not turn a compact
+    // descriptor view into greater retention than the original decoded tables.
+    // Use actual host layouts and actual serialized ID count: legacy IDs need
+    // not be unique/complete. Common Program/scripts/source costs cancel.
+    let owned_minimum = (functions_count as usize).checked_mul(std::mem::size_of::<Function>())?
+        .checked_add((free_count as usize).checked_mul(std::mem::size_of::<(i32, Placed)>())?)?
+        .checked_add(batch_count.checked_mul(std::mem::size_of::<Vec<u32>>())?)?
+        .checked_add(total_ids.checked_mul(std::mem::size_of::<u32>())?)?;
+    let encoded_retained = bytes.capacity().checked_add(batch_headers.capacity().checked_mul(std::mem::size_of::<u32>())?)?;
+    if encoded_retained > owned_minimum {
+        drop(batch_headers); // Release superseded bookkeeping before Owned allocates its tables.
+        return decode_owned_input(&bytes, input);
+    }
+    let mut scripts = Vec::new();
+    for i in 0..script_count {
+        let at = 20 + i * 13;
+        let identity = (u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?), word_at(&bytes, at + 8)?);
+        let flags = *bytes.get(at + 12)?;
+        let text = crate::script_sources::retain(identity)?;
+        scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0 });
+    }
+    // All source/batch/free bounds are still checked, including UTF-8 endpoints.
+    // Free records accept every bit pattern as before, so their complete bounded
+    // region needs no scalar expansion. Legacy IDs may repeat or omit functions.
+    for fields in bytes[functions_start..functions_end].chunks_exact(33) {
+        let script = scripts.get(word_at(fields, 0)? as usize)?;
+        script.text.get(word_at(fields, 4)? as usize..word_at(fields, 8)? as usize)?;
+        if word_at(fields, 29)? as usize >= batch_count
+            || (word_at(fields, 21)? as usize).checked_add(word_at(fields, 25)? as usize)? > free_count as usize {
+            return None;
+        }
+    }
+    let native_digest = OnceLock::new();
+    let input_identity = if let Some((identity, sources)) = input {
+        if key != identity.key() as u64 || !scripts_match_sources(&scripts, sources) { return None; }
+        // Hash the actual wire before moving its buffer, including ignored
+        // flag bits; fallback Owned decoding above seeds its original path.
+        let _ = native_digest.set(identity.native_digest(&bytes));
+        Some(identity)
+    } else { None };
+    Some(Program { key, scripts, tables: Tables::Encoded(EncodedTables {
+        bytes, functions_start: u32::try_from(functions_start).ok()?, functions_count,
+        free_start: u32::try_from(free_start).ok()?, free_count, batch_headers,
+    }), coalesced: false, input_identity, native_digest })
+}
+
+/// Transfer the already-read buffer only when large legacy records benefit.
+/// Small/flagged/oversized-capacity inputs keep the original general decoder.
+pub(crate) fn decode_cached(bytes: Vec<u8>) -> Option<Program> {
+    decode_cached_input(bytes, None)
+}
+
+pub(crate) fn decode_cached_identified(bytes: Vec<u8>, identity: crate::units::LazyIdentity, sources: &[&str]) -> Option<Program> {
+    decode_cached_input(bytes, Some((identity, sources)))
 }
 
 /// Decode against the actual load inputs, not only the short registry key.
@@ -1574,8 +1836,7 @@ mod tests {
             super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
                 undefined_constant: false, nested: false }
         }).collect();
-        super::Program { key: identity.key() as u64, scripts, functions: Vec::new(), free: Vec::new(),
-            batches: Vec::new(), coalesced: false, input_identity: Some(identity), native_digest: Default::default() }
+        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, input_identity: Some(identity), native_digest: Default::default() }
     }
 
     fn coalesce_fixture(lengths: &[u32]) -> Vec<super::Function> {
@@ -1590,6 +1851,217 @@ mod tests {
             start = end;
             function
         }).collect()
+    }
+
+    fn descriptor_view_fixture(count: usize, free_count: usize, groups: usize) -> super::Program {
+        let text = "é".repeat(count + 1);
+        let mut program = identity_program(&[&text, "__fsDrain();"]);
+        let tables = program.owned_mut();
+        tables.functions = coalesce_fixture(&vec![2; count]);
+        tables.free = (0..free_count).map(|i| (i as i32 - 10, super::Placed {
+            depth: (i % 3) as u16, kind: (i % 4) as u8 | 12, flags: i as u8, slot: i as u32,
+        })).collect();
+        for (id, function) in tables.functions.iter_mut().enumerate() {
+            function.candidate.kind = match id % 4 {
+                0 => jawsm::lazy::LazyKind::Declaration, 1 => jawsm::lazy::LazyKind::Expression,
+                2 => jawsm::lazy::LazyKind::Arrow, _ => jawsm::lazy::LazyKind::Method,
+            };
+            function.candidate.global_name = id % 2 == 0;
+            function.candidate.start_unit = id as u32;
+            function.expected_arguments = (id % 7) as i32 - 3;
+            function.enclosing_strict = id % 3 == 0;
+            function.strict = id % 5 == 0;
+            function.free = if free_count == 0 { (0, 0) } else { ((id % free_count) as u32, 1) };
+        }
+        tables.batches = (0..groups).map(|group| {
+            (count * group / groups..count * (group + 1) / groups).map(|i| {
+                tables.functions[i].batch = group as u32; i as u32
+            }).collect()
+        }).collect();
+        program
+    }
+
+    fn descriptor_view_oracle(bytes: &[u8]) {
+        let owned = super::decode(bytes);
+        let cached = super::decode_cached(bytes.to_vec());
+        match (owned, cached) {
+            (None, None) => {},
+            (Some(owned), Some(cached)) => {
+                assert_eq!(super::encode(&owned), super::encode(&cached));
+                assert!(owned.same_definition(&cached) && cached.same_definition(&owned));
+                assert_eq!(owned.native_digest(), cached.native_digest(), "descriptor-only domain");
+                for id in 0..owned.functions() {
+                    assert_eq!(owned.function_batch(id), cached.function_batch(id));
+                    assert_eq!(owned.function_span(id), cached.function_span(id));
+                    assert!(owned.free(id as u32).iter().eq(cached.free(id as u32).iter()));
+                }
+            },
+            _ => panic!("cached decoder acceptance differs from original Owned decoder"),
+        }
+    }
+
+    #[test]
+    fn cached_descriptor_views_boundary_layout_and_canonical_identity() {
+        for count in [0, 512, 513, 11_468] {
+            let groups = if count == 0 { 0 } else if count == 11_468 { 29 } else { 3 };
+            let free = if count == 11_468 { 19_943 } else { count };
+            let program = descriptor_view_fixture(count, free, groups);
+            let bytes = super::encode(&program).to_vec(); // exact-size simulated FileStore read
+            let at = bytes.as_ptr();
+            let capacity = bytes.capacity();
+            let cached = super::decode_cached(bytes).unwrap();
+            assert_eq!(matches!(cached.tables, super::Tables::Encoded(_)), count > 512);
+            assert!(cached.matches_coalescing(false) && cached.matches_coalescing(true));
+            if let super::Tables::Encoded(tables) = &cached.tables {
+                assert_eq!(tables.bytes.as_ptr(), at, "move the read buffer, not Arc::from(Vec)");
+                assert_eq!(tables.bytes.capacity(), capacity);
+                assert_eq!(tables.batch_headers.len(), groups);
+                if count == 11_468 { assert_eq!(tables.bytes.len(), 663_806); }
+            }
+            let canonical = super::encode(&cached);
+            descriptor_view_oracle(&canonical);
+            if count == 11_468 {
+                let owned = super::decode(&canonical).unwrap();
+                let super::Tables::Encoded(tables) = &cached.tables else { panic!("large view") };
+                eprintln!("descriptor-view layout: Program={} Tables={} Function={} Free={} Owned-weight={} Encoded-weight={} wire={} capacity={} index-capacity={}",
+                    std::mem::size_of::<super::Program>(), std::mem::size_of::<super::Tables>(),
+                    std::mem::size_of::<super::Function>(), std::mem::size_of::<(i32, super::Placed)>(),
+                    owned.retained_bytes(), cached.retained_bytes(), tables.bytes.len(), tables.bytes.capacity(), tables.batch_headers.capacity());
+                let mut spare = Vec::with_capacity(tables.bytes.capacity() + 4096);
+                spare.extend_from_slice(&canonical);
+                let spare = super::decode_cached(spare).unwrap();
+                let super::Tables::Encoded(spare_tables) = &spare.tables else { panic!("large view") };
+                assert_eq!(spare.retained_bytes() - cached.retained_bytes(), spare_tables.bytes.capacity() - tables.bytes.capacity(),
+                    "registry accounting must charge retained spare capacity, not serialized length");
+                assert!(cached.retained_bytes() < owned.retained_bytes());
+            }
+            assert_eq!(cached.function_batch(count), None);
+            assert_eq!(cached.function_span(count), None);
+            assert!(cached.batch(groups).is_none());
+        }
+        let program = descriptor_view_fixture(513, 513, 3);
+        let canonical = super::encode(&program);
+        let identity = program.input_identity.unwrap();
+        let sources: Vec<&str> = program.scripts.iter().map(|s| &*s.text).collect();
+        let verified = super::decode_cached_identified(canonical.clone(), identity, &sources).unwrap();
+        assert_eq!(verified.native_digest(), program.native_digest());
+        let mut unusual = canonical.clone();
+        unusual[32] |= 128; // ignored script flag
+        unusual[50 + 16] |= 128; // ignored candidate flag
+        let altered = super::decode_cached_identified(unusual.clone(), identity, &sources).unwrap();
+        assert_eq!(super::encode(&altered), canonical, "canonical encoding masks ignored bits");
+        assert_ne!(altered.native_digest(), verified.native_digest(), "verified digest binds actual wire bytes");
+        assert!(altered.same_definition(&verified), "semantic fallback when actual wire digests differ");
+        descriptor_view_oracle(&unusual);
+        assert!(super::decode_cached_identified(canonical.clone(), identity, &[sources[1], sources[0]]).is_none());
+        let mut oversized_capacity = Vec::with_capacity(crate::units::LAZY_DESCRIPTOR_LIMIT as usize + 1);
+        oversized_capacity.extend_from_slice(&canonical);
+        assert!(matches!(super::decode_cached(oversized_capacity).unwrap().tables, super::Tables::Owned(_)),
+            "a small view must not retain an oversized backing capacity");
+    }
+
+    #[test]
+    fn cached_descriptor_views_fall_back_when_backing_or_headers_would_grow_retention() {
+        let program = descriptor_view_fixture(513, 513, 3);
+        let canonical = super::encode(&program);
+        let identity = program.input_identity.unwrap();
+        let sources: Vec<&str> = program.scripts.iter().map(|script| &*script.text).collect();
+        let mut unusual = canonical.clone(); unusual[32] |= 128; unusual[50 + 16] |= 128;
+        let mut excessive = Vec::with_capacity(63 * 1024 * 1024); // valid, BELOW the absolute64MiB bound
+        excessive.extend_from_slice(&unusual);
+        let recovered = super::decode_cached_identified(excessive, identity, &sources).unwrap();
+        assert!(matches!(recovered.tables, super::Tables::Owned(_)));
+        assert_eq!(super::encode(&recovered), canonical);
+        assert_eq!(recovered.native_digest(), super::decode_identified(&unusual, identity, &sources).unwrap().native_digest(),
+            "Owned fallback still hashes actual wire before releasing the oversized buffer");
+        assert_ne!(recovered.native_digest(), program.native_digest());
+
+        // Many valid source headers can make even an exact-capacity wire buffer
+        // larger than the old tables. All source identities and supplied-source
+        // proof are real; duplicates are permitted by the legacy format.
+        let text = "é".repeat(514);
+        let sources = vec![text.as_str(); 600];
+        let mut script_heavy = identity_program(&sources);
+        script_heavy.tables = descriptor_view_fixture(513, 513, 3).tables;
+        let wire = super::encode(&script_heavy).to_vec();
+        let cached = super::decode_cached(wire.clone()).unwrap();
+        assert!(matches!(cached.tables, super::Tables::Owned(_)));
+        descriptor_view_oracle(&wire);
+        let mut unusual = wire.clone(); unusual[32] |= 128;
+        let id = script_heavy.input_identity.unwrap();
+        let cached = super::decode_cached_identified(unusual.clone(), id, &sources).unwrap();
+        assert!(matches!(cached.tables, super::Tables::Owned(_)));
+        assert_eq!(cached.native_digest(), super::decode_identified(&unusual, id, &sources).unwrap().native_digest());
+        assert_eq!(super::encode(&cached), wire);
+
+        // The retention budget uses ACTUAL serialized IDs, not function count:
+        // legacy permits a valid empty group even with nonempty functions.
+        let mut omitted = descriptor_view_fixture(513, 513, 1);
+        omitted.owned_mut().batches[0].clear();
+        let wire = super::encode(&omitted);
+        assert!(super::decode(&wire).is_some());
+        let t = omitted.owned();
+        let budget = t.functions.len() * std::mem::size_of::<super::Function>()
+            + t.free.len() * std::mem::size_of::<(i32, super::Placed)>()
+            + std::mem::size_of::<Vec<u32>>();
+        for (capacity, encoded) in [(budget - 4, true), (budget - 3, false)] {
+            let mut buffer = Vec::with_capacity(capacity); buffer.extend_from_slice(&wire);
+            let cached = super::decode_cached(buffer).unwrap();
+            assert_eq!(matches!(cached.tables, super::Tables::Encoded(_)), encoded);
+            assert_eq!(super::encode(&cached), wire);
+        }
+        descriptor_view_oracle(&wire);
+    }
+
+    #[test]
+    fn cached_descriptor_views_preserve_mixed_live_owner_identity_families() {
+        for fallback_first in [false, true] {
+            let program = descriptor_view_fixture(if fallback_first { 514 } else { 513 }, 513, 3);
+            let bytes = super::encode(&program);
+            let identity = program.input_identity.unwrap();
+            let sources: Vec<&str> = program.scripts.iter().map(|script| &*script.text).collect();
+            let first = if fallback_first { super::decode_cached(bytes.clone()).unwrap() }
+                else { super::decode_identified(&bytes, identity, &sources).unwrap() };
+            let first_digest = first.native_digest();
+            let first_identity = first.input_identity;
+            let shared = super::register_verified(first).unwrap();
+            let other = if fallback_first { super::decode_identified(&bytes, identity, &sources).unwrap() }
+                else { super::decode_cached(bytes.clone()).unwrap() };
+            let reused = super::register_verified(other).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&shared, &reused));
+            assert_eq!(shared.native_digest(), first_digest);
+            assert_eq!(shared.input_identity, first_identity, "never upgrade a fallback owner");
+            let mut mismatch = bytes.clone();
+            mismatch[50 + 17] ^= 1; // arity, not an ignored encoding flag
+            let mismatch = super::decode_cached_identified(mismatch, identity, &sources).unwrap();
+            assert!(super::register_verified(mismatch).is_none(), "short-key collision must preserve old owner");
+            assert_eq!(shared.native_digest(), first_digest);
+            assert!(std::sync::Arc::ptr_eq(&shared, &super::lookup(shared.key).unwrap()));
+        }
+    }
+
+    #[test]
+    fn cached_descriptor_views_match_owned_malformed_and_legacy_acceptance() {
+        let program = descriptor_view_fixture(513, 513, 3);
+        let bytes = super::encode(&program);
+        // Every truncated prefix, including partial scalar/source/free/ID fields.
+        for end in 0..bytes.len() { descriptor_view_oracle(&bytes[..end]); }
+        let functions = 50;
+        let free_count_at = functions + 513 * 33;
+        let batch_count_at = free_count_at + 4 + 513 * 12;
+        let batch_header = batch_count_at + 4;
+        for offset in [46, functions, functions + 8, functions + 21, functions + 25,
+            functions + 29, free_count_at, batch_count_at, batch_header, batch_header + 4] {
+            let mut bad = bytes.clone(); bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            descriptor_view_oracle(&bad);
+        }
+        let mut bad_utf8 = bytes.clone(); bad_utf8[functions + 8..functions + 12].copy_from_slice(&1u32.to_le_bytes());
+        descriptor_view_oracle(&bad_utf8);
+        let mut trailing = bytes.clone(); trailing.push(0); descriptor_view_oracle(&trailing);
+        // Legacy permits empty spans and repeated/incomplete group membership.
+        let mut unusual = bytes.clone(); unusual[functions + 8..functions + 12].copy_from_slice(&0u32.to_le_bytes());
+        unusual[batch_header + 4..batch_header + 8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(super::decode(&unusual).is_some()); descriptor_view_oracle(&unusual);
     }
 
     #[test]
@@ -1638,9 +2110,12 @@ mod tests {
         let recovered = super::decode(&legacy).unwrap();
         assert!(!recovered.coalesced);
         assert_eq!(legacy, super::encode(&recovered));
-        program.functions = coalesce_fixture(&[131_072, 131_072]);
-        program.batches = super::batches(&mut program.functions, 65_536);
-        program.coalesced = super::coalesce_selected(&mut program.functions, &mut program.batches, true);
+        program.coalesced = {
+            let tables = program.owned_mut();
+            tables.functions = coalesce_fixture(&[131_072, 131_072]);
+            tables.batches = super::batches(&mut tables.functions, 65_536);
+            super::coalesce_selected(&mut tables.functions, &mut tables.batches, true)
+        };
         assert!(program.coalesced);
         let bytes = super::encode(&program);
         assert_eq!(&bytes[..9], b"FSLAZY02\x01");
@@ -1659,24 +2134,24 @@ mod tests {
         assert!(super::decode(&bytes[..bytes.len() - 1]).is_none());
         invalid = bytes.clone(); invalid.push(0);
         assert!(super::decode(&invalid).is_none());
-        program.batches[0] = vec![0, 0];
+        program.owned_mut().batches[0] = vec![0, 0];
         assert!(super::decode(&super::encode(&program)).is_none(), "duplicate/incomplete membership");
-        program.batches[0] = vec![1, 0];
+        program.owned_mut().batches[0] = vec![1, 0];
         assert!(super::decode(&super::encode(&program)).is_none(), "source order");
-        program.batches[0] = vec![0, 1];
-        program.functions[1].candidate.start -= 1;
+        program.owned_mut().batches[0] = vec![0, 1];
+        program.owned_mut().functions[1].candidate.start -= 1;
         assert!(super::decode(&super::encode(&program)).is_none(), "overlap/oversize");
-        program.functions = coalesce_fixture(&[40_000, 40_000]);
-        program.functions[1].candidate.start = 30_000;
+        program.owned_mut().functions = coalesce_fixture(&[40_000, 40_000]);
+        program.owned_mut().functions[1].candidate.start = 30_000;
         assert!(super::decode(&super::encode(&program)).is_none(), "below-cap overlapping flagged ranges");
         program.coalesced = false;
         assert!(program.matches_coalescing(true), "legitimate overlap fallback reloads under policy");
         program.coalesced = true;
-        program.functions = coalesce_fixture(&[129; 513]);
-        program.batches = vec![(0..513).collect()];
+        program.owned_mut().functions = coalesce_fixture(&[129; 513]);
+        program.owned_mut().batches = vec![(0..513).collect()];
         assert!(super::decode(&super::encode(&program)).is_none(), "function limit before allocation");
-        program.functions = coalesce_fixture(&[65_535, 1]);
-        program.batches = vec![vec![0, 1]];
+        program.owned_mut().functions = coalesce_fixture(&[65_535, 1]);
+        program.owned_mut().batches = vec![vec![0, 1]];
         assert!(super::decode(&super::encode(&program)).is_none(), "already a single default batch");
     }
 
@@ -2067,7 +2542,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), coalesced: false, input_identity: None, native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));
