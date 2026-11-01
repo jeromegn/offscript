@@ -1840,7 +1840,7 @@ fn compile_lazy(
     let compiled = compiling.elapsed();
     drop(request);
     let native = std::time::Instant::now();
-    let module = compile_unit_module(caller.engine(), &unit, crate::lazy::full_tier())?;
+    let module = compile_unit_module(caller.engine(), &unit, program.full_tier())?;
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
     let entry = link_unit_module(caller, runtime, memory, &unit, &module)?;

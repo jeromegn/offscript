@@ -1334,9 +1334,19 @@ impl LazyIdentity {
 /// exact ordered source bytes. Do not discard this digest after extracting
 /// the registry key: native lookup would have to hash the text again.
 pub(crate) fn lazy_identity(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> LazyIdentity {
+    lazy_identity_for_policy(variant, sources, options, lazy, lazy.coalescing())
+}
+
+fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions, coalescing: bool) -> LazyIdentity {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if coalescing {
+        // A distinct policy family even when this input is ineligible: cache
+        // lookup must not reparse source to decide eligibility. The actual
+        // selected tier/group is also bound by the descriptor/native digest.
+        digest.update(b" bounded-coalesce-full-v1");
+    }
     if let Some(eager) = &lazy.eager {
         let mut eager: Vec<_> = eager.iter().copied().collect();
         eager.sort_unstable();
@@ -1431,7 +1441,8 @@ fn lazy_program(
             batch: 0,
         });
     }
-    let batches = crate::lazy::batches(&mut functions, options.batch_bytes);
+    let mut batches = crate::lazy::batches(&mut functions, options.batch_bytes);
+    let coalesced = crate::lazy::coalesce(&mut functions, &mut batches, options);
     // The key: what the descriptors are a function of.
     let identity = lazy_identity(runtime.variant, sources, runtime.options, options);
     if crate::lazy::stats() {
@@ -1458,7 +1469,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches,
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches, coalesced,
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -3030,6 +3041,20 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
+    // After every pass that recognizes generic global reads, as finish_unit.
+    // Deferred batches keep readers only for names read inside loops, so
+    // one-shot names do not add local globals/helpers/native metadata.
+    let mut record_census = None;
+    if crate::global_records::offered(
+        |name| manifest.functions.get(name).is_some(),
+        |name| manifest.globals.get(name).is_some(),
+    ) {
+        let reads = crate::lazy::stats().then(|| crate::global_records::read_census(&module, &translator.global_lexical_names));
+        let stats = time("global records", || {
+            crate::global_records::loop_reads(&mut module, &translator.global_lexical_names)
+        });
+        record_census = reads.map(|reads| (reads, stats));
+    }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
@@ -3066,6 +3091,13 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic)?;
     let wasm = crate::wasm_names::prune(wasm)?;
+    if let Some(((names, sites), stats)) = record_census {
+        match crate::global_records::reader_wasm_stats(&wasm) {
+            Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
+                request.batch, stats.names, stats.sites, stats.names * 2),
+            Err(error) => eprintln!("ferroscript-lazy-records: batch {} census error {error}", request.batch),
+        }
+    }
     let dependencies = if let Some(lookups) = lookups {
         let mut offsets = lookups.borrow_mut();
         // These direct keys reach outer-binding lowering without an add_data
@@ -3745,6 +3777,9 @@ fn cached_lazy_module_with_tier(
         crate::script_sources::register(source);
     }
     let program = crate::lazy::decode_identified(&descriptors, identity, &sources)?;
+    // Use the same stable process policy and actual options as the source key.
+    // Descriptor-only recovery separately validates the flagged group itself.
+    if !program.matches_policy(lazy) { return None; }
     let program = crate::lazy::register_verified(program)?;
     crate::load_timings::note("lazy unit: mapped from the cache");
     Some((module, program))
@@ -4017,6 +4052,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity() {
+        const CHILD: &str = "FERROSCRIPT_COALESCE_RUN_CHILD";
+        let Ok(mode) = std::env::var(CHILD) else {
+            for enabled in [false, true] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "units::tests::lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity", "--nocapture"])
+                    .env(CHILD, if enabled { "on" } else { "off" })
+                    .env("FERROSCRIPT_COALESCE_TEST_SOURCE", std::process::id().to_string())
+                    .env("FERROSCRIPT_LAZY_COALESCE", if enabled { "1" } else { "0" })
+                    .env_remove("FERROSCRIPT_LAZY_BATCH_BYTES").env_remove("FERROSCRIPT_LAZY_TIER")
+                    .status().unwrap();
+                assert!(status.success());
+            }
+            return;
+        };
+        let selected = mode == "on";
+        let pad = "p".repeat(40_000);
+        let source = format!("// bounded policy process {}\nfunction coalesceOuter(seed) {{ /*{pad}*/ return function inner(x) {{ return seed + x; }}; }}\nfunction coalesceRead(object) {{ /*{pad}*/ return object.value; }}\nfunction coalesceUnused() {{ throw new Error('unused body executed'); }}\nvar closure = coalesceOuter(3); var object = {{value: 5}};\nif (closure(4) !== 7 || coalesceRead(object) !== 5) throw new Error('capture/read');\nobject.value = 11; if (coalesceRead(object) !== 11) throw new Error('mutation');\nif (coalesceOuter.prototype.constructor !== coalesceOuter || closure.name !== 'inner') throw new Error('identity');\nif (closure.toString() !== 'function inner(x) {{ return seed + x; }}' || coalesceOuter.toString().indexOf('{pad}') < 0) throw new Error('source');\nif (eval('closure(5)') !== 8) throw new Error('eval'); print('coalesced ok');", std::env::var("FERROSCRIPT_COALESCE_TEST_SOURCE").unwrap());
+        let computed = format!("// computed policy process {}\nfunction coalesceName(fn) {{ return fn(); }}\nclass CoalesceClass {{ [coalesceName(function nestedKey() {{ /*{pad}*/ return 'go'; }})](x) {{ /*{pad}*/ return x + 1; }} }}\nvar value = new CoalesceClass(); if (value.go(4) !== 5 || value.go.toString().indexOf('nestedKey') < 0) throw new Error('computed method'); print('coalesced ok');", std::env::var("FERROSCRIPT_COALESCE_TEST_SOURCE").unwrap());
+        for (source, overlapping) in [(source, false), (computed, true)] {
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let policy = crate::lazy::LazyOptions::default();
+            assert_eq!(policy.coalescing(), selected);
+            let sources = [&*source, LAZY_DRAIN];
+            let plain_key = lazy_identity_for_policy(Variant::Script, &sources, options, &policy, false);
+            let selected_key = lazy_identity_for_policy(Variant::Script, &sources, options, &policy, true);
+            assert_ne!(plain_key, selected_key);
+            let expected_key = if selected { selected_key } else { plain_key };
+            assert_eq!(lazy_identity(Variant::Script, &sources, options, &policy), expected_key);
+            for batch_bytes in [1, 262_144] {
+                let explicit = crate::lazy::LazyOptions { batch_bytes, ..Default::default() };
+                assert_eq!(lazy_identity(Variant::Script, &sources, options, &explicit),
+                    lazy_identity_for_policy(Variant::Script, &sources, options, &explicit, false));
+            }
+            let engine = testing::engine();
+            assert!(cached_lazy_module_with_tier(engine, &source, options, &policy, LazyBootstrapTier::Full).is_none(),
+                "opposite-policy child artifacts must not satisfy this cold lookup");
+            let artifact = compile_program_lazy(&source, options, &policy).unwrap();
+            let program = artifact.lazy_program.as_ref().unwrap();
+            assert_eq!(program.functions.len(), 3);
+            let merged = selected && !overlapping;
+            assert_eq!(program.batches.len(), if merged { 1 } else { 2 });
+            assert_eq!(program.coalesced, merged);
+            assert_eq!(program.full_tier(), merged);
+            if overlapping {
+                let mut spans: Vec<_> = program.functions.iter().map(|f| (f.candidate.start, f.candidate.end)).collect();
+                spans.sort_unstable();
+                assert!(spans.windows(2).any(|pair| pair[1].0 < pair[0].1), "fixture must contain a real selected overlap");
+                assert_eq!(&crate::lazy::encode(program)[..8], b"FSLAZY01");
+            }
+            assert_eq!(program.input_identity, Some(expected_key));
+            let bytes = crate::lazy::encode(program);
+            let wrong_key = if selected { plain_key } else { selected_key };
+            assert!(crate::lazy::decode_identified(&bytes, wrong_key, &sources).is_none());
+            assert_eq!(crate::lazy::decode_identified(&bytes, expected_key, &sources).unwrap().coalesced, merged);
+            let compiled = cached_lazy_module_for_with_tier(engine, &artifact.wasm, &source, options, &policy, LazyBootstrapTier::Full).unwrap();
+            let linked = testing::linked(Variant::Script, options);
+            for visit in 0..2 {
+                let (module, recovered) = if visit == 0 { (compiled.clone(), program.clone()) } else {
+                    cached_lazy_module_with_tier(engine, &source, options, &policy, LazyBootstrapTier::Full).expect("top native cache hit")
+                };
+                assert_eq!(recovered.coalesced, merged);
+                assert_eq!(recovered.full_tier(), merged);
+                let linker = crate::host::linker(engine).unwrap();
+                let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+                let (instance, unit) = instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+                crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                assert_eq!(store.data().stdout, b"coalesced ok\n");
+                let state = store.data().dynamic.as_ref().unwrap();
+                let requests = if overlapping { 2 } else { 1 };
+                assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts),
+                    if visit == 0 { (0, requests) } else { (requests, 0) }, "cold compilation then true fresh-store native reuse");
+            }
+        }
+        }
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn lazy_bootstrap_tiers_cache_separately_and_preserve_recovered_programs() {
         use LazyBootstrapTier::{Full, Quick};
@@ -4096,6 +4211,149 @@ mod tests {
                     if visit != 0 {
                         assert!(state.lazy_native_hits > 0);
                         assert_eq!(state.lazy_translation_attempts, 0, "learned batches survive bootstrap tier/config");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_global_records_track_inherited_names_and_emit_local_readers() {
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
+            optimize_call_arguments: false, ..crate::JavascriptOptions::default()
+        }] {
+            on_compiler_thread(|| {
+                let runtime = runtime(Variant::Script, options)?;
+                // Include the actual mutation fixture: direct eval anywhere
+                // in its initial script would prevent global-name proof and
+                // make a semantic-only lazy replay vacuous for this pass.
+                let source = format!("{}\nfunction lazyRecordInherited(n) {{ var value; for (var i = 0; i < n; i++) value = lazyRecordExternal; return value; }}\nfunction lazyRecordCold() {{ return lazyRecordColdExternal; }}",
+                    include_str!("../tests/js/lazy-global-records.js"));
+                let artifact = runtime.compile_lazy_program(&[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
+                let program = artifact.lazy_program.context("deferred global body")?;
+                assert!(program.functions() > 1);
+                assert_eq!(program.batches(), 1);
+                let name = runtime.manifest.data_end + 64;
+                let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let request = crate::lazy::LazyRequest {
+                    batch: program.functions[0].batch,
+                    names_key: (program.key, 1),
+                    program,
+                    names: std::sync::Arc::new(vec![(name, bytes.clone())]),
+                    data_start: runtime.manifest.data_end + 512,
+                    table_length: runtime.manifest.tables["$fs_js_code_table"].functions.len(),
+                };
+                let compiled = runtime.compile_lazy_for_cache(&request, true).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                assert!(compiled.dependencies.contains(&(name, bytes)), "rewritten canonical key remains guarded");
+                let mut imports = BTreeSet::new();
+                let mut functions = BTreeSet::new();
+                let mut globals = BTreeSet::new();
+                for payload in wasmparser::Parser::new(0).parse_all(&compiled.unit.wasm) {
+                    match payload? {
+                        wasmparser::Payload::ImportSection(section) => {
+                            for import in section.into_imports() { imports.insert(import?.name.to_owned()); }
+                        }
+                        wasmparser::Payload::CustomSection(section) => {
+                            if let wasmparser::KnownCustom::Name(names) = section.as_known() {
+                                for entry in names {
+                                    match entry? {
+                                        wasmparser::Name::Function(names) => {
+                                            for name in names { functions.insert(name?.name.to_owned()); }
+                                        }
+                                        wasmparser::Name::Global(names) => {
+                                            for name in names { globals.insert(name?.name.to_owned()); }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(imports.contains("func/fs_global_record"));
+                assert!(imports.contains("global/fs_global_read_epoch"));
+                assert!(functions.contains(&format!("fs_global_read_{name}")), "deferred body must get its own reader");
+                assert!(globals.contains(&format!("fs_global_record_{name}")));
+                assert!(globals.contains(&format!("fs_global_record_{name}_epoch")));
+                assert!(!imports.contains(&format!("global/fs_global_record_{name}")), "record belongs to this instance");
+                let key = |text: &str| {
+                    let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    compiled.unit.names.iter().find(|(_, value)| value == &bytes).map(|(offset, _)| *offset)
+                        .or_else(|| runtime.baseline.module.data.iter().find(|(_, value)| value == &bytes).map(|(offset, _)| *offset as u32))
+                        .expect("actual fixture's canonical key")
+                };
+                for text in ["Math", "lazyRecordProperty", "lazyRecordShadow"] {
+                    assert!(functions.contains(&format!("fs_global_read_{}", key(text))), "actual {text} reader must be optimized");
+                }
+                assert!(!functions.contains(&format!("fs_global_read_{}", key("lazyRecordColdExternal"))), "one-shot reads must not add a helper");
+                assert!(!globals.contains(&format!("fs_global_record_{}", key("lazyRecordColdExternal"))), "one-shot reads must not retain a record");
+                assert!(!functions.iter().any(|name| ["fs_global_put_", "fs_global_resolve_", "fs_global_reference_get_"].iter().any(|prefix|
+                    name.strip_prefix(prefix).is_some_and(|suffix| suffix.parse::<i32>().is_ok()))), "deferred assignments stay generic");
+                let (helpers, bytes) = crate::global_records::reader_wasm_stats(&compiled.unit.wasm)?;
+                assert_eq!(helpers, 4, "three fixture loop names plus the inherited loop name");
+                assert!(bytes > 0, "diagnostic census counts encoded reader bodies");
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn lazy_global_records_preserve_mutation_across_native_replays() {
+        let fixtures = [
+            (include_str!("../tests/js/global-record-readers.js"), "global record readers ok\n"),
+            (include_str!("../tests/js/global-record-writers.js"), "global record writers ok\n"),
+            (include_str!("../tests/js/global-record-attributes.js"), "global record attributes ok\n"),
+            (include_str!("../tests/js/global-record-mutation.js"), "global record mutation ok\n"),
+            (include_str!("../tests/js/global-record-lexicals.js"), "global record lexicals ok\n"),
+            (include_str!("../tests/js/lazy-global-records.js"), "lazy global records ok\n"),
+        ];
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for (fixture, expected) in fixtures {
+                let source = format!("// deferred global records process {}\n{fixture}", std::process::id());
+                let artifact = on_compiler_thread(|| runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default(),
+                )).unwrap();
+                assert!(artifact.lazy_program.as_ref().unwrap().functions() > 0);
+                for visit in 0..3 {
+                    let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+                    assert_eq!(result.unwrap(), 0, "{options:?}, visit={visit}");
+                    assert_eq!(store.data().stdout, expected.as_bytes());
+                    let state = store.data().dynamic.as_ref().unwrap();
+                    if visit == 0 {
+                        assert!(state.lazy_translation_attempts > 0, "exercise cold body compilation");
+                    } else {
+                        assert!(state.lazy_native_hits > 0, "exercise native body replay in a new Store");
+                        assert_eq!(state.lazy_translation_attempts, 0, "all learned bodies must hit");
+                    }
+                    if expected == "lazy global records ok\n" {
+                        // Eval belongs to a separate script so it does not
+                        // disable global-name proof in the initial bodies.
+                        let script = r#"eval('let lazyRecordShadow = 90; lazyRecordCheck(lazyReadShadow() === 18, "eval lexical is local");');"#;
+                        let unit = crate::dynamic::compile_script_unit(&mut store, script).unwrap();
+                        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+                        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                        // Predeclaration changes the global epoch before this
+                        // script runs. Previously cached readers/writers must
+                        // respect TDZ, then the lexical value, in every Store.
+                        let script = r#"
+var lazyReadTdz = false, lazyWriteTdz = false;
+try { lazyReadShadow(); } catch (error) { lazyReadTdz = error instanceof ReferenceError; }
+try { lazyWriteShadow(99); } catch (error) { lazyWriteTdz = error instanceof ReferenceError; }
+lazyRecordCheck(lazyReadTdz && lazyWriteTdz, 'later lexical TDZ');
+let lazyRecordShadow = 31;
+lazyRecordCheck(lazyReadShadow() === 31, 'later lexical read');
+lazyWriteShadow(32);
+lazyRecordCheck(lazyRecordShadow === 32 && globalThis.lazyRecordShadow === 18, 'later lexical write');
+print('later lexical records ok');
+"#;
+                        let unit = crate::dynamic::compile_script_unit(&mut store, script).unwrap();
+                        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+                        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                        assert_eq!(store.data().stdout, b"lazy global records ok\nlater lexical records ok\n");
                     }
                 }
             }
