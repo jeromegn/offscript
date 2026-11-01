@@ -1177,6 +1177,9 @@ fn interned_names_with_values<'a>(
 /// Per-store link state for dynamic units, kept in the host's store data.
 pub(crate) struct State {
     runtime: wasmtime::Instance,
+    /// Stable runtime exports and temporary import storage belong to this
+    /// store, never a cached Module or another runtime instance.
+    imports: RuntimeImports,
     variant: Variant,
     options: crate::JavascriptOptions,
     /// Entries of units already linked, by kind and source, so a program
@@ -1225,6 +1228,7 @@ impl State {
     ) -> Self {
         Self {
             runtime,
+            imports: RuntimeImports::default(),
             variant,
             options,
             linked: Default::default(),
@@ -1244,6 +1248,119 @@ impl State {
             #[cfg(test)]
             lazy_translation_attempts: 0,
         }
+    }
+}
+
+const IMPORT_CACHE_ENTRIES: usize = 1024;
+const IMPORT_CACHE_NAME_BYTES: usize = 64 * 1024;
+const IMPORT_SCRATCH_ENTRIES: usize = 1024;
+
+/// Wasmtime already caches export handles. This cache avoids repeating its
+/// name-to-atom-to-export lookup for imports shared by different units. It
+/// stores handles, not the current value of an exported mutable global.
+#[derive(Default)]
+struct RuntimeImports {
+    runtime: Option<wasmtime::Instance>,
+    limit: usize,
+    exports: std::collections::HashMap<Box<str>, wasmtime::Extern>,
+    name_bytes: usize,
+    scratch: Vec<wasmtime::Extern>,
+}
+
+impl RuntimeImports {
+    fn recycle(&mut self, mut imports: Vec<wasmtime::Extern>) {
+        imports.clear();
+        // A unit may repeat an import arbitrarily often. Do not retain that
+        // unit's peak allocation for the remainder of the store's lifetime.
+        if imports.capacity() <= IMPORT_SCRATCH_ENTRIES && imports.capacity() > self.scratch.capacity() {
+            self.scratch = imports;
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+        runtime: wasmtime::Instance,
+        module: &wasmtime::Module,
+        cache: bool,
+    ) -> Result<Vec<wasmtime::Extern>> {
+        if self.runtime != Some(runtime) {
+            self.exports.clear();
+            self.name_bytes = 0;
+            self.runtime = Some(runtime);
+            self.limit = runtime.module(store.as_context()).exports().len().min(IMPORT_CACHE_ENTRIES);
+        }
+        let mut imports = std::mem::take(&mut self.scratch);
+        let descriptors = module.imports();
+        imports.reserve_exact(descriptors.len());
+        let census = crate::timings::enabled();
+        let mut resolved = 0;
+        let result = (|| {
+            for import in descriptors {
+                let name = import.name();
+                if cache && let Some(value) = self.exports.get(name) {
+                    imports.push(value.clone());
+                    continue;
+                }
+                let value = runtime.get_export(&mut *store, name)
+                    .with_context(|| format!("runtime lacks {name}"))?;
+                if census { resolved += 1; }
+                if cache && self.exports.len() < self.limit && name.len() <= IMPORT_CACHE_NAME_BYTES - self.name_bytes {
+                    self.name_bytes += name.len();
+                    self.exports.insert(name.into(), value.clone());
+                }
+                imports.push(value);
+            }
+            Ok(())
+        })();
+        if census {
+            eprintln!("[timings] runtime imports: total {}, cached {}, resolved {resolved}, retained {} entries/{} capacity, {} name bytes, {} argument capacity, Extern {} bytes",
+                imports.len(), imports.len().saturating_sub(resolved), self.exports.len(), self.exports.capacity(),
+                self.name_bytes, imports.capacity(), std::mem::size_of::<wasmtime::Extern>());
+        }
+        match result {
+            Ok(()) => Ok(imports),
+            Err(error) => {
+                self.recycle(imports);
+                Err(error)
+            }
+        }
+    }
+}
+
+fn runtime_imports(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    module: &wasmtime::Module,
+) -> Result<Vec<wasmtime::Extern>> {
+    let (managed, mut imports) = {
+        let mut context = store.as_context_mut();
+        let state = context.data_mut().dynamic.as_mut();
+        let managed = state.as_ref().is_some_and(|state| state.runtime == runtime);
+        let imports = match state.filter(|state| state.runtime == runtime) {
+            Some(state) => std::mem::take(&mut state.imports),
+            None => RuntimeImports::default(),
+        };
+        (managed, imports)
+    };
+    // Export lookup cannot execute guest code. Restore the context before
+    // Instance::new, which can execute a start function and reenter the host.
+    let result = imports.resolve(store, runtime, module, managed);
+    if managed {
+        store.as_context_mut().data_mut().dynamic.as_mut().unwrap().imports = imports;
+    }
+    result
+}
+
+fn recycle_runtime_imports(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    imports: Vec<wasmtime::Extern>,
+) {
+    if let Some(state) = store.as_context_mut().data_mut().dynamic.as_mut().filter(|state| state.runtime == runtime) {
+        // Nested instantiation may have returned a scratch buffer meanwhile;
+        // keep the larger bounded one without disturbing its export cache.
+        state.imports.recycle(imports);
     }
 }
 
@@ -1794,16 +1911,10 @@ fn link_unit_with_names<'a>(
         Some(ref filtered) => register_names(caller, runtime, memory, filtered.iter().copied())?,
         None => register_names(caller, runtime, memory, names)?,
     }
-    let mut imports = Vec::with_capacity(module.imports().len());
-    for import in module.imports() {
-        imports.push(
-            runtime
-                .get_export(&mut *caller, import.name())
-                .with_context(|| format!("runtime lacks {}", import.name()))?,
-        );
-    }
-    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports))
-        .map_err(convert)?;
+    let imports = runtime_imports(caller, runtime, module)?;
+    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports));
+    recycle_runtime_imports(caller, runtime, imports);
+    let instance = instance.map_err(convert)?;
     let entry = instance
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
@@ -2656,6 +2767,124 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_import_context_dynamic_and_lazy_helpers() {
+        use crate::units::{Variant, testing};
+        let source = format!("var importResolutionDynamic = true;\n{}", include_str!("../tests/js/runtime-import-resolution.js"));
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let eager = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile(&[&source, "__fsDrain();"], |_, _| {})
+            }).unwrap();
+            let lazy = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert!(lazy.lazy_program.as_ref().unwrap().functions() >= 3);
+            for artifact in [eager, lazy] {
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                let output = String::from_utf8(store.data().stdout.clone()).unwrap();
+                assert!(matches!(result, Ok(0)), "{result:?}; {output}");
+                assert_eq!(output, "runtime import resolution ok\n");
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_import_context_preserves_types_runtime_identity_and_nested_storage() {
+        use super::{State, runtime_imports, recycle_runtime_imports};
+        use crate::units::{Variant, testing};
+        let engine = testing::engine();
+        let provider = wasmtime::Module::new(engine, r#"(module
+            (func (export "func/identity") (param i32) (result i32) local.get 0)
+            (global (export "global/value") (mut i32) (i32.const 7)))"#).unwrap();
+        let unit = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "global/value" (global $value (mut i32)))
+            (import "runtime" "func/identity" (func $identity (param i32) (result i32)))
+            (func (export "read") (result i32) global.get $value call $identity))"#).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let first = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(first, Variant::Script, Default::default())));
+        let outer = runtime_imports(&mut store, first, &unit).unwrap();
+        assert_eq!(store.data().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+        // Simulate a start function requesting another unit while outer's
+        // arguments remain live. Its scratch return cannot overwrite outer.
+        let nested = runtime_imports(&mut store, first, &unit).unwrap();
+        let inner = wasmtime::Instance::new(&mut store, &unit, &nested).unwrap();
+        recycle_runtime_imports(&mut store, first, nested);
+        let linked = wasmtime::Instance::new(&mut store, &unit, &outer).unwrap();
+        recycle_runtime_imports(&mut store, first, outer);
+        first.get_global(&mut store, "global/value").unwrap().set(&mut store, wasmtime::Val::I32(41)).unwrap();
+        for instance in [inner, linked] {
+            assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 41);
+        }
+        let wrong = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "global/value" (global i64)))"#).unwrap();
+        let imports = runtime_imports(&mut store, first, &wrong).unwrap();
+        assert!(wasmtime::Instance::new(&mut store, &wrong, &imports).is_err(), "cached exports still receive full type checks");
+        recycle_runtime_imports(&mut store, first, imports);
+        let absent = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "missing" (func)))"#).unwrap();
+        assert!(runtime_imports(&mut store, first, &absent).unwrap_err().to_string().contains("runtime lacks missing"));
+        let second = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        let imports = runtime_imports(&mut store, second, &unit).unwrap();
+        let fresh = wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+        recycle_runtime_imports(&mut store, second, imports);
+        assert_eq!(fresh.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 7,
+            "another runtime uses its own exports rather than the State cache");
+        assert_eq!(store.data().dynamic.as_ref().unwrap().imports.runtime, Some(first));
+    }
+
+    #[test]
+    fn runtime_import_context_bounds_duplicate_scratch_and_names() {
+        use super::{State, runtime_imports, recycle_runtime_imports, IMPORT_SCRATCH_ENTRIES, IMPORT_CACHE_NAME_BYTES};
+        use crate::units::{Variant, testing};
+        let engine = testing::engine();
+        let provider = wasmtime::Module::new(engine, r#"(module (global (export "global/value") i32 (i32.const 7)))"#).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        let repeated = format!("(module {})", r#"(import "runtime" "global/value" (global i32))"#.repeat(IMPORT_SCRATCH_ENTRIES + 1));
+        let unit = wasmtime::Module::new(engine, repeated).unwrap();
+        let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+        wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+        assert!(imports.capacity() > IMPORT_SCRATCH_ENTRIES);
+        recycle_runtime_imports(&mut store, runtime, imports);
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert_eq!(cache.exports.len(), 1);
+        assert_eq!(cache.scratch.capacity(), 0, "oversized scratch is dropped");
+        let long = "x".repeat(IMPORT_CACHE_NAME_BYTES + 1);
+        let provider = wasmtime::Module::new(engine, format!("(module (global (export \"{long}\") i32 (i32.const 1)))")).unwrap();
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        let unit = wasmtime::Module::new(engine, format!("(module (import \"runtime\" \"{long}\" (global i32)))")).unwrap();
+        for _ in 0..2 {
+            let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+            wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+            recycle_runtime_imports(&mut store, runtime, imports);
+        }
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert!(cache.exports.is_empty(), "long names retain the ordinary resolution fallback");
+        assert_eq!(cache.name_bytes, 0);
+        let count = super::IMPORT_CACHE_ENTRIES + 1;
+        let provider = format!("(module {})", (0..count).map(|i| format!(
+            "(global (export \"global/value{i}\") i32 (i32.const {i}))")).collect::<String>());
+        let provider = wasmtime::Module::new(engine, provider).unwrap();
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        let unit = format!("(module {})", (0..count).map(|i| format!(
+            "(import \"runtime\" \"global/value{i}\" (global i32))")).collect::<String>());
+        let unit = wasmtime::Module::new(engine, unit).unwrap();
+        for _ in 0..2 {
+            let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+            wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+            recycle_runtime_imports(&mut store, runtime, imports);
+        }
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert_eq!(cache.exports.len(), super::IMPORT_CACHE_ENTRIES);
+        assert!(cache.name_bytes <= IMPORT_CACHE_NAME_BYTES);
+        assert_eq!(cache.scratch.capacity(), 0);
+    }
+
     #[test]
     fn lazy_runtime_name_allocator_preserves_eager_layout_and_failed_growth() {
         use crate::units::{Variant, testing};
