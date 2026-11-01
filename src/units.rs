@@ -901,8 +901,8 @@ fn compile_unit(
             .try_for_each(|script| crate::syntax_support::check_with(script, &interner, true))
     })?;
     // Lazy compilation: which functions to defer, and what a batch needs to
-    // know about each script. Page units keep every function eager.
-    let lazy = lazy.filter(|_| !page).map(|options| {
+    // know about each script. Page units share one namespace across scripts.
+    let lazy = lazy.map(|options| {
         let selection = crate::timings::time("lazy selection", || crate::lazy::select(&scripts, sources, &interner, options));
         let scripts: Vec<(bool, bool)> = scripts
             .iter()
