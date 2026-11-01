@@ -3030,6 +3030,18 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
+    // Match finish_unit: only after every pass that recognizes the generic
+    // global-read shape. These helpers retain per-instance records guarded by
+    // the runtime epoch; lexical names absent from this body's view take the
+    // existing null-record fallback. They add no canonical names or data.
+    if crate::global_records::offered(
+        |name| manifest.functions.get(name).is_some(),
+        |name| manifest.globals.get(name).is_some(),
+    ) {
+        time("global records", || {
+            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+        });
+    }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
@@ -4096,6 +4108,143 @@ mod tests {
                     if visit != 0 {
                         assert!(state.lazy_native_hits > 0);
                         assert_eq!(state.lazy_translation_attempts, 0, "learned batches survive bootstrap tier/config");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_global_records_track_inherited_names_and_emit_local_readers() {
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
+            optimize_call_arguments: false, ..crate::JavascriptOptions::default()
+        }] {
+            on_compiler_thread(|| {
+                let runtime = runtime(Variant::Script, options)?;
+                // Include the actual mutation fixture: direct eval anywhere
+                // in its initial script would prevent global-name proof and
+                // make a semantic-only lazy replay vacuous for this pass.
+                let source = format!("{}\nfunction lazyRecordInherited() {{ return lazyRecordExternal; }}",
+                    include_str!("../tests/js/lazy-global-records.js"));
+                let artifact = runtime.compile_lazy_program(&[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
+                let program = artifact.lazy_program.context("deferred global body")?;
+                assert!(program.functions() > 1);
+                assert_eq!(program.batches(), 1);
+                let name = runtime.manifest.data_end + 64;
+                let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let request = crate::lazy::LazyRequest {
+                    batch: program.functions[0].batch,
+                    names_key: (program.key, 1),
+                    program,
+                    names: std::sync::Arc::new(vec![(name, bytes.clone())]),
+                    data_start: runtime.manifest.data_end + 512,
+                    table_length: runtime.manifest.tables["$fs_js_code_table"].functions.len(),
+                };
+                let compiled = runtime.compile_lazy_for_cache(&request, true).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+                assert!(compiled.dependencies.contains(&(name, bytes)), "rewritten canonical key remains guarded");
+                let mut imports = BTreeSet::new();
+                let mut functions = BTreeSet::new();
+                let mut globals = BTreeSet::new();
+                for payload in wasmparser::Parser::new(0).parse_all(&compiled.unit.wasm) {
+                    match payload? {
+                        wasmparser::Payload::ImportSection(section) => {
+                            for import in section.into_imports() { imports.insert(import?.name.to_owned()); }
+                        }
+                        wasmparser::Payload::CustomSection(section) => {
+                            if let wasmparser::KnownCustom::Name(names) = section.as_known() {
+                                for entry in names {
+                                    match entry? {
+                                        wasmparser::Name::Function(names) => {
+                                            for name in names { functions.insert(name?.name.to_owned()); }
+                                        }
+                                        wasmparser::Name::Global(names) => {
+                                            for name in names { globals.insert(name?.name.to_owned()); }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(imports.contains("func/fs_global_record"));
+                assert!(imports.contains("global/fs_global_read_epoch"));
+                assert!(functions.contains(&format!("fs_global_read_{name}")), "deferred body must get its own reader");
+                assert!(globals.contains(&format!("fs_global_record_{name}")));
+                assert!(globals.contains(&format!("fs_global_record_{name}_epoch")));
+                assert!(!imports.contains(&format!("global/fs_global_record_{name}")), "record belongs to this instance");
+                let key = |text: &str| {
+                    let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    compiled.unit.names.iter().find(|(_, value)| value == &bytes).map(|(offset, _)| *offset)
+                        .or_else(|| runtime.baseline.module.data.iter().find(|(_, value)| value == &bytes).map(|(offset, _)| *offset as u32))
+                        .expect("actual fixture's canonical key")
+                };
+                for text in ["Math", "lazyRecordProperty", "lazyRecordShadow"] {
+                    assert!(functions.contains(&format!("fs_global_read_{}", key(text))), "actual {text} reader must be optimized");
+                }
+                assert!(functions.contains(&format!("fs_global_put_{}", key("lazyRecordShadow"))), "actual shadow writer must be optimized");
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn lazy_global_records_preserve_mutation_across_native_replays() {
+        let fixtures = [
+            (include_str!("../tests/js/global-record-readers.js"), "global record readers ok\n"),
+            (include_str!("../tests/js/global-record-writers.js"), "global record writers ok\n"),
+            (include_str!("../tests/js/global-record-attributes.js"), "global record attributes ok\n"),
+            (include_str!("../tests/js/global-record-mutation.js"), "global record mutation ok\n"),
+            (include_str!("../tests/js/global-record-lexicals.js"), "global record lexicals ok\n"),
+            (include_str!("../tests/js/lazy-global-records.js"), "lazy global records ok\n"),
+        ];
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for (fixture, expected) in fixtures {
+                let source = format!("// deferred global records process {}\n{fixture}", std::process::id());
+                let artifact = on_compiler_thread(|| runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default(),
+                )).unwrap();
+                assert!(artifact.lazy_program.as_ref().unwrap().functions() > 0);
+                for visit in 0..3 {
+                    let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+                    assert_eq!(result.unwrap(), 0, "{options:?}, visit={visit}");
+                    assert_eq!(store.data().stdout, expected.as_bytes());
+                    let state = store.data().dynamic.as_ref().unwrap();
+                    if visit == 0 {
+                        assert!(state.lazy_translation_attempts > 0, "exercise cold body compilation");
+                    } else {
+                        assert!(state.lazy_native_hits > 0, "exercise native body replay in a new Store");
+                        assert_eq!(state.lazy_translation_attempts, 0, "all learned bodies must hit");
+                    }
+                    if expected == "lazy global records ok\n" {
+                        // Eval belongs to a separate script so it does not
+                        // disable global-name proof in the initial bodies.
+                        let script = r#"eval('let lazyRecordShadow = 90; lazyRecordCheck(lazyReadShadow() === 18, "eval lexical is local");');"#;
+                        let unit = crate::dynamic::compile_script_unit(&mut store, script).unwrap();
+                        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+                        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                        // Predeclaration changes the global epoch before this
+                        // script runs. Previously cached readers/writers must
+                        // respect TDZ, then the lexical value, in every Store.
+                        let script = r#"
+var lazyReadTdz = false, lazyWriteTdz = false;
+try { lazyReadShadow(); } catch (error) { lazyReadTdz = error instanceof ReferenceError; }
+try { lazyWriteShadow(99); } catch (error) { lazyWriteTdz = error instanceof ReferenceError; }
+lazyRecordCheck(lazyReadTdz && lazyWriteTdz, 'later lexical TDZ');
+let lazyRecordShadow = 31;
+lazyRecordCheck(lazyReadShadow() === 31, 'later lexical read');
+lazyWriteShadow(32);
+lazyRecordCheck(lazyRecordShadow === 32 && globalThis.lazyRecordShadow === 18, 'later lexical write');
+print('later lexical records ok');
+"#;
+                        let unit = crate::dynamic::compile_script_unit(&mut store, script).unwrap();
+                        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+                        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                        assert_eq!(store.data().stdout, b"lazy global records ok\nlater lexical records ok\n");
                     }
                 }
             }
