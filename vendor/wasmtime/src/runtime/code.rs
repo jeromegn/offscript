@@ -416,12 +416,19 @@ impl Drop for StoreCode {
     }
 }
 
-/// A wrapper for a Module together with its selected executable text. Allows
+/// A wrapper for a Module together with its selected code memory. Allows
 /// fetching code pointers, ready to call.
 pub struct ModuleWithCode<'a> {
     module: &'a Module,
-    text: &'a [u8],
+    code_memory: &'a CodeMemory,
 }
+
+// Keep this transient view (and its nullable return value) at the original
+// two-pointer layout rather than returning a three-word module/text-slice pair.
+const _: () = {
+    assert!(core::mem::size_of::<ModuleWithCode<'_>>() == 2 * core::mem::size_of::<usize>());
+    assert!(core::mem::size_of::<Option<ModuleWithCode<'_>>>() == 2 * core::mem::size_of::<usize>());
+};
 
 impl<'a> ModuleWithCode<'a> {
     /// Find the StoreCode in a given store for a module and wrap it
@@ -437,7 +444,7 @@ impl<'a> ModuleWithCode<'a> {
     pub(crate) fn from_raw(module: &'a Module, store_code: &'a StoreCode) -> ModuleWithCode<'a> {
         ModuleWithCode {
             module,
-            text: store_code.text(),
+            code_memory: store_code.code_memory(),
         }
     }
 
@@ -455,15 +462,15 @@ impl<'a> ModuleWithCode<'a> {
         if StoreCode::needs_private_copy(module.engine()) {
             return Self::in_store(registry, module);
         }
-        let text = module.engine_code().original_code.text();
+        let code_memory = module.engine_code().original_code.as_ref();
         debug_assert_eq!(
             registry
                 .store_code(module.engine_code())
                 .map(|code| code.text().as_ptr()),
-            Some(text.as_ptr()),
+            Some(code_memory.text().as_ptr()),
             "instance must own the module registered with its store",
         );
-        Some(ModuleWithCode { module, text })
+        Some(ModuleWithCode { module, code_memory })
     }
 
     /// Provide the Module wrapped in this tuple.
@@ -476,13 +483,13 @@ impl<'a> ModuleWithCode<'a> {
     #[inline]
     pub fn function(&self, key: FuncKey) -> &[u8] {
         let range = self.module.compiled_module().function_range(key);
-        &self.text[range]
+        &self.code_memory.text()[range]
     }
 
     /// `function`, for a key that may have no compiled function.
     #[inline]
     pub fn try_function(&self, key: FuncKey) -> Option<&[u8]> {
         let range = self.module.compiled_module().try_function_range(key)?;
-        Some(&self.text[range])
+        Some(&self.code_memory.text()[range])
     }
 }
