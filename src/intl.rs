@@ -413,47 +413,51 @@ use wasmtime::{Caller, Memory};
 
 /// Register the `ferroscript:intl` imports. Every host that runs compiled
 /// programs links them; a program without Intl imports none of them.
-pub(crate) fn link_host(linker: &mut wasmtime::Linker<Host>) -> wasmtime::Result<()> {
-    fn memory(caller: &mut Caller<'_, Host>) -> wasmtime::Result<Memory> {
+pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
+    fn memory<T: crate::embedding::Host>(caller: &mut Caller<'_, T>) -> wasmtime::Result<Memory> {
         caller
             .get_export(MEMORY_EXPORT)
             .and_then(|export| export.into_memory())
             .ok_or_else(|| wasmtime::format_err!("missing Intl engine memory"))
     }
-    fn read_string(caller: &mut Caller<'_, Host>, memory: Memory, pointer: i32, length: i32) -> wasmtime::Result<String> {
-        let mut bytes = vec![0; length.max(0) as usize];
+    fn read_string<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, memory: Memory, pointer: i32, length: i32) -> wasmtime::Result<String> {
+        let length = usize::try_from(length).map_err(wasmtime::Error::msg)?;
+        let start = pointer as u32 as usize;
+        wasmtime::ensure!(length <= 65536 && start.checked_add(length).is_some_and(|end| end <= memory.data_size(&*caller)), "Intl input exceeds bounds");
+        caller.data_mut().runtime_charge(length)?;
+        let mut bytes = vec![0; length];
         memory.read(&*caller, pointer as u32 as usize, &mut bytes)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
     linker.func_wrap(
         HOST_MODULE,
         "data_len",
-        |mut caller: Caller<'_, Host>, marker: i32, id: i32, length: i32, flags: i32| -> wasmtime::Result<i32> {
+        |mut caller: Caller<'_, T>, marker: i32, id: i32, length: i32, flags: i32| -> wasmtime::Result<i32> {
             let memory = memory(&mut caller)?;
             let id = read_string(&mut caller, memory, id, length)?;
             Ok(match ferroscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
                 Ok(payload) => {
                     let length = payload.bytes.len() as i32;
-                    caller.data_mut().intl_payload = Some(payload);
+                    caller.data_mut().ferroscript_mut().intl_payload = Some(payload);
                     length
                 }
                 Err(code) => {
-                    caller.data_mut().intl_payload = None;
+                    caller.data_mut().ferroscript_mut().intl_payload = None;
                     code
                 }
             })
         },
     )?;
-    linker.func_wrap(HOST_MODULE, "data_read", |mut caller: Caller<'_, Host>, out: i32| -> wasmtime::Result<()> {
+    linker.func_wrap(HOST_MODULE, "data_read", |mut caller: Caller<'_, T>, out: i32| -> wasmtime::Result<()> {
         let memory = memory(&mut caller)?;
-        if let Some(payload) = caller.data().intl_payload.clone() {
+        if let Some(payload) = caller.data().ferroscript().intl_payload.clone() {
             memory.write(&mut caller, out as u32 as usize, &payload.bytes)?;
         }
         Ok(())
     })?;
-    linker.func_wrap(HOST_MODULE, "data_checksum", |mut caller: Caller<'_, Host>, out: i32| -> wasmtime::Result<i32> {
+    linker.func_wrap(HOST_MODULE, "data_checksum", |mut caller: Caller<'_, T>, out: i32| -> wasmtime::Result<i32> {
         let memory = memory(&mut caller)?;
-        let Some(checksum) = caller.data_mut().intl_payload.take().and_then(|payload| payload.checksum) else {
+        let Some(checksum) = caller.data_mut().ferroscript_mut().intl_payload.take().and_then(|payload| payload.checksum) else {
             return Ok(0);
         };
         memory.write(&mut caller, out as u32 as usize, &checksum.to_le_bytes())?;
@@ -462,7 +466,7 @@ pub(crate) fn link_host(linker: &mut wasmtime::Linker<Host>) -> wasmtime::Result
     linker.func_wrap(
         HOST_MODULE,
         "locale_op",
-        |mut caller: Caller<'_, Host>, op: i32, input: i32, length: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
+        |mut caller: Caller<'_, T>, op: i32, input: i32, length: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
             let memory = memory(&mut caller)?;
             let input = read_string(&mut caller, memory, input, length)?;
             let result = match op {

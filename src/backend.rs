@@ -666,6 +666,27 @@ pub(crate) fn finish_with_partition(
     mut partition: Partition<'_>,
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
 ) -> Result<crate::Artifact> {
+    finish_partition(translator, options, partition, finish, None)
+}
+
+/// Native browser lowering supplies a small WAT fragment after shared passes.
+/// Other targets retain the direct binary encoder.
+pub(crate) fn finish_with_wat(
+    translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+    mut text: impl FnMut(&mut String) -> Result<()>,
+) -> Result<crate::Artifact> {
+    finish_partition(translator, options, Partition::Whole, finish, Some(&mut text))
+}
+
+fn finish_partition(
+    mut translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    mut partition: Partition<'_>,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+    mut text_hook: Option<&mut dyn FnMut(&mut String) -> Result<()>>,
+) -> Result<crate::Artifact> {
     translator.exit_function();
     let scope_type = WasmType::Ref("$Scope".into(), Nullable::False);
     let init = translator.module.get_function_mut("init").unwrap();
@@ -934,7 +955,7 @@ pub(crate) fn finish_with_partition(
     }
     // Encoded from the syntax trees, unless that fails (`encode`) or text
     // is wanted anyway.
-    let encoded = if crate::encode::enabled() {
+    let encoded = if text_hook.is_none() && crate::encode::enabled() {
         match time("encode module", || crate::encode::module(&module)) {
             Ok(wasm) => Some(wasm),
             Err(error) => {
@@ -1018,6 +1039,7 @@ pub(crate) fn finish_with_partition(
         ));
         wat.insert_str(0, &header.concat());
     }
+    if let Some(hook) = text_hook.as_mut() { hook(&mut wat)?; }
     let wasm = match encoded {
         Some(wasm) => {
             if crate::encode::check() {

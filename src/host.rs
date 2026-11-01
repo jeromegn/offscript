@@ -17,15 +17,17 @@ pub(crate) struct Host {
     pub setup_time: std::time::Duration,
     /// Link state for source compiled while the program runs.
     pub dynamic: Option<Box<crate::dynamic::State>>,
-    pub weak: std::sync::Arc<WeakDeaths>,
+    pub embedded: crate::embedding::State,
     /// SharedArrayBuffer support (docs/atomics.md); empty until used.
     pub shared: crate::shared_memory::State,
     /// Test262's `$262.agent` (src/test262_agents.rs).
     pub agent: Option<crate::test262_agents::Role>,
-    /// The named time zones a program's Temporal objects use (src/temporal.rs).
-    pub temporal: Option<Box<crate::temporal::Zones>>,
-    /// The Intl payload found by the last `data_len` (src/intl.rs).
-    pub intl_payload: Option<ferroscript_intl_host::Payload>,
+}
+
+impl crate::embedding::Host for Host {
+    fn ferroscript(&self) -> &crate::embedding::State { &self.embedded }
+    fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
+    fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
 }
 
 /// Which sentinels the collector has swept, for weak collections and

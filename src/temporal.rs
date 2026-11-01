@@ -708,58 +708,57 @@ fn candidates(zone: &jiff::tz::TimeZone, local: i64) -> (i32, [i64; 3]) {
 /// Register the `ferroscript:temporal` imports. Every host that runs
 /// Ferroscript modules needs them: the Test262 executor, `run` and the REPL
 /// share this linker.
-pub(crate) fn link_host(linker: &mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()> {
+pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     use wasmtime::{Caller, Memory};
-    type Host = crate::host::Host;
-    fn memory(caller: &mut Caller<'_, Host>) -> wasmtime::Result<Memory> {
+    fn memory<T: crate::embedding::Host>(caller: &mut Caller<'_, T>) -> wasmtime::Result<Memory> {
         caller
             .get_export(MEMORY_EXPORT)
             .and_then(|export| export.into_memory())
             .ok_or_else(|| wasmtime::format_err!("missing Temporal engine memory"))
     }
-    fn zones<'a>(caller: &'a mut Caller<'_, Host>) -> &'a mut Zones {
-        caller.data_mut().temporal.get_or_insert_with(Default::default)
+    fn zones<'a, T: crate::embedding::Host>(caller: &'a mut Caller<'_, T>) -> &'a mut Zones {
+        caller.data_mut().ferroscript_mut().temporal.get_or_insert_with(Default::default)
     }
-    fn write_bytes(caller: &mut Caller<'_, Host>, out: i32, capacity: i32, bytes: &[u8]) -> wasmtime::Result<i32> {
+    fn write_bytes<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, out: i32, capacity: i32, bytes: &[u8]) -> wasmtime::Result<i32> {
         if bytes.len() <= capacity as usize {
             memory(caller)?.write(&mut *caller, out as u32 as usize, bytes)?;
         }
         Ok(bytes.len() as i32)
     }
-    fn write_words(caller: &mut Caller<'_, Host>, out: i32, words: &[i64]) -> wasmtime::Result<()> {
+    fn write_words<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, out: i32, words: &[i64]) -> wasmtime::Result<()> {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         memory(caller)?.write(&mut *caller, out as u32 as usize, &bytes)?;
         Ok(())
     }
-    linker.func_wrap(HOST_MODULE, "tz_get", |mut caller: Caller<'_, Host>, name: i32, length: i32| -> wasmtime::Result<i32> {
-        caller.data_mut().import_calls += 1;
+    linker.func_wrap(HOST_MODULE, "tz_get", |mut caller: Caller<'_, T>, name: i32, length: i32| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
         let memory = memory(&mut caller)?;
         let mut bytes = vec![0; length.clamp(0, 1024) as usize];
         memory.read(&caller, name as u32 as usize, &mut bytes)?;
         let Ok(name) = String::from_utf8(bytes) else { return Ok(-1) };
         Ok(zones(&mut caller).get(&name).unwrap_or(-1))
     })?;
-    linker.func_wrap(HOST_MODULE, "tz_name", |mut caller: Caller<'_, Host>, id: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
-        caller.data_mut().import_calls += 1;
+    linker.func_wrap(HOST_MODULE, "tz_name", |mut caller: Caller<'_, T>, id: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
         let Some(name) = zones(&mut caller).zone(id).map(|zone| zone.name.clone()) else { return Ok(-1) };
         write_bytes(&mut caller, out, capacity, name.as_bytes())
     })?;
-    linker.func_wrap(HOST_MODULE, "tz_primary", |mut caller: Caller<'_, Host>, id: i32| -> i32 {
-        caller.data_mut().import_calls += 1;
-        zones(&mut caller).zone(id).map_or(-1, |zone| zone.primary)
+    linker.func_wrap(HOST_MODULE, "tz_primary", |mut caller: Caller<'_, T>, id: i32| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
+        Ok(zones(&mut caller).zone(id).map_or(-1, |zone| zone.primary))
     })?;
-    linker.func_wrap(HOST_MODULE, "tz_offset", |mut caller: Caller<'_, Host>, id: i32, seconds: i64| -> i32 {
-        caller.data_mut().import_calls += 1;
-        zones(&mut caller).zone(id).map_or(i32::MIN, |zone| zone_offset(&zone.zone, seconds))
+    linker.func_wrap(HOST_MODULE, "tz_offset", |mut caller: Caller<'_, T>, id: i32, seconds: i64| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
+        Ok(zones(&mut caller).zone(id).map_or(i32::MIN, |zone| zone_offset(&zone.zone, seconds)))
     })?;
-    linker.func_wrap(HOST_MODULE, "tz_candidates", |mut caller: Caller<'_, Host>, id: i32, local: i64, out: i32| -> wasmtime::Result<i32> {
-        caller.data_mut().import_calls += 1;
+    linker.func_wrap(HOST_MODULE, "tz_candidates", |mut caller: Caller<'_, T>, id: i32, local: i64, out: i32| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
         let Some((count, words)) = zones(&mut caller).zone(id).map(|zone| candidates(&zone.zone, local)) else { return Ok(-1) };
         write_words(&mut caller, out, &words)?;
         Ok(count)
     })?;
-    linker.func_wrap(HOST_MODULE, "tz_transition", |mut caller: Caller<'_, Host>, id: i32, seconds: i64, direction: i32, out: i32| -> wasmtime::Result<i32> {
-        caller.data_mut().import_calls += 1;
+    linker.func_wrap(HOST_MODULE, "tz_transition", |mut caller: Caller<'_, T>, id: i32, seconds: i64, direction: i32, out: i32| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
         let found = zones(&mut caller).zone(id).and_then(|zone| transition(&zone.zone, seconds, direction == 0));
         match found {
             Some(second) => {
@@ -769,14 +768,14 @@ pub(crate) fn link_host(linker: &mut wasmtime::Linker<crate::host::Host>) -> was
             None => Ok(0),
         }
     })?;
-    linker.func_wrap(HOST_MODULE, "now_ns", |mut caller: Caller<'_, Host>| -> i64 {
-        caller.data_mut().import_calls += 1;
-        std::time::SystemTime::now()
+    linker.func_wrap(HOST_MODULE, "now_ns", |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+        caller.data_mut().runtime_charge(0)?;
+        Ok(std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos() as i64)
+            .map_or(0, |elapsed| elapsed.as_nanos() as i64))
     })?;
-    linker.func_wrap(HOST_MODULE, "system_time_zone", |mut caller: Caller<'_, Host>, out: i32, capacity: i32| -> wasmtime::Result<i32> {
-        caller.data_mut().import_calls += 1;
+    linker.func_wrap(HOST_MODULE, "system_time_zone", |mut caller: Caller<'_, T>, out: i32, capacity: i32| -> wasmtime::Result<i32> {
+        caller.data_mut().runtime_charge(0)?;
         let name = jiff::tz::TimeZone::try_system()
             .ok()
             .and_then(|zone| zone.iana_name().map(str::to_owned))
