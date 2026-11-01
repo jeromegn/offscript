@@ -478,6 +478,22 @@ fn direct_targets(
             targets.insert(offset, target.clone());
         }
     }
+    // Deferred and dynamic units reuse canonical name bytes from earlier
+    // units. Those names have no segment in module.data, but calls through
+    // them can still reach a marked scalar body in this unit. Use the same
+    // lookup precedence as add_data and keep dependency tracking intact.
+    // Preserve the scan above as well: existing local aliases remain valid
+    // hints. Every hint is still guarded against the actual Function value.
+    if !module.shared_data_offsets.is_empty() {
+        for (bytes, candidates) in &by_bytes {
+            if let [target] = candidates.as_slice()
+                && let Some(offset) = module.data_offset_of(bytes)
+                && let Ok(offset) = i32::try_from(offset)
+            {
+                targets.insert(offset, target.clone());
+            }
+        }
+    }
     targets
 }
 
@@ -1060,5 +1076,100 @@ fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inherited_direct_target_names_keep_precedence_aliases_and_dependency_tracking() {
+        let bytes = |name: &str| name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let mut module = WatModule::new();
+        let entries = ["$inheritedTarget-1", "$ambiguousTarget-1", "$ambiguousTarget-2", "$unmarkedTarget-1"]
+            .map(str::to_owned);
+        for name in &entries {
+            module.add_function(tarnik_ast::WatFunction::new(format!("fs_scalar_body_{}", name.trim_start_matches('$'))));
+        }
+        let marks = [(10, PLAIN), (11, PLAIN), (12, PLAIN)].into_iter().collect();
+        module.shared_data_offsets.push(std::rc::Rc::new([
+            (bytes("inheritedTarget"), 128), (bytes("ambiguousTarget"), 192), (bytes("unmarkedTarget"), 256),
+        ].into_iter().collect()));
+        module.shared_data_offsets.push(std::rc::Rc::new([(bytes("inheritedTarget"), 320)].into_iter().collect()));
+        let lookups = module.track_data_lookups();
+        let targets = direct_targets(&module, &entries, 10, &marks);
+        assert_eq!(targets.len(), 1, "ambiguous and unmarked bodies cannot become hints");
+        assert_eq!(targets[&128], (10, "fs_scalar_body_inheritedTarget-1".into()));
+        assert!(lookups.borrow().contains(&128), "inherited lookup remains a canonical dependency");
+        assert!(!lookups.borrow().contains(&192));
+        assert!(module.data.is_empty(), "inheritance must not materialize another name segment");
+        // Existing local aliases remain candidates. Local canonical data has
+        // the same precedence as ordinary add_data over inherited layers.
+        module._add_data_raw(384, bytes("inheritedTarget"));
+        module._add_data_raw(448, bytes("inheritedTarget"));
+        let targets = direct_targets(&module, &entries, 10, &marks);
+        assert!(targets.contains_key(&384) && targets.contains_key(&448));
+        assert!(lookups.borrow().contains(&448));
+        assert!(!targets.contains_key(&320));
+    }
+
+    #[test]
+    fn inherited_same_batch_names_emit_guarded_direct_calls_only_with_scalar_bodies() {
+        for scalar in [false, true] {
+            crate::units::on_compiler_thread(|| {
+                let options = crate::JavascriptOptions { optimize_call_arguments: scalar, ..Default::default() };
+                let runtime = crate::units::runtime(crate::units::Variant::Script, options)?;
+                let source = "function inheritedTarget(x) { return x + 1; } function inheritedCaller(x) { return inheritedTarget(x); }";
+                let artifact = runtime.compile_lazy_program(&[source], &crate::lazy::LazyOptions::default())?;
+                let program = artifact.lazy_program.unwrap();
+                assert_eq!(program.batches(), 1);
+                assert_eq!(program.functions(), 2);
+                let name = "inheritedTarget".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+                let offset = runtime.manifest.data_end + 4;
+                let request = crate::lazy::LazyRequest {
+                    names: std::sync::Arc::new(vec![(offset, name.clone())]),
+                    names_key: (program.key, u64::from(scalar)),
+                    batch: 0,
+                    program,
+                    data_start: offset + 256,
+                    table_length: runtime.manifest.tables["$fs_js_code_table"].functions.len(),
+                };
+                let compiled = runtime.compile_lazy_for_cache(&request, true)
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+                assert!(!compiled.unit.names.iter().any(|(_, text)| *text == name), "callee name is inherited, not re-emitted");
+                assert!(compiled.dependencies.contains(&(offset, name)));
+                let mut guarded = false;
+                for payload in wasmparser::Parser::new(0).parse_all(&compiled.unit.wasm) {
+                    if let wasmparser::Payload::ImportSection(section) = payload? {
+                        for import in section.into_imports() {
+                            guarded |= import?.name == "func/fs_direct_target";
+                        }
+                    }
+                }
+                assert_eq!(guarded, scalar, "the same-batch scalar proof must reach emitted Wasm");
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn inherited_direct_calls_preserve_mutation_and_protocol_fallback() {
+        let source = include_str!("../tests/js/lazy-inherited-direct-calls.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
+            optimize_call_arguments: false, ..Default::default()
+        }, crate::JavascriptOptions::UNOPTIMIZED] {
+            for lazy in [false, true] {
+                let artifact = crate::units::on_compiler_thread(|| {
+                    let runtime = crate::units::runtime(crate::units::Variant::Script, options)?;
+                    if lazy { runtime.compile_lazy_program(&[source], &crate::lazy::LazyOptions::default()) }
+                    else { runtime.compile(&[source], |_, _| {}) }
+                }).unwrap();
+                if lazy { assert!(artifact.lazy_program.as_ref().unwrap().functions() >= 3); }
+                let (store, _, result) = crate::units::testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(store.data().stdout, b"inherited direct calls ok\n");
+            }
+        }
     }
 }
