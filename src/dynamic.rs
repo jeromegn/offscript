@@ -1370,19 +1370,24 @@ fn runtime_imports(
     runtime: wasmtime::Instance,
     module: &wasmtime::Module,
 ) -> Result<Vec<wasmtime::Extern>> {
-    let (managed, mut imports) = {
+    let (managed, cache, mut imports) = {
         let mut context = store.as_context_mut();
         let state = context.data_mut().dynamic.as_mut();
-        let managed = state.as_ref().is_some_and(|state| state.runtime == runtime);
-        let imports = match state.filter(|state| state.runtime == runtime) {
-            Some(state) => std::mem::take(&mut state.imports),
-            None => RuntimeImports::default(),
-        };
-        (managed, imports)
+        match state.filter(|state| state.runtime == runtime) {
+            Some(state) => {
+                // One batch has no other lazy unit to share these names with.
+                // Still remember this resolution: eval or reentrant startup
+                // can request another unit, which resumes normal caching.
+                let cache = state.imports.runtime == Some(runtime)
+                    || !state.lazy.as_ref().is_some_and(|program| program.batches() == 1);
+                (true, cache, std::mem::take(&mut state.imports))
+            }
+            None => (false, false, RuntimeImports::default()),
+        }
     };
     // Export lookup cannot execute guest code. Restore the context before
     // Instance::new, which can execute a start function and reenter the host.
-    let result = imports.resolve(store, runtime, module, managed);
+    let result = imports.resolve(store, runtime, module, cache);
     if managed {
         store.as_context_mut().data_mut().dynamic.as_mut().unwrap().imports = imports;
     }
@@ -1744,18 +1749,15 @@ fn compile_lazy(
             }
         }
     };
-    let Some(function) = program.functions.get(id as usize) else {
+    let Some(batch) = program.function_batch(id as usize) else {
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
         return Err(Failure::Report(UNSUPPORTED));
     };
-    let batch = function.batch;
-    let text: usize = program.batches[batch as usize]
-        .iter()
-        .map(|&id| {
-            let candidate = &program.functions[id as usize].candidate;
-            (candidate.end - candidate.start) as usize
-        })
-        .sum();
+    let ids = program.batch(batch as usize).expect("validated lazy batch");
+    let text: usize = ids.iter().map(|id| {
+        let (start, end) = program.function_span(id as usize).expect("validated lazy span");
+        (end - start) as usize
+    }).sum();
     let table_length = runtime
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*caller) as usize);
@@ -1793,7 +1795,7 @@ fn compile_lazy(
                 &cached.module, |offset| cached.record.is_value(offset))?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
-                    program.batches[batch as usize].len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
+                    ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
                     started.elapsed().as_secs_f64() * 1e3, cached.record.wasm_bytes,
                     lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
                     cached.record.data().len(), cached.record.names().len());
@@ -1840,7 +1842,7 @@ fn compile_lazy(
     let compiled = compiling.elapsed();
     drop(request);
     let native = std::time::Instant::now();
-    let module = compile_unit_module(caller.engine(), &unit, crate::lazy::full_tier())?;
+    let module = compile_unit_module(caller.engine(), &unit, program.full_tier())?;
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
     let entry = link_unit_module(caller, runtime, memory, &unit, &module)?;
@@ -1851,7 +1853,7 @@ fn compile_lazy(
     if crate::lazy::stats() {
         eprintln!(
             "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache miss, lookup {:.3} ms, native {:.3} ms, link {:.3} ms, persist {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
-            program.batches[batch as usize].len(),
+            ids.len(),
             compiled.as_secs_f64() * 1e3,
             (native_time + link_time).as_secs_f64() * 1e3,
             started.elapsed().as_secs_f64() * 1e3,
@@ -2822,6 +2824,197 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    fn import_context_program(batches: usize) -> std::sync::Arc<crate::lazy::Program> {
+        use crate::units::Variant;
+        let source = if batches == 0 { "0;" } else {
+            "function importContextOne() { return 1; } function importContextTwo() { return 2; }"
+        };
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, Default::default())?.compile_lazy_program(
+                &[source], &crate::lazy::LazyOptions {
+                    batch_bytes: if batches == 2 { 1 } else { 65_536 }, min_bytes: 0, eager: None,
+                })
+        }).unwrap();
+        let program = artifact.lazy_program.unwrap();
+        assert_eq!(program.batches(), batches);
+        program
+    }
+
+    #[test]
+    fn runtime_import_context_single_batch_resumes_after_success_or_failure() {
+        use super::{State, runtime_imports, recycle_runtime_imports};
+        use crate::units::{Variant, testing};
+        let engine = testing::engine();
+        let program = import_context_program(1);
+        let provider = wasmtime::Module::new(engine, r#"(module
+            (func (export "func/identity") (param i32) (result i32) local.get 0)
+            (global (export "global/value") (mut i32) (i32.const 7)))"#).unwrap();
+        let unit = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "func/identity" (func $one (param i32) (result i32)))
+            (import "runtime" "func/identity" (func $two (param i32) (result i32)))
+            (import "runtime" "global/value" (global $value (mut i32)))
+            (func (export "read") (result i32) global.get $value call $one call $two))"#).unwrap();
+        let missing = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "func/identity" (func (param i32) (result i32)))
+            (import "runtime" "missing" (func)))"#).unwrap();
+        let wrong = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "global/value" (global i64)))"#).unwrap();
+        for first in [0, 1, 2] {
+            let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+            let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+            let mut state = State::new(runtime, Variant::Script, Default::default());
+            state.lazy = Some(program.clone());
+            store.data_mut().dynamic = Some(Box::new(state));
+            match first {
+                0 => {
+                    let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+                    assert_eq!(imports[0].clone().into_func().unwrap().to_raw(&mut store),
+                        imports[1].clone().into_func().unwrap().to_raw(&mut store), "duplicate function identity");
+                    wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+                    recycle_runtime_imports(&mut store, runtime, imports);
+                }
+                1 => assert!(runtime_imports(&mut store, runtime, &missing).unwrap_err().to_string().contains("runtime lacks missing")),
+                _ => {
+                    let imports = runtime_imports(&mut store, runtime, &wrong).unwrap();
+                    assert!(wasmtime::Instance::new(&mut store, &wrong, &imports).is_err());
+                    recycle_runtime_imports(&mut store, runtime, imports);
+                }
+            }
+            let cache = &store.data().dynamic.as_ref().unwrap().imports;
+            assert_eq!(cache.runtime, Some(runtime), "even failed first attempts restore the marker");
+            assert_eq!((cache.exports.len(), cache.exports.capacity(), cache.name_bytes), (0, 0, 0));
+            assert!(cache.scratch.capacity() > 0);
+            for value in [41, 83] {
+                runtime.get_global(&mut store, "global/value").unwrap().set(&mut store, wasmtime::Val::I32(value)).unwrap();
+                let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+                let instance = wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+                recycle_runtime_imports(&mut store, runtime, imports);
+                assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), value);
+                let cache = &store.data().dynamic.as_ref().unwrap().imports;
+                assert_eq!(cache.exports.len(), 2, "second populates, third reuses, duplicates deduplicate");
+                assert_eq!(cache.name_bytes, "func/identity".len() + "global/value".len());
+            }
+            let capacity = store.data().dynamic.as_ref().unwrap().imports.exports.capacity();
+            let other = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+            let imports = runtime_imports(&mut store, other, &unit).unwrap();
+            let instance = wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+            recycle_runtime_imports(&mut store, other, imports);
+            assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 7);
+            let cache = &store.data().dynamic.as_ref().unwrap().imports;
+            assert_eq!(cache.runtime, Some(runtime));
+            assert_eq!(cache.exports.capacity(), capacity, "other runtime cannot replace the managed cache");
+        }
+        // Unknown, zero and multi-batch programs retain first-resolution caching.
+        for program in [None, Some(import_context_program(0)), Some(import_context_program(2))] {
+            let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+            let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+            let mut state = State::new(runtime, Variant::Script, Default::default());
+            state.lazy = program;
+            store.data_mut().dynamic = Some(Box::new(state));
+            let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+            wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+            recycle_runtime_imports(&mut store, runtime, imports);
+            assert_eq!(store.data().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+            // Installing a known single program must not disable an existing cache.
+            store.data_mut().dynamic.as_mut().unwrap().lazy = Some(import_context_program(1));
+            let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+            recycle_runtime_imports(&mut store, runtime, imports);
+            assert_eq!(store.data().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+        }
+    }
+
+    #[test]
+    fn runtime_import_context_single_batch_reentrant_start_restores_state() {
+        use super::{State, runtime_imports, recycle_runtime_imports};
+        use crate::units::{Variant, testing};
+        let engine = testing::engine();
+        let inner = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "global/value" (global $value (mut i32)))
+            (func (export "read") (result i32) global.get $value))"#).unwrap();
+        let provider = wasmtime::Module::new(engine, r#"(module
+            (import "host" "reenter" (func $reenter))
+            (export "func/reenter" (func $reenter))
+            (global (export "global/value") (mut i32) (i32.const 7)))"#).unwrap();
+        let outer = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "func/reenter" (func $reenter))
+            (import "runtime" "global/value" (global $value (mut i32)))
+            (func $start call $reenter) (start $start)
+            (func (export "read") (result i32) global.get $value))"#).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let reenter = wasmtime::Func::wrap(&mut store, move |mut caller: wasmtime::Caller<'_, crate::host::Host>| {
+            let state = caller.data().dynamic.as_ref().unwrap();
+            let runtime = state.runtime;
+            assert_eq!(state.imports.runtime, Some(runtime));
+            assert!(state.imports.exports.is_empty(), "outer first resolution deferred its map");
+            let imports = runtime_imports(&mut caller, runtime, &inner).unwrap();
+            let instance = wasmtime::Instance::new(&mut caller, &inner, &imports).unwrap();
+            recycle_runtime_imports(&mut caller, runtime, imports);
+            assert_eq!(caller.data().dynamic.as_ref().unwrap().imports.exports.len(), 1, "nested second resolution caches");
+            runtime.get_global(&mut caller, "global/value").unwrap().set(&mut caller, wasmtime::Val::I32(29)).unwrap();
+            assert_eq!(instance.get_typed_func::<(), i32>(&mut caller, "read").unwrap().call(&mut caller, ()).unwrap(), 29);
+            observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[reenter.into()]).unwrap();
+        let mut state = State::new(runtime, Variant::Script, Default::default());
+        state.lazy = Some(import_context_program(1));
+        store.data_mut().dynamic = Some(Box::new(state));
+        let imports = runtime_imports(&mut store, runtime, &outer).unwrap();
+        let instance = wasmtime::Instance::new(&mut store, &outer, &imports).unwrap();
+        recycle_runtime_imports(&mut store, runtime, imports);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "actual Wasm start reentered the host");
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 29);
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert_eq!(cache.exports.len(), 1, "outer scratch return preserves nested cache");
+        assert!(cache.scratch.capacity() >= 2 && cache.scratch.capacity() <= super::IMPORT_SCRATCH_ENTRIES);
+    }
+
+    #[test]
+    fn runtime_import_context_single_batch_native_replay_and_later_eval() {
+        use crate::units::{Variant, testing};
+        let source = format!(r#"// one-batch imports process {}
+            var importContextValue = 3;
+            function importContextCapture(seed) {{ return function captured(x) {{ return seed + x + importContextValue; }}; }}
+            var importContextClosure = importContextCapture(4);
+            if (importContextClosure(5) !== 12) throw new Error('capture');
+            importContextValue = 7;
+            if (importContextClosure(5) !== 16 || importContextCapture.prototype.constructor !== importContextCapture)
+                throw new Error('mutation/identity');
+            if (importContextClosure.toString() !== 'function captured(x) {{ return seed + x + importContextValue; }}')
+                throw new Error('source');
+            print('single imports ok');"#, std::process::id());
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+            assert!(artifact.lazy_program.as_ref().unwrap().functions() > 0);
+            for visit in 0..2 {
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                let state = store.data().dynamic.as_ref().unwrap();
+                assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts), if visit == 0 { (0, 1) } else { (1, 0) });
+                assert_eq!(state.imports.runtime, Some(runtime));
+                assert_eq!((state.imports.exports.len(), state.imports.name_bytes), (0, 0));
+                let driver = r#"var later = Function('x', 'return importContextClosure(x);');
+                    if (later(5) !== 16 || eval('importContextClosure(6)') !== 17) throw new Error('later dynamic');
+                    importContextValue = 10;
+                    if (later(5) !== 19 || importContextClosure(5) !== 19) throw new Error('later mutation');
+                    try { Function('return )'); throw new Error('missing syntax failure'); }
+                    catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+                    print('later imports ok');"#;
+                let unit = super::compile_script_unit(&mut store, driver).unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
+                entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                assert!(!store.data().dynamic.as_ref().unwrap().imports.exports.is_empty());
+                assert_eq!(store.data().stdout, b"single imports ok\nlater imports ok\n");
+            }
+        }
+    }
+
     #[test]
     fn runtime_import_context_dynamic_and_lazy_helpers() {
         use crate::units::{Variant, testing};
@@ -2894,10 +3087,12 @@ mod tests {
         use super::{State, runtime_imports, recycle_runtime_imports, IMPORT_SCRATCH_ENTRIES, IMPORT_CACHE_NAME_BYTES};
         use crate::units::{Variant, testing};
         let engine = testing::engine();
+        for program in [None, Some(import_context_program(1))] {
         let provider = wasmtime::Module::new(engine, r#"(module (global (export "global/value") i32 (i32.const 7)))"#).unwrap();
         let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
         store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        store.data_mut().dynamic.as_mut().unwrap().lazy = program.clone();
         let repeated = format!("(module {})", r#"(import "runtime" "global/value" (global i32))"#.repeat(IMPORT_SCRATCH_ENTRIES + 1));
         let unit = wasmtime::Module::new(engine, repeated).unwrap();
         let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
@@ -2905,12 +3100,13 @@ mod tests {
         assert!(imports.capacity() > IMPORT_SCRATCH_ENTRIES);
         recycle_runtime_imports(&mut store, runtime, imports);
         let cache = &store.data().dynamic.as_ref().unwrap().imports;
-        assert_eq!(cache.exports.len(), 1);
+        assert_eq!(cache.exports.len(), usize::from(program.is_none()));
         assert_eq!(cache.scratch.capacity(), 0, "oversized scratch is dropped");
         let long = "x".repeat(IMPORT_CACHE_NAME_BYTES + 1);
         let provider = wasmtime::Module::new(engine, format!("(module (global (export \"{long}\") i32 (i32.const 1)))")).unwrap();
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
         store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        store.data_mut().dynamic.as_mut().unwrap().lazy = program.clone();
         let unit = wasmtime::Module::new(engine, format!("(module (import \"runtime\" \"{long}\" (global i32)))")).unwrap();
         for _ in 0..2 {
             let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
@@ -2926,6 +3122,7 @@ mod tests {
         let provider = wasmtime::Module::new(engine, provider).unwrap();
         let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
         store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        store.data_mut().dynamic.as_mut().unwrap().lazy = program.clone();
         let unit = format!("(module {})", (0..count).map(|i| format!(
             "(import \"runtime\" \"global/value{i}\" (global i32))")).collect::<String>());
         let unit = wasmtime::Module::new(engine, unit).unwrap();
@@ -2938,6 +3135,7 @@ mod tests {
         assert_eq!(cache.exports.len(), super::IMPORT_CACHE_ENTRIES);
         assert!(cache.name_bytes <= IMPORT_CACHE_NAME_BYTES);
         assert_eq!(cache.scratch.capacity(), 0);
+        }
     }
 
     #[test]
@@ -3224,7 +3422,7 @@ mod tests {
                 crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
                     &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
             }).unwrap();
-            assert!(!artifact.lazy_program.as_ref().unwrap().functions.is_empty());
+            assert!(artifact.lazy_program.as_ref().unwrap().functions() != 0);
             for visit in 0..2 {
                 let (store, _, result) = testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0, "visit={visit}, options={options:?}");
