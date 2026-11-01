@@ -589,6 +589,15 @@ impl Borrow<WasmRecGroup> for RecGroupEntry {
     }
 }
 
+impl Borrow<[WasmSubType]> for RecGroupEntry {
+    #[inline]
+    fn borrow(&self) -> &[WasmSubType] {
+        // WasmRecGroup's derived Hash/Eq forward to this sole slice field,
+        // including its length and the order of recursion-group members.
+        &self.0.hash_consing_key.types
+    }
+}
+
 impl RecGroupEntry {
     /// Allocate a new, default `RecGroupEntryInner`.
     ///
@@ -880,29 +889,42 @@ impl TypeRegistryInner {
         // lookup completes, so a hit needs neither a second deep copy of the
         // types nor a temporary vector to hold that copy. In particular, unique
         // modules can share most of their types with already-loaded modules.
-        let hash_consing_key = WasmRecGroup {
-            types: types
-                .map(|ty| {
-                    let mut ty = ty?;
-                    ty.canonicalize_for_hash_consing(range.clone(), &mut |idx| {
-                        debug_assert!(idx < range.clone().start);
-                        map[idx]
-                    });
-                    Ok(ty)
-                })
-                .try_collect::<Box<[_]>, OutOfMemory>()?,
+        // A singleton needs no heap allocation for the key's outer slice on a
+        // hit. This scratch enum is local to registration; retained entries and
+        // the hash table's element layout remain unchanged.
+        enum Key {
+            Singleton(WasmSubType),
+            Multiple(Box<[WasmSubType]>),
+        }
+        let mut canonical_types = types.map(|ty| {
+            let mut ty = ty?;
+            ty.canonicalize_for_hash_consing(range.clone(), &mut |idx| {
+                debug_assert!(idx < range.start);
+                map[idx]
+            });
+            Ok(ty)
+        });
+        let key = if canonical_types.len() == 1 {
+            Key::Singleton(canonical_types.next().unwrap()?)
+        } else {
+            Key::Multiple(canonical_types.try_collect::<Box<[_]>, OutOfMemory>()?)
+        };
+        let key_types: &[WasmSubType] = match &key {
+            Key::Singleton(ty) => core::slice::from_ref(ty),
+            Key::Multiple(types) => types,
         };
 
         // Any references in the hash-consing key to types outside of this rec
         // group may only be to fully-registered types.
         if cfg!(debug_assertions) {
-            hash_consing_key
-                .trace_engine_indices::<_, ()>(&mut |index| Ok(self.debug_assert_registered(index)))
-                .unwrap();
+            for ty in key_types {
+                ty.trace_engine_indices::<_, ()>(&mut |index| Ok(self.debug_assert_registered(index)))
+                    .unwrap();
+            }
         }
 
         // If we've already registered this rec group before, reuse it.
-        if let Some(entry) = self.hash_consing_map.get(&hash_consing_key) {
+        if let Some(entry) = self.hash_consing_map.get(key_types) {
             log::trace!("hash-consing map hit: reusing {entry:?}");
             assert_eq!(entry.0.unregistered.load(Acquire), false);
             self.debug_assert_all_registered(entry);
@@ -910,6 +932,12 @@ impl TypeRegistryInner {
             Ok(entry.clone())
         } else {
             log::trace!("hash-consing map miss: making new registration");
+            let hash_consing_key = WasmRecGroup {
+                types: match key {
+                    Key::Singleton(ty) => try_new::<Box<_>>([ty])?,
+                    Key::Multiple(types) => types,
+                },
+            };
             // Keep the original module reference domain for runtime
             // canonicalization. All fallible copies happen before registration
             // mutates the registry, just as on the previous eager-copy path.

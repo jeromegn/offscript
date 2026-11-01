@@ -33,6 +33,23 @@ retention bound or invalidation rule is needed; retained types and lifetimes are
 unchanged. This alone does not establish a lower process peak RSS or quantify a
 whole-program speedup. Root-owned quiet release measurements are pending.
 
+The separate singleton-key follow-up also avoids allocating the canonical
+key's outer one-element box on a hit. A function-local scratch enum holds that
+type on the stack; exact lookup borrows its slice. `WasmRecGroup` has a single
+field, its ordered type slice, so the slice's `Hash` and `Eq` are precisely the
+stored group's `Hash` and `Eq`, including length and member position. A miss
+moves the type into a fallibly allocated box before registry mutation. Larger
+groups retain their boxed-slice path. `RecGroupEntry`, `RecGroupEntryInner` and
+the hash table's element type are unchanged: **zero bytes of retained layout
+growth**. No additional type cloning occurs on a miss.
+
+Together, a singleton registry hit avoids two temporary container allocations
+and the second deep type copy. The canonical type's internal parameter/field
+storage is still copied to perform canonicalization. Metadata decoding,
+canonicalization, exact hashing/equality, reference counts and module-local
+mapping remain. Allocation traffic reduction is expected; RSS and instruction
+effects still require the planned release comparison, including eager loads.
+
 ## Correctness evidence
 
 Existing library test module `wasm_cast_checks` now covers native
@@ -50,16 +67,16 @@ eight tests, including the existing inlining/optimization/cast-trap cases.
 and `git diff --check` passed. Logs are under
 `/data/ferro-agents/lazy-warm-fix-20261101/native/`:
 `native-registry-v2.log` (2/2 focused tests) and `cast-checks-v1.log` (8/8).
+The singleton-key follow-up also passes 8/8 in
+`cast-checks-stack-key-v1.log`.
 `native-registry-v1.log` preserves an interrupted run: its filter was mistakenly
 placed before the wrapper's `--`, so the wrapper began all library tests. The
 owned test process was stopped and the corrected focused invocation was used.
 
 ## Remaining work
 
-The canonical lookup still constructs a boxed type key. All observed lazy
-groups are singletons, making a stack key another bounded candidate, subject to
-exact hash/equality and ownership review. Metadata deserialization and instance
-initialization also remain. Source inspection finds that import `DefinitionType`
+Metadata deserialization and instance initialization remain. Source inspection
+finds that import `DefinitionType`
 conversion already copies compact scalar metadata; identical function types
 already use an equality fast path. Instance creation additionally initializes
 passive function references and executes module startup, so its entire phase
