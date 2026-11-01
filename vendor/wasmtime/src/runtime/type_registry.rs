@@ -801,6 +801,11 @@ impl TypeRegistryInner {
                 map,
                 module_group.clone(),
                 iter_entity_range(module_group.clone()).map(|ty| types[ty].try_clone()),
+                || {
+                    iter_entity_range(module_group.clone())
+                        .map(|ty| Ok((ty, types[ty].try_clone()?)))
+                        .try_collect()
+                },
             )?;
 
             // Update the module-to-engine map with this rec group's
@@ -849,6 +854,8 @@ impl TypeRegistryInner {
     ///
     /// * `types`: The types defined within this rec group. Must have the same
     ///   length as `range`.
+    /// * `non_canon_types`: Produces the original types and their module indices
+    ///   for runtime canonicalization, but only if registration misses.
     ///
     /// The returned entry will have already had its reference count incremented
     /// on behalf of callers.
@@ -858,6 +865,10 @@ impl TypeRegistryInner {
         map: &TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
         range: Range<ModuleInternedTypeIndex>,
         types: impl ExactSizeIterator<Item = Result<WasmSubType, OutOfMemory>>,
+        non_canon_types: impl FnOnce() -> Result<
+            TryVec<(ModuleInternedTypeIndex, WasmSubType)>,
+            OutOfMemory,
+        >,
     ) -> Result<RecGroupEntry, OutOfMemory> {
         log::trace!("registering rec group of length {}", types.len());
         debug_assert_eq!(iter_entity_range(range.clone()).len(), types.len());
@@ -865,20 +876,14 @@ impl TypeRegistryInner {
         // We need two different canonicalization of this rec group: one for
         // hash-consing and another for runtime usage within this
         // engine. However, we only need the latter if this is a new rec group
-        // that hasn't been registered before. Therefore, we only eagerly create
-        // the hash-consing canonicalized version, and while we lazily
-        // canonicalize for runtime usage in this engine, we must still eagerly
-        // clone and set aside the original, non-canonicalized types for that
-        // potential engine canonicalization eventuality.
-        let mut non_canon_types = TryVec::with_capacity(types.len())?;
+        // that hasn't been registered before. Borrow the originals until the
+        // lookup completes, so a hit needs neither a second deep copy of the
+        // types nor a temporary vector to hold that copy. In particular, unique
+        // modules can share most of their types with already-loaded modules.
         let hash_consing_key = WasmRecGroup {
             types: types
-                .zip(iter_entity_range(range.clone()))
-                .map(|(ty, module_index)| {
+                .map(|ty| {
                     let mut ty = ty?;
-                    non_canon_types
-                        .push((module_index, ty.try_clone()?))
-                        .expect("reserved capacity");
                     ty.canonicalize_for_hash_consing(range.clone(), &mut |idx| {
                         debug_assert!(idx < range.clone().start);
                         map[idx]
@@ -905,6 +910,11 @@ impl TypeRegistryInner {
             Ok(entry.clone())
         } else {
             log::trace!("hash-consing map miss: making new registration");
+            // Keep the original module reference domain for runtime
+            // canonicalization. All fallible copies happen before registration
+            // mutates the registry, just as on the previous eager-copy path.
+            let non_canon_types = non_canon_types()?;
+            debug_assert_eq!(non_canon_types.len(), iter_entity_range(range.clone()).len());
             self.register_new_rec_group(gc_runtime, map, range, hash_consing_key, non_canon_types)
         }
     }
@@ -1465,7 +1475,9 @@ impl TypeRegistryInner {
         let range = ModuleInternedTypeIndex::from_bits(u32::MAX - 1)
             ..ModuleInternedTypeIndex::from_bits(u32::MAX);
 
-        self.register_rec_group(gc_runtime, &map, range, iter::once(Ok(ty)))
+        self.register_rec_group(gc_runtime, &map, range.clone(), iter::once(ty.try_clone()), || {
+            iter::once(Ok((range.start, ty))).try_collect()
+        })
     }
 
     /// Unregister all of a type collection's rec groups.
