@@ -1,4 +1,8 @@
-# Global records in deferred bodies
+# Global records in deferred bodies (8171d719 checkpoint)
+
+This describes the initial all-name checkpoint. The current deferred policy is
+narrowed to loop-read names; assignments remain generic. See
+[Deferred loop readers](lazy-loop-records.md) for that policy and its evidence.
 
 Deferred compilation now applies the same `global_records` pass as eager
 program units. Previously `compile_lazy_unit` stopped after table lowering and

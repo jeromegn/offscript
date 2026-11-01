@@ -3030,17 +3030,19 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
-    // Match finish_unit: only after every pass that recognizes the generic
-    // global-read shape. These helpers retain per-instance records guarded by
-    // the runtime epoch; lexical names absent from this body's view take the
-    // existing null-record fallback. They add no canonical names or data.
+    // After every pass that recognizes generic global reads, as finish_unit.
+    // Deferred batches keep readers only for names read inside loops, so
+    // one-shot names do not add local globals/helpers/native metadata.
+    let mut record_census = None;
     if crate::global_records::offered(
         |name| manifest.functions.get(name).is_some(),
         |name| manifest.globals.get(name).is_some(),
     ) {
-        time("global records", || {
-            crate::global_records::run(&mut module, None, &translator.global_lexical_names)
+        let reads = crate::lazy::stats().then(|| crate::global_records::read_census(&module, &translator.global_lexical_names));
+        let stats = time("global records", || {
+            crate::global_records::loop_reads(&mut module, &translator.global_lexical_names)
         });
+        record_census = reads.map(|reads| (reads, stats));
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
@@ -3078,6 +3080,13 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic)?;
     let wasm = crate::wasm_names::prune(wasm)?;
+    if let Some(((names, sites), stats)) = record_census {
+        match crate::global_records::reader_wasm_stats(&wasm) {
+            Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
+                request.batch, stats.names, stats.sites, stats.names * 2),
+            Err(error) => eprintln!("ferroscript-lazy-records: batch {} census error {error}", request.batch),
+        }
+    }
     let dependencies = if let Some(lookups) = lookups {
         let mut offsets = lookups.borrow_mut();
         // These direct keys reach outer-binding lowering without an add_data
@@ -4124,7 +4133,7 @@ mod tests {
                 // Include the actual mutation fixture: direct eval anywhere
                 // in its initial script would prevent global-name proof and
                 // make a semantic-only lazy replay vacuous for this pass.
-                let source = format!("{}\nfunction lazyRecordInherited() {{ return lazyRecordExternal; }}",
+                let source = format!("{}\nfunction lazyRecordInherited(n) {{ var value; for (var i = 0; i < n; i++) value = lazyRecordExternal; return value; }}\nfunction lazyRecordCold() {{ return lazyRecordColdExternal; }}",
                     include_str!("../tests/js/lazy-global-records.js"));
                 let artifact = runtime.compile_lazy_program(&[&source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
                 let program = artifact.lazy_program.context("deferred global body")?;
@@ -4183,7 +4192,13 @@ mod tests {
                 for text in ["Math", "lazyRecordProperty", "lazyRecordShadow"] {
                     assert!(functions.contains(&format!("fs_global_read_{}", key(text))), "actual {text} reader must be optimized");
                 }
-                assert!(functions.contains(&format!("fs_global_put_{}", key("lazyRecordShadow"))), "actual shadow writer must be optimized");
+                assert!(!functions.contains(&format!("fs_global_read_{}", key("lazyRecordColdExternal"))), "one-shot reads must not add a helper");
+                assert!(!globals.contains(&format!("fs_global_record_{}", key("lazyRecordColdExternal"))), "one-shot reads must not retain a record");
+                assert!(!functions.iter().any(|name| ["fs_global_put_", "fs_global_resolve_", "fs_global_reference_get_"].iter().any(|prefix|
+                    name.strip_prefix(prefix).is_some_and(|suffix| suffix.parse::<i32>().is_ok()))), "deferred assignments stay generic");
+                let (helpers, bytes) = crate::global_records::reader_wasm_stats(&compiled.unit.wasm)?;
+                assert_eq!(helpers, 4, "three fixture loop names plus the inherited loop name");
+                assert!(bytes > 0, "diagnostic census counts encoded reader bodies");
                 Ok(())
             }).unwrap();
         }

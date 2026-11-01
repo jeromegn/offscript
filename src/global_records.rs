@@ -92,6 +92,91 @@ where
 /// whose records would always be null (their reads and writes keep the
 /// runtime's calls).
 pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>) -> Stats {
+    rewrite(module, program, lexical, None)
+}
+
+/// Deferred batches pay for their own helpers, globals and native metadata.
+/// Reserve readers for names that have a read inside a structured loop; reuse
+/// that reader at all reads of the same name in the batch. Assignments keep the
+/// runtime path, avoiding three more helpers for a possibly one-shot write.
+/// This is a static repetition heuristic, not a claim that the loop executes.
+pub(crate) fn loop_reads(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Stats {
+    let mut names = BTreeSet::new();
+    for function in module.functions() {
+        collect_loop_reads(&function.body.borrow(), false, lexical, &mut names);
+    }
+    if names.is_empty() { return Stats::default(); }
+    rewrite(module, None, lexical, Some(&names))
+}
+
+fn collect_loop_reads(list: &[W], in_loop: bool, lexical: &BTreeSet<i32>, names: &mut BTreeSet<i32>) -> usize {
+    let mut sites = 0;
+    if in_loop {
+        for pair in list.windows(2) {
+            if let [W::I32Const(name), W::Call(callee)] = pair
+                && callee == READ && *name > 0 && !lexical.contains(name)
+            {
+                names.insert(*name);
+                sites += 1;
+            }
+        }
+    }
+    for instruction in list {
+        let nested_loop = in_loop || matches!(instruction, W::Loop { .. });
+        crate::late_cleanup::for_each_list(instruction, |nested| sites += collect_loop_reads(nested, nested_loop, lexical, names));
+    }
+    sites
+}
+
+/// Compile-time diagnostics only: potential generic reads before selection.
+pub(crate) fn read_census(module: &WatModule, lexical: &BTreeSet<i32>) -> (usize, usize) {
+    let mut names = BTreeSet::new();
+    let sites = module.functions().into_iter().map(|function| {
+        collect_loop_reads(&function.body.borrow(), true, lexical, &mut names)
+    }).sum();
+    (names.len(), sites)
+}
+
+/// Compile-time diagnostics only. Encoded locals/instructions of generated
+/// reader definitions, excluding body-length prefixes and other metadata.
+pub(crate) fn reader_wasm_stats(wasm: &[u8]) -> anyhow::Result<(usize, usize)> {
+    use wasmparser::{KnownCustom, Name, Parser, Payload, TypeRef};
+    let mut imported = 0;
+    let mut bodies = Vec::new();
+    let mut readers = BTreeSet::new();
+    for payload in Parser::new(0).parse_all(wasm) {
+        match payload? {
+            Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    if matches!(import?.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) { imported += 1; }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let range = body.range();
+                bodies.push(usize::try_from(range.end - range.start)?);
+            }
+            Payload::CustomSection(section) => {
+                if let KnownCustom::Name(names) = section.as_known() {
+                    for name in names {
+                        if let Name::Function(names) = name? {
+                            for name in names {
+                                let name = name?;
+                                if name.name.strip_prefix("fs_global_read_").is_some_and(|suffix| suffix.parse::<i32>().is_ok_and(|key| key > 0)) {
+                                    readers.insert(name.index);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(readers.into_iter().filter_map(|index| index.checked_sub(imported).and_then(|i| bodies.get(i as usize)))
+        .fold((0, 0), |(count, bytes), size| (count + 1, bytes + size)))
+}
+
+fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>, reads: Option<&BTreeSet<i32>>) -> Stats {
     let mut stats = Stats::default();
     let mut names = BTreeMap::<i32, Uses>::new();
     for function in module.functions_mut() {
@@ -101,8 +186,8 @@ pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>, le
             continue;
         }
         let mut references = BTreeSet::new();
-        global_references(&function.body.borrow(), &mut references);
-        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, stats: &mut stats };
+        if reads.is_none() { global_references(&function.body.borrow(), &mut references); }
+        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, reads, stats: &mut stats };
         rewrite.list(&mut function.body.borrow_mut());
     }
     for (&name, uses) in &names {
@@ -155,6 +240,9 @@ struct Rewrite<'a> {
     names: &'a mut BTreeMap<i32, Uses>,
     references: &'a BTreeSet<String>,
     lexical: &'a BTreeSet<i32>,
+    // None is the existing eager policy (all reads and assignments). Some
+    // selects read names only; assignment-reference operations stay generic.
+    reads: Option<&'a BTreeSet<i32>>,
     stats: &'a mut Stats,
 }
 
@@ -167,6 +255,7 @@ impl Rewrite<'_> {
                     if let Some(&W::I32Const(name)) = out.last()
                         && name > 0
                         && !self.lexical.contains(&name)
+                        && self.reads.is_none_or(|names| names.contains(&name))
                     {
                         out.pop();
                         out.push(W::call(format!("${}", reader(name))));
@@ -175,7 +264,7 @@ impl Rewrite<'_> {
                         continue;
                     }
                 }
-                W::Call(callee) if callee == RESOLVE => {
+                W::Call(callee) if callee == RESOLVE && self.reads.is_none() => {
                     if let Some(&W::I32Const(name)) = out.last()
                         && name > 0
                         && !self.lexical.contains(&name)
@@ -188,7 +277,7 @@ impl Rewrite<'_> {
                     }
                 }
                 // `local.get $reference; i32.const name; call $fs_get_binding_reference`
-                W::Call(callee) if callee == REFERENCE_GET => {
+                W::Call(callee) if callee == REFERENCE_GET && self.reads.is_none() => {
                     if let [.., W::LocalGet(reference), W::I32Const(name)] = out.as_slice()
                         && *name > 0
                         && !self.lexical.contains(name)
@@ -205,7 +294,7 @@ impl Rewrite<'_> {
                 // `local.get $reference; i32.const name; <value>; call
                 // $fs_put_binding_reference`, the value a local read (that
                 // numeric_locals may box, `local.get $n; call $fs_box_number`).
-                W::Call(callee) if callee == REFERENCE_PUT => {
+                W::Call(callee) if callee == REFERENCE_PUT && self.reads.is_none() => {
                     let at = (out.len().saturating_sub(4)..out.len().saturating_sub(1)).rev().find(|&at| {
                         at > 0
                             && matches!(&out[at], W::I32Const(name) if *name > 0 && !self.lexical.contains(name))
@@ -388,4 +477,65 @@ fn write_function(name: i32) -> WatFunction {
         W::global_set(epoch(name)),
     ]);
     function
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(loop_body: bool) -> WatModule {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("fixture");
+        let body = vec![
+            W::i32_const(37), W::call(READ), W::Drop,
+            W::i32_const(43), W::call(READ), W::Drop,
+        ];
+        function.add_instruction(if loop_body {
+            W::r#loop("$again", vec![W::i32_const(1), W::r#if(body, None)])
+        } else { W::block("$once", Default::default(), body) });
+        function.add_instructions(vec![
+            W::i32_const(37), W::call(READ), W::Drop,
+            W::i32_const(41), W::call(READ), W::Drop,
+            W::i32_const(37), W::call(RESOLVE), W::local_set("$reference"),
+            W::local_get("$reference"), W::i32_const(37), W::call(REFERENCE_GET), W::Drop,
+            W::local_get("$reference"), W::i32_const(37), W::local_get("$value"), W::call(REFERENCE_PUT),
+        ]);
+        module.add_function(function);
+        module
+    }
+
+    #[test]
+    fn deferred_records_select_loop_read_names_without_assignment_helpers() {
+        let lexical = BTreeSet::from([43]);
+        let mut deferred = fixture(true);
+        let stats = loop_reads(&mut deferred, &lexical);
+        assert_eq!((stats.names, stats.sites, stats.assignments), (1, 2, 0));
+        assert_eq!(deferred.globals.len(), 2);
+        assert_eq!(deferred.functions().len(), 2, "one original function and one reader");
+        assert!(deferred.get_function(&reader(37)).is_some());
+        assert!(deferred.get_function(&reader(41)).is_none());
+        assert!(deferred.get_function(&reader(43)).is_none());
+        let body = deferred.get_function("fixture").unwrap().body.borrow();
+        for name in [RESOLVE, REFERENCE_GET, REFERENCE_PUT] {
+            assert!(body.iter().any(|w| matches!(w, W::Call(callee) if callee == name)));
+        }
+        drop(body);
+
+        // The eager API still handles cold reads and assignment references.
+        let mut eager = fixture(true);
+        let stats = run(&mut eager, None, &lexical);
+        assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 3));
+        assert!(eager.get_function(&reader(41)).is_some());
+        assert!(eager.get_function(&writer(37)).is_some());
+        assert!(eager.get_function(&reader(43)).is_none());
+    }
+
+    #[test]
+    fn deferred_records_without_loops_keep_generic_reads_and_no_roots() {
+        let mut module = fixture(false);
+        let stats = loop_reads(&mut module, &BTreeSet::new());
+        assert_eq!((stats.names, stats.sites, stats.assignments), (0, 0, 0));
+        assert!(module.globals.is_empty());
+        assert_eq!(module.functions().len(), 1);
+    }
 }

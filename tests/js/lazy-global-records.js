@@ -2,7 +2,11 @@
 function lazyRecordCheck(value, message) {
   if (!value) throw new Error(message);
 }
-function lazyReadMath(value) { return Math.imul(value, 3); }
+function lazyReadMath(value) {
+  var result;
+  for (var index = 0; index < 2; index++) result = Math.imul(value, 3);
+  return result;
+}
 var lazyOriginalMath = Math;
 lazyRecordCheck(lazyReadMath(7) === 21, 'initial builtin record');
 globalThis.Math = { imul: function (a, b) { return a + b; } };
@@ -13,13 +17,17 @@ Object.defineProperty(globalThis, 'Math', {
   get: function () { lazyMathGets++; return lazyOriginalMath; }
 });
 lazyRecordCheck(lazyReadMath(7) === 21 && lazyReadMath(8) === 24, 'builtin accessor');
-lazyRecordCheck(lazyMathGets === 2, 'each read calls accessor');
+lazyRecordCheck(lazyMathGets === 4, 'each loop read calls accessor');
 Object.defineProperty(globalThis, 'Math', {
   configurable: true, writable: true, value: lazyOriginalMath
 });
 
 globalThis.lazyRecordProperty = 11;
-function lazyReadProperty() { return lazyRecordProperty; }
+function lazyReadProperty() {
+  var result, index = 0;
+  while (index++ < 2) result = lazyRecordProperty;
+  return result;
+}
 lazyRecordCheck(lazyReadProperty() === 11, 'own data property');
 delete globalThis.lazyRecordProperty;
 var lazyOldPrototype = Object.getPrototypeOf(globalThis);
@@ -36,7 +44,11 @@ Object.setPrototypeOf(globalThis, lazyOldPrototype);
 // A later script in the integrated regression declares this configurable
 // property as a global lexical, after these bodies have cached its record.
 globalThis.lazyRecordShadow = 17;
-function lazyReadShadow() { return lazyRecordShadow; }
+function lazyReadShadow() {
+  var result, index = 0;
+  do { result = lazyRecordShadow; } while (++index < 2);
+  return result;
+}
 function lazyWriteShadow(value) { lazyRecordShadow = value; }
 lazyRecordCheck(lazyReadShadow() === 17, 'before later lexical declaration');
 lazyWriteShadow(18);
