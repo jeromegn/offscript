@@ -805,10 +805,13 @@ impl TypeRegistryInner {
         trace_info.reserve(types.wasm_types().len())?;
 
         for (_rec_group_index, module_group) in types.rec_groups() {
+            let original_singleton = (iter_entity_range(module_group.clone()).len() == 1)
+                .then(|| &types[module_group.start]);
             let entry = self.register_rec_group(
                 gc_runtime,
                 map,
                 module_group.clone(),
+                original_singleton,
                 iter_entity_range(module_group.clone()).map(|ty| types[ty].try_clone()),
                 || {
                     iter_entity_range(module_group.clone())
@@ -861,6 +864,10 @@ impl TypeRegistryInner {
     ///   group. This is used to determine which type references inside this rec
     ///   group are inter- vs intra-group.
     ///
+    /// * `original_singleton`: When supplied, this must be the original sole
+    ///   type yielded by `types`. A key with no indexed type references can be
+    ///   borrowed directly because canonicalization would leave it unchanged.
+    ///
     /// * `types`: The types defined within this rec group. Must have the same
     ///   length as `range`.
     /// * `non_canon_types`: Produces the original types and their module indices
@@ -873,6 +880,7 @@ impl TypeRegistryInner {
         gc_runtime: Option<&dyn GcRuntime>,
         map: &TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
         range: Range<ModuleInternedTypeIndex>,
+        original_singleton: Option<&WasmSubType>,
         types: impl ExactSizeIterator<Item = Result<WasmSubType, OutOfMemory>>,
         non_canon_types: impl FnOnce() -> Result<
             TryVec<(ModuleInternedTypeIndex, WasmSubType)>,
@@ -881,6 +889,7 @@ impl TypeRegistryInner {
     ) -> Result<RecGroupEntry, OutOfMemory> {
         log::trace!("registering rec group of length {}", types.len());
         debug_assert_eq!(iter_entity_range(range.clone()).len(), types.len());
+        debug_assert!(original_singleton.is_none() || types.len() == 1);
 
         // We need two different canonicalization of this rec group: one for
         // hash-consing and another for runtime usage within this
@@ -892,7 +901,8 @@ impl TypeRegistryInner {
         // A singleton needs no heap allocation for the key's outer slice on a
         // hit. This scratch enum is local to registration; retained entries and
         // the hash table's element layout remain unchanged.
-        enum Key {
+        enum Key<'a> {
+            Borrowed(&'a WasmSubType),
             Singleton(WasmSubType),
             Multiple(Box<[WasmSubType]>),
         }
@@ -904,12 +914,22 @@ impl TypeRegistryInner {
             });
             Ok(ty)
         });
-        let key = if canonical_types.len() == 1 {
+        // TypeTrace covers supertypes and all nested concrete type references.
+        // Reject every indexed reference, regardless of its index domain. With
+        // none, hash-cons canonicalization is the identity operation, so borrow
+        // the exact existing key without copying its signature/field buffer.
+        // This is a transient borrow of ModuleTypes, not a registry cache.
+        let key = if let Some(ty) = original_singleton
+            .filter(|ty| ty.trace::<_, ()>(&mut |_| Err(())).is_ok())
+        {
+            Key::Borrowed(ty)
+        } else if canonical_types.len() == 1 {
             Key::Singleton(canonical_types.next().unwrap()?)
         } else {
             Key::Multiple(canonical_types.try_collect::<Box<[_]>, OutOfMemory>()?)
         };
         let key_types: &[WasmSubType] = match &key {
+            Key::Borrowed(ty) => core::slice::from_ref(*ty),
             Key::Singleton(ty) => core::slice::from_ref(ty),
             Key::Multiple(types) => types,
         };
@@ -934,6 +954,7 @@ impl TypeRegistryInner {
             log::trace!("hash-consing map miss: making new registration");
             let hash_consing_key = WasmRecGroup {
                 types: match key {
+                    Key::Borrowed(ty) => try_new::<Box<_>>([ty.try_clone()?])?,
                     Key::Singleton(ty) => try_new::<Box<_>>([ty])?,
                     Key::Multiple(types) => types,
                 },
@@ -1503,7 +1524,7 @@ impl TypeRegistryInner {
         let range = ModuleInternedTypeIndex::from_bits(u32::MAX - 1)
             ..ModuleInternedTypeIndex::from_bits(u32::MAX);
 
-        self.register_rec_group(gc_runtime, &map, range.clone(), iter::once(ty.try_clone()), || {
+        self.register_rec_group(gc_runtime, &map, range.clone(), None, iter::once(ty.try_clone()), || {
             iter::once(Ok((range.start, ty))).try_collect()
         })
     }

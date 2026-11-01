@@ -949,3 +949,71 @@ fn native_startup_funcrefs_preserve_traps_and_host_errors() {
         assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "f").unwrap().call(&mut store, ()).unwrap(), 42);
     }
 }
+
+#[test]
+fn native_registry_borrowed_singletons_preserve_full_keys() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    // Flat and Frozen have no indexed references but differ in field mutability.
+    // BrandA/B also have none, but their distinct positions in a multi-member
+    // recursion group must prevent a singleton-key shortcut.
+    let types = r#"
+      (type $Flat (struct (field (mut i32)) (field anyref)))
+      (type $Frozen (struct (field i32) (field anyref)))
+      (rec (type $BrandA (struct (field i64)))
+           (type $BrandB (struct (field i64))))
+      (type $Identity (func (param i32 anyref externref funcref)
+                            (result i32 anyref externref funcref)))"#;
+    let provider = Module::new(&engine, format!(r#"(module {types}
+      (func (export "flat") (result (ref $Flat))
+        (struct.new $Flat (i32.const 20) (ref.i31 (i32.const 7))))
+      (func (export "brand") (result (ref $BrandA))
+        (struct.new $BrandA (i64.const 5)))
+      (func (export "wrong_brand") (result (ref $BrandB))
+        (struct.new $BrandB (i64.const 5)))
+      (func (export "identity") (type $Identity)
+        (param i32 anyref externref funcref) (result i32 anyref externref funcref)
+        (local.get 0) (local.get 1) (local.get 2) (local.get 3)))"#))
+        .unwrap().serialize().unwrap();
+    let consumer = Module::new(&engine, format!(r#"(module
+      (type $padding (array f64)) {types}
+      (import "p" "flat" (func $flat (result (ref $Flat))))
+      (import "p" "brand" (func $brand (result (ref $BrandA))))
+      (import "p" "identity" (func $identity (type $Identity)))
+      (func (export "check") (result i32)
+        (local $value (ref $Flat))
+        (local.set $value (call $flat))
+        (if (ref.test (ref $Frozen) (local.get $value)) (then unreachable))
+        (if (ref.test (ref $BrandB) (call $brand)) (then unreachable))
+        (struct.set $Flat 0 (local.get $value) (i32.const 35))
+        (call $identity
+          (struct.get $Flat 0 (local.get $value))
+          (struct.get $Flat 1 (local.get $value))
+          (ref.null extern) (ref.null func))
+        (drop) (drop)
+        (i31.get_s (ref.cast (ref i31)))
+        (i32.add)))"#)).unwrap().serialize().unwrap();
+    for anchored in [false, true] {
+        // SAFETY: both immutable artifacts were serialized above by this engine.
+        let anchor = anchored.then(|| unsafe { Module::deserialize(&engine, &provider) }.unwrap());
+        for _ in 0..3 {
+            let provider = unsafe { Module::deserialize(&engine, &provider) }.unwrap();
+            let consumer = unsafe { Module::deserialize(&engine, &consumer) }.unwrap();
+            let mut store = Store::new(&engine, ());
+            let source = Instance::new(&mut store, &provider, &[]).unwrap();
+            let flat = source.get_func(&mut store, "flat").unwrap();
+            let brand = source.get_func(&mut store, "brand").unwrap();
+            let wrong_brand = source.get_func(&mut store, "wrong_brand").unwrap();
+            let identity = source.get_func(&mut store, "identity").unwrap();
+            assert!(Instance::new(&mut store, &consumer,
+                &[flat.into(), wrong_brand.into(), identity.into()]).is_err());
+            let linked = Instance::new(&mut store, &consumer,
+                &[flat.into(), brand.into(), identity.into()]).unwrap();
+            drop(provider);
+            drop(consumer);
+            store.gc(None).unwrap();
+            assert_eq!(linked.get_typed_func::<(), i32>(&mut store, "check").unwrap()
+                .call(&mut store, ()).unwrap(), 42);
+        }
+        drop(anchor);
+    }
+}
