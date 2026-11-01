@@ -1117,6 +1117,17 @@ fn fnv(units: impl Iterator<Item = u16>) -> u32 {
     units.fold(0x811c_9dc5_u32, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(16_777_619))
 }
 
+/// The runtime's UTF-16 hash, also used for request-local native name hashes.
+/// A hash only selects a probe/filter position; membership still checks text.
+pub(crate) fn name_hash(text: &[u8]) -> u32 {
+    fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
+}
+
+fn hashed_names<'a>(names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone)
+    -> impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone {
+    names.map(|(offset, text)| (offset, text, name_hash(text)))
+}
+
 /// The names a unit can make canonical, given the runtime's filter of
 /// strings that property maps interned under map-local keys (at `filter` in
 /// `data`): `None` for all of them, which is the usual case; otherwise all
@@ -1153,16 +1164,42 @@ fn interned_names_with_values<'a>(
     data: &[u8],
     filter: usize,
     names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
-    mut is_value: impl FnMut(u32) -> bool,
+    is_value: impl FnMut(u32) -> bool,
 ) -> std::result::Result<Option<Vec<(u32, &'a [u8])>>, String> {
+    filter_interned_names(data, filter, names,
+        |(offset, text)| (offset, text, name_hash(text)), is_value)
+}
+
+fn interned_hashed_names_with_values<'a>(
+    data: &[u8],
+    filter: usize,
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
+    is_value: impl FnMut(u32) -> bool,
+) -> std::result::Result<Option<Vec<(u32, &'a [u8], u32)>>, String> {
+    filter_interned_names(data, filter, names, |name| name, is_value)
+}
+
+fn filter_interned_names<'a, N: Copy>(
+    data: &[u8],
+    filter: usize,
+    names: impl ExactSizeIterator<Item = N> + Clone,
+    mut details: impl FnMut(N) -> (u32, &'a [u8], u32),
+    mut is_value: impl FnMut(u32) -> bool,
+) -> std::result::Result<Option<Vec<N>>, String> {
+    if names.len() == 0 { return Ok(None); }
+    let bits = data.get(filter..).and_then(|tail| tail.get(..FILTER_BYTES))
+        .ok_or_else(|| "interned name filter out of bounds".to_owned())?;
+    // Most stores never exhaust run-time canonicalization. With no map-local
+    // text, there is no per-name filter work (or lazy hash computation) to do.
+    if bits.iter().all(|byte| *byte == 0) { return Ok(None); }
     let units = |bytes: &[u8]| bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
-    let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
-    let mut kept: Option<Vec<(u32, &'a [u8])>> = None;
-    for (index, (offset, bytes)) in names.clone().enumerate() {
-        let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+    let set = |bit: u32| bits[bit as usize >> 3] & (1 << (bit & 7)) != 0;
+    let mut kept: Option<Vec<N>> = None;
+    for (index, name) in names.clone().enumerate() {
+        let (offset, bytes, hash) = details(name);
         if !(set(hash & 0xffff) && set(hash >> 16)) {
             if let Some(kept) = &mut kept {
-                kept.push((offset, bytes));
+                kept.push(name);
             }
             continue;
         }
@@ -1177,6 +1214,9 @@ fn interned_names_with_values<'a>(
 /// Per-store link state for dynamic units, kept in the host's store data.
 pub(crate) struct State {
     runtime: wasmtime::Instance,
+    /// Stable runtime exports and temporary import storage belong to this
+    /// store, never a cached Module or another runtime instance.
+    imports: RuntimeImports,
     variant: Variant,
     options: crate::JavascriptOptions,
     /// Entries of units already linked, by kind and source, so a program
@@ -1225,6 +1265,7 @@ impl State {
     ) -> Self {
         Self {
             runtime,
+            imports: RuntimeImports::default(),
             variant,
             options,
             linked: Default::default(),
@@ -1244,6 +1285,119 @@ impl State {
             #[cfg(test)]
             lazy_translation_attempts: 0,
         }
+    }
+}
+
+const IMPORT_CACHE_ENTRIES: usize = 1024;
+const IMPORT_CACHE_NAME_BYTES: usize = 64 * 1024;
+const IMPORT_SCRATCH_ENTRIES: usize = 1024;
+
+/// Wasmtime already caches export handles. This cache avoids repeating its
+/// name-to-atom-to-export lookup for imports shared by different units. It
+/// stores handles, not the current value of an exported mutable global.
+#[derive(Default)]
+struct RuntimeImports {
+    runtime: Option<wasmtime::Instance>,
+    limit: usize,
+    exports: std::collections::HashMap<Box<str>, wasmtime::Extern>,
+    name_bytes: usize,
+    scratch: Vec<wasmtime::Extern>,
+}
+
+impl RuntimeImports {
+    fn recycle(&mut self, mut imports: Vec<wasmtime::Extern>) {
+        imports.clear();
+        // A unit may repeat an import arbitrarily often. Do not retain that
+        // unit's peak allocation for the remainder of the store's lifetime.
+        if imports.capacity() <= IMPORT_SCRATCH_ENTRIES && imports.capacity() > self.scratch.capacity() {
+            self.scratch = imports;
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+        runtime: wasmtime::Instance,
+        module: &wasmtime::Module,
+        cache: bool,
+    ) -> Result<Vec<wasmtime::Extern>> {
+        if self.runtime != Some(runtime) {
+            self.exports.clear();
+            self.name_bytes = 0;
+            self.runtime = Some(runtime);
+            self.limit = runtime.module(store.as_context()).exports().len().min(IMPORT_CACHE_ENTRIES);
+        }
+        let mut imports = std::mem::take(&mut self.scratch);
+        let descriptors = module.imports();
+        imports.reserve_exact(descriptors.len());
+        let census = crate::timings::enabled();
+        let mut resolved = 0;
+        let result = (|| {
+            for import in descriptors {
+                let name = import.name();
+                if cache && let Some(value) = self.exports.get(name) {
+                    imports.push(value.clone());
+                    continue;
+                }
+                let value = runtime.get_export(&mut *store, name)
+                    .with_context(|| format!("runtime lacks {name}"))?;
+                if census { resolved += 1; }
+                if cache && self.exports.len() < self.limit && name.len() <= IMPORT_CACHE_NAME_BYTES - self.name_bytes {
+                    self.name_bytes += name.len();
+                    self.exports.insert(name.into(), value.clone());
+                }
+                imports.push(value);
+            }
+            Ok(())
+        })();
+        if census {
+            eprintln!("[timings] runtime imports: total {}, cached {}, resolved {resolved}, retained {} entries/{} capacity, {} name bytes, {} argument capacity, Extern {} bytes",
+                imports.len(), imports.len().saturating_sub(resolved), self.exports.len(), self.exports.capacity(),
+                self.name_bytes, imports.capacity(), std::mem::size_of::<wasmtime::Extern>());
+        }
+        match result {
+            Ok(()) => Ok(imports),
+            Err(error) => {
+                self.recycle(imports);
+                Err(error)
+            }
+        }
+    }
+}
+
+fn runtime_imports(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    module: &wasmtime::Module,
+) -> Result<Vec<wasmtime::Extern>> {
+    let (managed, mut imports) = {
+        let mut context = store.as_context_mut();
+        let state = context.data_mut().dynamic.as_mut();
+        let managed = state.as_ref().is_some_and(|state| state.runtime == runtime);
+        let imports = match state.filter(|state| state.runtime == runtime) {
+            Some(state) => std::mem::take(&mut state.imports),
+            None => RuntimeImports::default(),
+        };
+        (managed, imports)
+    };
+    // Export lookup cannot execute guest code. Restore the context before
+    // Instance::new, which can execute a start function and reenter the host.
+    let result = imports.resolve(store, runtime, module, managed);
+    if managed {
+        store.as_context_mut().data_mut().dynamic.as_mut().unwrap().imports = imports;
+    }
+    result
+}
+
+fn recycle_runtime_imports(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    imports: Vec<wasmtime::Extern>,
+) {
+    if let Some(state) = store.as_context_mut().data_mut().dynamic.as_mut().filter(|state| state.runtime == runtime) {
+        // Nested instantiation may have returned a scratch buffer meanwhile;
+        // keep the larger bounded one without disturbing its export cache.
+        state.imports.recycle(imports);
     }
 }
 
@@ -1628,14 +1782,14 @@ fn compile_lazy(
             let available = arena_bounds(caller, runtime).ok()?.1 - data_start;
             let engine = caller.engine().clone();
             cache.load(&engine, available as usize, |record| {
-                validate_native_names(caller, runtime, memory, record.names(), record.dependencies()).unwrap_or(false)
+                validate_native_names(caller, runtime, memory, record.hashed_names(), record.dependencies()).unwrap_or(false)
             })
         }) {
             lookup_time += lookup.elapsed();
             #[cfg(test)]
             { caller.data_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
-            let entry = link_unit_with_names(caller, runtime, memory, cached.record.data(), cached.record.names(),
+            let entry = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
                 &cached.module, |offset| cached.record.is_value(offset))?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
@@ -1774,10 +1928,22 @@ fn link_unit_with_names<'a>(
     module: &wasmtime::Module,
     values: impl FnMut(u32) -> bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
+    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), module, values)
+}
+
+fn link_unit_with_hashed_names<'a>(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    data: &[u8],
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
+    module: &wasmtime::Module,
+    values: impl FnMut(u32) -> bool,
+) -> std::result::Result<wasmtime::Func, Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
-    let checked = interned_names_with_values(memory.data(&*caller), filter, names.clone(), values);
+    let checked = interned_hashed_names_with_values(memory.data(&*caller), filter, names.clone(), values);
     let filtered = match checked {
         Ok(names) => names,
         Err(name) => {
@@ -1791,19 +1957,13 @@ fn link_unit_with_names<'a>(
         .write(&mut *caller, data_start as usize, data)
         .map_err(|error| Failure::Trap(error.into()))?;
     match filtered {
-        Some(ref filtered) => register_names(caller, runtime, memory, filtered.iter().copied())?,
-        None => register_names(caller, runtime, memory, names)?,
+        Some(ref filtered) => register_hashed_names(caller, runtime, memory, filtered.iter().copied())?,
+        None => register_hashed_names(caller, runtime, memory, names)?,
     }
-    let mut imports = Vec::with_capacity(module.imports().len());
-    for import in module.imports() {
-        imports.push(
-            runtime
-                .get_export(&mut *caller, import.name())
-                .with_context(|| format!("runtime lacks {}", import.name()))?,
-        );
-    }
-    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports))
-        .map_err(convert)?;
+    let imports = runtime_imports(caller, runtime, module)?;
+    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports));
+    recycle_runtime_imports(caller, runtime, imports);
+    let instance = instance.map_err(convert)?;
     let entry = instance
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
@@ -2449,7 +2609,7 @@ fn validate_native_names<'a>(
     caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
-    names: impl Iterator<Item = (u32, &'a [u8])>,
+    names: impl Iterator<Item = (u32, &'a [u8], u32)>,
     dependencies: impl Iterator<Item = (u32, &'a [u8])>,
 ) -> Result<bool> {
     let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
@@ -2464,24 +2624,22 @@ fn validate_native_names<'a>(
         count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
     let linked = CanonicalNames { data, table: table as usize, count: count as usize, index,
         slots: if indexed == count { slots } else { 0 } };
-    let find = |text: &[u8]| -> Result<Option<u32>> {
-        let hash = if baseline.slots != 0 || linked.slots != 0 {
-            fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
-        } else { 0 };
+    let find = |text: &[u8], hash: u32| -> Result<Option<u32>> {
         Ok(match baseline.find(text, hash)? { Some(offset) => Some(offset), None => linked.find(text, hash)? })
     };
     // Runtime-static dependencies are immutable under the build/runtime key.
     // Recorded dependencies are precisely the store layer's positive lookups,
     // including Program.free keys that bypass the translator's data lookup.
     for (offset, text) in dependencies {
-        if find(text)? != Some(offset) { return Ok(false); }
+        let hash = if baseline.slots != 0 || linked.slots != 0 { name_hash(text) } else { 0 };
+        if find(text, hash)? != Some(offset) { return Ok(false); }
     }
     // A previous negative lookup emitted this new segment. If its text became
     // canonical meanwhile, fresh translation would use that different offset.
     // Check value-only names too; linking may exclude them via the map-local
     // filter, but treating a new canonical collision as a miss is always safe.
-    for (_, text) in names {
-        if find(text)?.is_some() { return Ok(false); }
+    for (_, text, hash) in names {
+        if find(text, hash)?.is_some() { return Ok(false); }
     }
     Ok(true)
 }
@@ -2531,6 +2689,15 @@ fn register_names<'a>(
     memory: wasmtime::Memory,
     names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
 ) -> Result<()> {
+    register_hashed_names(caller, runtime, memory, hashed_names(names))
+}
+
+fn register_hashed_names<'a>(
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
+) -> Result<()> {
     if names.len() == 0 {
         return Ok(());
     }
@@ -2550,7 +2717,7 @@ fn register_names<'a>(
     }
     if first != 0 {
         let last = read_u32(memory.data(&*caller), table + 4 + (first - 1) * 8)?;
-        ensure!(names.clone().all(|(offset, _)| offset > last), "names out of order");
+        ensure!(names.clone().all(|(offset, _, _)| offset > last), "names out of order");
     }
     // The ordered table: count, then (offset, length) pairs by offset.
     let capacity = global_i32(caller, runtime, "fs_unit_names_capacity")? as usize;
@@ -2571,13 +2738,13 @@ fn register_names<'a>(
     {
         let data = memory.data_mut(&mut *caller);
         let entries = data.get_mut(table + 4 + first * 8..table + 4 + count * 8).context("name table out of bounds")?;
-        for (entry, (offset, name)) in entries.chunks_exact_mut(8).zip(names.clone()) {
+        for (entry, (offset, name, _)) in entries.chunks_exact_mut(8).zip(names.clone()) {
             entry[..4].copy_from_slice(&offset.to_le_bytes());
             entry[4..].copy_from_slice(&(name.len() as u32 / 2).to_le_bytes());
         }
         data.get_mut(table..table + 4).context("name table out of bounds")?.copy_from_slice(&(count as u32).to_le_bytes());
     }
-    if let Some(existing) = &mut existing { existing.extend(names.clone().map(|(offset, text)| (offset, text.to_vec()))); }
+    if let Some(existing) = &mut existing { existing.extend(names.clone().map(|(offset, text, _)| (offset, text.to_vec()))); }
     caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().names =
         existing.map(|existing| (table as u32, count as u32, std::sync::Arc::new(existing)));
     // The hash index exists when the runtime looks names up by hash.
@@ -2586,7 +2753,7 @@ fn register_names<'a>(
         return Ok(());
     }
     let state_count = global_i32(caller, runtime, "fs_unit_index_count")? as usize;
-    if state_count != 0 && (count * 2) <= size {
+    if state_count != 0 && state_count == first && (count * 2) <= size {
         let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
         insert(caller, memory, index, size, names)?;
     } else {
@@ -2615,11 +2782,10 @@ fn insert<'a>(
     memory: wasmtime::Memory,
     index: usize,
     size: usize,
-    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
+    names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
 ) -> Result<()> {
     let data = memory.data_mut(&mut *caller);
-    for (offset, name) in names {
-        let hash = fnv(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+    for (offset, name, hash) in names {
         insert_name(data, index, size, offset, name.len() as u32 / 2, hash)?;
     }
     Ok(())
@@ -2656,6 +2822,124 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_import_context_dynamic_and_lazy_helpers() {
+        use crate::units::{Variant, testing};
+        let source = format!("var importResolutionDynamic = true;\n{}", include_str!("../tests/js/runtime-import-resolution.js"));
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let eager = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile(&[&source, "__fsDrain();"], |_, _| {})
+            }).unwrap();
+            let lazy = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert!(lazy.lazy_program.as_ref().unwrap().functions() >= 3);
+            for artifact in [eager, lazy] {
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                let output = String::from_utf8(store.data().stdout.clone()).unwrap();
+                assert!(matches!(result, Ok(0)), "{result:?}; {output}");
+                assert_eq!(output, "runtime import resolution ok\n");
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_import_context_preserves_types_runtime_identity_and_nested_storage() {
+        use super::{State, runtime_imports, recycle_runtime_imports};
+        use crate::units::{Variant, testing};
+        let engine = testing::engine();
+        let provider = wasmtime::Module::new(engine, r#"(module
+            (func (export "func/identity") (param i32) (result i32) local.get 0)
+            (global (export "global/value") (mut i32) (i32.const 7)))"#).unwrap();
+        let unit = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "global/value" (global $value (mut i32)))
+            (import "runtime" "func/identity" (func $identity (param i32) (result i32)))
+            (func (export "read") (result i32) global.get $value call $identity))"#).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let first = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(first, Variant::Script, Default::default())));
+        let outer = runtime_imports(&mut store, first, &unit).unwrap();
+        assert_eq!(store.data().dynamic.as_ref().unwrap().imports.exports.len(), 2);
+        // Simulate a start function requesting another unit while outer's
+        // arguments remain live. Its scratch return cannot overwrite outer.
+        let nested = runtime_imports(&mut store, first, &unit).unwrap();
+        let inner = wasmtime::Instance::new(&mut store, &unit, &nested).unwrap();
+        recycle_runtime_imports(&mut store, first, nested);
+        let linked = wasmtime::Instance::new(&mut store, &unit, &outer).unwrap();
+        recycle_runtime_imports(&mut store, first, outer);
+        first.get_global(&mut store, "global/value").unwrap().set(&mut store, wasmtime::Val::I32(41)).unwrap();
+        for instance in [inner, linked] {
+            assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 41);
+        }
+        let wrong = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "global/value" (global i64)))"#).unwrap();
+        let imports = runtime_imports(&mut store, first, &wrong).unwrap();
+        assert!(wasmtime::Instance::new(&mut store, &wrong, &imports).is_err(), "cached exports still receive full type checks");
+        recycle_runtime_imports(&mut store, first, imports);
+        let absent = wasmtime::Module::new(engine, r#"(module
+            (import "runtime" "missing" (func)))"#).unwrap();
+        assert!(runtime_imports(&mut store, first, &absent).unwrap_err().to_string().contains("runtime lacks missing"));
+        let second = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        let imports = runtime_imports(&mut store, second, &unit).unwrap();
+        let fresh = wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+        recycle_runtime_imports(&mut store, second, imports);
+        assert_eq!(fresh.get_typed_func::<(), i32>(&mut store, "read").unwrap().call(&mut store, ()).unwrap(), 7,
+            "another runtime uses its own exports rather than the State cache");
+        assert_eq!(store.data().dynamic.as_ref().unwrap().imports.runtime, Some(first));
+    }
+
+    #[test]
+    fn runtime_import_context_bounds_duplicate_scratch_and_names() {
+        use super::{State, runtime_imports, recycle_runtime_imports, IMPORT_SCRATCH_ENTRIES, IMPORT_CACHE_NAME_BYTES};
+        use crate::units::{Variant, testing};
+        let engine = testing::engine();
+        let provider = wasmtime::Module::new(engine, r#"(module (global (export "global/value") i32 (i32.const 7)))"#).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        let repeated = format!("(module {})", r#"(import "runtime" "global/value" (global i32))"#.repeat(IMPORT_SCRATCH_ENTRIES + 1));
+        let unit = wasmtime::Module::new(engine, repeated).unwrap();
+        let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+        wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+        assert!(imports.capacity() > IMPORT_SCRATCH_ENTRIES);
+        recycle_runtime_imports(&mut store, runtime, imports);
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert_eq!(cache.exports.len(), 1);
+        assert_eq!(cache.scratch.capacity(), 0, "oversized scratch is dropped");
+        let long = "x".repeat(IMPORT_CACHE_NAME_BYTES + 1);
+        let provider = wasmtime::Module::new(engine, format!("(module (global (export \"{long}\") i32 (i32.const 1)))")).unwrap();
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        let unit = wasmtime::Module::new(engine, format!("(module (import \"runtime\" \"{long}\" (global i32)))")).unwrap();
+        for _ in 0..2 {
+            let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+            wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+            recycle_runtime_imports(&mut store, runtime, imports);
+        }
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert!(cache.exports.is_empty(), "long names retain the ordinary resolution fallback");
+        assert_eq!(cache.name_bytes, 0);
+        let count = super::IMPORT_CACHE_ENTRIES + 1;
+        let provider = format!("(module {})", (0..count).map(|i| format!(
+            "(global (export \"global/value{i}\") i32 (i32.const {i}))")).collect::<String>());
+        let provider = wasmtime::Module::new(engine, provider).unwrap();
+        let runtime = wasmtime::Instance::new(&mut store, &provider, &[]).unwrap();
+        store.data_mut().dynamic = Some(Box::new(State::new(runtime, Variant::Script, Default::default())));
+        let unit = format!("(module {})", (0..count).map(|i| format!(
+            "(import \"runtime\" \"global/value{i}\" (global i32))")).collect::<String>());
+        let unit = wasmtime::Module::new(engine, unit).unwrap();
+        for _ in 0..2 {
+            let imports = runtime_imports(&mut store, runtime, &unit).unwrap();
+            wasmtime::Instance::new(&mut store, &unit, &imports).unwrap();
+            recycle_runtime_imports(&mut store, runtime, imports);
+        }
+        let cache = &store.data().dynamic.as_ref().unwrap().imports;
+        assert_eq!(cache.exports.len(), super::IMPORT_CACHE_ENTRIES);
+        assert!(cache.name_bytes <= IMPORT_CACHE_NAME_BYTES);
+        assert_eq!(cache.scratch.capacity(), 0);
+    }
+
     #[test]
     fn lazy_runtime_name_allocator_preserves_eager_layout_and_failed_growth() {
         use crate::units::{Variant, testing};
@@ -2908,6 +3192,8 @@ mod tests {
             .map(|(i, text)| (100 + i as u32 * 32, text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())).collect();
         let mut filter = vec![0_u8; 8192];
         assert!(super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |_| panic!("empty filter")).unwrap().is_none());
+        assert!(super::interned_hashed_names_with_values(&filter, 0,
+            [()].into_iter().map(|_| panic!("empty filter needs no names")), |_| panic!("empty filter needs no value metadata")).unwrap().is_none());
         let hash = super::fnv(names[1].1.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])));
         for bit in [hash & 0xffff, hash >> 16] { filter[bit as usize >> 3] |= 1 << (bit & 7); }
         let mut tested = Vec::new();
@@ -2919,7 +3205,99 @@ mod tests {
         assert_eq!(kept.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [names[0].0, names[2].0]);
         assert_eq!(kept[0].1.as_ptr(), names[0].1.as_ptr());
         assert_eq!(kept[1].1.as_ptr(), names[2].1.as_ptr());
+        let hashed = super::interned_hashed_names_with_values(&filter, 0,
+            super::hashed_names(super::borrowed_names(&names)), |offset| offset == names[1].0).unwrap().unwrap();
+        assert_eq!(hashed.iter().map(|(offset, text, hash)| (*offset, *text, *hash)).collect::<Vec<_>>(),
+            [(&names[0]), (&names[2])].map(|(offset, text)| (*offset, text.as_slice(), super::name_hash(text))));
         assert_eq!(super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |_| false).unwrap_err(), "map-local-value");
+    }
+
+    #[test]
+    fn lazy_native_warm_name_aliases_match_fresh_translation() {
+        use crate::units::{Variant, testing};
+        let source = format!("// warm name aliases process {}\n{}\n\
+            var dynamicRead = Function('object', 'return object[\"warm-name-32\"]');\n\
+            check(dynamicRead(namesObject) === 34, 'dynamic compiler name view');", std::process::id(),
+            include_str!("../tests/js/lazy-warm-names.js"));
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert!(!artifact.lazy_program.as_ref().unwrap().functions.is_empty());
+            for visit in 0..2 {
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0, "visit={visit}, options={options:?}");
+                let state = store.data().dynamic.as_ref().unwrap();
+                if visit == 0 { assert!(state.lazy_translation_attempts > 0); }
+                else {
+                    assert!(state.lazy_native_hits > 0);
+                    assert_eq!(state.lazy_translation_attempts, 0, "actual native-hit replay");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_native_large_name_index_resize_misses_then_reuses_safely() {
+        use crate::units::{Variant, testing};
+        let options = crate::JavascriptOptions::default();
+        let declarations = (0..256).map(|i| format!("var nativeResizeSeed{i};")).collect::<String>();
+        let source = format!("// large resize boundary process {}\nvar nativeNameResizeExternalDriver = true;\n{declarations}\n{}",
+            std::process::id(), include_str!("../tests/js/lazy-warm-name-resize.js"));
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+        }).unwrap();
+        assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+        let mut placements = [None, None];
+        for (visit, append) in [false, false, true, true].into_iter().enumerate() {
+            let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            let memory = runtime.get_memory(&mut store, "memory").unwrap();
+            let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
+            assert!(initial_count >= 256, "exercise the actual spare-index path");
+            let setter = format!("var resizeKey = 'native-resize-key-' + '7'.repeat({}); var resizeTarget = {{}}; resizeTarget[resizeKey] = 1;", usize::from(append));
+            let mut entries = Vec::new();
+            for driver in [setter.as_str(), "print(nativeNameResizeBody());"] {
+                let unit = super::compile_script_unit(&mut store, driver).unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                entries.push(super::link_script_unit(&mut store, &unit, &module).unwrap());
+            }
+            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+            let old_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+            let (_, count) = super::name_table(&mut store, runtime, memory).unwrap();
+            let threshold = slots / 2;
+            assert!(threshold > count as usize);
+            let mut fillers = Vec::new();
+            for i in count as usize..threshold {
+                let bytes = super::utf16(&format!("native-resize-filler-{i}"));
+                let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                memory.write(&mut store, offset as usize, &bytes).unwrap();
+                fillers.push((offset, bytes));
+            }
+            super::register_names(&mut store, runtime, memory, super::borrowed_names(&fillers)).unwrap();
+            assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize, threshold);
+            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap(), old_index);
+            let start = super::arena(&mut store, memory, 65_536).unwrap();
+            let (_, end) = super::arena_bounds(&mut store, runtime).unwrap();
+            assert_eq!(start % 65_536, 0);
+            super::set_arena(&mut store, runtime, start + 80, end).unwrap();
+            entries[0].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize,
+                threshold + usize::from(append), "one new runtime key crosses the actual half-load boundary");
+            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() != old_index, append);
+            let (cursor, _) = super::arena_bounds(&mut store, runtime).unwrap();
+            let placement = super::aligned_lazy_start(cursor, end, 16_384).unwrap();
+            let index = usize::from(append);
+            assert_eq!(*placements[index].get_or_insert(placement), placement);
+            if append { assert_ne!(Some(placement), placements[0], "resize genuinely changes the data base"); }
+            entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(store.data().stdout, b"17|resize-deferred-result\n");
+            let state = store.data().dynamic.as_ref().unwrap();
+            assert_eq!(state.lazy_native_hits, visit % 2, "unchanged placement reuses; resized placement first misses");
+            assert_eq!(state.lazy_translation_attempts, 1 - visit % 2);
+        }
     }
 
     #[test]
@@ -2927,7 +3305,8 @@ mod tests {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let fields = (0..128).map(|i| format!("nativeIndexField{i}:{i}")).collect::<Vec<_>>().join(",");
-            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
+            let reserve = (0..128).map(|i| format!("var initialIndexSpare{i};")).collect::<String>();
+            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; {reserve} function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
             let artifact = crate::units::on_compiler_thread(|| {
                 crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
                     &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
@@ -2937,7 +3316,10 @@ mod tests {
                 assert_eq!(result.unwrap(), 0);
                 let memory = runtime.get_memory(&mut store, "memory").unwrap();
                 let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
-                assert!(initial_count >= 128);
+                assert!(initial_count >= 256);
+                let initial_table = super::global_i32(&mut store, runtime, "fs_unit_names").unwrap() as usize;
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_names_capacity").unwrap(), 0);
+                let original_table = memory.data(&store)[initial_table..initial_table + 4 + initial_count as usize * 8].to_vec();
                 assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
                     if options.optimize_lookups { initial_count } else { 0 }, "initial index, {options:?}");
                 if options.optimize_lookups {
@@ -2954,9 +3336,35 @@ mod tests {
                     memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
                     let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new() };
-                    assert!(super::validate_native_names(&mut store, runtime, memory, super::borrowed_names(&empty.names), super::borrowed_names(&names)).unwrap());
+                    assert!(super::validate_native_names(&mut store, runtime, memory, super::hashed_names(super::borrowed_names(&empty.names)), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                }
+                let original_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                for (i, text) in ["native-first-append", "native-stale-rebuild"].into_iter().enumerate() {
+                    if i == 1 && options.optimize_lookups {
+                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
+                        let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                        memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
+                        super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                    }
+                    let bytes = super::utf16(text);
+                    let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                    memory.write(&mut store, offset as usize, &bytes).unwrap();
+                    super::register_names(&mut store, runtime, memory, [(offset, bytes.as_slice())].into_iter()).unwrap();
+                    assert_eq!(&memory.data(&store)[initial_table..initial_table + original_table.len()], original_table,
+                        "never append into source metadata's original ordered table");
+                    if options.optimize_lookups {
+                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                        if i == 0 { assert_eq!(index, original_index, "first append reuses the uniquely owned spare index"); }
+                        else {
+                            assert_ne!(index, original_index, "stale nonzero count must rebuild");
+                            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                            let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize + 2).unwrap();
+                            let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index: index as usize, slots };
+                            for (offset, text) in names { assert_eq!(view.find(&text, super::name_hash(&text)).unwrap(), Some(offset)); }
+                        }
+                    }
                 }
                 let driver = super::compile_script_unit(&mut store,
                     "for(var i=0;i<260;i++) nativeIndexObject['runtime-native-index-'+i]=i; print(nativeIndexBody()); print(nativeIndexObject['runtime-native-index-'+259]);").unwrap();

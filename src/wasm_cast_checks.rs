@@ -706,3 +706,314 @@ fn checks_hold_without_inlining() {
 fn checks_hold_unoptimized() {
     run_all(&engine(wasmtime::Inlining::No, OptLevel::None));
 }
+
+// Repeated native loads must preserve recursion-group member identity and
+// cross-group references, including when a group's module indices differ.
+// A and B have the same layout but occupy distinct positions in one group.
+const REGISTRY_TYPES: &str = r#"
+  (rec
+    (type $A (struct (field (mut (ref null $B)))))
+    (type $B (struct (field (mut (ref null $A))))))
+  (type $Base (sub (struct (field i32))))
+  (type $Child (sub $Base (struct (field i32) (field i64))))
+  (type $As (array (mut (ref null $A))))
+  (type $Factory (func (result (ref $A))))
+"#;
+
+fn native_registry_artifacts(engine: &Engine) -> (Vec<u8>, Vec<u8>) {
+    let provider = format!(r#"(module {REGISTRY_TYPES}
+      (func (export "make") (type $Factory) (result (ref $A))
+        (struct.new $A (ref.null $B)))
+      (func (export "wrong") (result (ref $B))
+        (struct.new $B (ref.null $A))))"#);
+    let consumer = format!(r#"(module
+      (type $padding (array i64))
+      {REGISTRY_TYPES}
+      (import "provider" "make" (func $make (type $Factory)))
+      (func (export "check") (result i32)
+        (local $a (ref $A)) (local $as (ref $As))
+        (local.set $a (call $make))
+        (local.set $as (array.new $As (local.get $a) (i32.const 1)))
+        (i32.add
+          (i32.add
+            (ref.test (ref $A) (local.get $a))
+            (i32.shl (ref.test (ref $B) (local.get $a)) (i32.const 1)))
+          (i32.add
+            (i32.shl (ref.test (ref $Base)
+              (struct.new $Child (i32.const 3) (i64.const 5))) (i32.const 2))
+            (i32.shl (ref.test (ref $A)
+              (array.get $As (local.get $as) (i32.const 0))) (i32.const 3))))))"#);
+    (
+        Module::new(engine, provider).unwrap().serialize().unwrap(),
+        Module::new(engine, consumer).unwrap().serialize().unwrap(),
+    )
+}
+
+fn check_native_registry_pair(engine: &Engine, provider: &[u8], consumer: &[u8]) {
+    // SAFETY: both byte slices were serialized by this test using a compatible
+    // engine. They are private immutable bytes, not arbitrary native input.
+    let provider = unsafe { Module::deserialize(engine, provider) }.unwrap();
+    let consumer = unsafe { Module::deserialize(engine, consumer) }.unwrap();
+    let mut store = Store::new(engine, ());
+    let source = Instance::new(&mut store, &provider, &[]).unwrap();
+    let make = source.get_func(&mut store, "make").unwrap();
+    let wrong = source.get_func(&mut store, "wrong").unwrap();
+    assert!(Instance::new(&mut store, &consumer, &[wrong.into()]).is_err(),
+        "same-layout recursion-group members must not match");
+    let linked = Instance::new(&mut store, &consumer, &[make.into()]).unwrap();
+    drop(provider);
+    drop(consumer);
+    store.gc(None).unwrap();
+    assert_eq!(linked.get_typed_func::<(), i32>(&mut store, "check").unwrap()
+        .call(&mut store, ()).unwrap(), 13);
+}
+
+#[test]
+fn native_registry_reloads_preserve_recursive_types() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    let (provider, consumer) = native_registry_artifacts(&engine);
+    // With a live anchor, the repeated groups hit the registry. Without it,
+    // each iteration also exercises unregistration and fresh registration.
+    for anchored in [true, false] {
+        let anchor = anchored.then(|| {
+            // SAFETY: the artifact was produced above by this engine.
+            unsafe { Module::deserialize(&engine, &provider) }.unwrap()
+        });
+        for _ in 0..3 {
+            check_native_registry_pair(&engine, &provider, &consumer);
+        }
+        drop(anchor);
+    }
+    // Registration uses the actual receiving engine's type indices.
+    let other_engine = self::engine(wasmtime::Inlining::No, OptLevel::None);
+    check_native_registry_pair(&other_engine, &provider, &consumer);
+}
+
+#[test]
+fn native_registry_concurrent_registration_and_drop() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    let (provider, consumer) = native_registry_artifacts(&engine);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..6 {
+                    check_native_registry_pair(&engine, &provider, &consumer);
+                }
+            });
+        }
+    });
+}
+
+// Passive element initialization calls ref.func once for every element,
+// including duplicate and imported references. The startup path must select
+// the same code as later exports/ref.func, without changing function identity.
+const STARTUP_FUNCREFS: &str = r#"(module
+  (type $F (func (param i32) (result i32)))
+  (import "host" "add3" (func $host (type $F)))
+  (import "wasm" "add4" (func $foreign (type $F)))
+  (table (export "table") 8 funcref)
+  (func $add (export "add") (type $F) (param i32) (result i32)
+    (i32.add (local.get 0) (i32.const 1)))
+  (func $hidden (type $F) (param i32) (result i32)
+    (i32.add (local.get 0) (i32.const 2)))
+  (global $same (ref $F) (ref.func $add))
+  (global $started (export "started") (mut i32) (i32.const 0))
+  (elem (i32.const 0) func $add $add $host $foreign)
+  (elem $passive (ref $F)
+    (ref.func $hidden) (ref.func $add) (ref.func $hidden) (ref.func $foreign))
+  (func $start
+    (table.init $passive (i32.const 4) (i32.const 0) (i32.const 4))
+    (global.set $started (i32.add
+      (i32.add
+        (call_indirect (type $F) (i32.const 10) (i32.const 0))
+        (call_indirect (type $F) (i32.const 10) (i32.const 2)))
+      (i32.add
+        (call_indirect (type $F) (i32.const 10) (i32.const 4))
+        (call_indirect (type $F) (i32.const 10) (i32.const 7))))))
+  (start $start)
+  (func (export "run") (param $index i32) (param $value i32) (result i32)
+    (call_indirect (type $F) (local.get $value) (local.get $index)))
+  (func (export "same") (result (ref $F)) (global.get $same))
+  (func (export "hidden") (result (ref $F)) (ref.func $hidden))
+  (func (export "host_ref") (result (ref $F)) (ref.func $host))
+  (func (export "foreign_ref") (result (ref $F)) (ref.func $foreign))
+  (func (export "drop") (elem.drop $passive))
+  (func (export "copy") (param i32)
+    (table.init $passive (i32.const 4) (i32.const 0) (local.get 0))))"#;
+
+#[test]
+fn native_startup_funcrefs_preserve_identity_and_imports() {
+    for exports_only in [false, true] {
+        let mut config = crate::runtime_config();
+        config.compiler_inlining(wasmtime::Inlining::No);
+        config.cranelift_opt_level(OptLevel::None);
+        config.ferroscript_host_entries_for_exports_only(exports_only);
+        let engine = Engine::new(&config).unwrap();
+        let provider = Module::new(&engine, r#"(module
+          (func (export "add4") (param i32) (result i32)
+            (i32.add (local.get 0) (i32.const 4))))"#).unwrap();
+        let bytes = Module::new(&engine, STARTUP_FUNCREFS).unwrap().serialize().unwrap();
+        let mut foreign_store = Store::new(&engine, 0usize);
+        let foreign_host = wasmtime::Func::wrap(&mut foreign_store, |x: i32| x + 3);
+        for _ in 0..3 {
+            // SAFETY: private bytes serialized above by this engine.
+            let module = unsafe { Module::deserialize(&engine, &bytes) }.unwrap();
+            let mut store = Store::new(&engine, 0usize);
+            let foreign = Instance::new(&mut store, &provider, &[]).unwrap()
+                .get_func(&mut store, "add4").unwrap();
+            let host = wasmtime::Func::wrap(&mut store, |mut caller: Caller<'_, usize>, x: i32| {
+                *caller.data_mut() += 1;
+                x + 3
+            });
+            assert!(Instance::new(&mut store, &module, &[foreign_host.into(), foreign.into()]).is_err());
+            assert_eq!(*store.data(), 0, "wrong-store imports must fail before startup");
+            let instance = Instance::new(&mut store, &module, &[host.into(), foreign.into()]).unwrap();
+            drop(module); // The instance and Store must pin the selected code.
+            assert_eq!(*store.data(), 1);
+            assert_eq!(instance.get_global(&mut store, "started").unwrap().get(&mut store).unwrap_i32(), 50);
+            let table = instance.get_table(&mut store, "table").unwrap();
+            let add = instance.get_func(&mut store, "add").unwrap();
+            let same = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "same").unwrap();
+            let hidden = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "hidden").unwrap();
+            let host_ref = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "host_ref").unwrap();
+            let foreign_ref = instance.get_typed_func::<(), wasmtime::Func>(&mut store, "foreign_ref").unwrap();
+            let run = instance.get_typed_func::<(i32, i32), i32>(&mut store, "run").unwrap();
+            let mut pointers = Vec::new();
+            for index in 0..8 {
+                pointers.push(table.get(&mut store, index).unwrap().unwrap_func().unwrap().to_raw(&mut store));
+            }
+            assert_eq!(pointers[0], pointers[1]);
+            assert_eq!(pointers[0], pointers[5]);
+            assert_eq!(pointers[0], add.to_raw(&mut store));
+            // Imports are copied into instance-local VMFunctionImport records;
+            // their raw addresses need not equal the source handles' addresses.
+            assert_eq!(pointers[2], host_ref.call(&mut store, ()).unwrap().to_raw(&mut store));
+            assert_eq!(pointers[3], foreign_ref.call(&mut store, ()).unwrap().to_raw(&mut store));
+            assert_eq!(pointers[3], pointers[7]);
+            assert_eq!(pointers[4], pointers[6]);
+            assert_ne!(pointers[0], pointers[4]);
+            for _ in 0..8 {
+                assert_eq!(same.call(&mut store, ()).unwrap().to_raw(&mut store), pointers[0]);
+                assert_eq!(hidden.call(&mut store, ()).unwrap().to_raw(&mut store), pointers[4]);
+                for (index, addend) in [1, 1, 3, 4, 2, 1, 2, 4].into_iter().enumerate() {
+                    assert_eq!(run.call(&mut store, (index as i32, 20)).unwrap(), 20 + addend);
+                }
+            }
+            // The hidden function has no host entry under exports-only policy;
+            // only Wasm calls it. Exported and imported host entries still work.
+            assert_eq!(add.typed::<i32, i32>(&store).unwrap().call(&mut store, 30).unwrap(), 31);
+            instance.get_typed_func::<(), ()>(&mut store, "drop").unwrap().call(&mut store, ()).unwrap();
+            let copy = instance.get_typed_func::<i32, ()>(&mut store, "copy").unwrap();
+            copy.call(&mut store, 0).unwrap();
+            assert_eq!(trap_of(copy.call(&mut store, 1).unwrap_err()), Trap::TableOutOfBounds);
+            assert_eq!(run.call(&mut store, (4, 30)).unwrap(), 32);
+        }
+        let other_engine = self::engine(wasmtime::Inlining::No, OptLevel::None);
+        let mut other_store = Store::new(&other_engine, ());
+        assert!(Instance::new(&mut other_store, &provider, &[]).is_err());
+    }
+}
+
+#[test]
+fn native_startup_funcrefs_preserve_traps_and_host_errors() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    let trapping = Module::new(&engine, r#"(module
+      (type $F (func)) (table 1 funcref)
+      (func $trap unreachable)
+      (elem $passive func $trap $trap)
+      (func $start
+        (table.init $passive (i32.const 0) (i32.const 1) (i32.const 1))
+        (call_indirect (type $F) (i32.const 0)))
+      (start $start))"#).unwrap();
+    let host_error = Module::new(&engine, r#"(module
+      (type $F (func)) (import "host" "fail" (func $fail))
+      (table 1 funcref) (elem (i32.const 0) func $fail)
+      (func $start (call_indirect (type $F) (i32.const 0)))
+      (start $start))"#).unwrap();
+    let good = Module::new(&engine, r#"(module
+      (func $f (export "f") (result i32) (i32.const 42))
+      (elem func $f $f))"#).unwrap();
+    let mut store = Store::new(&engine, 0usize);
+    let fail = wasmtime::Func::wrap(&mut store, |mut caller: Caller<'_, usize>| -> wasmtime::Result<()> {
+        *caller.data_mut() += 1;
+        wasmtime::bail!("startup host error")
+    });
+    for n in 1..=3 {
+        assert_eq!(trap_of(Instance::new(&mut store, &trapping, &[]).unwrap_err()), Trap::UnreachableCodeReached);
+        let error = Instance::new(&mut store, &host_error, &[fail.into()]).unwrap_err();
+        assert!(format!("{error:#}").contains("startup host error"));
+        assert_eq!(*store.data(), n);
+        let instance = Instance::new(&mut store, &good, &[]).unwrap();
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "f").unwrap().call(&mut store, ()).unwrap(), 42);
+    }
+}
+
+#[test]
+fn native_registry_borrowed_singletons_preserve_full_keys() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    // Flat and Frozen have no indexed references but differ in field mutability.
+    // BrandA/B also have none, but their distinct positions in a multi-member
+    // recursion group must prevent a singleton-key shortcut.
+    let types = r#"
+      (type $Flat (struct (field (mut i32)) (field anyref)))
+      (type $Frozen (struct (field i32) (field anyref)))
+      (rec (type $BrandA (struct (field i64)))
+           (type $BrandB (struct (field i64))))
+      (type $Identity (func (param i32 anyref externref funcref)
+                            (result i32 anyref externref funcref)))"#;
+    let provider = Module::new(&engine, format!(r#"(module {types}
+      (func (export "flat") (result (ref $Flat))
+        (struct.new $Flat (i32.const 20) (ref.i31 (i32.const 7))))
+      (func (export "brand") (result (ref $BrandA))
+        (struct.new $BrandA (i64.const 5)))
+      (func (export "wrong_brand") (result (ref $BrandB))
+        (struct.new $BrandB (i64.const 5)))
+      (func (export "identity") (type $Identity)
+        (param i32 anyref externref funcref) (result i32 anyref externref funcref)
+        (local.get 0) (local.get 1) (local.get 2) (local.get 3)))"#))
+        .unwrap().serialize().unwrap();
+    let consumer = Module::new(&engine, format!(r#"(module
+      (type $padding (array f64)) {types}
+      (import "p" "flat" (func $flat (result (ref $Flat))))
+      (import "p" "brand" (func $brand (result (ref $BrandA))))
+      (import "p" "identity" (func $identity (type $Identity)))
+      (func (export "check") (result i32)
+        (local $value (ref $Flat))
+        (local.set $value (call $flat))
+        (if (ref.test (ref $Frozen) (local.get $value)) (then unreachable))
+        (if (ref.test (ref $BrandB) (call $brand)) (then unreachable))
+        (struct.set $Flat 0 (local.get $value) (i32.const 35))
+        (call $identity
+          (struct.get $Flat 0 (local.get $value))
+          (struct.get $Flat 1 (local.get $value))
+          (ref.null extern) (ref.null func))
+        (drop) (drop)
+        (i31.get_s (ref.cast (ref i31)))
+        (i32.add)))"#)).unwrap().serialize().unwrap();
+    for anchored in [false, true] {
+        // SAFETY: both immutable artifacts were serialized above by this engine.
+        let anchor = anchored.then(|| unsafe { Module::deserialize(&engine, &provider) }.unwrap());
+        for _ in 0..3 {
+            let provider = unsafe { Module::deserialize(&engine, &provider) }.unwrap();
+            let consumer = unsafe { Module::deserialize(&engine, &consumer) }.unwrap();
+            let mut store = Store::new(&engine, ());
+            let source = Instance::new(&mut store, &provider, &[]).unwrap();
+            let flat = source.get_func(&mut store, "flat").unwrap();
+            let brand = source.get_func(&mut store, "brand").unwrap();
+            let wrong_brand = source.get_func(&mut store, "wrong_brand").unwrap();
+            let identity = source.get_func(&mut store, "identity").unwrap();
+            assert!(Instance::new(&mut store, &consumer,
+                &[flat.into(), wrong_brand.into(), identity.into()]).is_err());
+            let linked = Instance::new(&mut store, &consumer,
+                &[flat.into(), brand.into(), identity.into()]).unwrap();
+            drop(provider);
+            drop(consumer);
+            store.gc(None).unwrap();
+            assert_eq!(linked.get_typed_func::<(), i32>(&mut store, "check").unwrap()
+                .call(&mut store, ()).unwrap(), 42);
+        }
+        drop(anchor);
+    }
+}
