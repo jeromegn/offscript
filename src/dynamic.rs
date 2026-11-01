@@ -3010,6 +3010,68 @@ mod tests {
     }
 
     #[test]
+    fn lazy_native_large_name_index_resize_misses_then_reuses_safely() {
+        use crate::units::{Variant, testing};
+        let options = crate::JavascriptOptions::default();
+        let declarations = (0..256).map(|i| format!("var nativeResizeSeed{i};")).collect::<String>();
+        let source = format!("// large resize boundary process {}\nvar nativeNameResizeExternalDriver = true;\n{declarations}\n{}",
+            std::process::id(), include_str!("../tests/js/lazy-warm-name-resize.js"));
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+        }).unwrap();
+        assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 1);
+        let mut placements = [None, None];
+        for (visit, append) in [false, false, true, true].into_iter().enumerate() {
+            let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            let memory = runtime.get_memory(&mut store, "memory").unwrap();
+            let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
+            assert!(initial_count >= 256, "exercise the actual spare-index path");
+            let setter = format!("var resizeKey = 'native-resize-key-' + '7'.repeat({}); var resizeTarget = {{}}; resizeTarget[resizeKey] = 1;", usize::from(append));
+            let mut entries = Vec::new();
+            for driver in [setter.as_str(), "print(nativeNameResizeBody());"] {
+                let unit = super::compile_script_unit(&mut store, driver).unwrap();
+                let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+                entries.push(super::link_script_unit(&mut store, &unit, &module).unwrap());
+            }
+            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+            let old_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+            let (_, count) = super::name_table(&mut store, runtime, memory).unwrap();
+            let threshold = slots / 2;
+            assert!(threshold > count as usize);
+            let mut fillers = Vec::new();
+            for i in count as usize..threshold {
+                let bytes = super::utf16(&format!("native-resize-filler-{i}"));
+                let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                memory.write(&mut store, offset as usize, &bytes).unwrap();
+                fillers.push((offset, bytes));
+            }
+            super::register_names(&mut store, runtime, memory, super::borrowed_names(&fillers)).unwrap();
+            assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize, threshold);
+            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap(), old_index);
+            let start = super::arena(&mut store, memory, 65_536).unwrap();
+            let (_, end) = super::arena_bounds(&mut store, runtime).unwrap();
+            assert_eq!(start % 65_536, 0);
+            super::set_arena(&mut store, runtime, start + 80, end).unwrap();
+            entries[0].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(super::name_table(&mut store, runtime, memory).unwrap().1 as usize,
+                threshold + usize::from(append), "one new runtime key crosses the actual half-load boundary");
+            assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() != old_index, append);
+            let (cursor, _) = super::arena_bounds(&mut store, runtime).unwrap();
+            let placement = super::aligned_lazy_start(cursor, end, 16_384).unwrap();
+            let index = usize::from(append);
+            assert_eq!(*placements[index].get_or_insert(placement), placement);
+            if append { assert_ne!(Some(placement), placements[0], "resize genuinely changes the data base"); }
+            entries[1].call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(store.data().stdout, b"17|resize-deferred-result\n");
+            let state = store.data().dynamic.as_ref().unwrap();
+            assert_eq!(state.lazy_native_hits, visit % 2, "unchanged placement reuses; resized placement first misses");
+            assert_eq!(state.lazy_translation_attempts, 1 - visit % 2);
+        }
+    }
+
+    #[test]
     fn lazy_native_initial_name_index_and_runtime_growth() {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
