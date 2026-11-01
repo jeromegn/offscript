@@ -27,10 +27,13 @@ pub fn compile(scripts: &[&str]) -> Result<Compilation> {
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     super::install_boundary(translator)?;
     let m = &mut translator.module;
-    // Fixed, reused staging: 64 KiB request, 1 MiB reply, 1 MiB inbound event.
+    // Reused 64 KiB request/reply slots; inbound buffers grow only on demand.
     // Codecs allocate guest strings, never a host pointer into a GC object.
-    const REPLY: i32 = 1024 * 1024;
-    const STAGING: i32 = 65536 + REPLY * 2;
+    const REPLY: i32 = 65536;
+    const STAGING: i32 = 65536 + REPLY;
+    for name in ["bp_inbound", "bp_inbound_capacity"] {
+        m.globals.insert(format!("${name}"),Global{name:format!("${name}"),ty:T::I32,mutable:true,init:vec![W::i32_const(0)]});
+    }
     let mut setup = WatFunction::new("bp_install");
     for (name, namespace, entry, console) in [
         ("__ferroDocument", "bowser_document_v1", "call", false),
@@ -66,8 +69,12 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     m.add_function(setup);
     raw(m,"page_init",&[],Some(T::I32),&[],&format!(
         "i32.const 0 i32.const 0 i32.const 4 i32.const {STAGING} call $cabi_realloc global.set $br_memory call $bp_install i32.const 0"));
-    raw(m,"page_alloc",&[("$n",T::I32)],Some(T::I32),&[],&format!(
-        "local.get $n i32.const {REPLY} i32.gt_u if i32.const 0 return end global.get $br_memory i32.const {} i32.add",65536+REPLY));
+    raw(m,"page_alloc",&[("$n",T::I32)],Some(T::I32),&[],
+        "local.get $n i32.const 8388609 i32.gt_u if i32.const 0 return end
+         local.get $n global.get $bp_inbound_capacity i32.gt_u if
+           global.get $bp_inbound global.get $bp_inbound_capacity i32.const 4 local.get $n call $cabi_realloc global.set $bp_inbound
+           local.get $n global.set $bp_inbound_capacity
+         end global.get $bp_inbound");
     raw(m,"page_free",&[("$ptr",T::I32)],None,&[],"");
     raw(m,"page_set_eval_allowed",&[("$allow",T::I32)],None,&[],"");
     raw(m,"page_heap_stats",&[],Some(T::I64),&[],"i64.const 0");

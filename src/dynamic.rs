@@ -1546,6 +1546,7 @@ fn compile<T: crate::embedding::Host>(
         let state = caller.data().ferroscript().dynamic.as_ref().context("dynamic state")?;
         (state.runtime, state.variant, state.options)
     };
+    caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     let kind_and_flags = kind;
     let flags = kind >> 8;
     if kind & 0xff == crate::lazy::LAZY_KIND {
@@ -1553,7 +1554,6 @@ fn compile<T: crate::embedding::Host>(
     }
     let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
     if !caller.data().allow_dynamic(kind) { return Err(Failure::Report(UNSUPPORTED)); }
-    caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     let memory = runtime
         .get_memory(&mut *caller, "memory")
         .context("runtime memory")?;
