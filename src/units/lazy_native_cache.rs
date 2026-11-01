@@ -53,12 +53,13 @@ impl Cache {
         digest.update(batch.to_le_bytes());
         digest.update(data_start.to_le_bytes());
         digest.update((table_length as u64).to_le_bytes());
-        digest.update([u8::from(crate::lazy::full_tier())]);
+        let full_tier = program.full_tier();
+        digest.update([u8::from(full_tier)]);
         digest.update(super::engine_hash(engine).to_le_bytes());
         // The engine's compatibility hash intentionally omits quick compiler
         // optimization/regalloc, since they do not affect module compatibility.
         // Bind actual settings, including custom hosts and the no-quick fallback.
-        if !crate::lazy::full_tier() {
+        if !full_tier {
             digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
         }
         let stem = format!("unit-v{}{current}-B{:x}", super::VERSION, digest.finalize());

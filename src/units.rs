@@ -1334,9 +1334,19 @@ impl LazyIdentity {
 /// exact ordered source bytes. Do not discard this digest after extracting
 /// the registry key: native lookup would have to hash the text again.
 pub(crate) fn lazy_identity(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions) -> LazyIdentity {
+    lazy_identity_for_policy(variant, sources, options, lazy, lazy.coalescing())
+}
+
+fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions, coalescing: bool) -> LazyIdentity {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if coalescing {
+        // A distinct policy family even when this input is ineligible: cache
+        // lookup must not reparse source to decide eligibility. The actual
+        // selected tier/group is also bound by the descriptor/native digest.
+        digest.update(b" bounded-coalesce-full-v1");
+    }
     if let Some(eager) = &lazy.eager {
         let mut eager: Vec<_> = eager.iter().copied().collect();
         eager.sort_unstable();
@@ -1431,7 +1441,8 @@ fn lazy_program(
             batch: 0,
         });
     }
-    let batches = crate::lazy::batches(&mut functions, options.batch_bytes);
+    let mut batches = crate::lazy::batches(&mut functions, options.batch_bytes);
+    let coalesced = crate::lazy::coalesce(&mut functions, &mut batches, options);
     // The key: what the descriptors are a function of.
     let identity = lazy_identity(runtime.variant, sources, runtime.options, options);
     if crate::lazy::stats() {
@@ -1458,7 +1469,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches,
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, functions, free, batches, coalesced,
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -3766,6 +3777,9 @@ fn cached_lazy_module_with_tier(
         crate::script_sources::register(source);
     }
     let program = crate::lazy::decode_identified(&descriptors, identity, &sources)?;
+    // Use the same stable process policy and actual options as the source key.
+    // Descriptor-only recovery separately validates the flagged group itself.
+    if !program.matches_policy(lazy) { return None; }
     let program = crate::lazy::register_verified(program)?;
     crate::load_timings::note("lazy unit: mapped from the cache");
     Some((module, program))
@@ -4036,6 +4050,86 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity() {
+        const CHILD: &str = "FERROSCRIPT_COALESCE_RUN_CHILD";
+        let Ok(mode) = std::env::var(CHILD) else {
+            for enabled in [false, true] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "units::tests::lazy_coalesce_cold_and_native_replay_keep_semantics_and_policy_identity", "--nocapture"])
+                    .env(CHILD, if enabled { "on" } else { "off" })
+                    .env("FERROSCRIPT_COALESCE_TEST_SOURCE", std::process::id().to_string())
+                    .env("FERROSCRIPT_LAZY_COALESCE", if enabled { "1" } else { "0" })
+                    .env_remove("FERROSCRIPT_LAZY_BATCH_BYTES").env_remove("FERROSCRIPT_LAZY_TIER")
+                    .status().unwrap();
+                assert!(status.success());
+            }
+            return;
+        };
+        let selected = mode == "on";
+        let pad = "p".repeat(40_000);
+        let source = format!("// bounded policy process {}\nfunction coalesceOuter(seed) {{ /*{pad}*/ return function inner(x) {{ return seed + x; }}; }}\nfunction coalesceRead(object) {{ /*{pad}*/ return object.value; }}\nfunction coalesceUnused() {{ throw new Error('unused body executed'); }}\nvar closure = coalesceOuter(3); var object = {{value: 5}};\nif (closure(4) !== 7 || coalesceRead(object) !== 5) throw new Error('capture/read');\nobject.value = 11; if (coalesceRead(object) !== 11) throw new Error('mutation');\nif (coalesceOuter.prototype.constructor !== coalesceOuter || closure.name !== 'inner') throw new Error('identity');\nif (closure.toString() !== 'function inner(x) {{ return seed + x; }}' || coalesceOuter.toString().indexOf('{pad}') < 0) throw new Error('source');\nif (eval('closure(5)') !== 8) throw new Error('eval'); print('coalesced ok');", std::env::var("FERROSCRIPT_COALESCE_TEST_SOURCE").unwrap());
+        let computed = format!("// computed policy process {}\nfunction coalesceName(fn) {{ return fn(); }}\nclass CoalesceClass {{ [coalesceName(function nestedKey() {{ /*{pad}*/ return 'go'; }})](x) {{ /*{pad}*/ return x + 1; }} }}\nvar value = new CoalesceClass(); if (value.go(4) !== 5 || value.go.toString().indexOf('nestedKey') < 0) throw new Error('computed method'); print('coalesced ok');", std::env::var("FERROSCRIPT_COALESCE_TEST_SOURCE").unwrap());
+        for (source, overlapping) in [(source, false), (computed, true)] {
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let policy = crate::lazy::LazyOptions::default();
+            assert_eq!(policy.coalescing(), selected);
+            let sources = [&*source, LAZY_DRAIN];
+            let plain_key = lazy_identity_for_policy(Variant::Script, &sources, options, &policy, false);
+            let selected_key = lazy_identity_for_policy(Variant::Script, &sources, options, &policy, true);
+            assert_ne!(plain_key, selected_key);
+            let expected_key = if selected { selected_key } else { plain_key };
+            assert_eq!(lazy_identity(Variant::Script, &sources, options, &policy), expected_key);
+            for batch_bytes in [1, 262_144] {
+                let explicit = crate::lazy::LazyOptions { batch_bytes, ..Default::default() };
+                assert_eq!(lazy_identity(Variant::Script, &sources, options, &explicit),
+                    lazy_identity_for_policy(Variant::Script, &sources, options, &explicit, false));
+            }
+            let engine = testing::engine();
+            assert!(cached_lazy_module_with_tier(engine, &source, options, &policy, LazyBootstrapTier::Full).is_none(),
+                "opposite-policy child artifacts must not satisfy this cold lookup");
+            let artifact = compile_program_lazy(&source, options, &policy).unwrap();
+            let program = artifact.lazy_program.as_ref().unwrap();
+            assert_eq!(program.functions.len(), 3);
+            let merged = selected && !overlapping;
+            assert_eq!(program.batches.len(), if merged { 1 } else { 2 });
+            assert_eq!(program.coalesced, merged);
+            assert_eq!(program.full_tier(), merged);
+            if overlapping {
+                let mut spans: Vec<_> = program.functions.iter().map(|f| (f.candidate.start, f.candidate.end)).collect();
+                spans.sort_unstable();
+                assert!(spans.windows(2).any(|pair| pair[1].0 < pair[0].1), "fixture must contain a real selected overlap");
+                assert_eq!(&crate::lazy::encode(program)[..8], b"FSLAZY01");
+            }
+            assert_eq!(program.input_identity, Some(expected_key));
+            let bytes = crate::lazy::encode(program);
+            let wrong_key = if selected { plain_key } else { selected_key };
+            assert!(crate::lazy::decode_identified(&bytes, wrong_key, &sources).is_none());
+            assert_eq!(crate::lazy::decode_identified(&bytes, expected_key, &sources).unwrap().coalesced, merged);
+            let compiled = cached_lazy_module_for_with_tier(engine, &artifact.wasm, &source, options, &policy, LazyBootstrapTier::Full).unwrap();
+            let linked = testing::linked(Variant::Script, options);
+            for visit in 0..2 {
+                let (module, recovered) = if visit == 0 { (compiled.clone(), program.clone()) } else {
+                    cached_lazy_module_with_tier(engine, &source, options, &policy, LazyBootstrapTier::Full).expect("top native cache hit")
+                };
+                assert_eq!(recovered.coalesced, merged);
+                assert_eq!(recovered.full_tier(), merged);
+                let linker = crate::host::linker(engine).unwrap();
+                let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+                let (instance, unit) = instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+                crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                assert_eq!(store.data().stdout, b"coalesced ok\n");
+                let state = store.data().dynamic.as_ref().unwrap();
+                let requests = if overlapping { 2 } else { 1 };
+                assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts),
+                    if visit == 0 { (0, requests) } else { (requests, 0) }, "cold compilation then true fresh-store native reuse");
+            }
+        }
+        }
+    }
 
     #[test]
     #[cfg(target_os = "linux")]

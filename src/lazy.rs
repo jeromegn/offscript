@@ -92,7 +92,7 @@ pub struct LazyOptions {
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: 64 * 1024, min_bytes: 0, eager: None }
+        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None }
     }
 }
 
@@ -122,6 +122,23 @@ impl LazyOptions {
         }
         Ok(options)
     }
+
+    pub(crate) fn coalescing(&self) -> bool {
+        coalescing_enabled() && self.batch_bytes == DEFAULT_BATCH_BYTES
+    }
+}
+
+const DEFAULT_BATCH_BYTES: usize = 64 * 1024;
+const COALESCE_BYTES: usize = 256 * 1024;
+const COALESCE_FUNCTIONS: usize = 512;
+
+/// Process-stable experimental policy, like the existing Full-tier override.
+/// An explicit batch env setting always retains its ordinary behavior, even
+/// when it spells 65536; each caller's actual options are also checked above.
+fn coalescing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_LAZY_COALESCE").is_ok_and(|value| value == "1")
+        && std::env::var_os("FERROSCRIPT_LAZY_BATCH_BYTES").is_none())
 }
 
 static OUT_OF_PROCESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -702,6 +719,8 @@ pub struct Program {
     /// and where it resolves.
     pub(crate) free: Vec<(i32, Placed)>,
     pub(crate) batches: Vec<Vec<u32>>,
+    /// Validated once when compiled/decoded, never rescanned on a batch call.
+    pub(crate) coalesced: bool,
     /// Exact load input, only when the retained scripts were verified
     /// against it. Descriptor-only recovery keeps the full-text fallback.
     pub(crate) input_identity: Option<crate::units::LazyIdentity>,
@@ -711,7 +730,24 @@ pub struct Program {
 }
 
 impl Program {
+    pub(crate) fn full_tier(&self) -> bool {
+        self.coalesced || full_tier()
+    }
+
+    /// Full-input cache loading knows the caller's actual options. Legacy
+    /// records remain usable for ordinary/ineligible programs; an eligible
+    /// policy request cannot silently recover an unselected legacy record.
+    pub(crate) fn matches_policy(&self, options: &LazyOptions) -> bool {
+        self.matches_coalescing(options.coalescing())
+    }
+
+    fn matches_coalescing(&self, enabled: bool) -> bool {
+        if self.coalesced { enabled }
+        else { !enabled || !coalescible(&self.functions, &self.batches) }
+    }
+
     fn same_definition(&self, other: &Self) -> bool {
+        if self.coalesced != other.coalesced { return false; }
         if matches!((self.input_identity, other.input_identity), (Some(left), Some(right)) if left != right) {
             return false;
         }
@@ -814,6 +850,58 @@ pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>>
     batches
 }
 
+/// Whether the actual deferred bodies can form the bounded single-source
+/// group. The last function is excluded from the threshold test because the
+/// normal grouping starts a new batch *before* the next function, not after it.
+fn coalescible(functions: &[Function], batches: &[Vec<u32>]) -> bool {
+    if functions.len() > COALESCE_FUNCTIONS { return false; }
+    let Some(first) = functions.first() else { return false; };
+    let mut total = 0usize;
+    let mut last_length = 0usize;
+    let mut previous_end = 0;
+    let mut count = 0;
+    // Normal batching already orders IDs by source. Do not assume function-ID
+    // order: computed method names may contain separately deferred functions
+    // whose source ranges overlap the enclosing method. Preserve ordinary
+    // batching for those shapes, both at production and at cached loading.
+    for &id in batches.iter().flatten() {
+        let Some(function) = functions.get(id as usize) else { return false; };
+        let candidate = &function.candidate;
+        if candidate.script != first.candidate.script || candidate.start < previous_end { return false; }
+        let Some(length) = candidate.end.checked_sub(candidate.start).filter(|&n| n != 0) else { return false; };
+        let Some(sum) = total.checked_add(length as usize).filter(|&n| n <= COALESCE_BYTES) else { return false; };
+        total = sum;
+        last_length = length as usize;
+        previous_end = candidate.end;
+        count += 1;
+        if count > functions.len() { return false; }
+    }
+    count == functions.len() && total - last_length >= DEFAULT_BATCH_BYTES
+}
+
+/// Merge the already sorted normal groups only under the explicit policy.
+/// This changes batch ownership, never function IDs or function selection.
+pub(crate) fn coalesce(functions: &mut [Function], batches: &mut Vec<Vec<u32>>, options: &LazyOptions) -> bool {
+    coalesce_selected(functions, batches, options.coalescing())
+}
+
+fn coalesce_selected(functions: &mut [Function], batches: &mut Vec<Vec<u32>>, enabled: bool) -> bool {
+    if !enabled || batches.len() <= 1 || !coalescible(functions, batches) { return false; }
+    let mut merged = Vec::with_capacity(functions.len());
+    for batch in batches.drain(..) { merged.extend(batch); }
+    for function in functions { function.batch = 0; }
+    *batches = vec![merged];
+    true
+}
+
+/// A flagged descriptor must describe the exact bounded sorted partition.
+/// Positive lengths plus nonoverlap reject duplicated IDs; count equality then
+/// proves complete membership. This runs only while decoding, not on calls.
+fn valid_coalesced(functions: &[Function], batches: &[Vec<u32>]) -> bool {
+    batches.len() == 1 && coalescible(functions, batches)
+        && functions.iter().all(|function| function.batch == 0)
+}
+
 #[derive(Default)]
 struct Programs {
     live: HashMap<u64, std::sync::Weak<Program>>,
@@ -885,13 +973,19 @@ pub(crate) fn lookup(key: u64) -> Option<Arc<Program>> {
 }
 
 const MAGIC: &[u8; 8] = b"FSLAZY01";
+const COALESCED_MAGIC: &[u8; 8] = b"FSLAZY02";
 
 /// A program's descriptors as bytes (`decode`), for the cache: everything
 /// but its scripts' text, which a visit registers itself.
 pub(crate) fn encode(program: &Program) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + program.functions.len() * 40 + program.free.len() * 12);
     let u32s = |out: &mut Vec<u8>, values: &[u32]| values.iter().for_each(|value| out.extend(value.to_le_bytes()));
-    out.extend(MAGIC);
+    if program.coalesced {
+        out.extend(COALESCED_MAGIC);
+        out.push(1); // bounded coalescing, hence Full native batches
+    } else {
+        out.extend(MAGIC); // retain default/legacy descriptor bytes exactly
+    }
     out.extend(program.key.to_le_bytes());
     u32s(&mut out, &[program.scripts.len() as u32]);
     for script in &program.scripts {
@@ -949,9 +1043,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         }
     }
     let mut reader = Reader(bytes);
-    if &reader.take::<8>()? != MAGIC {
-        return None;
-    }
+    let magic = reader.take::<8>()?;
+    let coalesced = if &magic == COALESCED_MAGIC {
+        if reader.u8()? != 1 { return None; }
+        true
+    } else if &magic == MAGIC { false } else { return None; };
     let key = reader.u64()?;
     let mut scripts = Vec::new();
     for _ in 0..reader.u32()? {
@@ -961,6 +1057,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0 });
     }
     let count = reader.u32()? as usize;
+    if coalesced && count > COALESCE_FUNCTIONS { return None; }
     let mut functions = Vec::with_capacity(count.min(bytes.len() / 40));
     for _ in 0..count {
         let (script, start, end, start_unit) = (reader.u32()?, reader.u32()?, reader.u32()?, reader.u32()?);
@@ -1009,7 +1106,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
                 && scripts[function.candidate.script as usize].text.get(function.candidate.start as usize..function.candidate.end as usize).is_some()
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
-    valid.then_some(Program { key, scripts, functions, free, batches, input_identity: None, native_digest: OnceLock::new() })
+    if !valid || (coalesced && !valid_coalesced(&functions, &batches)) { return None; }
+    Some(Program { key, scripts, functions, free, batches, coalesced, input_identity: None, native_digest: OnceLock::new() })
 }
 
 /// Decode against the actual load inputs, not only the short registry key.
@@ -1477,7 +1575,149 @@ mod tests {
                 undefined_constant: false, nested: false }
         }).collect();
         super::Program { key: identity.key() as u64, scripts, functions: Vec::new(), free: Vec::new(),
-            batches: Vec::new(), input_identity: Some(identity), native_digest: Default::default() }
+            batches: Vec::new(), coalesced: false, input_identity: Some(identity), native_digest: Default::default() }
+    }
+
+    fn coalesce_fixture(lengths: &[u32]) -> Vec<super::Function> {
+        let mut start = 0;
+        lengths.iter().map(|&length| {
+            let end = start + length;
+            let function = super::Function {
+                candidate: super::Candidate { script: 0, start, end, start_unit: start,
+                    kind: jawsm::lazy::LazyKind::Declaration, global_name: true },
+                enclosing_strict: false, strict: false, expected_arguments: 0, free: (0, 0), batch: 0,
+            };
+            start = end;
+            function
+        }).collect()
+    }
+
+    #[test]
+    fn lazy_coalesce_bounds_and_default_partition() {
+        for (lengths, selected) in [
+            (vec![], false), (vec![65_536], false), (vec![65_535, 1], false),
+            (vec![65_536, 1], true), (vec![131_072, 131_072], true),
+            (vec![131_072, 131_073], false), (vec![128; 512], false),
+            (vec![129; 512], true), (vec![129; 513], false),
+        ] {
+            let mut functions = coalesce_fixture(&lengths);
+            let mut batches = super::batches(&mut functions, 65_536);
+            let original = batches.clone();
+            assert!(!super::coalesce_selected(&mut functions, &mut batches, false));
+            assert_eq!(batches, original, "default partition is unchanged");
+            assert_eq!(super::coalesce_selected(&mut functions, &mut batches, true), selected, "{lengths:?}");
+            if selected {
+                assert!(super::valid_coalesced(&functions, &batches));
+                assert_eq!(batches[0], (0..lengths.len() as u32).collect::<Vec<_>>());
+            } else { assert_eq!(batches, original); }
+        }
+        let mut functions = coalesce_fixture(&[65_536, 1]);
+        functions[1].candidate.script = 1;
+        let mut batches = super::batches(&mut functions, 65_536);
+        assert!(!super::coalesce_selected(&mut functions, &mut batches, true), "never cross scripts");
+        functions[1].candidate.script = 0;
+        functions[0].candidate.end = 0;
+        assert!(!super::coalescible(&functions, &batches), "reject empty/inverted ranges");
+        let mut functions = coalesce_fixture(&[40_000, 40_000, 1]);
+        functions[1].candidate.start = 30_000;
+        let mut batches = super::batches(&mut functions, 65_536);
+        assert!(!super::coalesce_selected(&mut functions, &mut batches, true), "below-cap overlap falls back");
+        let mut shuffled = coalesce_fixture(&[65_536, 1]);
+        shuffled.swap(0, 1);
+        let mut batches = super::batches(&mut shuffled, 65_536);
+        assert!(super::coalesce_selected(&mut shuffled, &mut batches, true));
+        assert_eq!(batches[0], [1, 0], "source order need not equal function-ID order");
+    }
+
+    #[test]
+    fn lazy_coalesce_descriptor_validation_and_legacy_bytes() {
+        let text = "x".repeat(262_145);
+        let mut program = identity_program(&[&text]);
+        let legacy = super::encode(&program);
+        assert_eq!(&legacy[..8], b"FSLAZY01");
+        let recovered = super::decode(&legacy).unwrap();
+        assert!(!recovered.coalesced);
+        assert_eq!(legacy, super::encode(&recovered));
+        program.functions = coalesce_fixture(&[131_072, 131_072]);
+        program.batches = super::batches(&mut program.functions, 65_536);
+        program.coalesced = super::coalesce_selected(&mut program.functions, &mut program.batches, true);
+        assert!(program.coalesced);
+        let bytes = super::encode(&program);
+        assert_eq!(&bytes[..9], b"FSLAZY02\x01");
+        let restored = super::decode(&bytes).unwrap();
+        assert!(restored.coalesced && restored.full_tier());
+        assert!(restored.matches_coalescing(true));
+        assert!(!restored.matches_coalescing(false));
+        assert_eq!(bytes, super::encode(&restored));
+        let mut missing_flag = super::decode(&bytes).unwrap();
+        missing_flag.coalesced = false;
+        assert!(!missing_flag.matches_coalescing(true), "eligible legacy record must not suppress selected Full tier");
+        let mut invalid = bytes.clone(); invalid[8] = 0;
+        assert!(super::decode(&invalid).is_none());
+        invalid[8] = 2;
+        assert!(super::decode(&invalid).is_none());
+        assert!(super::decode(&bytes[..bytes.len() - 1]).is_none());
+        invalid = bytes.clone(); invalid.push(0);
+        assert!(super::decode(&invalid).is_none());
+        program.batches[0] = vec![0, 0];
+        assert!(super::decode(&super::encode(&program)).is_none(), "duplicate/incomplete membership");
+        program.batches[0] = vec![1, 0];
+        assert!(super::decode(&super::encode(&program)).is_none(), "source order");
+        program.batches[0] = vec![0, 1];
+        program.functions[1].candidate.start -= 1;
+        assert!(super::decode(&super::encode(&program)).is_none(), "overlap/oversize");
+        program.functions = coalesce_fixture(&[40_000, 40_000]);
+        program.functions[1].candidate.start = 30_000;
+        assert!(super::decode(&super::encode(&program)).is_none(), "below-cap overlapping flagged ranges");
+        program.coalesced = false;
+        assert!(program.matches_coalescing(true), "legitimate overlap fallback reloads under policy");
+        program.coalesced = true;
+        program.functions = coalesce_fixture(&[129; 513]);
+        program.batches = vec![(0..513).collect()];
+        assert!(super::decode(&super::encode(&program)).is_none(), "function limit before allocation");
+        program.functions = coalesce_fixture(&[65_535, 1]);
+        program.batches = vec![vec![0, 1]];
+        assert!(super::decode(&super::encode(&program)).is_none(), "already a single default batch");
+    }
+
+    #[test]
+    fn lazy_coalesce_cli_explicit_batch_override() {
+        const CHILD: &str = "FERROSCRIPT_COALESCE_TEST_CHILD";
+        if let Ok(expected) = std::env::var(CHILD) {
+            let options = super::LazyOptions::from_env().unwrap();
+            assert_eq!(options.coalescing(), expected == "on");
+            for batch_bytes in [1, 131_072, 262_144] {
+                assert!(!super::LazyOptions { batch_bytes, ..Default::default() }.coalescing());
+            }
+            assert!(super::full_tier(), "explicit Full override still applies");
+            assert!(identity_program(&[""]).full_tier());
+            return;
+        }
+        for override_value in [None, Some("65536"), Some("262144")] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "lazy::tests::lazy_coalesce_cli_explicit_batch_override", "--nocapture"])
+                .env("FERROSCRIPT_LAZY_COALESCE", "1").env("FERROSCRIPT_LAZY_TIER", "full")
+                .env_remove("FERROSCRIPT_LAZY_EAGER")
+                .env_remove("FERROSCRIPT_LAZY_MIN_BYTES").env(CHILD, if override_value.is_none() { "on" } else { "off" });
+            if let Some(value) = override_value { command.env("FERROSCRIPT_LAZY_BATCH_BYTES", value); }
+            else { command.env_remove("FERROSCRIPT_LAZY_BATCH_BYTES"); }
+            assert!(command.status().unwrap().success());
+        }
+    }
+
+    #[test]
+    fn lazy_coalesce_layout_accounting() {
+        #[allow(dead_code)]
+        struct Before {
+            key: u64, scripts: Vec<super::ProgramScript>, functions: Vec<super::Function>,
+            free: Vec<(i32, super::Placed)>, batches: Vec<Vec<u32>>,
+            input_identity: Option<crate::units::LazyIdentity>, native_digest: std::sync::OnceLock<[u8; 32]>,
+        }
+        let before = std::mem::size_of::<Before>();
+        let after = std::mem::size_of::<super::Program>();
+        eprintln!("lazy-coalesce layout: Program {before}->{after} B; LazyOptions {} B", std::mem::size_of::<super::LazyOptions>());
+        assert!(after <= before + std::mem::align_of::<super::Program>());
+        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 3 * std::mem::size_of::<usize>());
     }
 
     #[test]
@@ -1827,7 +2067,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), input_identity: None, native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), functions: Vec::new(), free: Vec::new(), batches: Vec::new(), coalesced: false, input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));
