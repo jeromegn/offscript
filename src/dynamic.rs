@@ -1240,9 +1240,6 @@ pub(crate) struct State {
     /// (`DynamicRequest::names_key`).
     id: u64,
     names_generation: u64,
-    /// Exact positive native-name validations, scoped to this runtime and
-    /// full lazy-program identity. Allocated only after the first success.
-    positive_names: Option<Box<PositiveNames>>,
     /// SHA-256 chained over the table's first `digest_read` entries (offset,
     /// text): a script unit links only into a store whose names are the ones
     /// it was compiled against, including names registered at run time.
@@ -1279,7 +1276,6 @@ impl State {
                 STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             names_generation: 0,
-            positive_names: None,
             names_digest: [0; 32],
             digest_read: 0,
             modules: Default::default(),
@@ -2607,86 +2603,6 @@ impl CanonicalNames<'_> {
     }
 }
 
-const POSITIVE_NAME_SLOTS: usize = 2048;
-
-#[derive(Clone, Copy)]
-struct PositiveNameContext {
-    runtime: Option<wasmtime::Instance>,
-    program: [u8; 32],
-    generation: u64,
-    baseline: (usize, usize, usize, usize),
-    linked: (u32, u32, usize, usize, u32),
-    tail: Option<(u32, u32)>,
-    memory_bytes: usize,
-}
-
-/// The runtime's ordered canonical table is append-only: host and guest
-/// growth copy its prefix, and index rebuilds insert in that same order.
-/// Consequently a successful exact lookup keeps returning the same offset.
-/// This shares link_names/linked units' ownership invariant: arbitrary host
-/// writes to old table entries or index contents are not supported mutations.
-/// No text, record buffer, or Program owner is retained here.
-struct PositiveNames {
-    context: PositiveNameContext,
-    entries: [u64; POSITIVE_NAME_SLOTS],
-    #[cfg(test)]
-    hits: usize,
-}
-
-impl PositiveNames {
-    fn new(context: PositiveNameContext) -> Self {
-        Self { context, entries: [0; POSITIVE_NAME_SLOTS], #[cfg(test)] hits: 0 }
-    }
-
-    fn update(&mut self, next: PositiveNameContext, data: &[u8]) -> Result<()> {
-        let previous = self.context;
-        let reset = previous.runtime != next.runtime || previous.program != next.program || previous.generation != next.generation
-            || previous.baseline != next.baseline || next.memory_bytes < previous.memory_bytes
-            || next.linked.1 < previous.linked.1
-            || (next.linked.1 == previous.linked.1 && next.linked != previous.linked)
-            || if next.linked.1 > previous.linked.1 {
-                // A moved/grown table must preserve its old final entry.
-                // Other prefix entries remain immutable by runtime ownership.
-                match previous.tail {
-                    Some(tail) => {
-                        let at = next.linked.0 as usize + 4 + (previous.linked.1 as usize - 1) * 8;
-                        (read_u32(data, at)?, read_u32(data, at + 4)?) != tail
-                    }
-                    None => false,
-                }
-            } else { false };
-        if reset { self.entries.fill(0); }
-        self.context = next;
-        Ok(())
-    }
-
-    fn tag(offset: u32, length: usize) -> Option<u64> {
-        let length = u32::try_from(length).ok()?;
-        let tag = (u64::from(length) << 32) | u64::from(offset);
-        (tag != 0).then_some(tag)
-    }
-
-    fn slot(tag: u64) -> usize {
-        // Offsets are normally aligned. Mix the length without hashing text.
-        (((tag as u32 >> 2) ^ (tag >> 32) as u32).wrapping_mul(0x9e3779b9) >> 21) as usize
-    }
-
-    fn contains(&mut self, data: &[u8], offset: u32, text: &[u8]) -> bool {
-        let Some(tag) = Self::tag(offset, text.len()) else { return false; };
-        if self.entries[Self::slot(tag)] != tag { return false; }
-        // A tag is never proof of text identity, even for a repeated record.
-        let start = offset as usize;
-        let matched = start.checked_add(text.len()).and_then(|end| data.get(start..end)) == Some(text);
-        #[cfg(test)]
-        if matched { self.hits += 1; }
-        matched
-    }
-
-    fn insert(&mut self, offset: u32, length: usize) {
-        if let Some(tag) = Self::tag(offset, length) { self.entries[Self::slot(tag)] = tag; }
-    }
-}
-
 /// Validate before native deserialization or changing the arena cursor, data,
 /// names or code table. No host name list is materialized on this path.
 fn validate_native_names<'a>(
@@ -2703,26 +2619,11 @@ fn validate_native_names<'a>(
     let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
     let slots = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
     let indexed = global_i32(caller, runtime, "fs_unit_index_count")? as u32;
-    let (data, host) = memory.data_and_store_mut(&mut *caller);
+    let data = memory.data(&*caller);
     let baseline = CanonicalNames { data, table: static_table,
         count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
     let linked = CanonicalNames { data, table: table as usize, count: count as usize, index,
         slots: if indexed == count { slots } else { 0 } };
-    let mut positive = host.dynamic.as_mut().filter(|state| state.runtime == runtime && state.lazy.is_some());
-    let context = if let Some(state) = positive.as_ref() {
-        Some(PositiveNameContext {
-            runtime: Some(runtime), program: state.lazy.as_ref().unwrap().native_digest(), generation: state.names_generation,
-            baseline: (baseline.table, baseline.count, baseline.index, baseline.slots),
-            linked: (table, count, index, slots, indexed),
-            tail: if count == 0 { None } else {
-                let at = table as usize + 4 + (count as usize - 1) * 8;
-                Some((read_u32(data, at)?, read_u32(data, at + 4)?))
-            }, memory_bytes: data.len(),
-        })
-    } else { None };
-    if let Some(state) = positive.as_mut() {
-        if let Some(memo) = &mut state.positive_names { memo.update(context.unwrap(), data)?; }
-    }
     let find = |text: &[u8], hash: u32| -> Result<Option<u32>> {
         Ok(match baseline.find(text, hash)? { Some(offset) => Some(offset), None => linked.find(text, hash)? })
     };
@@ -2730,14 +2631,8 @@ fn validate_native_names<'a>(
     // Recorded dependencies are precisely the store layer's positive lookups,
     // including Program.free keys that bypass the translator's data lookup.
     for (offset, text) in dependencies {
-        if positive.as_mut().and_then(|state| state.positive_names.as_mut())
-            .is_some_and(|memo| memo.contains(data, offset, text)) { continue; }
         let hash = if baseline.slots != 0 || linked.slots != 0 { name_hash(text) } else { 0 };
         if find(text, hash)? != Some(offset) { return Ok(false); }
-        if let Some(state) = positive.as_mut() {
-            state.positive_names.get_or_insert_with(|| Box::new(PositiveNames::new(context.unwrap())))
-                .insert(offset, text.len());
-        }
     }
     // A previous negative lookup emitted this new segment. If its text became
     // canonical meanwhile, fresh translation would use that different offset.
@@ -2927,148 +2822,6 @@ fn compiler(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn positive_name_memo_exact_tags_and_invalidation() {
-        use super::{PositiveNameContext, PositiveNames};
-        let mut data = vec![0; 128];
-        data[16..20].copy_from_slice(b"a\0b\0");
-        data[68..72].copy_from_slice(&16u32.to_le_bytes());
-        data[72..76].copy_from_slice(&2u32.to_le_bytes());
-        let context = PositiveNameContext { runtime: None, program: [1; 32], generation: 0,
-            baseline: (0, 0, 0, 0), linked: (64, 1, 0, 0, 0), tail: Some((16, 2)), memory_bytes: data.len() };
-        let mut memo = PositiveNames::new(context);
-        assert_eq!(std::mem::size_of_val(&memo.entries), 16 * 1024);
-        eprintln!("positive-name memo layout: entries {} bytes, context {} bytes, total production {} bytes, State option {} bytes",
-            std::mem::size_of_val(&memo.entries), std::mem::size_of::<PositiveNameContext>(),
-            std::mem::size_of::<PositiveNames>() - std::mem::size_of::<usize>(),
-            std::mem::size_of::<Option<Box<PositiveNames>>>());
-        memo.insert(16, 4);
-        assert!(memo.contains(&data, 16, b"a\0b\0"));
-        assert!(!memo.contains(&data, 16, b"a\0"), "length belongs to the tag");
-        assert!(!memo.contains(&data, 16, b"c\0d\0"), "tag never proves bytes");
-        assert!(!memo.contains(&data, 18, b"b\0"), "offset aliases need their own exact validation");
-        assert!(!memo.contains(&data[..18], 16, b"a\0b\0"), "bounds are checked on every hit");
-        let grown = PositiveNameContext { linked: (64, 2, 80, 16, 2), ..context };
-        memo.update(grown, &data).unwrap();
-        assert!(memo.contains(&data, 16, b"a\0b\0"), "ordered growth and index rebuild preserve a binding");
-        for changed in [
-            PositiveNameContext { program: [2; 32], ..grown },
-            PositiveNameContext { generation: 1, ..grown },
-            PositiveNameContext { baseline: (8, 0, 0, 0), ..grown },
-            PositiveNameContext { linked: (64, 1, 80, 16, 1), ..grown },
-            PositiveNameContext { linked: (80, 2, 96, 32, 2), ..grown },
-            PositiveNameContext { memory_bytes: 127, ..grown },
-        ] {
-            memo.context = grown;
-            memo.insert(16, 4);
-            memo.update(changed, &data).unwrap();
-            assert!(!memo.contains(&data, 16, b"a\0b\0"), "changed ownership/reset must revalidate");
-        }
-        memo.context = context;
-        memo.insert(16, 4);
-        data[68..72].copy_from_slice(&20u32.to_le_bytes());
-        memo.update(grown, &data).unwrap();
-        assert!(!memo.contains(&data, 16, b"a\0b\0"), "changed prefix tail rejects a claimed append");
-        // Collisions evict rather than authorize a different binding.
-        let first = PositiveNames::tag(16, 4).unwrap();
-        let other = (20..100_000).find(|&offset| PositiveNames::slot(PositiveNames::tag(offset, 4).unwrap()) == PositiveNames::slot(first)).unwrap();
-        memo.insert(16, 4);
-        memo.insert(other, 4);
-        assert!(!memo.contains(&data, 16, b"a\0b\0"));
-    }
-
-    #[test]
-    fn positive_name_memo_validation_growth_and_aliases() {
-        use crate::units::{Variant, testing};
-        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
-            let artifact = crate::units::on_compiler_thread(|| {
-                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
-                    &[include_str!("../tests/js/native-positive-name-guards.js"), "__fsDrain();"],
-                    &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
-            }).unwrap();
-            // Populate native artifacts, then replay in a genuinely fresh
-            // Store. The warm run must reuse native batches and the memo
-            // across separate requests, rather than testing only the helper.
-            let (population, _, result) = testing::start(options, &artifact.wasm, true);
-            assert_eq!(result.unwrap(), 0);
-            assert_eq!(population.data().stdout, b"native positive name guards ok\n");
-            drop(population);
-            let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
-            assert_eq!(result.unwrap(), 0);
-            assert_eq!(store.data().stdout, b"native positive name guards ok\n");
-            let state = store.data().dynamic.as_ref().unwrap();
-            assert!(state.lazy_native_hits >= 2, "multiple separate native batch requests replay");
-            assert_eq!(state.lazy_translation_attempts, 0, "warm replay performs no translation");
-            assert!(state.positive_names.as_ref().unwrap().hits > 0, "warm requests actually reuse exact positive validations");
-            let memory = runtime.get_memory(&mut store, "memory").unwrap();
-            let bytes = super::utf16("positive-memo-only-test");
-            let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
-            memory.write(&mut store, offset as usize, &bytes).unwrap();
-            super::register_names(&mut store, runtime, memory, [(offset, bytes.as_slice())].into_iter()).unwrap();
-            let validate = |store: &mut wasmtime::Store<crate::host::Host>, at, text: &[u8]| {
-                super::validate_native_names(store, runtime, memory, std::iter::empty(), [(at, text)].into_iter()).unwrap()
-            };
-            assert!(validate(&mut store, offset, &bytes));
-            let hits = store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits;
-            assert!(validate(&mut store, offset, &bytes));
-            assert_eq!(store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits, hits + 1);
-            assert!(!validate(&mut store, offset, &bytes[..bytes.len() - 2]));
-            let mut wrong = bytes.clone(); wrong[0] ^= 1;
-            assert!(!validate(&mut store, offset, &wrong));
-            // An equal-text alias at another offset is not canonical, even
-            // after host registration and a complete index rebuild.
-            let alias = super::allocate(&mut store, memory, bytes.len()).unwrap();
-            memory.write(&mut store, alias as usize, &bytes).unwrap();
-            super::register_names(&mut store, runtime, memory, [(alias, bytes.as_slice())].into_iter()).unwrap();
-            assert!(!validate(&mut store, alias, &bytes));
-            assert!(validate(&mut store, offset, &bytes));
-            let mut added = Vec::new();
-            for i in 0..300 {
-                let text = super::utf16(&format!("positive-memo-growth-{i}"));
-                let at = super::allocate(&mut store, memory, text.len()).unwrap();
-                memory.write(&mut store, at as usize, &text).unwrap(); added.push((at, text));
-            }
-            super::register_names(&mut store, runtime, memory, super::borrowed_names(&added)).unwrap();
-            let hits = store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits;
-            assert!(validate(&mut store, offset, &bytes));
-            assert_eq!(store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits, hits + 1);
-            if options.optimize_lookups {
-                let (_, count) = super::name_table(&mut store, runtime, memory).unwrap();
-                let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
-                let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
-                let saved = memory.data(&store)[index..index + slots * 8].to_vec();
-                memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
-                super::set_global_i32(&mut store, runtime, "fs_unit_index_count", count - 1).unwrap();
-                let hits = store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits;
-                assert!(validate(&mut store, offset, &bytes), "stale index uses the ordered fallback");
-                assert_eq!(store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits, hits);
-                memory.write(&mut store, index, &saved).unwrap();
-                super::set_global_i32(&mut store, runtime, "fs_unit_index_count", count).unwrap();
-                assert!(validate(&mut store, offset, &bytes), "restored index revalidates once");
-                assert_eq!(store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits, hits);
-            }
-            let other = crate::units::on_compiler_thread(|| {
-                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
-                    &["function positiveGuardOtherProgram() { return 99; }", "__fsDrain();"], &Default::default())
-            }).unwrap();
-            let previous = store.data_mut().dynamic.as_mut().unwrap().lazy.replace(other.lazy_program.as_ref().unwrap().clone());
-            let hits = store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits;
-            assert!(validate(&mut store, offset, &bytes));
-            assert_eq!(store.data().dynamic.as_ref().unwrap().positive_names.as_ref().unwrap().hits, hits,
-                "a different full Program identity revalidates even in the same runtime");
-            store.data_mut().dynamic.as_mut().unwrap().lazy = previous;
-            assert!(!super::validate_native_names(&mut store, runtime, memory,
-                [(offset, bytes.as_slice(), super::name_hash(&bytes))].into_iter(), std::iter::empty()).unwrap(),
-                "negative checks must still search the live table despite a positive memo hit");
-            // Changing live bytes defeats the hit; the original dependency
-            // must fail even though its offset and length are unchanged.
-            memory.write(&mut store, offset as usize, &wrong).unwrap();
-            assert!(!validate(&mut store, offset, &bytes));
-            let new_state = super::State::new(runtime, Variant::Script, options);
-            assert!(new_state.positive_names.is_none(), "State replacement never inherits a memo");
-        }
-    }
-
     #[test]
     fn runtime_import_context_dynamic_and_lazy_helpers() {
         use crate::units::{Variant, testing};
