@@ -1414,8 +1414,37 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         factory.add_param("$strict", &T::I32);
         factory.add_param("$site", &T::I32);
         factory.add_result(T::r#ref("$Function"));
+        factory.add_local_exact("$closure", T::r#ref("$Function"));
+        factory.add_local_exact("$directory", T::ref_null("$JSArgs"));
+        factory.add_local_exact("$page", T::ref_null("$fs_LazyBodies"));
+        factory.add_local_exact("$id", T::I32);
+        factory.add_local_exact("$index", T::I32);
+        factory.add_local_exact("$body", T::I64);
+        // A batch's installed code is already usable. Reuse it for new
+        // closures without first entering the observer trampoline and healing
+        // each new Function on its first call. This is only a lookup: missing
+        // bodies keep the trampoline and never compile at creation time.
+        // Keep the ordinary allocation and source-site setup, including realm,
+        // strictness, arity and each closure's independent captured scope.
         factory.add_instructions(vec![W::local_get("$scope"), W::ref_func("$fs_lazy_trampoline"), W::ref_null_any(),
-            W::call("$new_function"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
+            W::call("$new_function"), W::local_set("$closure"),
+            W::Identifier(format!(
+                "block $missing
+                   global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null br_if $missing
+                   local.get $site i32.const 2 i32.shl i32.load offset=16 local.tee $id
+                   i32.const {page_shift} i32.shr_u local.set $index
+                   local.get $index local.get $directory array.len i32.ge_u br_if $missing
+                   local.get $directory local.get $index array.get $JSArgs
+                   ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null br_if $missing
+                   local.get $id i32.const {page_mask} i32.and local.get $page array.len i32.ge_u br_if $missing
+                   local.get $page local.get $id i32.const {page_mask} i32.and array.get $fs_LazyBodies
+                   local.tee $body i64.eqz br_if $missing
+                   local.get $body i64.const 1 i64.sub local.set $body
+                   local.get $closure local.get $body i32.wrap_i64 struct.set $Function $func
+                   local.get $strict local.get $body i64.const 32 i64.shr_u i32.wrap_i64
+                   i32.const {plain} i32.and i32.or local.set $strict
+                 end", plain = crate::call_protocol::PLAIN)),
+            W::local_get("$closure"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
         module.add_function(factory);
     }
     Ok(())
@@ -1582,6 +1611,45 @@ mod tests {
     }
 
     #[test]
+    fn new_lazy_closures_use_installed_records_without_compiling_or_allocating_metadata() {
+        let options = crate::JavascriptOptions::default();
+        let unit = testing::unit("");
+        let (mut store, runtime, result) = testing::start(options, &unit, false);
+        assert_eq!(result.unwrap(), 0);
+        let factory = runtime.get_typed_func::<(wasmtime::Rooted<wasmtime::AnyRef>, i32, i32), wasmtime::Rooted<wasmtime::AnyRef>>(
+            &mut store, "func/fs_new_lazy_function_at").unwrap();
+        let scope = *runtime.get_global(&mut store, "global/global_scope").unwrap().get(&mut store).unwrap_anyref().unwrap();
+        let install = runtime.get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "func/fs_lazy_install_code").unwrap();
+        let memory = runtime.get_memory(&mut store, "memory").unwrap();
+        // A dedicated descriptor page avoids changing existing names/data.
+        let descriptor = memory.data_size(&store);
+        memory.grow(&mut store, 1).unwrap();
+        let site = (descriptor / 4) as i32;
+        let plain = crate::call_protocol::PLAIN;
+        let create = |store: &mut wasmtime::Store<crate::host::Host>, id: i32, strict: i32| {
+            memory.write(&mut *store, descriptor + 16, &id.to_le_bytes()).unwrap();
+            let before = store.gc_heap_allocated_bytes();
+            let closure = factory.call(&mut *store, (scope, strict, site)).unwrap();
+            assert_eq!(store.gc_heap_allocated_bytes() - before, 48, "only the ordinary Function allocation");
+            let closure = closure.as_struct(&*store).unwrap().unwrap();
+            assert_eq!(closure.field(&mut *store, 6).unwrap().unwrap_i32(), 32 | (site << 6));
+            (closure.field(&mut *store, 1).unwrap().unwrap_i32(), closure.field(&mut *store, 7).unwrap().unwrap_i32())
+        };
+        let (trampoline, flags) = create(&mut store, 0, 1);
+        assert_eq!(flags, 1 | 16);
+        // Sparse high-id page, valid code zero, masked PLAIN and preserved
+        // incoming strict flags. The returned closure has never been called.
+        install.call(&mut store, (1002, 0, -1, 1003)).unwrap();
+        assert_eq!(create(&mut store, 1002, 1), (0, 1 | 16 | plain));
+        for id in [0, 960, 1003, 1024, -1] {
+            assert_eq!(create(&mut store, id, 0), (trampoline, 16), "missing id {id} must not compile");
+        }
+        install.call(&mut store, (1002, i32::MAX, 0, 1003)).unwrap();
+        store.gc(None).unwrap();
+        assert_eq!(create(&mut store, 1002, 1), (i32::MAX, 1 | 16), "current code/flags after GC");
+    }
+
+    #[test]
     fn shared_lazy_stubs_preserve_duplicate_script_sites() {
         let source = include_str!("../tests/js/lazy-shared-source-sites.js");
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
@@ -1722,6 +1790,20 @@ mod tests {
                     let lazy = super::LazyOptions { batch_bytes, ..super::LazyOptions::default() };
                     assert_eq!(run_lazy(options, &source, &lazy), eager, "{name}, {options:?}, batch_bytes={batch_bytes}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn installed_closure_creation_preserves_protocol_and_reflection() {
+        let source = include_str!("../tests/js/lazy-installed-closures.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
+            optimize_call_arguments: false, ..crate::JavascriptOptions::default()
+        }, crate::JavascriptOptions::UNOPTIMIZED] {
+            let eager = run_eager(options, source);
+            assert_eq!(eager, "installed lazy closures ok\n");
+            for batch_bytes in [1, 64 * 1024] {
+                assert_eq!(run_lazy(options, source, &super::LazyOptions { batch_bytes, ..Default::default() }), eager);
             }
         }
     }
