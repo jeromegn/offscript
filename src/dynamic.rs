@@ -2984,6 +2984,30 @@ mod tests {
     }
 
     #[test]
+    fn lazy_native_warm_name_aliases_match_fresh_translation() {
+        use crate::units::{Variant, testing};
+        let source = format!("// warm name aliases process {}\n{}", std::process::id(),
+            include_str!("../tests/js/lazy-warm-names.js"));
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            assert!(!artifact.lazy_program.as_ref().unwrap().functions.is_empty());
+            for visit in 0..2 {
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0, "visit={visit}, options={options:?}");
+                let state = store.data().dynamic.as_ref().unwrap();
+                if visit == 0 { assert!(state.lazy_translation_attempts > 0); }
+                else {
+                    assert!(state.lazy_native_hits > 0);
+                    assert_eq!(state.lazy_translation_attempts, 0, "actual native-hit replay");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lazy_native_initial_name_index_and_runtime_growth() {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {

@@ -16,7 +16,8 @@ retains the existing two-bit guard, value-only exclusion and key-name rejection.
 
 Scratch ownership is one optional boxed u32 array in the current link record:
 four bytes per new name,8,848 bytes cumulatively across the measured12 requests,
-with only the active record live. It allocates no name strings and retains no
+with only the active record live. Worst-case scratch is at most32MiB under the64MiB
+record cap (name ranges consume eight bytes each). It allocates no name strings and retains no
 record beyond its existing link lifetime. The record remains bounded at64MiB;
 its name count is independently bounded by the encoded8-byte ranges. Existing
 compiler-view ownership and table/index growth are unchanged in this checkpoint.
@@ -31,9 +32,12 @@ claim to remove the whole names ceiling or measured application penalty.
 No production default, hash algorithm, index-slot dispersion or runtime-name
 reservation quantum is changed.
 
-Validation in progress. Focused native library selection7/7 passed; the initial
+Validation in progress. Focused native library selection8/8 passed, including
+explicit deferred execution and zero-translation native replay in both compiler
+configurations; the initial
 unfiltered library invocation was stopped and is not counted as validation.
 The selected JS fixture is running in both ordinary compiler configurations;
-it will also receive explicit deferred/native-hit execution before handoff.
+its initial assertion was corrected to expect32 then33 after mutation. Failed
+fixture runs are retained and are not engine regressions or passing evidence.
 Evidence is outside the repository at
 `/data/ferro-agents/lazy-warm-fix-20261101/names/`.
