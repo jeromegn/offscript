@@ -43,8 +43,8 @@ groups retain their boxed-slice path. `RecGroupEntry`, `RecGroupEntryInner` and
 the hash table's element type are unchanged: **zero bytes of retained layout
 growth**. No additional type cloning occurs on a miss.
 
-Together, a singleton registry hit avoids two temporary container allocations
-and the second deep type copy. The canonical type's internal parameter/field
+Together, a singleton module-origin registry hit avoids two temporary container
+allocations and the second deep type copy. The canonical type's internal parameter/field
 storage is still copied to perform canonicalization. Metadata decoding,
 canonicalization, exact hashing/equality, reference counts and module-local
 mapping remain. Allocation traffic reduction is expected; RSS and instruction
@@ -82,3 +82,74 @@ already use an equality fast path. Instance creation additionally initializes
 passive function references and executes module startup, so its entire phase
 must not be described as import checking. Larger changes need finer measured
 attribution; no type-check or native validation bypass is proposed.
+
+## Startup: select already-owned shared code
+
+The later diagnostic on production `83eeb25e` is retained in
+`/data/ferro-agents/lazy-warm-fix-20261101/native-profile/measure-fd55715f-v1`.
+All 36 rows passed exact artifact-payload equivalence, native-hit and counter
+coverage checks. Base's twelve learned batch requests contain 11.778 M
+instructions in instance creation, of which **10.544 M are startup**. Map work
+is another 20.589 M (11.990 M metadata decode, 6.680 M type registration,
+1.864 M code loading). These phases are inclusive; startup must not be added
+to the instance total. Acorn's three requests contain only 0.478 M startup
+instructions, so this work cannot explain its sustained execution difference.
+
+A read-only census of those saved native artifacts, without deserialization
+or execution, is in `native/startup/census.py` and `census.json` under the same
+evidence root. Base's twelve batches contain 24 passive function-reference
+segments with 12,840 elements; Acorn's three contain six segments with 732
+elements. Base's eager top has 32,284 elements, whereas the lazy top has 5,382
+(18,222 including learned batches). Acorn totals 742 in either mode. Thus this
+shared optimization may benefit eager more on base; it is not inherently a
+reduction of the lazy/eager gap. These are element totals, including any imported references, not a
+measured count of defined-function initialization calls. The metadata retains
+segment lengths, not the original element function indices. The original
+failed parser assumption that all function segments have the generic `func`
+heap type is retained in `census-v1-failure.txt`; concrete typed-function
+segments are explicitly accepted after checking the pinned enum.
+
+`module_initialize_passive_element` generates a `ref.func` for each function
+element. The builtin reaches `Instance::get_func_ref`; imported functions
+return their existing references, while defined functions initialize their
+existing `VMFuncRef` slot. This path previously resolved `ModuleWithCode` by
+two store-registry tree lookups every time, including repeated references.
+The instance already owns the same Module and keeps its native code alive.
+
+The new `ModuleWithCode::for_instance` selects the Module's original text
+when `StoreCode` allocation uses shared code. Both decisions use the same
+immutable engine-policy helper. Guest debugging's private-code policy retains
+the original registry lookup. Instance creation still checks the Engine and
+import Store/types and registers the Module before allocation. A debug
+assertion verifies the registry's actual code pointer on the shared path.
+Exact function ranges, type indices, VMContext offsets, imported-function
+identity, and the exports-only missing-host-entry fallback are unchanged.
+
+This adds **zero retained bytes** to the Instance, Module or registry and
+allocates nothing. The temporary `ModuleWithCode` holds a text slice instead
+of a StoreCode reference, growing from two to three machine words (+8 bytes
+of transient Rust layout on 64-bit; optimized stack/register use is not yet
+measured). It is not stored in any retained data structure. Function
+location-table queries and repeated `VMFuncRef` slot writes remain; there is
+no initialization bitmap or same-engine Module cache. Eager loading uses the
+same improved path. Root-owned release measurements must establish both the
+gross startup benefit and the net eager/lazy difference; no speed or RSS
+claim follows from this source change alone.
+
+Focused source regressions cover serialized native reloads, dropping the public
+Module handle while the Instance remains live, active and typed
+passive segments, duplicate/global function identity, Wasm calls to hidden
+functions under the exports-only policy, host and cross-module imports,
+three Stores, wrong-Store/Engine rejection, dropped-segment traps, and
+recovery after Wasm and host startup errors. The standard dependency build
+does not enable Wasmtime's guest-debug feature, so private-debug fallback
+has source-policy review rather than a runtime claim. Validation results
+are retained in `native/startup/correctness-v2.log` and the lifetime-strengthened
+`correctness-v3.log`: all ten `wasm_cast_checks`
+tests passed, including both new startup tests and the previous recursive-type,
+concurrent-load, cast, GC and trap checks. `git diff --check` and the agent path
+check passed. `correctness-v1.log` preserves the initial 1/2 result: the new
+test incorrectly expected an imported function's raw pointer to equal its
+source handle. Wasmtime copies imports into instance-local records; the test
+now checks repeated references within that instance and observable cross-module
+calls. No production change was needed for that test correction.
