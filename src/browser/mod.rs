@@ -352,6 +352,10 @@ fn install_boundary(translator: &mut WasmTranslator) -> Result<()> {
         local.get $i i32.const 1 i32.add local.set $i br $copy end end
     "#,
     );
+    // The current runtime logger no longer declares the legacy loop locals.
+    let log = m.get_function_mut("log").expect("runtime logger");
+    log.add_local_exact("$len", T::I32);
+    log.add_local_exact("$i", T::I32);
     codecs::install(m);
     let err = data(m, "Error");
     let msg = data(
