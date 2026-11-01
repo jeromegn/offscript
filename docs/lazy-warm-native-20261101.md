@@ -125,8 +125,8 @@ assertion verifies the registry's actual code pointer on the shared path.
 Exact function ranges, type indices, VMContext offsets, imported-function
 identity, and the exports-only missing-host-entry fallback are unchanged.
 
-This adds **zero retained bytes** to the Instance, Module or registry and
-allocates nothing. The temporary `ModuleWithCode` holds a text slice instead
+The first startup checkpoint adds **zero retained bytes** to the Instance,
+Module or registry and allocates nothing. Its temporary `ModuleWithCode` holds a text slice instead
 of a StoreCode reference, growing from two to three machine words (+8 bytes
 of transient Rust layout on 64-bit; optimized stack/register use is not yet
 measured). It is not stored in any retained data structure. Function
@@ -191,3 +191,24 @@ concurrent reload/drop, cast traps, GC and startup error recovery. Diff and
 agent path checks pass. Fallible miss allocation/rollback ordering was checked
 in source; there is no injected host-allocation failure test or new OOM claim.
 Release performance remains unmeasured.
+
+## Restore the transient code view's original width
+
+A separate follow-up changes `ModuleWithCode` from `(&Module, &[u8])` to
+`(&Module, &CodeMemory)`. This restores the original two-pointer width instead
+of keeping a three-word slice pair. Compile-time assertions require both the
+view and `Option<ModuleWithCode>` to occupy two machine words (16 bytes on
+64-bit). Actual optimized stack/register use remains a compiler decision.
+
+`from_raw` borrows `StoreCode::code_memory()` and the shared-instance path
+borrows the original CodeMemory already pinned by its Module. Function lookup
+forms the same text slice from that object. Private-debug selection, lifetimes,
+range checks and all retained layouts remain unchanged. No allocation or cache
+is introduced. This removes an avoidable transient representation increase;
+it is not an explanation or fix claim for the measured startup RSS increase.
+Independent source review found no blocker. Both size assertions compiled and
+all eleven selected `wasm_cast_checks` tests passed in
+`native/startup/thin-view-v1.log`; diff and agent path checks passed. Guest-debug
+runtime coverage remains explicitly unavailable in the standard dependency
+feature set; its unchanged private-code fallback has source review. Comparative
+performance and the memory investigation remain open.
