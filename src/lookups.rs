@@ -167,8 +167,26 @@ pub(crate) fn index_slot(hash: u32, capacity: usize) -> usize {
 /// empty slot, and each added name adds 16 bytes rather than sometimes
 /// doubling the table.
 pub(crate) fn string_index(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
+    string_index_with_room(data, 0)
+}
+
+pub(crate) const LAZY_INDEX_MIN_NAMES: usize = 256;
+
+/// Only larger lazy top units append enough names to amortize spare capacity.
+/// Small units retain their compact layout and existing resize thresholds.
+/// Reserve
+/// at most 4,096 additional names (64 KiB of slots), and at most double the
+/// ordinary index. Eager/runtime/dynamic-unit data keeps its compact layout.
+pub(crate) fn lazy_string_index(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
+    let room = if data.len() >= LAZY_INDEX_MIN_NAMES { data.len().min(4096) } else { 0 };
+    string_index_with_room(data, room)
+}
+
+fn string_index_with_room(data: &[(usize, Vec<u8>)], room: usize) -> Result<Vec<u8>> {
     let capacity = data
         .len()
+        .checked_add(room)
+        .context("string index capacity overflow")?
         .max(1)
         .checked_mul(2)
         .context("string index capacity overflow")?;
@@ -674,6 +692,23 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lazy_name_index_headroom_is_bounded_and_preserves_empty_slots() {
+        for count in [0, 1, 32, 128, 255, 256, 4095, 4096, 4097] {
+            let names: Vec<_> = (0..count).map(|i| ((i + 1) * 4, (i as u16).to_le_bytes().to_vec())).collect();
+            let compact = super::string_index(&names).unwrap();
+            let lazy = super::lazy_string_index(&names).unwrap();
+            assert_eq!(compact.len(), count.max(1) * 16);
+            let room = if count >= super::LAZY_INDEX_MIN_NAMES { count.min(4096) } else { 0 };
+            assert_eq!(lazy.len() - compact.len(), room * 16);
+            if room == 0 { assert_eq!(lazy, compact, "small/unused layouts remain identical"); }
+            assert!(lazy.len() - compact.len() <= 65_536);
+            assert_eq!(lazy.chunks_exact(8).filter(|entry| entry[..4] != [0; 4]).count(), count);
+        }
+        assert!(super::lazy_string_index(&[(4, vec![0])]).is_err());
+        assert!(super::string_index_with_room(&[], usize::MAX).is_err());
+    }
+
     /// The names a script binds below its top level, sorted, or None for a
     /// script with `with` or direct eval (vendor/jawsm/src/global_names.rs).
     fn nested(source: &str) -> Option<Vec<String>> {

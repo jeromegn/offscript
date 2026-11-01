@@ -2642,7 +2642,7 @@ fn register_hashed_names<'a>(
         return Ok(());
     }
     let state_count = global_i32(caller, runtime, "fs_unit_index_count")? as usize;
-    if state_count != 0 && (count * 2) <= size {
+    if state_count == first && (count * 2) <= size {
         let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
         insert(caller, memory, index, size, names)?;
     } else {
@@ -3014,7 +3014,8 @@ mod tests {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let fields = (0..128).map(|i| format!("nativeIndexField{i}:{i}")).collect::<Vec<_>>().join(",");
-            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
+            let reserve = (0..128).map(|i| format!("var initialIndexSpare{i};")).collect::<String>();
+            let source = format!("// initial native index process {}\nvar nativeIndexObject = {{{fields}}}; {reserve} function nativeIndexBody() {{ return nativeIndexObject.nativeIndexField42; }}", std::process::id());
             let artifact = crate::units::on_compiler_thread(|| {
                 crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
                     &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { batch_bytes: 1, ..Default::default() })
@@ -3024,7 +3025,10 @@ mod tests {
                 assert_eq!(result.unwrap(), 0);
                 let memory = runtime.get_memory(&mut store, "memory").unwrap();
                 let (_, initial_count) = super::name_table(&mut store, runtime, memory).unwrap();
-                assert!(initial_count >= 128);
+                assert!(initial_count >= 256);
+                let initial_table = super::global_i32(&mut store, runtime, "fs_unit_names").unwrap() as usize;
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_names_capacity").unwrap(), 0);
+                let original_table = memory.data(&store)[initial_table..initial_table + 4 + initial_count as usize * 8].to_vec();
                 assert_eq!(super::global_i32(&mut store, runtime, "fs_unit_index_count").unwrap() as u32,
                     if options.optimize_lookups { initial_count } else { 0 }, "initial index, {options:?}");
                 if options.optimize_lookups {
@@ -3044,6 +3048,32 @@ mod tests {
                     assert!(super::validate_native_names(&mut store, runtime, memory, super::hashed_names(super::borrowed_names(&empty.names)), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                }
+                let original_index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                for (i, text) in ["native-first-append", "native-stale-rebuild"].into_iter().enumerate() {
+                    if i == 1 && options.optimize_lookups {
+                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap() as usize;
+                        let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                        memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
+                        super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
+                    }
+                    let bytes = super::utf16(text);
+                    let offset = super::allocate(&mut store, memory, bytes.len()).unwrap();
+                    memory.write(&mut store, offset as usize, &bytes).unwrap();
+                    super::register_names(&mut store, runtime, memory, [(offset, bytes.as_slice())].into_iter()).unwrap();
+                    assert_eq!(&memory.data(&store)[initial_table..initial_table + original_table.len()], original_table,
+                        "never append into source metadata's original ordered table");
+                    if options.optimize_lookups {
+                        let index = super::global_i32(&mut store, runtime, "fs_unit_index_offset").unwrap();
+                        if i == 0 { assert_eq!(index, original_index, "first append reuses the uniquely owned spare index"); }
+                        else {
+                            assert_ne!(index, original_index, "stale nonzero count must rebuild");
+                            let slots = super::global_i32(&mut store, runtime, "fs_unit_index_size").unwrap() as usize;
+                            let names = super::read_names(&mut store, runtime, memory, 0, initial_count as usize + 2).unwrap();
+                            let view = super::CanonicalNames { data: memory.data(&store), table: 0, count: 0, index: index as usize, slots };
+                            for (offset, text) in names { assert_eq!(view.find(&text, super::name_hash(&text)).unwrap(), Some(offset)); }
+                        }
+                    }
                 }
                 let driver = super::compile_script_unit(&mut store,
                     "for(var i=0;i<260;i++) nativeIndexObject['runtime-native-index-'+i]=i; print(nativeIndexBody()); print(nativeIndexObject['runtime-native-index-'+259]);").unwrap();
