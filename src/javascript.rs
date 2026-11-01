@@ -531,6 +531,8 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
          order: f64|
          -> wasmtime::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
             caller.data_mut().runtime_charge(0)?;
+            let state = caller.data().ferroscript();
+            wasmtime::ensure!(state.weak().reserve(state.weak_limit), "Weak-reference host quota exceeded");
             let sentinel = crate::host::Sentinel {
                 kind,
                 id: id as u64,

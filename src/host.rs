@@ -41,6 +41,7 @@ impl crate::embedding::Host for Host {
 /// sentinels, and the guest drains one each time it creates one.
 #[derive(Default)]
 pub(crate) struct WeakDeaths {
+    retained: std::sync::atomic::AtomicUsize,
     slots: std::sync::Mutex<Vec<u32>>,
     /// Cells by kind: 1 plus the realm that registered them, so one realm's
     /// poll never takes another's.
@@ -52,6 +53,11 @@ pub(crate) struct WeakDeaths {
 }
 
 impl WeakDeaths {
+    pub(crate) fn reserve(&self, limit: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.retained.fetch_update(Relaxed, Relaxed, |n| (n < limit).then(|| n + 1)).is_ok()
+    }
+
     /// A queued weak collection slot, if any. The count makes the usual
     /// empty answer a single atomic load.
     pub(crate) fn pop_slot(&self) -> Option<u32> {
@@ -61,6 +67,7 @@ impl WeakDeaths {
         }
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let slot = slots.pop();
+        if slot.is_some() { self.retained.fetch_sub(1, Relaxed); }
         self.queued_slots.store(slots.len(), Relaxed);
         slot
     }
@@ -77,6 +84,7 @@ impl WeakDeaths {
         let cell = cells.get_mut(&kind)?.pop().map(|std::cmp::Reverse((_, id))| id);
         if cell.is_some() {
             self.queued_cells.fetch_sub(1, SeqCst);
+            self.retained.fetch_sub(1, Relaxed);
         }
         cell
     }

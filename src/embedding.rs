@@ -1,12 +1,19 @@
 //! Capability-free runtime services for hosts with their own Wasmtime store.
 //! No files, networking, shell, or credentials are exposed by this adapter.
-#[derive(Default)]
 pub struct State {
     weak: std::sync::OnceLock<std::sync::Arc<crate::host::WeakDeaths>>,
     pub(crate) temporal: Option<Box<crate::temporal::Zones>>,
+    pub(crate) weak_limit: usize,
     pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
 }
+impl Default for State {
+    fn default() -> Self { Self::with_weak_limit(usize::MAX) }
+}
 impl State {
+    pub fn with_weak_limit(limit: usize) -> Self {
+        Self { weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit }
+    }
+
     pub(crate) fn weak(&self) -> &std::sync::Arc<crate::host::WeakDeaths> {
         self.weak.get_or_init(Default::default)
     }
