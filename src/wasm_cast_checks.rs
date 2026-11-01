@@ -706,3 +706,102 @@ fn checks_hold_without_inlining() {
 fn checks_hold_unoptimized() {
     run_all(&engine(wasmtime::Inlining::No, OptLevel::None));
 }
+
+// Repeated native loads must preserve recursion-group member identity and
+// cross-group references, including when a group's module indices differ.
+// A and B have the same layout but occupy distinct positions in one group.
+const REGISTRY_TYPES: &str = r#"
+  (rec
+    (type $A (struct (field (mut (ref null $B)))))
+    (type $B (struct (field (mut (ref null $A))))))
+  (type $Base (sub (struct (field i32))))
+  (type $Child (sub $Base (struct (field i32) (field i64))))
+  (type $As (array (mut (ref null $A))))
+  (type $Factory (func (result (ref $A))))
+"#;
+
+fn native_registry_artifacts(engine: &Engine) -> (Vec<u8>, Vec<u8>) {
+    let provider = format!(r#"(module {REGISTRY_TYPES}
+      (func (export "make") (type $Factory) (result (ref $A))
+        (struct.new $A (ref.null $B)))
+      (func (export "wrong") (result (ref $B))
+        (struct.new $B (ref.null $A))))"#);
+    let consumer = format!(r#"(module
+      (type $padding (array i64))
+      {REGISTRY_TYPES}
+      (import "provider" "make" (func $make (type $Factory)))
+      (func (export "check") (result i32)
+        (local $a (ref $A)) (local $as (ref $As))
+        (local.set $a (call $make))
+        (local.set $as (array.new $As (local.get $a) (i32.const 1)))
+        (i32.add
+          (i32.add
+            (ref.test (ref $A) (local.get $a))
+            (i32.shl (ref.test (ref $B) (local.get $a)) (i32.const 1)))
+          (i32.add
+            (i32.shl (ref.test (ref $Base)
+              (struct.new $Child (i32.const 3) (i64.const 5))) (i32.const 2))
+            (i32.shl (ref.test (ref $A)
+              (array.get $As (local.get $as) (i32.const 0))) (i32.const 3))))))"#);
+    (
+        Module::new(engine, provider).unwrap().serialize().unwrap(),
+        Module::new(engine, consumer).unwrap().serialize().unwrap(),
+    )
+}
+
+fn check_native_registry_pair(engine: &Engine, provider: &[u8], consumer: &[u8]) {
+    // SAFETY: both byte slices were serialized by this test using a compatible
+    // engine. They are private immutable bytes, not arbitrary native input.
+    let provider = unsafe { Module::deserialize(engine, provider) }.unwrap();
+    let consumer = unsafe { Module::deserialize(engine, consumer) }.unwrap();
+    let mut store = Store::new(engine, ());
+    let source = Instance::new(&mut store, &provider, &[]).unwrap();
+    let make = source.get_func(&mut store, "make").unwrap();
+    let wrong = source.get_func(&mut store, "wrong").unwrap();
+    assert!(Instance::new(&mut store, &consumer, &[wrong.into()]).is_err(),
+        "same-layout recursion-group members must not match");
+    let linked = Instance::new(&mut store, &consumer, &[make.into()]).unwrap();
+    drop(provider);
+    drop(consumer);
+    store.gc(None).unwrap();
+    assert_eq!(linked.get_typed_func::<(), i32>(&mut store, "check").unwrap()
+        .call(&mut store, ()).unwrap(), 13);
+}
+
+#[test]
+fn native_registry_reloads_preserve_recursive_types() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    let (provider, consumer) = native_registry_artifacts(&engine);
+    // With a live anchor, the repeated groups hit the registry. Without it,
+    // each iteration also exercises unregistration and fresh registration.
+    for anchored in [true, false] {
+        let anchor = anchored.then(|| {
+            // SAFETY: the artifact was produced above by this engine.
+            unsafe { Module::deserialize(&engine, &provider) }.unwrap()
+        });
+        for _ in 0..3 {
+            check_native_registry_pair(&engine, &provider, &consumer);
+        }
+        drop(anchor);
+    }
+    // Registration uses the actual receiving engine's type indices.
+    let other_engine = self::engine(wasmtime::Inlining::No, OptLevel::None);
+    check_native_registry_pair(&other_engine, &provider, &consumer);
+}
+
+#[test]
+fn native_registry_concurrent_registration_and_drop() {
+    let engine = engine(wasmtime::Inlining::No, OptLevel::None);
+    let (provider, consumer) = native_registry_artifacts(&engine);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                for _ in 0..6 {
+                    check_native_registry_pair(&engine, &provider, &consumer);
+                }
+            });
+        }
+    });
+}
