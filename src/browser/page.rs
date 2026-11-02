@@ -28,6 +28,28 @@ pub struct Compilation {
     pub unit: crate::Artifact,
     pub phases: Vec<crate::timings::Measurement>,
 }
+/// Transfer deferred bodies between trusted compiler processes of the same
+/// build. This is compiler metadata, not a stable application/file format.
+pub fn deferred_descriptors(artifact: &crate::Artifact) -> Option<Vec<u8>> {
+    artifact.lazy_program.as_ref().map(|program| crate::lazy::encode(program))
+}
+
+/// Adopt the output of a trusted compiler worker. Register the actual source
+/// text before decoding descriptors and reject source/key collisions with live
+/// programs. Executable native artifacts must be authenticated by the host.
+pub fn restore_artifact(wasm: Vec<u8>, descriptors: Option<&[u8]>, sources: &[&str]) -> Result<crate::Artifact> {
+    let mut page_sources = sources.to_vec();
+    page_sources.push("__fsDrain();");
+    for source in bindings().iter().copied().chain(page_sources.iter().copied()) {
+        crate::script_sources::register(source);
+    }
+    let lazy_program = descriptors.map(|bytes| {
+        let program = crate::lazy::decode(bytes).ok_or_else(|| anyhow::anyhow!("Invalid deferred page descriptors"))?;
+        anyhow::ensure!(program.matches_sources(&page_sources), "Deferred page sources changed");
+        crate::lazy::register_verified(program).ok_or_else(|| anyhow::anyhow!("Deferred page identity collision"))
+    }).transpose()?;
+    Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm, lazy_program })
+}
 /// Initial classic scripts share one lazy namespace and one global realm.
 /// Additional scripts can be linked eagerly through `embedding::compile_script_unit`.
 pub fn compile(scripts: &[&str]) -> Result<Compilation> {
@@ -53,6 +75,22 @@ fn compile_mode(scripts: &[&str], lazy: Option<&crate::lazy::LazyOptions>) -> Re
         let (runtime, unit) = result?;
         Ok(Compilation { runtime, unit, phases })
     })
+}
+
+#[cfg(test)]
+mod transport_tests {
+    #[test]
+    fn deferred_page_roundtrip_rejects_changed_sources() {
+        let sources = ["function workerTransportValue(n){ return n + 42; } globalThis.workerTransport = workerTransportValue;"];
+        let compiled = super::compile_with_options(&sources, &crate::lazy::LazyOptions::default()).unwrap();
+        let descriptors = super::deferred_descriptors(&compiled.unit).expect("lazy owner");
+        let restored = super::restore_artifact(compiled.unit.wasm.clone(), Some(&descriptors), &sources).unwrap();
+        assert_eq!(restored.wasm, compiled.unit.wasm);
+        assert_eq!(super::deferred_descriptors(&restored).unwrap(), descriptors);
+        assert!(super::restore_artifact(Vec::new(), Some(&descriptors), &["different source"]).is_err());
+        assert!(super::restore_artifact(Vec::new(), Some(b"invalid"), &sources).is_err());
+        assert!(super::restore_artifact(Vec::new(), None, &sources).unwrap().lazy_program.is_none());
+    }
 }
 
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
