@@ -19,7 +19,8 @@ Eval hooks precede direct-eval context registration to preserve lexical scope
 when a default-policy callback reenters eval. All four function constructors
 check their original arguments before coercion loses trusted-value identity.
 The constructors retain their internal argument/source adapter natively.
-Bootstrap removes `dynamic_compile`, `dynamic_function` and `scoped_function`
+Bootstrap removes `dynamic_compile`, `dynamic_function`, `scoped_function`,
+`module_compile` and the compiler-returning `module_set_compile`
 from the runtime's `__es` object, whose binding can otherwise be reached through
 an identifier even though it is not a property of `globalThis`. The retained
 adapter closes over the raw compiler; scripts cannot obtain that capability by

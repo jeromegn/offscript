@@ -143,7 +143,13 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
     let es = super::data(m, "__es");
     let dynamic_function = super::data(m, "dynamic_function");
     let mut hide_compilers = String::new();
-    for name in ["dynamic_compile", "dynamic_function", "scoped_function"] {
+    for name in [
+        "dynamic_compile",
+        "dynamic_function",
+        "scoped_function",
+        "module_compile",
+        "module_set_compile",
+    ] {
         let key = super::data(m, name);
         hide_compilers.push_str(&format!(
             " local.get $es i32.const {key} call $delete_property "
