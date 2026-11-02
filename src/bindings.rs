@@ -830,7 +830,11 @@ pub(crate) fn optimize_lazy(
                 .declarations
                 .keys()
                 .copied()
-                .filter(|id| info.opaque || needed.contains(id))
+                // Thousands of long-lived Wasm locals in a large initializer
+                // explode the native backend's SSA/block state. Use the same
+                // compact Scope cells as captured bindings instead. Small
+                // functions keep their existing local-register fast path.
+                .filter(|id| info.opaque || needed.contains(id) || info.declarations.len() > 512)
                 .enumerate()
                 .map(|(slot, id)| (id, slot))
                 .collect();
@@ -1136,6 +1140,9 @@ fn cache_fallback_bindings(
         if info.eligible || info.env.is_some() || !info.ordinary_entry || info.opaque || info.parents.len() != 1 {
             continue;
         }
+        // Keep large fallback environments in their existing Scope storage,
+        // rather than adding one local/cache pair for every binding.
+        if info.root_bindings.len() > 512 { continue; }
         // Resolved references to these unshadowed function-level bindings
         // always reach the binding itself, so they become local accesses too;
         // references to cached cells become cached accesses.
