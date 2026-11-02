@@ -479,6 +479,9 @@ fn unit_baseline_from(
     translator.module.data = names;
     translator.function_name_counters =
         manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
+    // Browser runtime bindings contain literal-site caches. Units own their
+    // regex/template/new-site globals, rather than aliasing those host sites.
+    if variant==Variant::Browser {translator.tagged_template_namespace="bowser_unit".into();}
     translator.tagged_template_source = manifest.template_source;
     translator.tagged_template_site_count = manifest.template_sites;
     translator.new_sites = manifest.new_sites;
