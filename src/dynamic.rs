@@ -1241,10 +1241,11 @@ pub(crate) struct State {
     /// (`DynamicRequest::names_key`).
     id: u64,
     names_generation: u64,
-    /// SHA-256 chained over the table's first `digest_read` entries (offset,
-    /// text): a script unit links only into a store whose names are the ones
-    /// it was compiled against, including names registered at run time.
+    /// Streaming SHA-256 of the first `digest_read` canonical entries. Keep
+    /// the unfinalized state: hashing the previous digest plus a suffix makes
+    /// identity depend on observation boundaries rather than table contents.
     names_digest: [u8; 32],
+    names_hasher: sha2::Sha256,
     digest_read: usize,
     /// Host keys of the modules compiled into this store; a module is
     /// compiled once, and later imports get its key.
@@ -1278,6 +1279,7 @@ impl State {
             },
             names_generation: 0,
             names_digest: [0; 32],
+            names_hasher: Default::default(),
             digest_read: 0,
             modules: Default::default(),
             lazy: None,
@@ -2722,8 +2724,8 @@ fn validate_native_names<'a, T: crate::embedding::Host>(
     Ok(true)
 }
 
-/// The linked-script digest; observation boundaries follow the pre-execution
-/// link chain. Lazy batches instead validate actual canonical dependencies.
+/// Stable streaming digest of the linked canonical-name entries. Query timing
+/// must not change a linked-script artifact's identity.
 fn names_digest<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     runtime: wasmtime::Instance,
@@ -2739,21 +2741,21 @@ fn names_digest<T: crate::embedding::Host>(
     if count <= read {
         return Ok(previous);
     }
+    let mut hasher=caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().names_hasher.clone();
     let data = memory.data(&*caller);
-    let mut digest = sha2::Sha256::new();
-    digest.update(previous);
     for i in read..count {
         let offset = read_u32(data, table + 4 + i * 8)?;
         let length = read_u32(data, table + 8 + i * 8)? as usize;
         let start = offset as usize;
-        digest.update(offset.to_le_bytes());
-        digest.update((length as u32 * 2).to_le_bytes());
-        digest.update(data.get(start..start + length * 2).context("name out of bounds")?);
+        hasher.update(offset.to_le_bytes());
+        hasher.update((length as u32 * 2).to_le_bytes());
+        hasher.update(data.get(start..start + length * 2).context("name out of bounds")?);
     }
-    let digest: [u8; 32] = digest.finalize().into();
+    let digest: [u8; 32] = hasher.clone().finalize().into();
     let mut context = caller.as_context_mut();
     let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     state.names_digest = digest;
+    state.names_hasher = hasher;
     state.digest_read = count;
     Ok(digest)
 }
@@ -2902,6 +2904,41 @@ fn compiler(
 mod tests {
     use crate::embedding::Host as _;
     #[test]
+    fn script_cache_identity_does_not_depend_on_digest_sampling_boundaries() {
+        use crate::units::{Variant, testing};
+        use crate::embedding::Host as _;
+        let options=crate::JavascriptOptions::default();
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var digestSamplingExisting = 40;"],|_,_|{})).unwrap();
+        let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        let runtime=first.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+        let memory=runtime.get_memory(&mut first,"memory").unwrap();
+        assert_ne!(super::names_digest(&mut first,runtime,memory).unwrap(),[0;32]);
+        // Both stores acquire the exact same immutable canonical-name table,
+        // but only the first has observed its prefix before this append.
+        for store in [&mut first,&mut second] {
+            let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+            let memory=runtime.get_memory(&mut *store,"memory").unwrap();
+            let offset=memory.data_size(&*store) as u32;memory.grow(&mut *store,1).unwrap();
+            let text:Vec<u8>="digestSamplingAppended".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            memory.write(&mut *store,offset as usize,&text).unwrap();
+            super::register_names(&mut *store,runtime,memory,std::iter::once((offset,text.as_slice()))).unwrap();
+        }
+        let source="if(digestSamplingExisting!==40)throw Error('realm');print('digest sampling stable');";
+        let left=super::snapshot_script_unit(&mut first,source).unwrap();
+        let right=super::snapshot_script_unit(&mut second,source).unwrap();
+        assert_eq!(left.request.names,right.request.names);
+        assert_eq!(left.request.data_start,right.request.data_start);
+        assert_eq!(left.request.table_length,right.request.table_length);
+        assert_eq!(left.names_digest,right.names_digest,"equal tables must have equal identities, regardless of intermediate observations");
+        assert_eq!(left.cache_key_material().unwrap(),right.cache_key_material().unwrap());
+        let unit=super::compile_script_snapshot(&left).unwrap();
+        let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+        let entry=super::link_script_unit(&mut second,&unit,&module).unwrap();
+        entry.call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        assert_eq!(second.data().stdout,b"digest sampling stable\n");
+    }
+    #[test]
     fn script_snapshot_roundtrip_compiles_large_later_script_with_finalization() {
         use crate::units::{Variant, testing};
         let source = include_str!("../tests/js/large-constructor-scratch.js");
@@ -2917,6 +2954,10 @@ mod tests {
             let key = snapshot.cache_key_material().unwrap();
             transferred.request.names_key = (u64::MAX, u64::MAX);
             assert_eq!(key, transferred.cache_key_material().unwrap());
+            // The fake hint proves it is absent from artifact identity. Restore
+            // the real memoization scope before compiling: reusing MAX/MAX for
+            // two different runtime configurations aliases the compiler's LRU.
+            transferred.request.names_key = snapshot.request.names_key;
             transferred.request.strict_caller = true;
             assert_ne!(key, transferred.cache_key_material().unwrap());
             transferred.request.strict_caller = false;
