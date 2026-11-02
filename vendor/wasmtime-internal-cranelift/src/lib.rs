@@ -34,6 +34,7 @@ pub use builder::builder;
 pub mod isa_builder;
 mod obj;
 pub use obj::*;
+pub mod compilation_progress;
 mod compiled_function;
 pub use compiled_function::*;
 

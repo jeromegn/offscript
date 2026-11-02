@@ -40,6 +40,21 @@ pub fn record(name: &'static str, start: Instant) {
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
+/// Process-wide phase observer for an isolated embedding compiler worker.
+/// The host owns admission and must remove it after compilation.
+pub type PhaseObserver = std::sync::Arc<dyn Fn(&'static str) + Send + Sync>;
+static PHASE_OBSERVER: std::sync::RwLock<Option<PhaseObserver>> = std::sync::RwLock::new(None);
+static OBSERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_phase_observer(observer: Option<PhaseObserver>) {
+    let mut current = PHASE_OBSERVER.write().unwrap_or_else(|e|e.into_inner());
+    OBSERVING.store(observer.is_some(), Ordering::Release);
+    *current = observer;
+}
+fn observe_phase(name: &'static str) {
+    if !OBSERVING.load(Ordering::Relaxed) { return; }
+    let observer = PHASE_OBSERVER.read().unwrap_or_else(|e|e.into_inner()).clone();
+    if let Some(observer) = observer { observer(name); }
+}
 static STATE: AtomicU8 = AtomicU8::new(0);
 
 /// Whether the report is on; read once.
@@ -83,6 +98,7 @@ pub struct Phase {
 
 /// Start a phase that ends when the returned guard is dropped.
 pub fn phase(name: &'static str) -> Option<Phase> {
+    observe_phase(name);
     let reporting = enabled();
     let (captured, row) = TRACE.with(|s| {
         let mut state = s.borrow_mut();
