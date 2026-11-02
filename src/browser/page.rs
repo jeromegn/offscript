@@ -24,18 +24,23 @@ pub(crate) fn binding_key() -> String {
 }
 
 pub struct Compilation {
-    pub runtime: Vec<u8>,
+    pub runtime: std::sync::Arc<[u8]>,
     pub unit: crate::Artifact,
     pub phases: Vec<crate::timings::Measurement>,
 }
 /// Initial classic scripts share one lazy namespace and one global realm.
 /// Additional scripts can be linked eagerly through `embedding::compile_script_unit`.
 pub fn compile(scripts: &[&str]) -> Result<Compilation> {
+    compile_with_options(scripts,&crate::lazy::LazyOptions::from_env()?)
+}
+pub fn compile_with_options(scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<Compilation> {
+    BINDINGS.get_or_init(Vec::new);
+    static RUNTIME:std::sync::OnceLock<std::sync::Arc<[u8]>>=std::sync::OnceLock::new();
     crate::units::on_compiler_thread(|| {
         let (result, phases) = crate::timings::capture(|| {
             let runtime = crate::units::runtime(crate::units::Variant::Browser, Default::default())?;
-            let unit = runtime.compile_page_lazy(scripts, &crate::lazy::LazyOptions::from_env()?)?;
-            Ok::<_, anyhow::Error>((runtime.wasm.clone(), unit))
+            let unit = runtime.compile_page_lazy(scripts, lazy)?;
+            Ok::<_, anyhow::Error>((RUNTIME.get_or_init(||std::sync::Arc::from(runtime.wasm.as_slice())).clone(), unit))
         });
         let (runtime, unit) = result?;
         Ok(Compilation { runtime, unit, phases })
