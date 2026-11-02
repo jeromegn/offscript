@@ -3002,6 +3002,24 @@ mod tests {
         entry.call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();assert_eq!(second.data().stdout,b"dependency reuse passed\n");
     }
     #[test]
+    fn independent_script_cache_survives_changed_bootstrap_literal_payloads() {
+        use crate::units::{Variant,testing};
+        let options=crate::JavascriptOptions::default();
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var bootstrapCounter = 1;"],|_,_|{})).unwrap();
+        let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        for (store,source) in [(&mut first,"globalThis.cacheConfig = {first:'dependentKey',otherKey:1,dependentKey:40};"),(&mut second,"globalThis.cacheConfig = {first:'a much longer bootstrap nonce value',otherKey:1,dependentKey:40};")] {
+            let unit=super::compile_script_unit(&mut *store,source).unwrap();let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+            let entry=super::link_script_unit(&mut *store,&unit,&module).unwrap();entry.call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        }
+        let source="if(cacheConfig.dependentKey!==40)throw Error('config');print('bootstrap-independent cache passed');";
+        let left=super::snapshot_script_unit(&mut first,source).unwrap();let right=super::snapshot_script_unit(&mut second,source).unwrap();
+        assert_eq!(left.cache_bucket_material().unwrap(),right.cache_bucket_material().unwrap());
+        let mut unit=super::compile_script_snapshot(&left).unwrap();assert!(right.adopt_cached(&mut unit),"only unused literal payloads changed");
+        let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();let entry=super::link_script_unit(&mut second,&unit,&module).unwrap();
+        entry.call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();assert_eq!(second.data().stdout,b"bootstrap-independent cache passed\n");
+    }
+    #[test]
     fn script_snapshot_roundtrip_compiles_large_later_script_with_finalization() {
         use crate::units::{Variant, testing};
         let source = include_str!("../tests/js/large-constructor-scratch.js");

@@ -285,6 +285,15 @@ fn needs_eager_bindings<N: VisitWith>(node: &N) -> bool {
 
 /// Collect captures and static names in one walk, including nested bodies.
 /// Property names are not captures; string values are neither kind of name.
+/// Static names get a deterministic prefix before variable literal payloads.
+/// This keeps an unrelated bootstrap value from moving later scripts' keys.
+pub(crate) fn script_static_names(node:&boa_ast::Script,interner:&Interner)->Vec<Sym> {
+    let mut identifiers=HashSet::new();let mut names=HashSet::new();
+    collect_names(node,&mut identifiers,&mut names);
+    let mut names:Vec<_>=names.into_iter().collect();
+    names.sort_unstable_by(|a,b|interner.resolve_expect(*a).utf16().cmp(interner.resolve_expect(*b).utf16()));names
+}
+
 fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>) {
     struct Collect<'a> {
         identifiers: &'a mut HashSet<Sym>,

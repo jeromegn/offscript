@@ -2741,6 +2741,13 @@ fn compile_dynamic_unit(
             &lowered
         }
     };
+    if track && request.kind==DynamicKind::Script {
+        time("static name prefix",|| {
+            for name in crate::lazy::script_static_names(script,&translator.interner) {
+                translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+            }
+        });
+    }
     translator.completion = Some(COMPLETION.into());
     // A scoped function's source is one function expression, evaluated
     // like direct eval code whose lexical environment is the host's chain
