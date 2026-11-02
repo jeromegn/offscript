@@ -2032,7 +2032,29 @@ pub struct ScriptSnapshot {
     request: DynamicRequest,
     names_digest: [u8; 32],
 }
+/// Compact identities for explaining a cache miss without recording source text
+/// or canonical-name contents. No process-local memoization IDs are included.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ScriptCacheIdentity {
+    pub source: String,
+    pub names: String,
+    pub names_digest: String,
+    pub data_start: u32,
+    pub table_length: usize,
+    pub name_count: usize,
+    pub source_bytes: usize,
+}
 impl ScriptSnapshot {
+    pub fn cache_identity(&self) -> Result<ScriptCacheIdentity> {
+        use sha2::Digest;
+        Ok(ScriptCacheIdentity {
+            source: format!("{:x}", sha2::Sha256::digest(self.request.body.as_bytes())),
+            names: format!("{:x}", sha2::Sha256::digest(postcard::to_allocvec(&self.request.names)?)),
+            names_digest: self.names_digest.iter().map(|byte|format!("{byte:02x}")).collect(),
+            data_start:self.request.data_start,table_length:self.request.table_length,
+            name_count:self.request.names.len(),source_bytes:self.request.body.len(),
+        })
+    }
     pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
     /// Stable compiler input identity across stores. Process-local name-cache
     /// IDs are only a frontend memoization hint; canonical names, offsets and

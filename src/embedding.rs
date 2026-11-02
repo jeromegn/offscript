@@ -97,4 +97,4 @@ pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<
     crate::temporal::link_host(linker)?;
     crate::intl::link_host(linker)
 }
-pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot};
+pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot, ScriptCacheIdentity};
