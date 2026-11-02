@@ -2034,6 +2034,15 @@ pub struct ScriptSnapshot {
 }
 impl ScriptSnapshot {
     pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
+    /// Stable compiler input identity across stores. Process-local name-cache
+    /// IDs are only a frontend memoization hint; canonical names, offsets and
+    /// their digest determine whether the resulting unit can actually link.
+    pub fn cache_key_material(&self) -> Result<Vec<u8>> {
+        Ok(postcard::to_allocvec(&(self.variant, self.options,
+            &self.request.body, &self.request.names, self.request.data_start,
+            self.request.table_length, self.names_digest))?)
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
 }
 impl ScriptUnit {
@@ -2878,7 +2887,16 @@ mod tests {
             assert_eq!(result.unwrap(), 0);
             let source = format!("if(snapshotExisting!==40)throw Error('existing realm');{source}");
             let snapshot = super::snapshot_script_unit(&mut store, &source).unwrap();
-            let transferred = super::ScriptSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
+            let mut transferred = super::ScriptSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
+            let key = snapshot.cache_key_material().unwrap();
+            transferred.request.names_key = (u64::MAX, u64::MAX);
+            assert_eq!(key, transferred.cache_key_material().unwrap());
+            transferred.request.table_length += 1;
+            assert_ne!(key, transferred.cache_key_material().unwrap());
+            transferred.request.table_length -= 1;
+            transferred.request.body.push(' ');
+            assert_ne!(key, transferred.cache_key_material().unwrap());
+            transferred.request.body.pop();
             let unit = super::compile_script_snapshot(&transferred).unwrap();
             let metadata = unit.link_metadata().unwrap();
             let restored = super::ScriptUnit::restore(unit.wasm.clone(), &metadata).unwrap();
