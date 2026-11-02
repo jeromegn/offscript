@@ -98,6 +98,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         ]);
     }
     m.add_function(setup);
+    super::trusted_types::install(m)?;
     raw(m,"page_init",&[],Some(T::I32),&[],&format!(
         "global.get $br_memory i32.eqz if i32.const 0 i32.const 0 i32.const 4 i32.const {STAGING} call $cabi_realloc global.set $br_memory call $bp_install end i32.const 0"));
     if !bindings().is_empty() {
@@ -110,7 +111,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
            local.get $n global.set $bp_inbound_capacity
          end global.get $bp_inbound");
     raw(m,"page_free",&[("$ptr",T::I32)],None,&[],"");
-    raw(m,"page_set_eval_allowed",&[("$allow",T::I32)],None,&[],"");
+    raw(m,"page_set_eval_allowed",&[("$allow",T::I32)],None,&[],"local.get $allow global.set $bp_eval_allowed");
     raw(m,"page_heap_stats",&[],Some(T::I64),&[],"i64.const 0");
     for name in ["page_compile","page_import_bytecode","page_import_complete"] {
         raw(m,name,&[("$p",T::I32),("$n",T::I32)],Some(T::I32),&[],"i32.const -1");
