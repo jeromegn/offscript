@@ -1557,6 +1557,8 @@ pub struct WasmTranslator {
     pub regexp_literal_sites: usize,
     /// `new` sites created so far; names their `NewSite` globals.
     pub new_sites: usize,
+    /// Constructor scratch nesting; separate slots for overlapping `new` expressions.
+    new_scratch_depth: usize,
     /// Lowering the runtime's JavaScript preludes, whose `new` sites (nearly
     /// all errors) stay uncached and small.
     pub prelude: bool,
@@ -1687,6 +1689,7 @@ impl WasmTranslator {
             tagged_template_namespace: "module".to_owned(),
             regexp_literal_sites: 0,
             new_sites: 0,
+            new_scratch_depth: 0,
             prelude: false,
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
@@ -7916,22 +7919,37 @@ impl WasmTranslator {
     }
 
     fn translate_new(&mut self, new: &New, will_use_return: bool) -> InstructionsList {
-        let new_instance = self.current_function().add_local(
+        let depth = self.new_scratch_depth;
+        self.new_scratch_depth += 1;
+        // Large initializer functions can have thousands of constructor sites.
+        // Scratch is live only while evaluating this expression; nested new
+        // expressions need distinct slots, sequential sites can share them.
+        let pooled = !self.prelude && self.current_function().locals.len() >= 1024;
+        let scratch = |this: &mut Self, stem: &str, ty: WasmType| {
+            if pooled {
+                let name = format!("$fs_new_scratch_{depth}_{}", stem.trim_start_matches('$'));
+                this.current_function().add_local_exact(&name, ty);
+                name
+            } else { this.current_function().add_local(stem, ty) }
+        };
+        let new_instance = scratch(self,
             "$new_instance",
             WasmType::Ref("$Object".into(), Nullable::True),
         );
-        let metadata = self.current_function().add_local(
+        let metadata = scratch(self,
             "$metadata",
             WasmType::Ref("$FunctionMetadata".into(), Nullable::True),
         );
-        let constructor = self.current_function().add_local(
+        let constructor = scratch(self,
             "$constructor",
             WasmType::Ref("$Function".to_string(), Nullable::True),
         );
-        let defer_receiver = self.current_function().add_local("$defer_receiver", WasmType::I32);
+        let defer_receiver = scratch(self,"$defer_receiver", WasmType::I32);
 
         if self.prelude {
-            return self.translate_uncached_new(new, will_use_return, new_instance, metadata, constructor, defer_receiver);
+            let result = self.translate_uncached_new(new, will_use_return, new_instance, metadata, constructor, defer_receiver);
+            self.new_scratch_depth -= 1;
+            return result;
         }
         // An ordinary construction takes the prototype and the metadata from
         // the site's cache (`fs_new_instance`); a derived or Proxy
@@ -7944,7 +7962,7 @@ impl WasmTranslator {
             init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
             mutable: true,
         });
-        let site_local = self.current_function().add_local("$new_site", WasmType::ref_null("$NewSite"));
+        let site_local = scratch(self,"$new_site", WasmType::ref_null("$NewSite"));
         let instance_ref_cast = vec![W::ref_cast(WasmType::r#ref("$Object"))];
         // The hit for a constructor whose prototype never changes (a class's)
         // is inline: compare the constructor, allocate, set the prototype.
@@ -7996,9 +8014,7 @@ impl WasmTranslator {
                 ]),
             ),
         ];
-        let returned = self
-            .current_function()
-            .add_local("$new_constructor_result", WasmType::Anyref);
+        let returned = scratch(self, "$new_constructor_result", WasmType::Anyref);
         let mut result = vec![
             ..self.translate_call(
                 new.call(),
@@ -8027,6 +8043,7 @@ impl WasmTranslator {
             result.push(W::Drop)
         }
 
+        self.new_scratch_depth -= 1;
         result
     }
 
