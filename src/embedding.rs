@@ -53,6 +53,12 @@ pub trait Host: 'static {
     fn allow_dynamic(&self, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.
     fn dynamic_disk_cache(&self) -> bool { true }
+    /// A host may isolate native code generation in a killable, bounded
+    /// process. The returned module must belong to the supplied engine.
+    fn compile_native(&mut self, engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> anyhow::Result<wasmtime::Module> {
+        if full { wasmtime::Module::new(engine, wasm).map_err(|e|anyhow::anyhow!("{e:#}")) }
+        else { crate::units::quick_module(engine, wasm) }
+    }
 
 }
 pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {

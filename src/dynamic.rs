@@ -1852,7 +1852,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     let compiled = compiling.elapsed();
     drop(request);
     let native = std::time::Instant::now();
-    let module = compile_unit_module(caller.engine(), &unit, crate::lazy::full_tier())?;
+    let module = compile_unit_module(caller, &unit, crate::lazy::full_tier())?;
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
     let entry = link_unit_module(caller, runtime, memory, &unit, &module)?;
@@ -1906,22 +1906,17 @@ fn link_unit_tier<T: crate::embedding::Host>(
     unit: &crate::units::DynamicUnit,
     full: bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
-    let module = compile_unit_module(caller.engine(), unit, full)?;
+    let module = compile_unit_module(caller, unit, full)?;
     link_unit_module(caller, runtime, memory, unit, &module)
 }
 
-fn compile_unit_module(
-    engine: &wasmtime::Engine,
+fn compile_unit_module<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>,
     unit: &crate::units::DynamicUnit,
     full: bool,
 ) -> std::result::Result<wasmtime::Module, Failure> {
-    crate::timings::time("dynamic unit: Wasmtime compile", || {
-        if full {
-            wasmtime::Module::new(engine, &unit.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
-        } else {
-            crate::units::quick_module(engine, &unit.wasm)
-        }
-    }).map_err(Failure::Trap)
+    let engine = caller.engine().clone();
+    crate::timings::time("dynamic unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, full)).map_err(Failure::Trap)
 }
 
 fn link_unit_module<T: crate::embedding::Host>(
