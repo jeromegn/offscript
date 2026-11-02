@@ -34,12 +34,20 @@ pub fn compile(scripts: &[&str]) -> Result<Compilation> {
     compile_with_options(scripts,&crate::lazy::LazyOptions::from_env()?)
 }
 pub fn compile_with_options(scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<Compilation> {
+    compile_mode(scripts, Some(lazy))
+}
+/// Compile all initial function bodies without running page code. Dynamic
+/// scripts can still link later into the same fresh document realm.
+pub fn compile_eager(scripts: &[&str]) -> Result<Compilation> {
+    compile_mode(scripts, None)
+}
+fn compile_mode(scripts: &[&str], lazy: Option<&crate::lazy::LazyOptions>) -> Result<Compilation> {
     BINDINGS.get_or_init(Vec::new);
     static RUNTIME:std::sync::OnceLock<std::sync::Arc<[u8]>>=std::sync::OnceLock::new();
     crate::units::on_compiler_thread(|| {
         let (result, phases) = crate::timings::capture(|| {
             let runtime = crate::units::runtime(crate::units::Variant::Browser, Default::default())?;
-            let unit = runtime.compile_page_lazy(scripts, lazy)?;
+            let unit = match lazy {Some(lazy)=>runtime.compile_page_lazy(scripts, lazy)?,None=>runtime.compile_page(scripts)?};
             Ok::<_, anyhow::Error>((RUNTIME.get_or_init(||std::sync::Arc::from(runtime.wasm.as_slice())).clone(), unit))
         });
         let (runtime, unit) = result?;
