@@ -40,12 +40,13 @@ mostly in the existing names/sources/tables phase; this is not a general page-lo
 speed claim. Instrumented peak RSS was about 1 GiB before and after on the shared
 host, with transient scan/rewrite storage included.
 
-`tests/js/large-local-slots.js` has a single wide declaration with repeated var
-names and more than 50,000 pre-compaction temporaries. Repeated names avoid a
-costly unoptimized scope containing thousands of unrelated bindings. It checks
-completion, a throw after partial initialization, a throw before the first
-initializer, finally effects and values visible to exception handlers. The
-existing large-function-split regression remains in the validation selection.
+`tests/js/large-local-slots.js` has one wide call with more than 50,000
+pre-compaction temporaries (56,017 to 18 in the pass, 21 after call/exception
+instrumentation). Its argument array is filled incrementally, so those
+temporaries do not need independent lifetime-long storage. It checks normal
+completion, a throw after partial evaluation, a throw before the first value,
+finally effects, argument order and object identity visible to exception handlers.
+The existing large-function-split regression remains in the validation selection.
 Native pass tests execute Wasm to check zero initialization, loop/branch values,
 exception-visible writes, GC references on the operand stack, exact types,
 implicit landing-pad bookkeeping and shared instruction trees.
