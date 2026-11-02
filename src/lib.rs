@@ -133,7 +133,7 @@ pub fn compile_javascript(source: &str) -> Result<Artifact> {
 
 /// Controls the generic compiler's optimization passes; disabling them permits A/B
 /// comparisons with the same runtime and correctness fixes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JavascriptOptions {
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
@@ -165,7 +165,7 @@ pub struct JavascriptOptions {
 
 /// Whether a compiled program carries an embedded engine (the regex engine,
 /// docs/regexp-elision.md, or the Unicode normalizer, docs/string-normalize.md).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EngineLinking {
     /// Link it unless the program provably cannot reach it.
     #[default]

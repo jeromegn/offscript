@@ -2023,21 +2023,42 @@ fn link_state<T: crate::embedding::Host>(
 
 /// Compile `source` as a script (`DynamicKind::Script`) for the store's
 /// current link state, without linking or running it.
+/// Trusted link-state snapshot for a compiler worker of this build. No live
+/// store handles or browser capabilities cross this boundary.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ScriptSnapshot {
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    request: DynamicRequest,
+    names_digest: [u8; 32],
+}
+impl ScriptSnapshot {
+    pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
+    pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
+}
+impl ScriptUnit {
+    pub fn link_metadata(&self) -> Result<Vec<u8>> {
+        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest))?)
+    }
+    pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
+        let (data, names, data_start, table_length, names_digest) = postcard::from_bytes(metadata)?;
+        Ok(Self { wasm, data, names, data_start, table_length, names_digest })
+    }
+}
+
 pub fn compile_script_unit<T: crate::embedding::Host>(
-    store: &mut impl wasmtime::AsContextMut<Data = T>,
-    source: &str,
-) -> Result<ScriptUnit> {
-    let (variant, options) = {
-        let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
-        (state.variant, state.options)
-    };
-    {
-        let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
-        let names = link_names(store, runtime, memory)?;
-        let names_key = {
-            let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
-            (state.id, state.names_generation)
-        };
+    store: &mut impl wasmtime::AsContextMut<Data = T>, source: &str,
+) -> Result<ScriptUnit> { compile_script_snapshot(&snapshot_script_unit(store, source)?) }
+
+pub fn snapshot_script_unit<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, source: &str,
+) -> Result<ScriptSnapshot> {
+    let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let (variant, options) = (state.variant, state.options);
+    let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
+    let names = link_names(store, runtime, memory)?;
+    let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let names_key = (state.id, state.names_generation);
         let request = DynamicRequest {
             kind: DynamicKind::Script,
             strict_caller: false,
@@ -2057,13 +2078,18 @@ pub fn compile_script_unit<T: crate::embedding::Host>(
             data_start,
             table_length: table_length as usize,
         };
-        let unit = match compiler(variant, options, &request)? {
-            Ok(unit) => unit,
-            Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
-            Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
-        };
-        Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names, data_start, table_length, names_digest })
-    }
+
+    Ok(ScriptSnapshot { variant, options, request, names_digest })
+}
+
+pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> {
+    let unit = match compiler(snapshot.variant, snapshot.options, &snapshot.request)? {
+        Ok(unit) => unit,
+        Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
+        Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
+    };
+    Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names,
+        data_start: snapshot.request.data_start, table_length: snapshot.request.table_length as u32, names_digest: snapshot.names_digest })
 }
 
 /// Link a script unit compiled for this store's current link state (now or
@@ -2840,6 +2866,29 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     use crate::embedding::Host as _;
+    #[test]
+    fn script_snapshot_roundtrip_compiles_large_later_script_with_finalization() {
+        use crate::units::{Variant, testing};
+        let source = include_str!("../tests/js/large-constructor-scratch.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile(&["var snapshotExisting = 40;"], |_, _| {})
+            }).unwrap();
+            let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            let source = format!("if(snapshotExisting!==40)throw Error('existing realm');{source}");
+            let snapshot = super::snapshot_script_unit(&mut store, &source).unwrap();
+            let transferred = super::ScriptSnapshot::decode(&snapshot.encode().unwrap()).unwrap();
+            let unit = super::compile_script_snapshot(&transferred).unwrap();
+            let metadata = unit.link_metadata().unwrap();
+            let restored = super::ScriptUnit::restore(unit.wasm.clone(), &metadata).unwrap();
+            drop(unit);
+            let module = crate::units::quick_module(testing::engine(), &restored.wasm).unwrap();
+            let entry = super::link_script_unit(&mut store, &restored, &module).unwrap();
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert_eq!(store.data().stdout, b"large constructor scratch passed\n");
+        }
+    }
     #[test]
     fn runtime_import_context_dynamic_and_lazy_helpers() {
         use crate::units::{Variant, testing};

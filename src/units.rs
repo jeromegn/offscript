@@ -26,7 +26,7 @@ const UNIT_DATA: &str = "$fs_unit_data";
 const SCRATCH_BYTES: usize = 65_536 - 30_000;
 
 /// Which runtime a unit links against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Variant {
     /// Ordinary scripts (`compile_javascript`).
     Script,
@@ -2281,7 +2281,7 @@ fn emit_unit(
 
 /// Source compiled while a program runs: CreateDynamicFunction's kinds and
 /// PerformEval (docs/runtime-split.md).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DynamicKind {
     Function,
     Generator,
@@ -2336,6 +2336,7 @@ impl DynamicKind {
 }
 
 /// What a running program's link state contributes to a dynamic unit.
+#[derive(Serialize, Deserialize)]
 pub struct DynamicRequest {
     pub kind: DynamicKind,
     /// For direct eval: whether the caller is strict code, and whether its
@@ -2771,6 +2772,14 @@ fn compile_dynamic_unit(
     // The property sites' cells follow the data: zeros the host writes with it.
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    // Dynamic scripts need the same body finalization as initial page units
+    // and lazy batches. Otherwise a later-loaded bundle bypasses outlining
+    // and final slot compaction even though it uses the same compiler.
+    time("function splitting", || crate::function_splitting::split(&mut module))?;
+    time("local slots", || crate::local_slots::run_final(&mut module));
+    time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let counts = manifest.functions.get("$fs_call_enter").is_some();
+    time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     let data_start = request.data_start as usize;
     let names: Vec<(u32, Vec<u8>)> = module
         .data

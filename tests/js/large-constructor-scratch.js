@@ -6,7 +6,7 @@ function Pair(a, b) { this.a = a; this.b = b; this.target = new.target; pairCall
 function Other(a, b) { this.a = a; this.b = b; this.target = new.target; pairCalls++; if (a.i % 7 === 0) return {a:a,b:b,target:new.target}; }
 var failure = {};
 function fail() { throw failure; }
-var values = (function () {
+function buildLargeConstructorBatch() {
   var all = [
     new Pair(new Leaf(0), new Leaf(1)),
     new Other(new Leaf(2), new Leaf(3)),
@@ -334,7 +334,8 @@ var values = (function () {
   var recovered = new Other(new Leaf(1000), new Leaf(1001));
   if (recovered.target !== Other || recovered.a.target !== Leaf || recovered.b.i !== 1001) throw Error('scratch after exception');
   return all;
-})();
+}
+var values = buildLargeConstructorBatch();
 for (var i = 0; i < values.length; i++) {
   var value = values[i], ctor = i % 2 === 0 ? Pair : Other;
   if (value.target !== ctor || value.a.target !== Leaf || value.b.target !== Leaf || value.a.i !== 2*i || value.b.i !== 2*i+1) throw Error('nested constructor scratch '+i);
