@@ -24,6 +24,10 @@ use tarnik_ast::{
 
 use crate::environments::{OuterBinding, Resolved};
 
+// Large initializers need compact shared storage on every optimization path,
+// including functions whose try/catch scopes require environment analysis.
+const MAX_PROMOTED_BINDINGS: usize = 512;
+
 #[derive(Default)]
 struct Function {
     eligible: bool,
@@ -471,7 +475,10 @@ fn plan_environments(functions: &mut BTreeMap<String, Function>, arguments_id: O
         let env = info.env.as_mut().unwrap();
         env.set_arguments(if needs_arguments { arguments_id } else { None });
         let root = env.root.unwrap();
-        let mut ids: BTreeSet<i32> = if opaque {
+        let mut ids: BTreeSet<i32> = if opaque || env.nodes[root].layout.len() > MAX_PROMOTED_BINDINGS {
+            // Localizing a large kept environment defeats the same guard in
+            // the full rewrite: native EH/SSA then tracks every promoted value
+            // at thousands of throwing calls. Keep the existing Scope cells.
             BTreeSet::new()
         } else {
             env.nodes[root]
@@ -834,7 +841,7 @@ pub(crate) fn optimize_lazy(
                 // explode the native backend's SSA/block state. Use the same
                 // compact Scope cells as captured bindings instead. Small
                 // functions keep their existing local-register fast path.
-                .filter(|id| info.opaque || needed.contains(id) || info.declarations.len() > 512)
+                .filter(|id| info.opaque || needed.contains(id) || info.declarations.len() > MAX_PROMOTED_BINDINGS)
                 .enumerate()
                 .map(|(slot, id)| (id, slot))
                 .collect();
@@ -1142,7 +1149,7 @@ fn cache_fallback_bindings(
         }
         // Keep large fallback environments in their existing Scope storage,
         // rather than adding one local/cache pair for every binding.
-        if info.root_bindings.len() > 512 { continue; }
+        if info.root_bindings.len() > MAX_PROMOTED_BINDINGS { continue; }
         // Resolved references to these unshadowed function-level bindings
         // always reach the binding itself, so they become local accesses too;
         // references to cached cells become cached accesses.
@@ -1377,6 +1384,28 @@ fn install_cached_access(module: &mut WatModule) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kept_environments_bound_promoted_locals_and_leave_small_functions_fast() {
+        fn source(name: &str, count: usize) -> String {
+            let mut source = format!("function {name}(x){{");
+            for n in 0..count { source.push_str(&format!("var v{n}=x;")); }
+            source.push_str("try { if(x===null)throw x; return [");
+            for n in 0..count { source.push_str(&format!("v{n},")); }
+            source.push_str("];} catch(error){return [error];}}\n");
+            source
+        }
+        let source = source("largeKeptBindings", 600) + &source("smallKeptBindings", 20);
+        let artifact = crate::compile_javascript(&source).unwrap();
+        let counts: Vec<_> = ["largeKeptBindings-", "smallKeptBindings-"].iter().map(|name| {
+            let bodies: Vec<_> = artifact.wat.split("\n    (func ")
+                .filter(|body| body.lines().next().is_some_and(|line| line.contains(name))).collect();
+            assert!(!bodies.is_empty(), "missing {name}");
+            bodies.iter().map(|body| body.matches("$fs_binding_").count()).sum::<usize>()
+        }).collect();
+        assert_eq!(counts[0], 0, "large kept environment still promoted binding locals");
+        assert!(counts[1] > 0, "small kept environment lost its local fast path");
+    }
+
     #[test]
     fn unread_arguments_in_catch_functions_do_not_escape_but_observed_ones_survive() {
         let source = r#"
