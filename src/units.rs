@@ -2533,6 +2533,12 @@ impl Runtime {
         &self,
         request: &DynamicRequest,
     ) -> std::result::Result<DynamicUnit, DynamicError> {
+        self.compile_dynamic_tracked(request,false).map(|compiled|compiled.unit)
+    }
+    pub(crate) fn compile_script_for_cache(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {
+        self.compile_dynamic_tracked(request,true)
+    }
+    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
@@ -2594,7 +2600,7 @@ impl Runtime {
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
@@ -2603,7 +2609,7 @@ impl Runtime {
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track).map_err(unsupported);
         }
         let source: std::borrow::Cow<'_, str> = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
@@ -2639,7 +2645,7 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner).map_err(unsupported)
+        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track).map_err(unsupported)
     }
 }
 
@@ -2700,11 +2706,13 @@ fn compile_dynamic_unit(
     unit: Unit<'_>,
     text: Text<'_>,
     interner: Interner,
-) -> Result<DynamicUnit> {
+    track:bool,
+) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let manifest = &runtime.manifest;
     let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
     let baseline_globals = &runtime.baseline_globals;
+    let lookups=track.then(||translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
         detach_runtime_bodies(module);
@@ -2871,7 +2879,15 @@ fn compile_dynamic_unit(
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
     let wasm = crate::wasm_names::prune(wasm)?;
-    Ok(DynamicUnit { wasm, data, names })
+    let dependencies=lookups.map(|lookups| {
+        let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
+        offsets.into_iter().filter_map(|offset| {
+            let offset=u32::try_from(offset).ok()?;
+            let at=request.names.binary_search_by_key(&offset,|(at,_)|*at).ok()?;
+            Some(request.names[at].clone())
+        }).collect()
+    }).unwrap_or_default();
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names},dependencies})
 }
 
 impl Runtime {

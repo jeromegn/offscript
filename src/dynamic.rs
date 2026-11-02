@@ -2005,6 +2005,9 @@ pub struct ScriptUnit {
     pub table_length: u32,
     /// The `names_digest` of the store it was compiled against.
     pub names_digest: [u8; 32],
+    /// Positive canonical-name dependencies recorded by compilation. Other
+    /// names may differ between realms without changing this unit's code.
+    pub dependencies: Vec<(u32,Vec<u8>)>,
 }
 
 /// The parts of a store's link state a script unit depends on. Its data
@@ -2057,6 +2060,31 @@ impl ScriptSnapshot {
             name_count:self.request.names.len(),source_bytes:self.request.body.len(),
         })
     }
+    /// Candidate identity: source, compiler flags and absolute placement.
+    /// A matching candidate still requires `adopt_cached` before use.
+    pub fn cache_bucket_material(&self)->Result<Vec<u8>> {
+        let r=&self.request;
+        Ok(postcard::to_allocvec(&(self.variant,self.options,
+            (r.kind,r.strict_caller,r.in_function,r.in_parameters,r.in_derived_constructor,r.in_field_initializer,r.has_new_target,r.in_method,r.in_class,r.in_with,r.in_parameter_expressions),
+            (&r.parameters,&r.body,r.data_start,r.table_length)))?)
+    }
+    /// Validate used canonical names and previous negative lookups before
+    /// adopting a native candidate from an otherwise different realm context.
+    pub fn adopt_cached(&self,unit:&mut ScriptUnit)->bool {
+        if unit.data_start!=self.request.data_start || unit.table_length as usize!=self.request.table_length {return false;}
+        let names=&self.request.names;
+        for (offset,text) in &unit.dependencies {
+            let Ok(at)=names.binary_search_by_key(offset,|(at,_)|*at) else{return false;};
+            if names[at].1!=*text {return false;}
+        }
+        // Newly emitted data contains all negative add_data dependencies. A
+        // new canonical collision would require different generated offsets.
+        if !unit.names.is_empty() {
+            let present:std::collections::HashSet<&[u8]>=names.iter().map(|(_,text)|text.as_slice()).collect();
+            if unit.names.iter().any(|(_,text)|present.contains(text.as_slice())) {return false;}
+        }
+        unit.names_digest=self.names_digest;true
+    }
     pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
     /// Stable compiler input identity across stores. Process-local name-cache
     /// IDs are only a frontend memoization hint; canonical names, offsets and
@@ -2075,11 +2103,11 @@ impl ScriptSnapshot {
 }
 impl ScriptUnit {
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest))?)
+        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies))?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
-        let (data, names, data_start, table_length, names_digest) = postcard::from_bytes(metadata)?;
-        Ok(Self { wasm, data, names, data_start, table_length, names_digest })
+        let (data, names, data_start, table_length, names_digest, dependencies) = postcard::from_bytes(metadata)?;
+        Ok(Self { wasm, data, names, data_start, table_length, names_digest, dependencies })
     }
 }
 
@@ -2120,13 +2148,15 @@ pub fn snapshot_script_unit<T: crate::embedding::Host>(
 }
 
 pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> {
-    let unit = match compiler(snapshot.variant, snapshot.options, &snapshot.request)? {
+    let compiled=crate::units::on_compiler_thread(||crate::units::runtime(snapshot.variant,snapshot.options).map(|runtime|runtime.compile_script_for_cache(&snapshot.request)))?;
+    let compiled = match compiled {
         Ok(unit) => unit,
         Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
         Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
     };
+    let unit=compiled.unit;
     Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names,
-        data_start: snapshot.request.data_start, table_length: snapshot.request.table_length as u32, names_digest: snapshot.names_digest })
+        data_start: snapshot.request.data_start, table_length: snapshot.request.table_length as u32, names_digest: snapshot.names_digest, dependencies:compiled.dependencies })
 }
 
 /// Link a script unit compiled for this store's current link state (now or
@@ -2222,7 +2252,7 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
     }
     let length = word(&mut at)? as usize;
     let data = bytes.get(at..at + length)?.to_vec();
-    (at + length == bytes.len()).then_some(ScriptUnit { wasm: Vec::new(), data, names, data_start, table_length, names_digest })
+    (at + length == bytes.len()).then_some(ScriptUnit { wasm: Vec::new(), data, names, data_start, table_length, names_digest, dependencies:Vec::new() })
 }
 
 /// The host key of the module `specifier` names from the module keyed
@@ -2937,6 +2967,39 @@ mod tests {
         let entry=super::link_script_unit(&mut second,&unit,&module).unwrap();
         entry.call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
         assert_eq!(second.data().stdout,b"digest sampling stable\n");
+    }
+    #[test]
+    fn script_native_candidate_ignores_unused_names_but_checks_used_names_and_collisions() {
+        use crate::units::{Variant,testing};use crate::embedding::Host as _;
+        let options=crate::JavascriptOptions::default();
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var dependencyContext = 40;"],|_,_|{})).unwrap();
+        let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        for (store,text) in [(&mut first,"irrelevantAlpha"),(&mut second,"irrelevantBravo")] {
+            let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+            let memory=runtime.get_memory(&mut *store,"memory").unwrap();let offset=memory.data_size(&*store) as u32;
+            memory.grow(&mut *store,1).unwrap();let text:Vec<u8>=text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            memory.write(&mut *store,offset as usize,&text).unwrap();
+            super::register_names(&mut *store,runtime,memory,std::iter::once((offset,text.as_slice()))).unwrap();
+        }
+        let source="if(dependencyContext!==40)throw Error('realm');print('dependency reuse passed');";
+        let left=super::snapshot_script_unit(&mut first,source).unwrap();let right=super::snapshot_script_unit(&mut second,source).unwrap();
+        assert_ne!(left.cache_key_material().unwrap(),right.cache_key_material().unwrap());
+        assert_eq!(left.cache_bucket_material().unwrap(),right.cache_bucket_material().unwrap());
+        let mut unit=super::compile_script_snapshot(&left).unwrap();assert!(!unit.dependencies.is_empty());
+        assert!(right.adopt_cached(&mut unit));
+        let mut incompatible=super::ScriptSnapshot::decode(&right.encode().unwrap()).unwrap();
+        let used=unit.dependencies[0].0;
+        std::sync::Arc::make_mut(&mut incompatible.request.names).iter_mut().find(|(at,_)|*at==used).unwrap().1.push(0);
+        assert!(!incompatible.adopt_cached(&mut unit),"used canonical mapping changes invalidate code");
+        let mut collision=super::ScriptSnapshot::decode(&right.encode().unwrap()).unwrap();
+        let text:Vec<u8>="dependency reuse passed".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(unit.names.iter().any(|(_,name)|*name==text));
+        std::sync::Arc::make_mut(&mut collision.request.names).push((collision.request.data_start-1024,text));
+        assert!(!collision.adopt_cached(&mut unit),"new canonical collisions invalidate previous negative lookups");
+        let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+        let entry=super::link_script_unit(&mut second,&unit,&module).unwrap();
+        entry.call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();assert_eq!(second.data().stdout,b"dependency reuse passed\n");
     }
     #[test]
     fn script_snapshot_roundtrip_compiles_large_later_script_with_finalization() {
