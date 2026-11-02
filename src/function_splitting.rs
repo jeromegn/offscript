@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
+use tarnik_ast::{InstructionsList, InstructionsListWrapped, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
 /// The approximate size of an outlined chunk.
 const CHUNK_INSTRUCTIONS: usize = 4_000;
@@ -50,7 +50,11 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
     let mut taken: HashSet<String> = module.all_functions().iter().map(|f| f.name.clone()).collect();
     for name in names {
         let function = module.get_function_mut(&name).expect("listed function");
-        let chunks = split_function(function, &mut taken, &mut stats);
+        let global = local_counts(&function.body.borrow());
+        let mut chunks = Vec::new();
+        let body = function.body.clone();
+        split_nested(function, &body, &global, &HashSet::new(), false, &mut taken, &mut stats, &mut chunks);
+        chunks.extend(split_function(function, &mut taken, &mut stats, &Context::default()));
         if !chunks.is_empty() {
             stats.functions += 1;
         }
@@ -81,7 +85,88 @@ fn is_split_block(instruction: &W) -> bool {
 }
 
 fn has_split_blocks(body: &[W]) -> bool {
-    body.iter().any(is_split_block)
+    body.iter().any(|instruction| is_split_block(instruction)
+        || tarnik_ast::rewrite::nested_lists(instruction).iter().any(|list| has_split_blocks(&list.borrow())))
+}
+
+/// A helper cannot return updated locals when it throws. Protected chunks
+/// therefore may not write locals observed outside their containing list;
+/// captured JavaScript bindings remain shared through Scope cells as before.
+#[derive(Default)]
+struct Context {
+    external: HashSet<String>,
+    forbidden: HashSet<String>,
+    initialized: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Counts { uses: usize, reads: usize }
+
+fn local_counts(code: &[W]) -> HashMap<String, Counts> {
+    fn scan(code: &[W], counts: &mut HashMap<String, Counts>) {
+        for instruction in code {
+            match instruction {
+                W::LocalGet(name) => {
+                    let entry = counts.entry(name.clone()).or_default();
+                    entry.uses += 1;
+                    entry.reads += 1;
+                }
+                W::LocalSet(name) | W::LocalTee(name) => counts.entry(name.clone()).or_default().uses += 1,
+                _ => {},
+            }
+            for list in tarnik_ast::rewrite::nested_lists(instruction) { scan(&list.borrow(), counts); }
+        }
+    }
+    let mut counts = HashMap::new();
+    scan(code, &mut counts);
+    counts
+}
+
+#[allow(clippy::too_many_arguments)]
+fn split_nested(
+    function: &mut WatFunction,
+    list: &InstructionsListWrapped,
+    global: &HashMap<String, Counts>,
+    initialized: &HashSet<String>,
+    protected: bool,
+    taken: &mut HashSet<String>,
+    stats: &mut Stats,
+    chunks: &mut Vec<WatFunction>,
+) {
+    let mut initialized = initialized.clone();
+    // Recurse through real structured lists; the marker itself is only a
+    // statement boundary. Its body remains part of the containing chunk.
+    let length = list.borrow().len();
+    for index in 0..length {
+        // Clone one instruction (nested lists share their Rc), not the entire
+        // large region and every instruction's owned strings at each depth.
+        let instruction = list.borrow()[index].clone();
+        let protected = protected || matches!(instruction, W::Try { .. });
+        for child in tarnik_ast::rewrite::nested_lists(&instruction) {
+            split_nested(function, &child, global, &initialized, protected, taken, stats, chunks);
+            if !child.borrow().iter().any(is_split_block) { continue; }
+            let counts = local_counts(&child.borrow());
+            let context = Context {
+                external: counts.keys().filter(|name| global.get(*name).is_some_and(|all| all.uses > counts[*name].uses)).cloned().collect(),
+                forbidden: if protected {
+                    counts.keys().filter(|name| global.get(*name).is_some_and(|all| all.reads > counts[*name].reads)).cloned().collect()
+                } else { HashSet::new() },
+                initialized: initialized.clone(),
+            };
+            let mut nested = WatFunction::new(format!("{}_nested{}", function.name, chunks.len()));
+            nested.params = function.params.clone();
+            nested.locals = function.locals.clone();
+            nested.results = function.results.clone();
+            *nested.body.borrow_mut() = std::mem::take(&mut *child.borrow_mut());
+            let outlined = split_function(&mut nested, taken, stats, &context);
+            *child.borrow_mut() = std::mem::take(&mut *nested.body.borrow_mut());
+            for (name, ty) in &nested.locals {
+                if !function.locals.contains_key(name) { function.add_local_exact(name.clone(), ty.clone()); }
+            }
+            chunks.extend(outlined);
+        }
+        if let W::LocalSet(name) | W::LocalTee(name) = instruction { initialized.insert(name); }
+    }
 }
 
 /// What one top-level instruction does with locals and labels.
@@ -234,7 +319,7 @@ fn unwrap_into(out: &mut InstructionsList, instruction: W) {
     }
 }
 
-fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats: &mut Stats) -> Vec<WatFunction> {
+fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats: &mut Stats, context: &Context) -> Vec<WatFunction> {
     let body = std::mem::take(&mut *function.body.borrow_mut());
     // Every local and parameter by index, with its type.
     let mut types: Vec<(String, WasmType)> = function
@@ -253,7 +338,7 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
     };
     let usages: Vec<Usage> = body.iter().map(|instruction| usage(instruction, &locals)).collect();
     // How many top-level instructions use each local.
-    let mut users = vec![0u32; types.len()];
+    let mut users: Vec<u32> = types.iter().map(|(name, _)| u32::from(context.external.contains(name))).collect();
     for usage in &usages {
         for &id in &usage.locals {
             users[id as usize] += 1;
@@ -323,8 +408,9 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
         let valid = outlinable
             && shared.len() <= MAX_SHARED
             && shared.iter().all(|&id| {
-                (id as usize) < params || defaultable(&types[id as usize].1) || first_set[id as usize] < start
+                (id as usize) < params || defaultable(&types[id as usize].1) || context.initialized.contains(&types[id as usize].0) || first_set[id as usize] < start
             })
+            && written.iter().all(|&id| !context.forbidden.contains(&types[id as usize].0))
             && (!returns || results.iter().all(|ty| default_value(ty).is_some()));
         for &id in &used {
             chunk_users[id as usize] = 0;
@@ -415,4 +501,35 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
         function.locals.retain(|name, _| !moved.contains(name.as_str()));
     }
     chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn protected_regions_outline_scratch_but_preserve_exception_visible_locals() {
+        for observed in [false, true] {
+            let mut module = WatModule::new();
+            let mut function = WatFunction::new("protected");
+            function.add_local_exact("$value", WasmType::I32);
+            let statements = (0..1000).map(|n| W::block(jawsm::SPLIT_BLOCK_LABEL,
+                Default::default(), vec![W::I32Const(n), W::local_set("$value")])).collect();
+            function.set_body(vec![W::Try {
+                try_block: Rc::new(RefCell::new(statements)),
+                catches: vec![],
+                catch_all: observed.then(|| Rc::new(RefCell::new(vec![W::local_get("$value"), W::drop()]))),
+            }]);
+            module.add_function(function);
+            let stats = split(&mut module).unwrap();
+            if observed {
+                assert_eq!(stats.chunks, 0, "a throwing helper would hide the updated local from catch");
+                assert!(stats.kept_inline > 0);
+            } else {
+                assert!(stats.chunks > 0, "nested protected region was not split");
+            }
+            assert!(module.functions().iter().all(|f| !has_split_blocks(&f.body.borrow())), "statement marker escaped finalization");
+        }
+    }
 }

@@ -10690,8 +10690,19 @@ impl WasmTranslator {
             ))
         });
         if !needs_environment {
-            return block.statement_list().statements().iter()
-                .flat_map(|statement| self.translate_statement_list_item(statement)).collect();
+            let statements: Vec<_> = block.statement_list().statements().iter()
+                .map(|statement| self.translate_statement_list_item(statement)).collect();
+            // Preserve safe statement boundaries inside very large protected
+            // blocks too. A single try statement can otherwise defeat the
+            // function-body splitting pass. Small blocks remain identical.
+            let split = !has_using_resources && statements.len() > 1
+                && self.derived_constructor_frames.last() != Some(&true)
+                && !self.suspendable_function_scopes.last().copied().unwrap_or(false)
+                && statements.iter().map(|code| tarnik_ast::instruction_count(code)).sum::<usize>() >= SPLIT_BODY_INSTRUCTIONS;
+            return statements.into_iter().flat_map(|code| {
+                if split && !code.is_empty() { vec![W::block(SPLIT_BLOCK_LABEL, Signature::default(), code)] }
+                else { code }
+            }).collect();
         }
         if let Some(instructions) = self.translate_local_lexical_block(block) {
             return instructions;
