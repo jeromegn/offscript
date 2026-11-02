@@ -2038,9 +2038,13 @@ impl ScriptSnapshot {
     /// IDs are only a frontend memoization hint; canonical names, offsets and
     /// their digest determine whether the resulting unit can actually link.
     pub fn cache_key_material(&self) -> Result<Vec<u8>> {
+        let r = &self.request;
         Ok(postcard::to_allocvec(&(self.variant, self.options,
-            &self.request.body, &self.request.names, self.request.data_start,
-            self.request.table_length, self.names_digest))?)
+            (r.kind, r.strict_caller, r.in_function, r.in_parameters,
+             r.in_derived_constructor, r.in_field_initializer, r.has_new_target,
+             r.in_method, r.in_class, r.in_with, r.in_parameter_expressions),
+            (&r.parameters, &r.body, &r.names, r.data_start, r.table_length),
+            self.names_digest))?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
@@ -2891,6 +2895,9 @@ mod tests {
             let key = snapshot.cache_key_material().unwrap();
             transferred.request.names_key = (u64::MAX, u64::MAX);
             assert_eq!(key, transferred.cache_key_material().unwrap());
+            transferred.request.strict_caller = true;
+            assert_ne!(key, transferred.cache_key_material().unwrap());
+            transferred.request.strict_caller = false;
             transferred.request.table_length += 1;
             assert_ne!(key, transferred.cache_key_material().unwrap());
             transferred.request.table_length -= 1;
