@@ -109,8 +109,11 @@ struct Graph {
 
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
-    fn new(module: &WatModule, imported: &BTreeSet<String>) -> Self {
-        let functions = module.all_functions();
+    fn new(module: &WatModule, imported: &BTreeSet<String>, unit: bool) -> Self {
+        // Runtime bodies cannot call functions a later unit defines. Their
+        // transitive observer facts are already in its manifest, so a unit's
+        // graph needs only its own functions and edges to imported observers.
+        let functions = if unit { module.functions() } else { module.all_functions() };
         let index: HashMap<String, usize> = functions
             .iter()
             .enumerate()
@@ -120,7 +123,7 @@ impl Graph {
             .iter()
             .map(|function| {
                 let mut facts = Facts::default();
-                scan(&function.body.borrow(), &index, &mut facts);
+                scan(&function.body.borrow(), &index, imported, &mut facts);
                 facts
             })
             .collect();
@@ -177,7 +180,7 @@ impl Graph {
     }
 }
 
-fn scan(list: &[W], index: &HashMap<String, usize>, facts: &mut Facts) {
+fn scan(list: &[W], index: &HashMap<String, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
     for w in list {
         match w {
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
@@ -185,16 +188,18 @@ fn scan(list: &[W], index: &HashMap<String, usize>, facts: &mut Facts) {
             W::Call(name) | W::ReturnCall(name) => {
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
+                } else if imported.contains(name) {
+                    facts.observes = true;
                 }
             }
             W::CallRef(signature) => facts.observes |= enters_code(signature),
             W::CallIndirect { table, signature } => {
                 facts.observes |= enters_code(table) && enters_code(signature)
             }
-            W::Identifier(text) => raw(text, index, facts),
+            W::Identifier(text) => raw(text, index, imported, facts),
             _ => {}
         }
-        children(w, |block| scan(&block.borrow(), index, facts));
+        children(w, |block| scan(&block.borrow(), index, imported, facts));
     }
 }
 
@@ -213,7 +218,7 @@ fn enters_code(name: &str) -> bool {
 }
 
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
-fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
+fn raw(text: &str, index: &HashMap<String, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
     let mut tokens = text
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .filter(|t| !t.is_empty())
@@ -223,6 +228,8 @@ fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
             "call" | "return_call" => {
                 if let Some(&callee) = tokens.peek().and_then(|name| index.get(*name)) {
                     facts.callees.push(callee);
+                } else if tokens.peek().is_some_and(|name| imported.contains(*name)) {
+                    facts.observes = true;
                 }
             }
             "global.get" | "global.set" => {
@@ -252,7 +259,7 @@ fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
 
 /// The protocol observers of a compiled runtime, for its units.
 pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
-    let graph = Graph::new(module, &BTreeSet::new());
+    let graph = Graph::new(module, &BTreeSet::new(), false);
     graph
         .index
         .iter()
@@ -338,7 +345,7 @@ pub(crate) fn mark(
     if sites.is_empty() && builtins.is_empty() {
         return Ok(stats);
     }
-    let graph = Graph::new(module, imported);
+    let graph = Graph::new(module, imported, base != 0);
     // Code index -> bits to add to its creation sites.
     let mut marks = BTreeMap::new();
     let mut receivers = Vec::new();
@@ -369,7 +376,7 @@ pub(crate) fn mark(
         marks.insert(*code, PLAIN);
     }
     // The conversion runs in the callee's prologue instead of the protocol.
-    if graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
+    if imported.contains("$fs_sloppy_receiver") || graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
         anyhow::bail!("the sloppy receiver conversion observes the call protocol");
     }
     for body in receivers {

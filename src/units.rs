@@ -1098,15 +1098,16 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
+    use crate::timings::time;
     let options = runtime.options;
-    crate::lookups::specialize_configuration(module)?;
+    time("configuration", || crate::lookups::specialize_configuration(module))?;
     if options.optimize_function_tables {
-        crate::function_tables::lower(module, Some((runtime.code_entries()?, base)))?;
+        time("function tables", || crate::function_tables::lower(module, Some((runtime.code_entries()?, base))))?;
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
-            crate::call_arguments::lower(module, Some(base))?;
+            time("scalar call arguments", || crate::call_arguments::lower(module, Some(base)))?;
         }
         let helpers = runtime.manifest.functions.get("$fs_direct_target").is_some();
-        crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None)?;
+        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None))?;
     }
     Ok(())
 }
