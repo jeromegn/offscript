@@ -139,7 +139,7 @@ pub(super) fn install(m:&mut WatModule)->Result<()> {
          local.get $o i32.const {text} local.get $p local.get $h i32.add i32.const 5 i32.add local.get $n local.get $h i32.sub i32.const 5 i32.sub call $br_decode i32.const 7 i32.const 0 struct.new $Property call $set_property
          local.get $o"));
     raw(m,"bp_tt_finish_js",&js,Some(T::Anyref),&[("$n",T::I32),("$accept",T::I32)],&format!(
-        "{} call $ToBoolean local.set $accept local.get $accept
+        "{} call $ToBoolean i31.get_s local.set $accept local.get $accept
          if {} call $bp_tt_text local.set $n end
          i64.const 0 global.get $bp_tt_buffer local.get $n local.get $accept call $bp_tt_host_trusted_script_finish i32.eqz call $new_boolean",argument(1),argument(0)));
     for (name,target) in [("__ferroTTLength","bp_tt_length_js"),("__ferroTTMint","bp_tt_mint_js"),("__ferroTTKind","bp_tt_kind_js"),("__ferroTTData","bp_tt_data_js"),("__ferroTTInstall","bp_tt_install_js"),("__ferroTTCall","bp_tt_call_js"),("__ferroTTNext","bp_tt_next_js"),("__ferroTTFinish","bp_tt_finish_js")] {
