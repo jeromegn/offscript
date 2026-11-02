@@ -1769,6 +1769,8 @@ fn compile_lazy<T: crate::embedding::Host>(
     let mut cache;
     let mut lookup_time = std::time::Duration::ZERO;
     let mut translation_time = std::time::Duration::ZERO;
+    let profiling = caller.data().ferroscript().lazy_profiles.is_some();
+    let mut phases = Vec::new();
     let mut attempts = 0;
     let compiling = std::time::Instant::now();
     let unit = loop {
@@ -1816,12 +1818,19 @@ fn compile_lazy<T: crate::embedding::Host>(
         attempts += 1;
         #[cfg(test)]
         { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
-        let reply = crate::timings::time("lazy batch", || {
+        let (reply, measured) = crate::timings::time("lazy batch", || {
             crate::units::on_compiler_thread(|| {
-                crate::timings::time("lazy compiler runtime", || crate::units::runtime(variant, options))
-                    .map(|runtime| runtime.compile_lazy_for_cache(request, cache.is_some()))
+                let compile = || crate::timings::time("lazy compiler runtime", || crate::units::runtime(variant, options))
+                    .map(|runtime| runtime.compile_lazy_for_cache(request, cache.is_some()));
+                if profiling {
+                    let (reply, phases) = crate::timings::capture(compile);
+                    reply.map(|reply| (reply, phases))
+                } else {
+                    compile().map(|reply| (reply, Vec::new()))
+                }
             })
         })?;
+        phases.extend(measured.into_iter().take(256 - phases.len()));
         translation_time += translation.elapsed();
         let unit = match reply {
             Ok(unit) => unit,
@@ -1851,6 +1860,16 @@ fn compile_lazy<T: crate::embedding::Host>(
     let persist = std::time::Instant::now();
     if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
     let persist_time = persist.elapsed();
+    if let Some(profiles) = caller.data_mut().ferroscript_mut().lazy_profiles.as_mut()
+        && profiles.len() < 128 {
+        profiles.push(crate::embedding::LazyCompilation {
+            function: id, batch, functions: program.batches[batch as usize].len(), source_bytes: text,
+            translation_ms: translation_time.as_secs_f64() * 1e3,
+            native_ms: native_time.as_secs_f64() * 1e3,
+            link_ms: link_time.as_secs_f64() * 1e3,
+            total_ms: started.elapsed().as_secs_f64() * 1e3, phases,
+        });
+    }
     if crate::lazy::stats() {
         eprintln!(
             "ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache miss, lookup {:.3} ms, native {:.3} ms, link {:.3} ms, persist {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",

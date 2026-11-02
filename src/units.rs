@@ -3036,14 +3036,14 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         ]);
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer };
-    let (mut module, site_functions, _) = unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy)?;
-    jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
+    let (mut module, site_functions, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy))?;
+    time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
     // Scalar argument lowering moves these bodies into fs_scalar_body_* and
     // leaves adapters under the original names. Install the sites first,
     // as finish_unit does, so the implementation keeps the same cache cells.
-    lower_tables(&mut module, runtime, request.table_length)?;
+    time("lazy tables and call protocol", || lower_tables(&mut module, runtime, request.table_length))?;
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
@@ -3081,8 +3081,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     entry.add_instruction(W::Identifier(crate::allocator::flat_body(&linking)));
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
-    let (_, wasm) = emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic)?;
-    let wasm = crate::wasm_names::prune(wasm)?;
+    let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic))?;
+    let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     let dependencies = if let Some(lookups) = lookups {
         let mut offsets = lookups.borrow_mut();
         // These direct keys reach outer-binding lowering without an add_data

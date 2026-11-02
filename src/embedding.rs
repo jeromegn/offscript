@@ -6,13 +6,38 @@ pub struct State {
     pub(crate) temporal: Option<Box<crate::temporal::Zones>>,
     pub(crate) weak_limit: usize,
     pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
+    pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
+}
+
+/// Opt-in first-use compiler telemetry. No source or guest values are retained.
+#[derive(Clone, Debug)]
+pub struct LazyCompilation {
+    pub function: u32,
+    pub batch: u32,
+    pub functions: usize,
+    pub source_bytes: usize,
+    pub translation_ms: f64,
+    pub native_ms: f64,
+    pub link_ms: f64,
+    pub total_ms: f64,
+    pub phases: Vec<crate::timings::Measurement>,
 }
 impl Default for State {
     fn default() -> Self { Self::with_weak_limit(usize::MAX) }
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None }
+    }
+
+    /// Disabled by default. At most 128 compilations and 256 phases per
+    /// compilation are retained; disabling releases the recorded history.
+    pub fn enable_lazy_profiling(&mut self, enabled: bool) {
+        self.lazy_profiles = enabled.then(Vec::new);
+    }
+
+    pub fn take_lazy_profiles(&mut self) -> Vec<LazyCompilation> {
+        self.lazy_profiles.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub(crate) fn weak(&self) -> &std::sync::Arc<crate::host::WeakDeaths> {
