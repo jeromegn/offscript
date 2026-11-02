@@ -1654,6 +1654,23 @@ mod tests {
     }
 
     #[test]
+    fn eager_script_prefix_keeps_page_state_and_lazy_identity_separate() {
+        let scripts=["var bridgeCell={value:1}; function bridgeValue(){return bridgeCell.value;}",
+            "function pageHandler(){return bridgeValue();}","bridgeCell.value=42; print(pageHandler());"];
+        let options=crate::JavascriptOptions::default();
+        let lazy=super::LazyOptions {eager_prefix:1,batch_bytes:1024,..Default::default()};
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile_page_lazy(&scripts,&lazy)).unwrap();
+        let program=artifact.lazy_program.as_ref().unwrap();
+        assert!(program.functions()>0);
+        assert!(program.functions.iter().all(|f|f.candidate.script>=1));
+        assert_ne!(crate::units::lazy_key(Variant::Script,&scripts,options,&lazy),
+            crate::units::lazy_key(Variant::Script,&scripts,options,&super::LazyOptions::default()));
+        let (store,_,result)=testing::start(options,&artifact.wasm,true);
+        assert_eq!(result.unwrap(),0);
+        assert_eq!(store.data().stdout,b"42\n");
+    }
+
+    #[test]
     fn shared_lazy_stubs_preserve_duplicate_script_sites() {
         let source = include_str!("../tests/js/lazy-shared-source-sites.js");
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {

@@ -362,7 +362,7 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
 /// The runtime prelude every program shares, lowered but not yet optimized.
 fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmTranslator> {
     let modules = crate::dynamic::modules_source(&crate::dynamic::MODULE_SECTIONS);
-    let sources = [
+    let mut sources = vec![
         include_str!("javascript.js"),
         crate::ecmascript::SOURCE,
         include_str!("iterables.js"),
@@ -370,6 +370,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         crate::dynamic::SOURCE,
         modules.as_str(),
     ];
+    if variant==Variant::Browser { sources.extend(crate::browser::page::bindings().iter().copied()); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
         crate::backend::start_runtime_scripts(&sources, forwarding, scalar)?;
@@ -3267,7 +3268,8 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
             "runtime-v{VERSION}-{}-{:03x}{current}{}",
             variant.name(),
             option_bits(options),
-            if crate::wasm_names::keep_all() { "-names" } else { "" }
+            format!("{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
+                if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()})
         ),
         owner,
         current,

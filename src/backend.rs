@@ -436,7 +436,7 @@ fn start_scripts_options(
     // Index zero is the backend's prelude. Every other script that is not a
     // runtime source reports its own text from Function.prototype.toString.
     let retained: Vec<bool> = std::iter::once(false)
-        .chain(sources.iter().map(|source| !is_runtime_source(source)))
+        .chain(sources.iter().map(|source| !is_runtime_source(source) && !(runtime && crate::browser::page::binding_source(source))))
         .collect();
     let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied())

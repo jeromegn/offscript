@@ -5,6 +5,24 @@ use jawsm::WasmTranslator;
 use tarnik_ast::{Global, Signature, WasmType as T, WatFunction, WatInstruction as W};
 use crate::ecmascript::raw;
 
+// Immutable host-provided bindings: configured once before the browser runtime
+// is built. Only their code/metadata is shared; init runs in each fresh store.
+static BINDINGS: std::sync::OnceLock<Vec<&'static str>>=std::sync::OnceLock::new();
+pub fn configure_bindings(sources: &[&'static str]) -> Result<()> {
+    let configured=BINDINGS.get_or_init(||sources.to_vec());
+    anyhow::ensure!(configured==sources,"browser bindings changed within one compiler process");
+    Ok(())
+}
+pub(crate) fn bindings() -> &'static [&'static str] { BINDINGS.get().map_or(&[],|v|v.as_slice()) }
+pub(crate) fn binding_source(source:&str) -> bool { bindings().iter().any(|s|s.len()==source.len() && *s==source) }
+pub(crate) fn binding_key() -> String {
+    use sha2::Digest;
+    if bindings().is_empty(){return String::new();}
+    let mut hash=sha2::Sha256::new();
+    for source in bindings(){hash.update((source.len() as u64).to_le_bytes());hash.update(source.as_bytes());}
+    format!("-bindings{:x}",hash.finalize())
+}
+
 pub struct Compilation {
     pub runtime: Vec<u8>,
     pub unit: crate::Artifact,
@@ -68,7 +86,10 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     }
     m.add_function(setup);
     raw(m,"page_init",&[],Some(T::I32),&[],&format!(
-        "i32.const 0 i32.const 0 i32.const 4 i32.const {STAGING} call $cabi_realloc global.set $br_memory call $bp_install i32.const 0"));
+        "global.get $br_memory i32.eqz if i32.const 0 i32.const 0 i32.const 4 i32.const {STAGING} call $cabi_realloc global.set $br_memory call $bp_install end i32.const 0"));
+    if !bindings().is_empty() {
+        m.get_function_mut("install_globals").unwrap().add_instructions(vec![W::call("$page_init"),W::drop()]);
+    }
     raw(m,"page_alloc",&[("$n",T::I32)],Some(T::I32),&[],
         "local.get $n i32.const 8388609 i32.gt_u if i32.const 0 return end
          local.get $n global.get $bp_inbound_capacity i32.gt_u if
