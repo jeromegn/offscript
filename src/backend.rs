@@ -908,7 +908,7 @@ fn finish_partition(
         // Units drop calls to the markers without seeing their bodies.
         crate::late_cleanup::check_markers(&module)?;
     }
-    time("local slots", || crate::local_slots::run(&mut module));
+    time("local slots", || crate::local_slots::run_final(&mut module));
     let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // After every pass that adds or moves code (docs/call-protocol.md).
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));

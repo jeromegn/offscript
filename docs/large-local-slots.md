@@ -60,3 +60,16 @@ For large-source diagnostics, `FERROSCRIPT_SPLIT_DEBUG=1` prints bounded local
 counts, and `FERROSCRIPT_UNITS_WASM_DUMP=/existing/directory` writes binary units
 before caller-side validation. This preserves invalid output without forcing
 large WAT trees to be printed; the option is supplied only by the trusted host.
+
+## Final compaction for native codegen memory
+
+The validator fix still left 14,042 locals in one 3.6 MiB outlined function on
+YouTube. Cranelift's native compilation exceeded a bounded worker's allocation
+budget even in its quick tier. After outlining, the final pass now reuses the
+same typed slot across different straight-line regions as well. Each eligible
+value is still defined and consumed wholly within one region; values crossing
+control flow remain pinned. This runs for functions with at least 1,024 locals.
+The early pass retains independent pools per region, preserving outlining's
+input/output analysis. Tests execute both arms, nonnullable GC references,
+loops, and exception-visible mutations; the cross-region test compacts 21 locals
+to two while retaining the sum shared by its branches.

@@ -100,13 +100,13 @@ struct Pool {
     next: usize,
 }
 impl Pool {
-    fn assign(&mut self, local: usize, region: usize, first: usize, last: usize) -> usize {
+    fn assign(&mut self, local: usize, region: usize, first: usize, last: usize, final_pass: bool) -> usize {
         if self.region != Some(region) {
             self.region = Some(region);
             // Do not introduce aliases across control-flow boundaries. This
             // also keeps later outlining from treating independent chunks as
             // sharing a non-defaultable temporary.
-            self.slots.clear();
+            if !final_pass { self.slots.clear(); }
             self.active.clear();
             self.free.clear();
             self.next = 0;
@@ -167,7 +167,9 @@ fn rewrite(list: &mut InstructionsList, replacements: &HashMap<&str, &str>) {
         }
     }
 }
-fn compact(function: &mut WatFunction) -> usize {
+#[cfg(test)]
+fn compact(function: &mut WatFunction) -> usize { compact_mode(function, true) }
+fn compact_mode(function: &mut WatFunction, final_pass: bool) -> usize {
     let names: Vec<_> = function.locals.keys().map(String::as_str).collect();
     let mut scan = Scan {
         index: names.iter().enumerate().map(|(i, &n)| (n, i)).collect(),
@@ -214,7 +216,7 @@ fn compact(function: &mut WatFunction) -> usize {
             pools.push(Pool::default());
             types.len() - 1
         });
-        let slot = pools[kind].assign(local, region, first, scan.uses[local].last);
+        let slot = pools[kind].assign(local, region, first, scan.uses[local].last, final_pass);
         keep[slot] = true;
         if slot != local {
             replacements.insert(names[local], names[slot]);
@@ -241,18 +243,23 @@ fn compact(function: &mut WatFunction) -> usize {
     });
     removed
 }
-pub(crate) fn run(module: &mut WatModule) -> Stats {
+pub(crate) fn run(module: &mut WatModule) -> Stats { run_mode(module, false) }
+/// After outlining, distinct regions can reuse slots too: eligible values are
+/// initialized and consumed wholly inside one region. Do not do this before
+/// outlining, which would interpret aliases as shared chunk inputs/outputs.
+pub(crate) fn run_final(module: &mut WatModule) -> Stats { run_mode(module, true) }
+fn run_mode(module: &mut WatModule, final_pass: bool) -> Stats {
     let names: Vec<_> = module
         .functions()
         .into_iter()
-        .filter(|f| f.locals.len() >= MIN_LOCALS && !module.is_frozen(&f.name))
+        .filter(|f| f.locals.len() >= (if final_pass { 1024 } else { MIN_LOCALS }) && !module.is_frozen(&f.name))
         .map(|f| f.name.clone())
         .collect();
     let mut stats = Stats::default();
     for name in names {
         let function = module.get_function_mut(&name).unwrap();
         let before = function.locals.len();
-        let removed = compact(function);
+        let removed = compact_mode(function, final_pass);
         if removed != 0 && std::env::var_os("FERROSCRIPT_SPLIT_DEBUG").is_some() {
             eprintln!("local slots: {name}: {before} -> {}", function.locals.len());
         }
@@ -266,6 +273,27 @@ pub(crate) fn run(module: &mut WatModule) -> Stats {
 mod tests {
     use super::*;
     use tarnik_ast::WasmType as T;
+    #[test]
+    fn final_pass_shares_slots_across_regions_after_outlining() {
+        let mut f = function(vec![], &[("$sum", T::I32)]);
+        let mut body = vec![W::i32_const(0), W::local_set("$sum")];
+        for i in 1..=20 {
+            let name = format!("$box{i}");
+            f.add_local_exact(&name, T::r#ref("$Box"));
+            body.extend([W::local_get("$flag"), W::r#if(vec![
+                W::i32_const(i), W::StructNew("$Box".into()), W::local_set(&name),
+                W::local_get("$sum"), W::local_get(&name), W::StructGet("$Box".into(), "$value".into()),
+                W::I32Add, W::local_set("$sum"),
+            ], None)]);
+        }
+        body.push(W::local_get("$sum")); f.set_body(body);
+        let mut early = f.clone(); compact_mode(&mut early, false);
+        assert_eq!(early.locals.len(), 21, "regions stay independent before outlining");
+        assert_eq!(compact_mode(&mut f, true), 19);
+        assert_eq!(f.locals.len(), 2);
+        assert_eq!(execute(f.clone(), 0), 0);
+        assert_eq!(execute(f, 1), 210);
+    }
     fn function(body: Vec<W>, locals: &[(&str, T)]) -> WatFunction {
         let mut f = WatFunction::new("f");
         f.add_param("$flag", &T::I32);
@@ -480,7 +508,7 @@ mod tests {
                 ("$c", T::I32),
             ],
         );
-        assert_eq!(compact(&mut f), 1);
+        assert_eq!(compact(&mut f), 2);
         assert_eq!(execute(f, 0), 42);
     }
     #[test]
