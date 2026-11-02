@@ -1106,6 +1106,9 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             time("scalar call arguments", || crate::call_arguments::lower(module, Some(base)))?;
         }
+        // Reuse basic-block temporaries before direct-call fast paths add
+        // conditional arms which make the same values appear cross-block.
+        time("local slots before call protocol", || crate::local_slots::run(module));
         let helpers = runtime.manifest.functions.get("$fs_direct_target").is_some();
         time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None))?;
     }
@@ -1233,6 +1236,7 @@ fn finish_unit(
         });
     }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
+    crate::timings::time("local slots", || crate::local_slots::run(&mut module));
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // Units of a runtime that marks calls (it then has the counting helpers).
     let counts = manifest.functions.get("$fs_call_enter").is_some();
@@ -2265,6 +2269,13 @@ fn emit_unit(
         }
         None => crate::timings::time("WAT to Wasm", || parse(&wat))?,
     };
+    // Binary-only diagnostics avoid printing a large WAT tree, and preserve
+    // invalid output for inspection before the embedder's validation rejects it.
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_WASM_DUMP") {
+        let path = std::path::Path::new(&directory)
+            .join(format!("unit-{:016x}.wasm", fnv(&wasm)));
+        std::fs::write(&path, &wasm).with_context(|| format!("writing {}", path.display()))?;
+    }
     Ok((wat, wasm))
 }
 
@@ -3051,6 +3062,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
+    time("local slots", || crate::local_slots::run(&mut module));
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));

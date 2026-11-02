@@ -44,7 +44,8 @@ const RECEIVER: &str = "$fs_sloppy_receiver_ref";
 /// The call budget (docs/stack-overflow.md), and the local that holds a
 /// frame's level: what the budget is while the frame runs, between calls.
 const BUDGET: &str = "$fs_call_budget";
-const LEVEL: &str = "$fs_frame_budget";
+// Landing pads read this bookkeeping slot after local compaction.
+pub(crate) const LEVEL: &str = "$fs_frame_budget";
 const DEPTH: &str = "$fs_call_depth_exceeded_ref";
 const DEPTH_TYPE: &str = "$fs_call_depth_type";
 const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";

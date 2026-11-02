@@ -868,6 +868,7 @@ fn finish_partition(
         && module.get_function("fs_call_scalar").is_some())
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
+    time("local slots before call protocol", || crate::local_slots::run(&mut module));
     // Code indices are final: mark closures that need no call protocol.
     let call_protocol_stats = function_table_stats
         .is_some()
@@ -907,6 +908,7 @@ fn finish_partition(
         // Units drop calls to the markers without seeing their bodies.
         crate::late_cleanup::check_markers(&module)?;
     }
+    time("local slots", || crate::local_slots::run(&mut module));
     let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // After every pass that adds or moves code (docs/call-protocol.md).
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));

@@ -58,6 +58,21 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
             module.add_function(chunk);
         }
     }
+    if std::env::var_os("FERROSCRIPT_SPLIT_DEBUG").is_some() {
+        for function in module.functions() {
+            if function.locals.len() >= 40_000 {
+                let mut kinds = std::collections::BTreeMap::new();
+                for (name, _) in &function.locals {
+                    let kind=name.trim_end_matches(|c:char|c.is_ascii_digit());
+                    *kinds.entry(kind).or_insert(0usize) += 1;
+                }
+                let mut kinds: Vec<_> = kinds.into_iter().collect();
+                kinds.sort_unstable_by_key(|(_, count)| std::cmp::Reverse(*count));
+                kinds.truncate(12);
+                eprintln!("split: {} retains {} locals; largest name groups: {kinds:?}", function.name, function.locals.len());
+            }
+        }
+    }
     Ok(stats)
 }
 
