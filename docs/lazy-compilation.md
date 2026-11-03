@@ -372,7 +372,7 @@ This is not full relocation: a unit is cached for one link prefix, not for
 any position. Full relocation would make the three facts link-time values,
 reading them from imported globals, but the translator and its passes emit
 them as constants in many forms (plain offsets, `(key << 5) | flags`
-packed binding metadata, descriptor word addresses in `Function.builtin`,
+packed binding metadata, descriptor addresses,
 offsets inside the units' name tables), so every emission site would have to
 mark them. It remains the way to share a unit between pages whose larger
 scripts differ.

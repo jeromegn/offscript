@@ -126,6 +126,8 @@ pub use self::async_::CallHookHandler;
 
 #[cfg(feature = "gc")]
 mod gc;
+#[cfg(feature = "gc")]
+mod release;
 #[cfg(not(feature = "gc"))]
 mod gc_disabled;
 
@@ -469,6 +471,8 @@ pub struct StoreOpaque {
     continuations: Vec<Box<VMContRef>>,
 
     instances: TryPrimaryMap<InstanceId, StoreInstance>,
+    /// Ferroscript: slots of released instances, which new instances reuse.
+    released_instances: TryVec<InstanceId>,
 
     signal_handler: Option<SignalHandler>,
     modules: ModuleRegistry,
@@ -693,6 +697,11 @@ enum StoreInstanceKind {
     /// Regardless of the configured instance allocator for the engine, dummy
     /// instances always use the on-demand allocator to deallocate the instance.
     Dummy,
+
+    /// Ferroscript: an instance released by `release_instances`. Its slot
+    /// holds an instance of the empty module (allocated on demand, like a
+    /// dummy) until a new instance reuses the slot.
+    Released,
 }
 
 impl<T> Store<T> {
@@ -731,6 +740,7 @@ impl<T> Store<T> {
             #[cfg(feature = "stack-switching")]
             continuations: Vec::new(),
             instances: TryPrimaryMap::new(),
+            released_instances: TryVec::new(),
             signal_handler: None,
             gc_store: None,
             #[cfg(feature = "gc")]
@@ -1622,7 +1632,7 @@ impl StoreOpaque {
     pub fn module_for_instance(&self, instance: StoreInstanceId) -> Option<&'_ Module> {
         instance.store_id().assert_belongs_to(self.id());
         match self.instances[instance.instance()].kind {
-            StoreInstanceKind::Dummy => None,
+            StoreInstanceKind::Dummy | StoreInstanceKind::Released => None,
             StoreInstanceKind::Real { module_id } => {
                 let module = self
                     .modules()
@@ -1730,7 +1740,7 @@ impl StoreOpaque {
             .instances
             .iter()
             .filter_map(|(id, inst)| {
-                if let StoreInstanceKind::Dummy = inst.kind {
+                if let StoreInstanceKind::Dummy | StoreInstanceKind::Released = inst.kind {
                     None
                 } else {
                     Some(id)
@@ -2196,7 +2206,10 @@ at https://bytecodealliance.org/security.
     ) -> Result<InstanceId> {
         self.instances.reserve(1)?;
 
-        let id = self.instances.next_key();
+        // Ferroscript: a released instance's slot is reused before the map
+        // grows (`release_instances`).
+        let reuse = self.released_instances.last().copied();
+        let id = reuse.unwrap_or_else(|| self.instances.next_key());
 
         let allocator = match kind {
             AllocateInstanceKind::Module(_) => self.engine().allocator(),
@@ -2216,31 +2229,47 @@ at https://bytecodealliance.org/security.
                 .await?
         };
 
-        let actual = match kind {
+        let instance = match kind {
             AllocateInstanceKind::Module(module_id) => {
                 log::trace!(
                     "Adding instance to store: store={:?}, module={module_id:?}, instance={id:?}",
                     self.id()
                 );
-                self.instances
-                    .push(StoreInstance {
-                        handle,
-                        kind: StoreInstanceKind::Real { module_id },
-                    })
-                    .expect("capacity was reserved above")
+                StoreInstance {
+                    handle,
+                    kind: StoreInstanceKind::Real { module_id },
+                }
             }
             AllocateInstanceKind::Dummy { .. } => {
                 log::trace!(
                     "Adding dummy instance to store: store={:?}, instance={id:?}",
                     self.id()
                 );
-                self.instances
-                    .push(StoreInstance {
-                        handle,
-                        kind: StoreInstanceKind::Dummy,
-                    })
-                    .expect("capacity was reserved above")
+                StoreInstance {
+                    handle,
+                    kind: StoreInstanceKind::Dummy,
+                }
             }
+        };
+
+        let actual = match reuse {
+            Some(reused) => {
+                self.released_instances.pop();
+                let mut placeholder = core::mem::replace(&mut self.instances[reused], instance);
+                debug_assert!(matches!(placeholder.kind, StoreInstanceKind::Released));
+                // SAFETY: released slots hold an instance of the empty module
+                // allocated on demand.
+                let ondemand = OnDemandInstanceAllocator::default();
+                let ondemand: &dyn InstanceAllocator = &ondemand;
+                unsafe {
+                    ondemand.deallocate_module(&mut placeholder.handle);
+                }
+                reused
+            }
+            None => self
+                .instances
+                .push(instance)
+                .expect("capacity was reserved above"),
         };
 
         // double-check we didn't accidentally allocate two instances and our
@@ -2248,6 +2277,33 @@ at https://bytecodealliance.org/security.
         assert_eq!(id, actual);
 
         Ok(id)
+    }
+
+    /// Ferroscript: an instance of the empty module for slot `id`, which
+    /// `release_instances` puts in place of a released instance.
+    #[cfg(feature = "gc")]
+    async unsafe fn allocate_placeholder(
+        &mut self,
+        allocator: &dyn InstanceAllocator,
+        id: InstanceId,
+        runtime_info: &ModuleRuntimeInfo,
+    ) -> Result<StoreInstance> {
+        // SAFETY: the empty module has no imports.
+        let handle = unsafe {
+            allocator
+                .allocate_module(InstanceAllocationRequest {
+                    id,
+                    runtime_info,
+                    imports: Default::default(),
+                    store: self,
+                    limiter: None,
+                })
+                .await?
+        };
+        Ok(StoreInstance {
+            handle,
+            kind: StoreInstanceKind::Released,
+        })
     }
 
     #[cfg(target_has_atomic = "64")]
@@ -2478,7 +2534,7 @@ impl Drop for StoreOpaque {
             for (id, instance) in self.instances.iter_mut() {
                 log::trace!("store {store_id:?} is deallocating {id:?}");
                 let allocator = match instance.kind {
-                    StoreInstanceKind::Dummy => &ondemand,
+                    StoreInstanceKind::Dummy | StoreInstanceKind::Released => &ondemand,
                     _ => allocator,
                 };
                 allocator.deallocate_module(&mut instance.handle);

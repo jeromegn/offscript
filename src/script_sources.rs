@@ -22,8 +22,8 @@
 
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// The custom section that carries script text with a module.
 pub const SECTION: &str = "ferroscript.sources";
@@ -49,6 +49,11 @@ struct Script {
     utf16: OnceLock<Box<[u16]>>,
     units: u32,
     used: std::sync::atomic::AtomicU64,
+    /// Registered only by dynamic units (`transient`): the registry drops
+    /// the text once no unit holds it (`HeldScript`).
+    transient: AtomicBool,
+    /// The `HeldScript`s of this text.
+    holders: AtomicUsize,
 }
 
 impl Script {
@@ -70,6 +75,71 @@ struct Registry {
     pending: Vec<(Box<str>, u32)>,
     bytes: usize,
     clock: u64,
+}
+
+thread_local! {
+    /// The scripts registered inside `transient` on this thread, held.
+    static TRANSIENT: std::cell::RefCell<Option<Vec<HeldScript>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f`, registering the scripts it registers as text that a dynamic unit
+/// needs only while the unit is alive, and return their holds with its
+/// result. A script registered by other means, before or later, stays.
+pub(crate) fn transient<R>(f: impl FnOnce() -> R) -> (R, Vec<HeldScript>) {
+    let previous = TRANSIENT.with(|held| held.borrow_mut().replace(Vec::new()));
+    let result = f();
+    let held = TRANSIENT.with(|held| std::mem::replace(&mut *held.borrow_mut(), previous)).unwrap_or_default();
+    (result, held)
+}
+
+/// A dynamic unit's hold on the text of a script it was compiled from
+/// (`transient`). Releasing the last hold of a script registered only by
+/// dynamic units removes its text from the registry: a unit's functions
+/// need it only while the unit is alive. Dropping a hold instead keeps the
+/// text, as `register` would.
+pub struct HeldScript {
+    script: Weak<Script>,
+    identity: (u64, u32),
+}
+
+impl HeldScript {
+    /// The unit holding this can no longer run: drop the text unless another
+    /// unit holds it or something else registered it.
+    pub(crate) fn release(mut self) {
+        let Some(script) = std::mem::take(&mut self.script).upgrade() else { return };
+        if script.holders.fetch_sub(1, Ordering::AcqRel) != 1 || !script.transient.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        // A hold taken meanwhile, or another registration, keeps it.
+        if script.holders.load(Ordering::Acquire) == 0
+            && script.transient.load(Ordering::Relaxed)
+            && registry.scripts.get(&self.identity).is_some_and(|current| Arc::ptr_eq(current, &script))
+        {
+            registry.scripts.remove(&self.identity);
+            registry.bytes -= script.weight();
+        }
+    }
+}
+
+impl Drop for HeldScript {
+    fn drop(&mut self) {
+        // Evicted already, or released.
+        let Some(script) = self.script.upgrade() else { return };
+        script.transient.store(false, Ordering::Relaxed);
+        script.holders.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Inside `transient`, hold `script`; outside, make it permanent.
+fn note_registration(identity: (u64, u32), script: &Arc<Script>) {
+    TRANSIENT.with(|held| match held.borrow_mut().as_mut() {
+        Some(held) => {
+            script.holders.fetch_add(1, Ordering::AcqRel);
+            held.push(HeldScript { script: Arc::downgrade(script), identity });
+        }
+        None => script.transient.store(false, Ordering::Relaxed),
+    });
 }
 
 fn registry() -> &'static Mutex<Registry> {
@@ -197,6 +267,7 @@ fn insert(identity: (u64, u32), text: &str) {
         let clock = registry.clock;
         if let Some(script) = registry.scripts.get(&identity) {
             script.used.store(clock, Ordering::Relaxed);
+            note_registration(identity, script);
             return;
         }
     }
@@ -213,6 +284,7 @@ fn insert_into(registry: &mut Registry, identity: (u64, u32), text: Box<str>) ->
     let clock = registry.clock;
     if let Some(script) = registry.scripts.get(&identity) {
         script.used.store(clock, Ordering::Relaxed);
+        note_registration(identity, script);
         return script.clone();
     }
     let script = Arc::new(Script {
@@ -221,7 +293,10 @@ fn insert_into(registry: &mut Registry, identity: (u64, u32), text: Box<str>) ->
         utf16: OnceLock::new(),
         units: identity.1,
         used: clock.into(),
+        transient: AtomicBool::new(true),
+        holders: AtomicUsize::new(0),
     });
+    note_registration(identity, &script);
     registry.bytes += script.weight();
     registry.scripts.insert(identity, script.clone());
     while registry.bytes > CAPACITY && registry.scripts.len() > 1 {
@@ -426,6 +501,35 @@ fn read_section(mut payload: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dynamic unit's text leaves the registry with the last unit that
+    /// holds it, unless something else registered it; a hold that is only
+    /// dropped (the unit was not released) keeps it.
+    #[test]
+    fn transient_texts_leave_with_their_last_hold() {
+        let text = "function transientHoldOne() { return 1; }";
+        let identity = jawsm::script_identity(text);
+        let ((), first) = transient(|| register_identified(identity, text));
+        let ((), second) = transient(|| register_identified(identity, text));
+        assert_eq!((first.len(), second.len()), (1, 1));
+        first.into_iter().for_each(HeldScript::release);
+        assert!(lookup(identity).is_some(), "the other unit's hold keeps the text");
+        second.into_iter().for_each(HeldScript::release);
+        assert!(lookup(identity).is_none(), "the last release drops the text");
+
+        let kept = "function transientHoldTwo() { return 2; }";
+        let identity = jawsm::script_identity(kept);
+        let ((), held) = transient(|| register_identified(identity, kept));
+        drop(held);
+        assert!(lookup(identity).is_some(), "a dropped hold keeps the text");
+
+        let shared = "function transientHoldThree() { return 3; }";
+        let identity = jawsm::script_identity(shared);
+        let ((), held) = transient(|| register_identified(identity, shared));
+        register_identified(identity, shared);
+        held.into_iter().for_each(HeldScript::release);
+        assert!(lookup(identity).is_some(), "an ordinary registration keeps the text");
+    }
 
     #[test]
     fn units_are_utf16_slices_of_the_text() {

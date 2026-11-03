@@ -983,6 +983,36 @@ unsafe impl GcHeap for CopyingHeap {
         Ok(result)
     }
 
+    fn visit_objects(
+        &self,
+        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
+    ) -> Result<bool> {
+        if !self.is_attached() {
+            return Ok(true);
+        }
+        let end = self.bump_ptr();
+        let mut at = self.active_space_start.saturating_add(ALIGN);
+        while at < end {
+            let index =
+                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
+            let reference = VMGcRef::from_heap_index(index)
+                .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
+            let header = self.index(copying_ref(&reference))?;
+            let size = header.object_size();
+            if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
+                bail_bug!("corrupt census object size");
+            }
+            visit(at, header.header.ty());
+            at += size;
+        }
+        Ok(true)
+    }
+
+    fn forget_trace_infos(&mut self) -> bool {
+        self.trace_infos.clear();
+        true
+    }
+
     fn reclaim_unused_pages(&mut self, keep_bytes: usize) -> Result<usize> {
         assert_eq!(self.no_gc_count, 0);
         // Zeal builds validate the poison pattern in unallocated memory.

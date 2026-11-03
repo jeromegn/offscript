@@ -260,10 +260,11 @@ are byte-identical to before.
   rest unused for good. A source too large for the scratch area is staged in
   pages at the end of memory (`$fs_dynamic_staging`), which every later
   source that fits reuses: the host copies the source before it runs any
-  code. Units' data is never freed, and a closure addresses its source
-  descriptor with 23 bits of words (`jawsm::function_source`), so a unit
-  whose data lies beyond 32 MiB cannot be linked ("Dynamic compilation of
-  this source is not supported"). Octane's CodeLoad, which evaluates a new
+  code. Units' data is never freed. A closure used to address its source
+  descriptor with 23 bits of words, so a unit whose data lay beyond 32 MiB
+  could not be linked ("Dynamic compilation of this source is not
+  supported"); it now keeps the full address (`Function.source`,
+  docs/function-tostring.md). Octane's CodeLoad, which evaluates a new
   95 KB jQuery source and an 8 KB Closure source each iteration, grew memory
   by about 512 KiB per iteration (three staging pages and a fresh 5-page
   region) and failed at about the 62nd; it now grows by the 31 KB its units
@@ -362,12 +363,14 @@ are byte-identical to before.
   flag errors are SyntaxErrors as the early errors would be, and creates a
   new RegExp object each time.
 - **Reuse.** A unit depends only on names that stay canonical once linked,
-  so a store keeps the entry of every unit it linked, by kind, flags and
-  source, and evaluating the same source again runs the same instance: it
+  so a store keeps the entry of every unit it linked, by the SHA-256 of its
+  kind, flags and source (the store keeps no copy of the source), and
+  evaluating the same source again runs the same instance: it
   links its tables once, and saves and restores its completion and caller
   context around each run, so a recursive evaluation of the same source is
-  safe. The map has one entry per unit the store keeps anyway (below), and
-  its key is smaller than the unit; an earlier 256-entry bound freed no unit
+  safe. The map has one entry per unit the store keeps, which leaves when
+  the unit is released (docs/dynamic-unit-memory.md); an earlier 256-entry
+  bound freed no unit
   and made a program cycling through 300 sources compile one per
   evaluation: 300 sources evaluated 8 times took 11.9 s and peaked at
   173 MiB with the bound, and 1.5 s and 71 MiB without. Nothing is cached
@@ -418,6 +421,11 @@ remove, in expected order of benefit:
   0.6 ms of printing and parsing. (Done: docs/compiler-throughput.md.)
 
 ### Retention
+
+Eval and `Function` units that nothing can run any more are now released
+while the program runs (`dynamic::release_units`, docs/dynamic-unit-memory.md);
+what follows describes the retention before that, which still applies to
+units that stay referenced.
 
 Wasmtime frees an instance, and the compiled module it keeps alive, only
 with its store; there is no API to drop one instance. Each distinct unit
