@@ -372,18 +372,39 @@ pub fn generate_module() -> WatModule {
                 // The most recent child transition: constructors add the same
                 // keys in the same order, so this usually answers the lookup.
                 transition: mut Nullable<PropertyShape>,
+                // An absence filter over keys[0..count]
+                // (fs_property_key_bit): the parent's plus this key's bit.
+                // A compact map's misses test it; the map's own key_filter
+                // serves only the entries form, so compact stores never
+                // update it.
+                filter: i64,
             }
         }
         type PropertyShapes = [mut Nullable<PropertyShape>];
+        // A property map, and the ordinary object that owns one, are one
+        // struct (docs/object-model.md, step 4): `Object` below repeats this
+        // definition field for field, and Wasm GC canonicalizes identical
+        // struct types, so an Object *is* its map and passes as a PropertyMap
+        // without a cast. An ordinary object therefore takes one allocation
+        // (plus its values array), and a lookup reaches its shape and values
+        // directly. The maps of other object kinds (Function, Array,
+        // Promise, ...) are this struct with `own_prototype` and `value` left
+        // null; they never escape as JavaScript values, so `ref.test $Object`
+        // on a JavaScript value still means an ordinary (or exotic Object)
+        // object. Keep the two definitions identical.
         struct PropertyMap {
-            // Leading i64 avoids alignment padding between the i32/ref fields.
-            key_filter: mut i64,
+            // An absence filter over the keys' bits (fs_map_key_bit). 32
+            // bits keep the struct at 48 bytes (a 12-byte header and nine
+            // 4-byte fields); an i64 would pad it to 56.
+            key_filter: mut i32,
             entries: mut PropertyEntriesArray,
             size: mut i32,
             interner: mut Nullable<Interner>,
             identity: mut i32,
             shape: mut Nullable<PropertyShape>,
             values: mut PropertyValuesArray,
+            own_prototype: mut anyref,
+            value: mut anyref,
         }
 
         static VARIABLE_CONST: i32     = 0b00000001;
@@ -509,11 +530,21 @@ pub fn generate_module() -> WatModule {
         }
 
         // Object types
+        // Identical to PropertyMap (see there). `value` is the internal slot
+        // of exotic objects (a CollectionTable, DateRecord, ProxyRecord,
+        // promise record, ...) and null for plain ones.
         struct Object {
-            properties: mut PropertyMap,
+            key_filter: mut i32,
+            entries: mut PropertyEntriesArray,
+            size: mut i32,
+            interner: mut Nullable<Interner>,
+            identity: mut i32,
+            shape: mut Nullable<PropertyShape>,
+            values: mut PropertyValuesArray,
             own_prototype: mut anyref,
             value: mut anyref,
         }
+        type FSObjectArray = [mut Nullable<Object>];
 
         // ArrayBuffer's backing bytes are packed Wasm GC storage, shared by
         // its DataView objects and retained only while either remains live.
@@ -860,8 +891,14 @@ pub fn generate_module() -> WatModule {
         static fs_global_reads_offset: i32 = 0;
         // Recorded prototype chains shared by every site (fs_chain_entry).
         static fs_chain_cache_offset: i32 = 0;
+        // The holder cache's keys (fs_read_inherited_at, fs_holder_refs).
+        static fs_holder_cache_offset: i32 = 0;
         // Returned by fs_read_inherited_at when a cached chain no longer holds.
         static fs_inherited_miss: Number = Number { value: 0.0 };
+        // The least depth (levels from the receiver to the holder) whose
+        // watched inherited reads use the holder cache: below it, walking
+        // the prototype pointers costs less than a cache probe.
+        static FS_HOLDER_CACHE_DEPTH: i32 = 5;
         // What fs_iterator_step returns for a finished iterator.
         static fs_iterator_done_marker: CollectionIteratorRecord = CollectionIteratorRecord { table: null, position: 0, kind: 0 };
         static mut fs_global_read_epoch: i32 = 1;
@@ -927,13 +964,20 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], count: 0, id: 0, transition: null
+            parent: null, key: 0, keys: [], count: 0, id: 0, transition: null, filter: 0 as i64
         };
         // A fixed, non-evicting transition table: every shape, linearly probed
         // by parent and key. At most 512 shapes fill at most half of its 1024
         // slots; unknown shapes fall back when full, and ancestors cannot
         // accumulate outside it.
         static mut fs_property_shape_hints: PropertyShapes = [];
+        // Holders of deep inherited reads (fs_read_inherited_at): entry i,
+        // direct-mapped by site, says that in the watch epoch of its key
+        // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
+        // the first prototype's identity number) the site's holder was
+        // fs_holder_refs[i]. Created on first use; a later site overwrites
+        // an entry, so it keeps at most 1,024 prototypes alive.
+        static mut fs_holder_refs: FSObjectArray = [];
         static mut fs_property_shape_count: i32 = 0;
         // Watched prototype chains (docs/property-sites.md): a site that
         // reads through, or adds a property past, a chain of plain Objects
@@ -2254,7 +2298,7 @@ pub fn generate_module() -> WatModule {
         // The remaining bits are reserved for Map/Set object identity hashes.
         // Nullable maps on arrays and promises mean "still extensible".
         fn fs_existing_propertymap(target: anyref) -> Nullable<PropertyMap> {
-            if ref_test!(target, Object) { return (target as Object).properties; }
+            if ref_test!(target, Object) { return (target as Object); }
             if ref_test!(target, Array) { return (target as Array).properties; }
             if ref_test!(target, Function) {
                 let properties: anyref = (target as Function).properties;
@@ -2348,7 +2392,7 @@ pub fn generate_module() -> WatModule {
             // property before applying integrity attributes.
             if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
                 if (target as Object) == (global_array_prototype as Object) {
-                    let proto_map: PropertyMap = (target as Object).properties;
+                    let proto_map: PropertyMap = (target as Object);
                     if ref_test!(propertymap_get(proto_map, data!("length")), null) {
                         propertymap_set(proto_map, data!("length"), Property { value: new_number(0), flags: PROPERTY_WRITABLE, key: 0 });
                     }
@@ -2372,13 +2416,16 @@ pub fn generate_module() -> WatModule {
                 let frozen_entries: PropertyEntriesArray = fs_empty_property_entries;
                 if map.size != 0 { frozen_entries = [null; map.size]; }
                 let i: i32 = 0;
+                let filter: i32 = 0;
                 while i < map.size {
                     let flags: i32 = PROPERTY_ENUMERABLE;
                     if !frozen { flags = flags | PROPERTY_WRITABLE; }
                     frozen_entries[i] = Property { value: values[i], flags: flags, key: keys[i] };
+                    filter = filter | fs_map_key_bit(keys[i]);
                     i += 1;
                 }
                 map.entries = frozen_entries;
+                map.key_filter = filter;
                 map.shape = null;
                 map.values = fs_empty_property_values;
             } else {
@@ -6367,7 +6414,7 @@ pub fn generate_module() -> WatModule {
             // A plain object's compact slot holds a default data property.
             if ref_test!(obj, Object) && ref_test!(key, String) {
                 if ref_test!((obj as Object).value, null) {
-                    let compact: PropertyMap = (obj as Object).properties;
+                    let compact: PropertyMap = (obj as Object);
                     if !ref_test!(compact.shape, null) {
                         let slot: i32 = fs_compact_slot(compact, get_data_offset_str(key as String));
                         if slot < 0 { return null; }
@@ -6533,7 +6580,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_has_ordinary_object_key(object: Object, text: String) -> i32 {
-            let map: PropertyMap = object.properties;
+            let map: PropertyMap = object;
             let offset: i32 = get_data_offset_str(text);
             if !ref_test!(map.shape, null) { return fs_compact_slot(map, offset) >= 0; }
             if offset == 0 { current_string_lookup = text; }
@@ -6625,7 +6672,7 @@ pub fn generate_module() -> WatModule {
                     if ref_test!(object.value, null) {
                         let key_offset: i32 = fs_string_key_offset(argument);
                         if key_offset > 0 {
-                            let map: PropertyMap = object.properties;
+                            let map: PropertyMap = object;
                             if !ref_test!(map.shape, null) { return new_boolean(fs_compact_slot(map, key_offset) >= 0); }
                             return new_boolean(!ref_test!(propertymap_get(map, key_offset), null));
                         }
@@ -7790,7 +7837,7 @@ pub fn generate_module() -> WatModule {
                             return get_string_character(string, index as i32);
                         }
                     }
-                    let map: PropertyMap = object.properties;
+                    let map: PropertyMap = object;
                     if !ref_test!(map.shape, null) {
                         let slot: i32 = fs_compact_slot(map, offset);
                         if slot >= 0 { let values: PropertyValuesArray = map.values; return values[slot]; }
@@ -7939,7 +7986,7 @@ pub fn generate_module() -> WatModule {
             // property. The common default-receiver update therefore needs no
             // descriptor materialization or allocation.
             if len!(arguments) < 4 && ref_test!(target, Object) && ref_test!(key, String) && !ref_test!(value, AccessorMethod) {
-                let map: PropertyMap = (target as Object).properties;
+                let map: PropertyMap = (target as Object);
                 let offset: i32 = get_data_offset_str(key as String);
                 let slot: i32 = fs_compact_slot(map, offset);
                 if slot >= 0 {
@@ -9839,9 +9886,8 @@ pub fn generate_module() -> WatModule {
         fn fs_typedarray_intrinsic_length(object: Object, view: Uint8ArrayRecord) -> i32 {
             if view.length_tracking & 8 != 0 || ref_test!(fs_typedarray_length_getter, null) || ref_test!(global_typedarray_prototype, null) { return -1; }
             // A clear key-filter bit proves that a map has no `length`.
-            let length_bit: i64 = fs_property_key_bit(data!("length"));
-            let own: PropertyMap = object.properties;
-            if own.key_filter & length_bit != (0 as i64) { if !ref_test!(propertymap_get(own, data!("length")), null) { return -1; } }
+            let own: PropertyMap = object;
+            if fs_map_may_hold(own, data!("length")) { if !ref_test!(propertymap_peek(own, data!("length")), null) { return -1; } }
             let prototype: anyref = object.own_prototype;
             if !ref_test!(prototype, Object) { return -1; }
             let direct: Object = prototype as Object;
@@ -9850,9 +9896,9 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(shared, Object) { return -1; }
             let intrinsic: Object = shared as Object;
             if !(intrinsic == (global_typedarray_prototype as Object)) { return -1; }
-            let direct_map: PropertyMap = direct.properties;
-            if direct_map.key_filter & length_bit != (0 as i64) { if !ref_test!(propertymap_get(direct_map, data!("length")), null) { return -1; } }
-            let property: Nullable<Property> = propertymap_get(intrinsic.properties, data!("length"));
+            let direct_map: PropertyMap = direct;
+            if fs_map_may_hold(direct_map, data!("length")) { if !ref_test!(propertymap_peek(direct_map, data!("length")), null) { return -1; } }
+            let property: Nullable<Property> = propertymap_get(intrinsic, data!("length"));
             if ref_test!(property, null) { return -1; }
             let accessor: anyref = (property as Property).value;
             if !ref_test!(accessor, AccessorMethod) { return -1; }
@@ -14180,11 +14226,7 @@ pub fn generate_module() -> WatModule {
         // A pending intrinsic promise: OrdinaryCreateFromConstructor(%Promise%)
         // reads the nonwritable, nonconfigurable Promise.prototype.
         fn fs_promise_new() -> Object {
-            return Object {
-                properties: create_propertymap(),
-                own_prototype: promise_prototype,
-                value: PromiseRecord { state: 0, result: null, reactions: null },
-            };
+            return fs_new_object(promise_prototype, PromiseRecord { state: 0, result: null, reactions: null });
         }
 
         // typeof value is "object" (not null) or "function".
@@ -14518,7 +14560,7 @@ pub fn generate_module() -> WatModule {
         // and still holding the original value.
         fn fs_promise_prototype_cell_intact(cell: Nullable<Property>, index: i32, expected: Nullable<Function>) -> i32 {
             if !ref_test!(cell, null) && !ref_test!(expected, null) && !ref_test!(promise_prototype, null) {
-                let map: PropertyMap = (promise_prototype as Object).properties;
+                let map: PropertyMap = (promise_prototype as Object);
                 if index < map.size && ref_test!(map.shape, null) {
                     let entries: PropertyEntriesArray = map.entries;
                     let entry: Nullable<Property> = entries[index];
@@ -14586,7 +14628,7 @@ pub fn generate_module() -> WatModule {
         // the pinned Promise.prototype cells. Callers have checked the brand.
         fn fs_promise_plain(object: Object) -> i32 {
             if fs_promise_protector == 0 { return 0; }
-            if object.properties.size != 0 { return 0; }
+            if object.size != 0 { return 0; }
             let prototype: anyref = object.own_prototype;
             if !ref_test!(prototype, Object) { return 0; }
             return (prototype as Object) == (promise_prototype as Object);
@@ -15166,7 +15208,7 @@ pub fn generate_module() -> WatModule {
             fs_promise_then_slow = then_slow as Function;
             if ref_test!(promise_prototype, null) || ref_test!(fs_promise_shim_constructor, null) || ref_test!(symbol_species, null) { return; }
             if !ref_test!(then_function, Function) || !ref_test!(species_getter, Function) { return; }
-            let map: PropertyMap = (promise_prototype as Object).properties;
+            let map: PropertyMap = (promise_prototype as Object);
             if !ref_test!(map.shape, null) { return; }
             let entries: PropertyEntriesArray = map.entries;
             let found: i32 = 0;
@@ -16510,7 +16552,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current, Object) {
                     let indexed: Object = current as Object;
                     if ref_test!(indexed.value, null) {
-                        let indexed_map: PropertyMap = indexed.properties;
+                        let indexed_map: PropertyMap = indexed;
                         if !ref_test!(indexed_map.shape, null) {
                             let indexed_slot: i32 = fs_compact_slot(indexed_map, offset);
                             if indexed_slot >= 0 {
@@ -17486,7 +17528,7 @@ pub fn generate_module() -> WatModule {
             let object: Object = create_object();
             object.own_prototype = fs_regexp_prototype;
             object.value = record;
-            propertymap_set(object.properties, data!("lastIndex"), Property { value: new_number(0.0), flags: PROPERTY_WRITABLE, key: 0 });
+            propertymap_set(object, data!("lastIndex"), Property { value: new_number(0.0), flags: PROPERTY_WRITABLE, key: 0 });
             return object;
         }
 
@@ -17497,12 +17539,12 @@ pub fn generate_module() -> WatModule {
             if fs_regexp_fast_bits(value) >= 0 { return 1; }
             if ref_test!(fs_regexp_record_of(value), null) { return 0; }
             let object: Object = value as Object;
-            if !ref_test!(propertymap_get(object.properties, data!("exec")), null) { return 0; }
+            if !ref_test!(propertymap_get(object, data!("exec")), null) { return 0; }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return 0; }
             let prototype: Object = object.own_prototype as Object;
             let intrinsic: Object = fs_regexp_prototype as Object;
             if !(prototype == intrinsic) { return 0; }
-            let property: Nullable<Property> = propertymap_get(prototype.properties, data!("exec"));
+            let property: Nullable<Property> = propertymap_get(prototype, data!("exec"));
             if ref_test!(property, null) { return 0; }
             let found: Property = property as Property;
             if (found.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
@@ -17856,7 +17898,7 @@ pub fn generate_module() -> WatModule {
         // RegExpAlloc's own lastIndex property for a constructed receiver.
         fn fs_regexp_alloc(object: anyref) {
             let target: Object = object as Object;
-            propertymap_set(target.properties, data!("lastIndex"), Property { value: null, flags: PROPERTY_WRITABLE, key: 0 });
+            propertymap_set(target, data!("lastIndex"), Property { value: null, flags: PROPERTY_WRITABLE, key: 0 });
         }
 
         // RegExpCreate(P, F) for String.prototype.match, matchAll and search.
@@ -17962,7 +18004,7 @@ pub fn generate_module() -> WatModule {
         // own data property of every RegExp, so only writability can fail.
         fn fs_regexp_set_last_index(regexp: anyref, value: f64) {
             let object: Object = regexp as Object;
-            let property: Nullable<Property> = propertymap_get(object.properties, data!("lastIndex"));
+            let property: Nullable<Property> = propertymap_get(object, data!("lastIndex"));
             if !ref_test!(property, null) {
                 if ((property as Property).flags & PROPERTY_WRITABLE) == 0 {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'lastIndex'")));
@@ -18104,7 +18146,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_regexp_set_last_index_value(regexp: anyref, value: anyref) {
             let object: Object = regexp as Object;
-            let property: Nullable<Property> = propertymap_get(object.properties, data!("lastIndex"));
+            let property: Nullable<Property> = propertymap_get(object, data!("lastIndex"));
             if !ref_test!(property, null) {
                 if ((property as Property).flags & PROPERTY_WRITABLE) == 0 {
                     fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
@@ -18893,7 +18935,7 @@ pub fn generate_module() -> WatModule {
         // Any unexpected layout leaves the protector off.
         fn fs_regexp_protect(prototype: Object) {
             fs_regexp_protector = 0;
-            let map: PropertyMap = prototype.properties;
+            let map: PropertyMap = prototype;
             if !ref_test!(map.shape, null) { return; }
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = [null; 10];
@@ -18938,7 +18980,7 @@ pub fn generate_module() -> WatModule {
         // %RegExp.prototype% with its original value, flags and getter.
         fn fs_regexp_prototype_intact() -> i32 {
             if fs_regexp_protector == 0 { return 0; }
-            let map: PropertyMap = (fs_regexp_prototype as Object).properties;
+            let map: PropertyMap = (fs_regexp_prototype as Object);
             if !ref_test!(map.shape, null) { return 0; }
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
@@ -18979,7 +19021,7 @@ pub fn generate_module() -> WatModule {
             let record: anyref = fs_regexp_record_of(value);
             if ref_test!(record, null) { return -1; }
             let object: Object = value as Object;
-            let map: PropertyMap = object.properties;
+            let map: PropertyMap = object;
             if map.size != 1 || !ref_test!(map.shape, null) { return -1; }
             if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return -1; }
             if !((object.own_prototype as Object) == (fs_regexp_prototype as Object)) { return -1; }
@@ -22763,7 +22805,7 @@ pub fn generate_module() -> WatModule {
         // entries for every member. A duplicate keeps its first position
         // and takes the last value, as CreateDataProperty in order does.
         fn fs_json_define_large(target: Object, base: i32, count: i32, nodes: i32) {
-            let map: PropertyMap = target.properties;
+            let map: PropertyMap = target;
             let values: AnyrefArray = fs_json_values;
             if nodes { values = fs_json_nodes; }
             let names: AnyrefArray = fs_json_names;
@@ -22774,7 +22816,7 @@ pub fn generate_module() -> WatModule {
             let seen: I32Array = [0; capacity];
             let mask: i32 = capacity - 1;
             let size: i32 = map.size;
-            let filter: i64 = map.key_filter;
+            let filter: i32 = map.key_filter;
             let i: i32 = 0;
             while i < count {
                 let key: i32 = offsets[base + i];
@@ -22801,7 +22843,7 @@ pub fn generate_module() -> WatModule {
                     seen[slot] = key;
                     entries[size] = Property { value: value, flags: 7, key: key };
                     size += 1;
-                    filter = filter | fs_property_key_bit(key);
+                    filter = filter | fs_map_key_bit(key);
                 }
                 i += 1;
             }
@@ -22839,13 +22881,13 @@ pub fn generate_module() -> WatModule {
             // create_object_literal makes the map compact up to FS_SHAPE_KEYS
             // members and an entries map beyond; define into whichever it is.
             let object: Object = create_object_literal(count);
-            let object_map: PropertyMap = object.properties;
+            let object_map: PropertyMap = object;
             if ref_test!(object_map.shape, null) { fs_json_define_large(object, base, count, 0); }
             else { fs_json_define_members(object, base, count, 0); }
             if fs_json_track {
                 let children: Object = create_object_literal(count);
                 children.own_prototype = null;
-                let children_map: PropertyMap = children.properties;
+                let children_map: PropertyMap = children;
                 if ref_test!(children_map.shape, null) { fs_json_define_large(children, base, count, 1); }
                 else { fs_json_define_members(children, base, count, 1); }
                 fs_json_node = fs_json_tracked(object, start, children);
@@ -22914,13 +22956,13 @@ pub fn generate_module() -> WatModule {
             }
             if kind == 7 {
                 let object: Object = create_object_literal(count);
-                let map: PropertyMap = object.properties;
+                let map: PropertyMap = object;
                 let i: i32 = 0;
                 if ref_test!(map.shape, null) {
                     // An entries map (more members than a shape holds): the
                     // keys are distinct, so they are appended directly.
                     let entries: PropertyEntriesArray = map.entries;
-                    let filter: i64 = map.key_filter;
+                    let filter: i32 = map.key_filter;
                     while i < count {
                         let key: i32 = memory::<i32>[fs_data_literal_at];
                         let length: i32 = memory::<i32>[fs_data_literal_at + 4];
@@ -22938,7 +22980,7 @@ pub fn generate_module() -> WatModule {
                             filter = map.key_filter;
                         } else {
                             entries[i] = Property { value: value, flags: 7, key: key };
-                            filter = filter | fs_property_key_bit(key);
+                            filter = filter | fs_map_key_bit(key);
                         }
                         i += 1;
                     }
@@ -23333,7 +23375,7 @@ pub fn generate_module() -> WatModule {
                     let object: Object = current as Object;
                     if !ref_test!(object.value, null) && !fs_plain_object_value(object.value) { return 1; }
                     if ref_test!(object.value, String) || ref_test!(object.value, StaticString) { return 1; }
-                    if fs_json_map_has(object.properties, data!("toJSON")) { return 1; }
+                    if fs_json_map_has(object, data!("toJSON")) { return 1; }
                     current = object.own_prototype;
                 } else if ref_test!(current, Function) {
                     let function: Function = current as Function;
@@ -23513,7 +23555,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_json_write_object(object: Object, depth: i32) -> i32 {
-            let map: PropertyMap = object.properties;
+            let map: PropertyMap = object;
             if fs_json_map_has(map, data!("toJSON")) { return 2; }
             if !fs_json_proto_clean(object.own_prototype) { return 2; }
             if !fs_json_enter(object, depth) { return 2; }
@@ -23677,7 +23719,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(global_object_prototype, null) {
                 let object_prototype: Object = global_object_prototype as Object;
                 if ref_test!(object_prototype.own_prototype, null) && ref_test!(object_prototype.value, null) {
-                    if !fs_json_map_has(object_prototype.properties, data!("toJSON")) { protos = 1; }
+                    if !fs_json_map_has(object_prototype, data!("toJSON")) { protos = 1; }
                 }
             }
             fs_json_protos = protos;
@@ -23872,13 +23914,32 @@ pub fn generate_module() -> WatModule {
             let shape: Nullable<PropertyShape> = null;
             if fs_compact_properties_enabled { shape = fs_empty_property_shape; }
             return PropertyMap {
-                key_filter: 0 as i64,
+                key_filter: 0,
                 entries: fs_empty_property_entries,
                 size: 0,
                 interner: null,
                 identity: 0,
                 shape: shape,
                 values: fs_empty_property_values,
+                own_prototype: null,
+                value: null,
+            };
+        }
+
+        // An ordinary object with no own properties: its own empty map.
+        fn fs_new_object(prototype: anyref, value: anyref) -> Object {
+            let shape: Nullable<PropertyShape> = null;
+            if fs_compact_properties_enabled { shape = fs_empty_property_shape; }
+            return Object {
+                key_filter: 0,
+                entries: fs_empty_property_entries,
+                size: 0,
+                interner: null,
+                identity: 0,
+                shape: shape,
+                values: fs_empty_property_values,
+                own_prototype: prototype,
+                value: value,
             };
         }
 
@@ -23906,14 +23967,14 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_literal_named(target: Object, key: i32, value: anyref) {
-            if fs_compact_store(target.properties, key, value) { return; }
+            if fs_compact_store(target, key, value) { return; }
             set_property(target, key, create_property(value));
         }
 
         fn fs_define_literal_property(target: Object, key: anyref, value: anyref) {
             if ref_test!(key, String) {
                 let offset: i32 = get_data_offset_str(key as String);
-                if offset != 0 { if fs_compact_store(target.properties, offset, value) { return; } }
+                if offset != 0 { if fs_compact_store(target, offset, value) { return; } }
             }
             let property: Property = create_property(value);
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
@@ -23988,7 +24049,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Object) {
                 let object: Object = target as Object;
                 if ref_test!(object.value, null) {
-                    let map: PropertyMap = object.properties;
+                    let map: PropertyMap = object;
                     if !ref_test!(map.shape, null) {
                         if map.identity >= 0 {
                             if fs_compact_store(map, name, value) { return; }
@@ -24021,7 +24082,7 @@ pub fn generate_module() -> WatModule {
         // inherited from the heritage's prototype, so define it directly.
         fn fs_define_class_constructor_link(prototype: anyref, constructor: anyref) {
             if ref_test!(prototype, Object) {
-                propertymap_set((prototype as Object).properties, data!("constructor"), Property {
+                propertymap_set((prototype as Object), data!("constructor"), Property {
                     value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
                 });
                 return;
@@ -24494,29 +24555,20 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_object() -> Object {
-            return Object {
-                properties: create_propertymap(),
-                own_prototype: global_object_prototype,
-                value: null,
-                // interned: create_intern_map(),
-            };
+            return fs_new_object(global_object_prototype, null);
         }
 
         fn create_object_literal(capacity: i32) -> Object {
-            let properties: PropertyMap = create_propertymap();
+            let object: Object = fs_new_object(global_object_prototype, null);
             // A literal supplies an upper bound on its own property count.
             // Empty literals retain the shared zero-length entries array.
-            if !ref_test!(properties.shape, null) && capacity <= FS_SHAPE_KEYS {
-                if capacity != 0 { properties.values = [null; capacity]; }
+            if !ref_test!(object.shape, null) && capacity <= FS_SHAPE_KEYS {
+                if capacity != 0 { object.values = [null; capacity]; }
             } else {
-                fs_materialize_propertymap(properties);
-                if capacity != 0 { properties.entries = [null; capacity]; }
+                fs_materialize_propertymap(object);
+                if capacity != 0 { object.entries = [null; capacity]; }
             }
-            return Object {
-                properties: properties,
-                own_prototype: global_object_prototype,
-                value: null,
-            };
+            return object;
         }
 
         fn create_interner() -> Interner {
@@ -24777,7 +24829,7 @@ pub fn generate_module() -> WatModule {
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                     if function.builtin & 2 == 0 { constructor_flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
-                    propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags, key: 0 });
+                    propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags, key: 0 });
                 }
             }
             if function.builtin & 32 == 0 && function.builtin & 64 != 0 {
@@ -24795,7 +24847,7 @@ pub fn generate_module() -> WatModule {
                         propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
-                        propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
+                        propertymap_set(prototype, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
                         fs_add_sloppy_function_caller_properties(function, properties);
                     }
                 }
@@ -26426,7 +26478,7 @@ pub fn generate_module() -> WatModule {
             // we will have to reimplement a lot of stuff like this. It would be great
             // to research parent and child types
              if ref_test!(target, Object) {
-                return (target as Object).properties;
+                return (target as Object);
             } else if ref_test!(target, ArgumentsObject) {
                 return fs_arguments_properties(target as ArgumentsObject);
             } else if ref_test!(target, Function) {
@@ -26830,7 +26882,7 @@ pub fn generate_module() -> WatModule {
         // The key's existing property map; it never materializes one, so
         // looking up a key that was never inserted costs no allocation.
         fn fs_weak_existing_map(key: anyref) -> Nullable<PropertyMap> {
-            if ref_test!(key, Object) { return (key as Object).properties; }
+            if ref_test!(key, Object) { return (key as Object); }
             if ref_test!(key, Function) {
                 let properties: anyref = (key as Function).properties;
                 if ref_test!(properties, PropertyMap) { return properties as PropertyMap; }
@@ -28251,7 +28303,7 @@ pub fn generate_module() -> WatModule {
             // Property record that get_own_property would make for it.
             if ref_test!(target, Object) {
                 let plain: Object = target as Object;
-                let plain_map: PropertyMap = plain.properties;
+                let plain_map: PropertyMap = plain;
                 if ref_test!(plain.value, null) && !ref_test!(plain_map.shape, null) {
                     let key_offset: i32 = get_data_offset_str(key);
                     if key_offset > 0 { return fs_compact_slot(plain_map, key_offset) >= 0; }
@@ -28823,7 +28875,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
                     if ref_test!(object.value, null) {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
                         if !ref_test!(shape, null) {
                             let slot: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
@@ -28851,7 +28903,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
                     if ref_test!(object.value, null) {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
                         if !ref_test!(shape, null) {
                             let slot: i32 = memory::<i32>[site];
@@ -28878,7 +28930,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
                     if ref_test!(object.value, null) {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
                         if !ref_test!(shape, null) {
                             if memory::<i32>[site + 8] == (shape as PropertyShape).id + 1 {
@@ -28886,7 +28938,7 @@ pub fn generate_module() -> WatModule {
                                     let parent: anyref = object.own_prototype;
                                     if ref_test!(parent, Object) {
                                         let holder: Object = parent as Object;
-                                        let held: PropertyMap = holder.properties;
+                                        let held: PropertyMap = holder;
                                         let hint: i32 = memory::<i32>[site + 4];
                                         if ref_test!(holder.value, null) && hint < held.size {
                                             let held_shape: Nullable<PropertyShape> = held.shape;
@@ -28969,7 +29021,7 @@ pub fn generate_module() -> WatModule {
                         ordinary = fs_plain_object_value(inner);
                     }
                     if ordinary {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         if !ref_test!(map.shape, null) {
                             let shape: PropertyShape = map.shape as PropertyShape;
                             if memory::<i32>[site + 8] == shape.id + 1 {
@@ -28981,7 +29033,7 @@ pub fn generate_module() -> WatModule {
                                     if ref_test!(parent, Object) {
                                         let holder: Object = parent as Object;
                                         if ref_test!(holder.value, null) {
-                                            let held: PropertyMap = holder.properties;
+                                            let held: PropertyMap = holder;
                                             let hint: i32 = memory::<i32>[site + 4];
                                             if hint < held.size {
                                                 let held_shape: Nullable<PropertyShape> = held.shape;
@@ -29052,7 +29104,7 @@ pub fn generate_module() -> WatModule {
                     if (candidate as Property).key == key { return i; }
                 }
             }
-            if (map.key_filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
+            if (map.key_filter & fs_map_key_bit(key)) == 0 { return -1; }
             if fs_is_global_property_map(map) { return fs_global_own_property_index(map, key); }
             i = fs_dictionary_slot(map, key);
             let index: PropertyValuesArray = map.values;
@@ -29115,7 +29167,7 @@ pub fn generate_module() -> WatModule {
             let first: i32 = 0;
             while level <= levels {
                 let watched: Object = current as Object;
-                let id: i32 = fs_watch_map(watched.properties);
+                let id: i32 = fs_watch_map(watched);
                 if id == 0 { return 0; }
                 if level == 1 { first = id; }
                 current = watched.own_prototype;
@@ -29148,7 +29200,7 @@ pub fn generate_module() -> WatModule {
             if fs_watch_epoch <= 0 { return 0; }
             let first: anyref = object.own_prototype;
             if !ref_test!(first, Object) { return 0; }
-            let identity: i32 = (first as Object).properties.identity;
+            let identity: i32 = (first as Object).identity;
             if (identity & FS_MAP_WATCHED) == 0 { return 0; }
             let id: i32 = identity & FS_MAP_ID_MASK;
             let entry: i32 = fs_chain_entry(shape_word, id, name);
@@ -29173,7 +29225,7 @@ pub fn generate_module() -> WatModule {
             if memory::<i32>[site + 16] != fs_watch_epoch { return 0; }
             let first: anyref = object.own_prototype;
             if !ref_test!(first, Object) { return 0; }
-            let identity: i32 = (first as Object).properties.identity;
+            let identity: i32 = (first as Object).identity;
             return (identity & (FS_MAP_WATCHED | FS_MAP_ID_MASK)) == (FS_MAP_WATCHED | memory::<i32>[site + 12]);
         }
 
@@ -29235,7 +29287,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(properties, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) && (function.builtin & 96) != 64 {
                 let map: PropertyMap = properties as PropertyMap;
                 if ref_test!(map.shape, null) {
-                    if (map.key_filter & fs_property_key_bit(name)) == (0 as i64) {
+                    if (map.key_filter & fs_map_key_bit(name)) == 0 {
                         let holder: anyref = function.own_prototype;
                         if memory::<i32>[site + 8] == -5 {
                             let held: anyref = fs_read_holder_at(holder, name, site);
@@ -29244,7 +29296,7 @@ pub fn generate_module() -> WatModule {
                         }
                         if ref_test!(holder, Object) {
                             let holder_object: Object = holder as Object;
-                            let holder_map: PropertyMap = holder_object.properties;
+                            let holder_map: PropertyMap = holder_object;
                             if ref_test!(holder_object.value, null) && ref_test!(holder_map.shape, null) {
                                 let index: i32 = fs_dictionary_index(holder_map, name);
                                 if index >= 0 {
@@ -29301,7 +29353,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(holder, Object) { return fs_inherited_miss; }
             let object: Object = holder as Object;
             if ref_test!(object.value, ProxyRecord) { return fs_inherited_miss; }
-            let held: PropertyMap = object.properties;
+            let held: PropertyMap = object;
             let hint: i32 = memory::<i32>[site + 4];
             if hint >= held.size { return fs_inherited_miss; }
             let held_shape: Nullable<PropertyShape> = held.shape;
@@ -29349,7 +29401,7 @@ pub fn generate_module() -> WatModule {
                 let text: Nullable<String> = offset_to_string(name);
                 if !ref_test!(inner, ProxyRecord) && !ref_test!(inner, Uint8ArrayRecord) && !ref_test!(text, null) {
                     if fs_array_index_key(text as String) < (0 as i64) {
-                        let held: PropertyMap = object.properties;
+                        let held: PropertyMap = object;
                         let slot: i32 = -1;
                         if !ref_test!(held.shape, null) {
                             slot = fs_compact_slot(held, name);
@@ -29393,6 +29445,35 @@ pub fn generate_module() -> WatModule {
                 if !fs_watched_chain_holds(object, site) { return fs_inherited_miss; }
                 if depth >= 512 { return null; }
                 depth = depth - 256;
+                if depth >= FS_HOLDER_CACHE_DEPTH && fs_lookup_cache_enabled {
+                    // While the epoch holds, every level from the first
+                    // prototype (whose identity fs_watched_chain_holds
+                    // checked) on is as recorded, so the holder `depth`
+                    // levels up is the same object: the cache skips the
+                    // walk.
+                    if len!(fs_holder_refs) == 0 { fs_holder_refs = [null; 1024]; }
+                    let entry: i32 = (site >> 3) & 1023;
+                    let key: i32 = fs_holder_cache_offset + entry * 12;
+                    let identity: i32 = memory::<i32>[site + 12];
+                    if memory::<i32>[key] == site && memory::<i32>[key + 4] == fs_watch_epoch && memory::<i32>[key + 8] == identity {
+                        let refs: FSObjectArray = fs_holder_refs;
+                        current = refs[entry];
+                        level = depth;
+                    } else {
+                        while level < depth {
+                            if !ref_test!(current, Object) { return fs_inherited_miss; }
+                            current = (current as Object).own_prototype;
+                            level += 1;
+                        }
+                        if ref_test!(current, Object) {
+                            let refs: FSObjectArray = fs_holder_refs;
+                            refs[entry] = current as Object;
+                            memory::<i32>[key] = site;
+                            memory::<i32>[key + 4] = fs_watch_epoch;
+                            memory::<i32>[key + 8] = identity;
+                        }
+                    }
+                }
                 while level < depth {
                     if !ref_test!(current, Object) { return fs_inherited_miss; }
                     current = (current as Object).own_prototype;
@@ -29403,7 +29484,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(current, Object) { return fs_inherited_miss; }
                 let passed: Object = current as Object;
                 if !ref_test!(passed.value, null) { return fs_inherited_miss; }
-                let passed_shape: Nullable<PropertyShape> = passed.properties.shape;
+                let passed_shape: Nullable<PropertyShape> = passed.shape;
                 if ref_test!(passed_shape, null) { return fs_inherited_miss; }
                 if (passed_shape as PropertyShape).id + 1 != memory::<i32>[site + 8 + level * 4] { return fs_inherited_miss; }
                 current = passed.own_prototype;
@@ -29412,7 +29493,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(current, Object) { return fs_inherited_miss; }
             let holder: Object = current as Object;
             if !ref_test!(holder.value, null) { return fs_inherited_miss; }
-            let held: PropertyMap = holder.properties;
+            let held: PropertyMap = holder;
             let hint: i32 = memory::<i32>[site + 4];
             if hint >= held.size { return fs_inherited_miss; }
             if !ref_test!(held.shape, null) {
@@ -29464,7 +29545,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(current, Object) { break; }
                 let holder: Object = current as Object;
                 if !ref_test!(holder.value, null) { break; }
-                let held: PropertyMap = holder.properties;
+                let held: PropertyMap = holder;
                 let slot: i32 = -1;
                 if !ref_test!(held.shape, null) {
                     slot = fs_compact_slot(held, name);
@@ -29521,7 +29602,7 @@ pub fn generate_module() -> WatModule {
             }
             if fs_lookup_cache_enabled && name != 0 && ref_test!(target, Object) {
                 let object: Object = target as Object;
-                let map: PropertyMap = object.properties;
+                let map: PropertyMap = object;
                 if !ref_test!(map.shape, null) { return fs_get_compact_property_value(target, name); }
                 let cache_slot: i32 = (name ^ (name >> 9)) & 511;
                 let slot: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
@@ -29551,7 +29632,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Object) {
                 let object: Object = target as Object;
                 if ref_test!(object.value, null) {
-                    let map: PropertyMap = object.properties;
+                    let map: PropertyMap = object;
                     let slot: i32 = fs_compact_slot(map, offset);
                     if slot >= 0 {
                         let values: PropertyValuesArray = map.values;
@@ -29575,7 +29656,7 @@ pub fn generate_module() -> WatModule {
                 return fs_primitive_string_length(target);
             }
             if ref_test!(target, Object) {
-                if !ref_test!((target as Object).properties.shape, null) {
+                if !ref_test!((target as Object).shape, null) {
                     return fs_get_compact_property_value(target, offset);
                 }
             }
@@ -29652,7 +29733,7 @@ pub fn generate_module() -> WatModule {
                             }
                         }
                     }
-                    let map: PropertyMap = object.properties;
+                    let map: PropertyMap = object;
                     if !ref_test!(map.shape, null) {
                         let slot: i32 = fs_compact_slot(map, name);
                         if slot >= 0 {
@@ -29993,7 +30074,7 @@ pub fn generate_module() -> WatModule {
                 if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
                 value_property = create_property(value);
                 if ref_test!(target, Object) {
-                    propertymap_set_sym((target as Object).properties, key, value_property);
+                    propertymap_set_sym((target as Object), key, value_property);
                     return;
                 }
 
@@ -30212,7 +30293,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(inner, null) {
                         if ref_test!(inner, String) || ref_test!(inner, StaticString) { result = fs_string_exotic_named_property(object, name); }
                     }
-                    if ref_test!(result, null) { result = propertymap_peek(object.properties, name); }
+                    if ref_test!(result, null) { result = propertymap_peek(object, name); }
                     if ref_test!(result, null) { current = object.own_prototype; }
                 } else {
                     result = get_own_property(current, name);
@@ -30294,6 +30375,8 @@ pub fn generate_module() -> WatModule {
                     identity: 0,
                     shape: map.shape,
                     values: values,
+                    own_prototype: null,
+                    value: null,
                 };
             }
             let string_entries: PropertyEntriesArray = fs_empty_property_entries;
@@ -30306,6 +30389,8 @@ pub fn generate_module() -> WatModule {
                 identity: 0,
                 shape: null,
                 values: fs_empty_property_values,
+                own_prototype: null,
+                value: null,
             };
             let entries: PropertyEntriesArray = map.entries;
             let i: i32 = 0;
@@ -30331,14 +30416,16 @@ pub fn generate_module() -> WatModule {
 
             if ref_test!(target, Object) {
                 object = target as Object;
-                return Object {
-                    properties: clone_propertymap(object.properties),
-                    own_prototype: object.own_prototype,
-                    value: object.value
-                };
+                // A map is an Object (see PropertyMap): the clone is one.
+                let copy: Object = clone_propertymap(object);
+                copy.own_prototype = object.own_prototype;
+                copy.value = object.value;
+                return copy;
             } else if ref_test!(target, ArgumentsObject) {
                 let args: ArgumentsObject = target as ArgumentsObject;
-                return Object { properties: clone_propertymap(fs_arguments_properties(args)), own_prototype: args.own_prototype, value: null };
+                let copy: Object = clone_propertymap(fs_arguments_properties(args));
+                copy.own_prototype = args.own_prototype;
+                return copy;
             } else if ref_test!(target, Function) {
                 function = target as Function;
                 return Function {
@@ -30455,13 +30542,13 @@ pub fn generate_module() -> WatModule {
             // Array.prototype is an Array exotic object: an index at or beyond its length raises
             // the length (ArraySetLength), as long as the length is writable.
             if object == (global_array_prototype as Object) && index < (2147483647 as i64) {
-                let length_property: Nullable<Property> = propertymap_get(object.properties, data!("length"));
+                let length_property: Nullable<Property> = propertymap_get(object, data!("length"));
                 if !ref_test!(length_property, null) {
                     let current: Property = length_property as Property;
                     if current.flags & PROPERTY_WRITABLE != 0 && ref_test!(current.value, Number) {
                         let old_length: f64 = (current.value as Number).value;
                         if (index as f64) + 1.0 > old_length {
-                            propertymap_set(object.properties, data!("length"), Property {
+                            propertymap_set(object, data!("length"), Property {
                                 value: new_number((index + 1) as f64), flags: current.flags, key: 0
                             });
                         }
@@ -30624,7 +30711,7 @@ pub fn generate_module() -> WatModule {
                         if key_offset > 0 {
                             // An own property without the walk: a compact
                             // slot, or a dictionary's (`table[key]`) entry.
-                            let keyed_map: PropertyMap = (target as Object).properties;
+                            let keyed_map: PropertyMap = (target as Object);
                             if ref_test!(keyed_map.shape, null) {
                                 let keyed_own: Nullable<Property> = propertymap_get(keyed_map, key_offset);
                                 if !ref_test!(keyed_own, null) { return get_value_of_property(keyed_own, target); }
@@ -31137,7 +31224,7 @@ pub fn generate_module() -> WatModule {
 
             if ref_test!(target, Object) {
                 object = target as Object;
-                propertymap_delete(object.properties, name);
+                propertymap_delete(object, name);
             } else if ref_test!(target, ArgumentsObject) {
                 let args: ArgumentsObject = target as ArgumentsObject;
                 let args_mapping_index: i32 = fs_arguments_index_from_name(args, name);
@@ -31168,7 +31255,7 @@ pub fn generate_module() -> WatModule {
 
         fn set_property_sym(target: anyref, key: Symbol, property: Property) {
             if ref_test!(target, Object) {
-                propertymap_set_sym((target as Object).properties, key, property);
+                propertymap_set_sym((target as Object), key, property);
                 return;
             }
 
@@ -31264,7 +31351,7 @@ pub fn generate_module() -> WatModule {
         fn set_property(target: anyref, name: i32, property: Property) {
             fs_invalidate_array_indexed_prototype(target, name);
             if ref_test!(target, Object) {
-                propertymap_set((target as Object).properties, name, property);
+                propertymap_set((target as Object), name, property);
                 return;
             }
 
@@ -31326,7 +31413,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current, Object) {
                     let object: Object = current as Object;
                     if fs_plain_object_value(object.value) {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         if !ref_test!(map.shape, null) {
                             if fs_compact_slot(map, name) >= 0 { break; }
                         } else {
@@ -31408,7 +31495,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
                     if ref_test!(object.value, null) {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
                         if !ref_test!(shape, null) {
                             let slot: i32 = memory::<i32>[site];
@@ -31440,7 +31527,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
                     if ref_test!(object.value, null) {
-                        let map: PropertyMap = object.properties;
+                        let map: PropertyMap = object;
                         if !ref_test!(map.shape, null) {
                             if !ref_test!(value, AccessorMethod) {
                                 let shape: PropertyShape = map.shape as PropertyShape;
@@ -31518,7 +31605,7 @@ pub fn generate_module() -> WatModule {
         fn fs_record_add(object: Object, shape: PropertyShape, name: i32, site: i32) {
             memory::<i32>[site + 8] = shape.id + 1;
             memory::<i32>[site + 20] = -1;
-            let added: Nullable<PropertyShape> = object.properties.shape;
+            let added: Nullable<PropertyShape> = object.shape;
             if ref_test!(added, null) { return; }
             let added_shape: PropertyShape = added as PropertyShape;
             let parent: Nullable<PropertyShape> = added_shape.parent;
@@ -31531,7 +31618,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(current, Object) { return; }
                 let level: Object = current as Object;
                 if !ref_test!(level.value, null) { return; }
-                let held: PropertyMap = level.properties;
+                let held: PropertyMap = level;
                 if !ref_test!(held.shape, null) {
                     if fs_compact_slot(held, name) >= 0 { return; }
                 } else if fs_dictionary_index(held, name) >= 0 { return; }
@@ -31825,7 +31912,7 @@ pub fn generate_module() -> WatModule {
                     if keys[slot] == key { return slot; }
                 }
             }
-            let possible_key: i64 = map.key_filter & fs_property_key_bit(key);
+            let possible_key: i64 = (map.shape as PropertyShape).filter & fs_property_key_bit(key);
             if possible_key == (0 as i64) { return -1; }
             slot = 0;
             while slot < map.size {
@@ -31914,7 +32001,8 @@ pub fn generate_module() -> WatModule {
             }
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
-                parent: parent, key: key, keys: keys, count: size + 1, id: fs_property_shape_count + 1, transition: null
+                parent: parent, key: key, keys: keys, count: size + 1, id: fs_property_shape_count + 1, transition: null,
+                filter: parent.filter | fs_property_key_bit(key)
             };
             parent.transition = shape;
             fs_property_shape_count += 1;
@@ -31944,7 +32032,6 @@ pub fn generate_module() -> WatModule {
             values[size] = value;
             map.shape = next;
             map.size = size + 1;
-            map.key_filter = map.key_filter | fs_property_key_bit(key);
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return 1;
         }
@@ -31967,7 +32054,6 @@ pub fn generate_module() -> WatModule {
             values[size] = value;
             map.shape = next;
             map.size = size + 1;
-            map.key_filter = map.key_filter | fs_property_key_bit(key);
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
         }
 
@@ -31978,11 +32064,14 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = fs_empty_property_entries;
             if map.size != 0 { entries = [null; map.size]; }
             let i: i32 = 0;
+            let filter: i32 = 0;
             while i < map.size {
                 entries[i] = Property { value: values[i], flags: 7, key: keys[i] };
+                filter = filter | fs_map_key_bit(keys[i]);
                 i += 1;
             }
             map.entries = entries;
+            map.key_filter = filter;
             map.shape = null;
             map.values = fs_empty_property_values;
         }
@@ -32013,7 +32102,7 @@ pub fn generate_module() -> WatModule {
                             if !ref_test!(fs_string_exotic_named_property(object, name), null) { return 1; }
                         }
                     }
-                    let map: PropertyMap = object.properties;
+                    let map: PropertyMap = object;
                     if ref_test!(map.shape, null) {
                         if !ref_test!(propertymap_get(map, name), null) { return 1; }
                     } else if fs_compact_slot(map, name) >= 0 { return 1; }
@@ -32040,7 +32129,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(fs_string_exotic_named_property(target, name), null) { fs_assignment_rejected(); return 1; }
                 }
             }
-            let map: PropertyMap = target.properties;
+            let map: PropertyMap = target;
             // Array.prototype and Object.prototype hold non-enumerable
             // built-ins, so their maps are never compact: only the general
             // path below can add an index property to them.
@@ -32334,7 +32423,7 @@ pub fn generate_module() -> WatModule {
             }
             entries[size] = stored;
             map.size = size + 1;
-            map.key_filter = map.key_filter | fs_property_key_bit(key);
+            map.key_filter = map.key_filter | fs_map_key_bit(key);
             fs_dictionary_index_add(map, key, size);
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return key;
@@ -32386,9 +32475,24 @@ pub fn generate_module() -> WatModule {
             return null as Nullable<Property>;
         }
 
+        // Whether `map` may hold `key`: 0 proves absence (the shape's filter
+        // in the compact form, the map's in the entries form).
+        fn fs_map_may_hold(map: PropertyMap, key: i32) -> i32 {
+            let shape: Nullable<PropertyShape> = map.shape;
+            if ref_test!(shape, null) { return (map.key_filter & fs_map_key_bit(key)) != 0; }
+            return ((shape as PropertyShape).filter & fs_property_key_bit(key)) != (0 as i64);
+        }
+
+        // A key's bit in an entries map's key_filter: one of the product's
+        // top five bits, since nearby canonical offsets can have equal low
+        // bits.
+        fn fs_map_key_bit(key: i32) -> i32 {
+            return 1 << (((key * -1028477387) >> 27) & 31);
+        }
+
         fn fs_property_key_bit(key: i32) -> i64 {
             // Use high product bits: nearby canonical offsets can have equal
-            // low bits. src/lookups.rs inlines this in its compact-store path.
+            // low bits. Shapes' filters and the global lexical filter.
             return (1 as i64) << ((((key * -1028477387) >> 26) & 63) as i64);
         }
 
@@ -32456,8 +32560,8 @@ pub fn generate_module() -> WatModule {
             // deletions only fall back to the normal scan. Positive slot hits
             // return above without paying for this check.
             if fs_lookup_cache_enabled {
-                let possible_key: i64 = map.key_filter & fs_property_key_bit(key);
-                if possible_key == (0 as i64) {
+                let possible_key: i32 = map.key_filter & fs_map_key_bit(key);
+                if possible_key == 0 {
                     return null;
                 }
             }
@@ -34364,7 +34468,7 @@ pub fn generate_module() -> WatModule {
 
         fn set_own_prototype(target: anyref, prototype: anyref) {
              if ref_test!(target, Object) {
-                if ((target as Object).properties.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+                if ((target as Object).identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
                 return (target as Object).own_prototype = prototype;
             } else if ref_test!(target, ArgumentsObject) {
                 return (target as ArgumentsObject).own_prototype = prototype;
@@ -34449,10 +34553,62 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // `instance instanceof function` for the common case, or -1: a plain
+        // (not bound) function in a program without other realms that
+        // inherits the intrinsic @@hasInstance (so GetMethod is unobservable
+        // and OrdinaryHasInstance runs), whose own `prototype` is a data
+        // property holding an Object (an unobservable Get), and an Object
+        // instance whose chain is Objects without a Proxy up to that
+        // prototype or null. Anything else takes the general path, which
+        // performs the same steps observably where they are.
+        fn fs_instance_of_object(instance: Object, function: Function) -> i32 {
+            if fs_realm_count != 0 || (function.builtin & 16) != 0 { return -1; }
+            let own: anyref = function.properties;
+            if !ref_test!(own, PropertyMap) { return -1; }
+            let map: PropertyMap = own as PropertyMap;
+            if !ref_test!(map.shape, null) { return -1; }
+            let slot: i32 = fs_dictionary_index(map, data!("prototype"));
+            if slot < 0 { return -1; }
+            let entries: PropertyEntriesArray = map.entries;
+            let record: Property = entries[slot] as Property;
+            if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
+            let target: anyref = record.value;
+            if !ref_test!(target, Object) { return -1; }
+            if !fs_inherits_function_has_instance(function) { return -1; }
+            let wanted: Object = target as Object;
+            let value: anyref = instance.value;
+            if !ref_test!(value, null) {
+                if ref_test!(value, ProxyRecord) { return -1; }
+            }
+            let current: anyref = instance.own_prototype;
+            while 1 {
+                if !ref_test!(current, Object) {
+                    // The end of the chain: a null [[Prototype]] is stored
+                    // as JavaScript null (Object.prototype's, and that of
+                    // Object.create(null)) or as an absent reference.
+                    if ref_test!(current, null) { return 0; }
+                    if is_null(current) { return 0; }
+                    return -1;
+                }
+                let level: Object = current as Object;
+                if level == wanted { return 1; }
+                let inner: anyref = level.value;
+                if !ref_test!(inner, null) {
+                    if ref_test!(inner, ProxyRecord) { return -1; }
+                }
+                current = level.own_prototype;
+            }
+            return -1;
+        }
+
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
             // Ordinary functions, classes and bound functions inherit the
             // intrinsic @@hasInstance, which is OrdinaryHasInstance.
             if ref_test!(constructor, Function) {
+                if ref_test!(instance, Object) {
+                    let fast: i32 = fs_instance_of_object(instance as Object, constructor as Function);
+                    if fast >= 0 { return fast as i31ref; }
+                }
                 if fs_inherits_function_has_instance(constructor as Function) {
                     return fs_ordinary_has_instance(instance, constructor);
                 }
@@ -35537,7 +35693,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(receiver, Object) || ref_test!(fs_console_object, null) { return 0; }
             let object: Object = receiver as Object;
             if !(object == (fs_console_object as Object)) { return 0; }
-            let map: PropertyMap = object.properties;
+            let map: PropertyMap = object;
             let index: i32 = fs_console_log_index;
             if index < map.size {
                 let shape: Nullable<PropertyShape> = map.shape;
@@ -36198,9 +36354,28 @@ pub fn generate_module() -> WatModule {
             return ((wide * (size as i64)) >> (32 as i64)) as i32;
         }
 
+        // The strings that the name indexes found last answer a lookup with
+        // the same string value by identity, before the indexes are probed
+        // and their text is compared with memory: computed keys usually come
+        // from the same string values again (words of a vocabulary, keys of
+        // an earlier object, `obj[key]` in a loop over keys). Direct-mapped
+        // by hash; a name's offset never changes, so entries never go
+        // stale, and only names of up to 64 units are kept: at most 1,024
+        // strings stay referenced.
+        static mut fs_name_lookup_strings: StringArray = [];
+        static mut fs_name_lookup_offsets: I32Array = [];
         fn fs_find_static_string(str: String) -> i32 {
             let length: i32 = str.length;
             let hash: i32 = fs_string_hash(str);
+            let recent: i32 = (hash ^ (hash >> 10)) & 1023;
+            if len!(fs_name_lookup_offsets) != 0 {
+                let strings: StringArray = fs_name_lookup_strings;
+                let wanted: Nullable<String> = str;
+                if strings[recent] == wanted {
+                    let offsets: I32Array = fs_name_lookup_offsets;
+                    return offsets[recent];
+                }
+            }
             let mut slot: i32 = fs_index_slot(hash, fs_string_index_size);
             let mut address: i32;
             let mut offset: i32;
@@ -36209,12 +36384,17 @@ pub fn generate_module() -> WatModule {
                 offset = memory[address];
                 if offset == 0 {
                     if fs_unit_index_size != 0 {
-                        return fs_find_unit_string(str, hash);
+                        offset = fs_find_unit_string(str, hash);
+                        if offset != 0 { fs_remember_name(str, recent, offset); }
+                        return offset;
                     }
                     return 0;
                 }
                 if memory[address + 4] == length {
-                    if fs_string_equals_memory(str, offset) { return offset; }
+                    if fs_string_equals_memory(str, offset) {
+                        fs_remember_name(str, recent, offset);
+                        return offset;
+                    }
                 }
                 slot += 1;
                 if slot == fs_string_index_size { slot = 0; }
@@ -36222,25 +36402,21 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
-        // The same probe over a linked script unit's own name index. The
-        // strings it found last, by hash, answer a lookup with the same string
-        // without comparing its text with memory: computed keys usually come
-        // from the same string values again (words of a vocabulary, keys of
-        // an earlier object). A name's offset never changes, so entries never
-        // go stale; at most 256 names of up to 64 units stay referenced.
-        static mut fs_unit_lookup_strings: StringArray = [];
-        static mut fs_unit_lookup_offsets: I32Array = [];
+        fn fs_remember_name(str: String, recent: i32, offset: i32) {
+            if str.length > 64 { return; }
+            if len!(fs_name_lookup_offsets) == 0 {
+                fs_name_lookup_strings = [null; 1024];
+                fs_name_lookup_offsets = [0; 1024];
+            }
+            let strings: StringArray = fs_name_lookup_strings;
+            strings[recent] = str;
+            let offsets: I32Array = fs_name_lookup_offsets;
+            offsets[recent] = offset;
+        }
+
+        // The same probe over a linked script unit's own name index.
         fn fs_find_unit_string(str: String, hash: i32) -> i32 {
             let length: i32 = str.length;
-            let recent: i32 = hash & 255;
-            if len!(fs_unit_lookup_offsets) != 0 {
-                let strings: StringArray = fs_unit_lookup_strings;
-                let wanted: Nullable<String> = str;
-                if strings[recent] == wanted {
-                    let offsets: I32Array = fs_unit_lookup_offsets;
-                    return offsets[recent];
-                }
-            }
             let mut slot: i32 = fs_index_slot(hash, fs_unit_index_size);
             let mut address: i32;
             let mut offset: i32;
@@ -36249,19 +36425,7 @@ pub fn generate_module() -> WatModule {
                 offset = memory[address];
                 if offset == 0 { return 0; }
                 if memory[address + 4] == length {
-                    if fs_string_equals_memory(str, offset) {
-                        if length <= 64 {
-                            if len!(fs_unit_lookup_offsets) == 0 {
-                                fs_unit_lookup_strings = [null; 256];
-                                fs_unit_lookup_offsets = [0; 256];
-                            }
-                            let strings_out: StringArray = fs_unit_lookup_strings;
-                            strings_out[recent] = str;
-                            let offsets_out: I32Array = fs_unit_lookup_offsets;
-                            offsets_out[recent] = offset;
-                        }
-                        return offset;
-                    }
+                    if fs_string_equals_memory(str, offset) { return offset; }
                 }
                 slot += 1;
                 if slot == fs_unit_index_size { slot = 0; }

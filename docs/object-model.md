@@ -1,8 +1,9 @@
 # The plain-object model: measurements and a proposal
 
-Lane: collections-native, part 2, then object-model. Status: step 1
-implemented ([Step 1](#step-1-keeping-objects-compact-implemented)); the
-rest is proposed. The note describes how an ordinary object is laid out and
+Lane: collections-native, part 2, then object-model. Status: steps 1, 2
+and 4 implemented ([Step 1](#step-1-keeping-objects-compact-implemented),
+[Step 2](#step-2-construction-implemented); step 4, without inline slots, in
+docs/object-layout.md); the rest is proposed. The note describes how an ordinary object is laid out and
 accessed, with byte and instruction counts, and proposes a compact
 representation in steps that can merge independently. The measurements in
 the first sections are from trunk `8084880`, before step 1.
@@ -248,13 +249,15 @@ run.
    or a derived class. Otherwise pass a shared constant. This saves 32
    bytes of garbage per `new`, about 22% of `new P(x, y)`'s allocation.
    (Implemented with the constructor's prototype cache; see Step 2 below.)
-3. **Funnel access.** Route every read of `Object.properties` through a few
+3. **Funnel access** (not needed: step 4 made Object and PropertyMap one
+   struct type, so no reader changed). Route every read of `Object.properties` through a few
    runtime functions: the DSL, the raw WAT in `src/*.rs`
    (`construction.rs`, `lookups.rs`, `compact_properties.rs`, temporal and
    intl helpers), and the compiler's emitters. No behavior change, but it
    makes step 4 a local change. The other object kinds keep their
    `PropertyMap` for now.
-4. **Fold the map into Object** and add the two inline slots, with `cold`
+4. **Fold the map into Object** (implemented without inline slots and
+   `cold`: docs/object-layout.md; `{x, y}` is 72 bytes, two allocations) and add the two inline slots, with `cold`
    created on demand. `get_propertymap` callers that only need dictionary
    operations take `cold`. The compact paths (`fs_compact_slot`,
    `fs_compact_store`, the `_at` read and store paths and construction's
@@ -448,9 +451,10 @@ what made inline scripts reading a JSON-created config fail before.
   any later eval or inline script would hit it.
 - **Lookups by such keys.** A string that is a run-time name is found in the
   unit index, whose probe compares the text with memory, where an interned
-  key used to be found by string identity first. The last 256 strings the
-  unit index found (up to 64 units each), by hash, answer a lookup with the
-  same string value without that comparison (`fs_find_unit_string`). Names
+  key used to be found by string identity first. The last 1,024 strings the
+  name indexes found (up to 64 units each), by hash, answer a lookup with the
+  same string value without that comparison (`fs_find_static_string`, since
+  docs/object-layout.md; 256 strings of the unit index before). Names
   never move, so these entries never go stale.
 - **Compiling later units.** The store's list of the table's names, which
   requests share, and the compiler threads' layers of them
