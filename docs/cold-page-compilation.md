@@ -4,10 +4,14 @@ The controlled input is YouTube's 10,775,508-byte public `kevlar_base_module,
 kevlar_main_module,kevlar_base_sync_mod_chunk` bundle. Source SHA-256:
 `8cf1da9fc43736ee089a614e7bfbbc119cbb7ea4daad42727afe6ea0b2a65a66`.
 The input is saved outside the repository; neither the source nor generated
-artifacts are committed. Measurements use Bowser's production native compiler
+artifacts are committed. The first measurements use a standalone parallel replay
+of Bowser's native compiler
 (OptLevel::None, Backtracking allocator, fuel/epoch/GC/exceptions enabled,
 parallel compilation), with fresh engines and no module/function/artifact cache.
-Linux cgroups impose 8 GiB memory and zero swap.
+Linux cgroups impose 8 GiB memory and zero swap. The standalone replay used the
+machine's Rayon pool; production workers at that point still forced one thread.
+The 3.4-second result below was not the production worker's wall time. The
+subsequent worker comparison is recorded separately below.
 
 ## Cause and change
 
@@ -34,7 +38,7 @@ The other outlining validity checks remain in force.
 | Metric | Before | After |
 | --- | ---: | ---: |
 | Frontend worker, one replay | 40.09 s | 38.97 s |
-| Native compiler, quiet replay | 195.13 s | 3.41 / 3.42 / 3.51 s |
+| Standalone parallel native replay | 195.13 s | 3.41 / 3.42 / 3.51 s |
 | Combined frontend + median native | 235.22 s | 42.39 s |
 | Wasm bytes | 46,179,647 | 46,272,449 |
 | Native bytes | 238,291,528 | 215,072,320 |
@@ -69,4 +73,47 @@ scratch, handler reads, post-catch reads/overwrites, rethrows and branch targets
 
 The changes only apply to marked large bodies. Ordinary bodies have no liveness
 pass or new outlined calls. Production register allocation and security checks
-are unchanged. Remaining cold time is predominantly parsing/lowering/emission.
+are unchanged. Remaining cold time spans lowering, optimization passes and emission.
+
+## Scans, representations and parallel workers
+
+The next pass keeps the emitted Wasm byte-identical for the saved bundle:
+`b84c40065a3998cef622724e1d1a65c3233594803a4619e6dd6af26471990bfd`,
+46,272,449 bytes.
+
+- Call-protocol analysis records scalar-call holders during its existing graph
+  scan. Rewriting reuses that list and borrows operand slices while deciding
+  whether a fast path applies. It clones instructions only to build a chosen
+  replacement, and no longer scans or clones those operands twice.
+- Boxing uncommon block-signature/local-type payloads shrinks an instruction
+  slot from 104 to 56 bytes on this 64-bit target. Dense local IDs and bitsets
+  replace owned-name sets in exception liveness. General IR operand names
+  remain strings; this does not change the runtime ABI or Wasm representation.
+- Bowser's eager adapter compiles at most two assets ahead, then links and runs
+  them in HTML order. Compiler workers share an aggregate memory budget; hard
+  address reservations are weighted for large/small inputs. A job that exhausts
+  its allocation retries exclusively. Native codegen uses at most eight threads
+  per worker, bounded by available CPUs. Identical concurrent cache requests
+  coalesce without retaining source or code in the lock registry.
+
+On Linux, the shared allocations have hard RLIMIT_AS caps. Other platforms
+retain serial admission pending an equivalent cap. Native codegen can still use
+its bounded thread pool. Compilation telemetry keeps counters per asset, with
+serialized snapshot delivery so concurrent work cannot regress completed rows.
+
+An uncached worker replay of the same source measured 35.30 s frontend and
+8.85 s native worker (8 threads), 44.15 s combined. The earlier frontend replay
+was 38.75 s; a native replay with the former one-thread setting took 36.84 s.
+The diagnostic now disables all native caches, including across repeat runs.
+The frontend worker peaked at 3,106,566,144 bytes (2.89 GiB), versus about
+3.28 GiB before packing the IR. Codegen's parallelism trades some native-worker
+memory for time; its measured peak was 2,295,734,272 bytes (2.14 GiB).
+
+The compiler library passed 208 tests (14 ignored), and optimized/unoptimized
+JavaScript regression runs covered large functions, protected constructions and
+call protocol behavior. Bowser tests cover concurrent admission, actual address
+exhaustion followed by an exclusive retry, cancellation, progress isolation,
+ordered linking and duplicate-source execution. The fresh-profile YouTube audit
+`bowser-youtube-bounded-j09bngws` rendered and opened its guide on a real pointer
+click, hit all 40 unchanged script lookups on reload, and peaked at 3.42 GiB
+under an 8 GiB/no-swap limit, with no OOM or memory retries.
