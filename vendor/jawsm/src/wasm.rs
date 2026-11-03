@@ -16603,6 +16603,30 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(this as Function, new_this, rest, null);
         }
 
+        // The preludes' `invoke(f, receiver, ...args)` (`__es.invoke`):
+        // `Function.prototype.call.call(f, receiver, ...args)` as one call.
+        // Its scalar entry is src/call_arguments.rs's fs_scalar_invoke.
+        fn Function_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let args_length: i32 = len!(arguments);
+            let target: anyref = null;
+            if args_length > 0 { target = arguments[0]; }
+            if !ref_test!(target, Function) {
+                fs_call_target_not_callable();
+            }
+            let new_this: anyref = null;
+            if args_length > 1 { new_this = arguments[1]; }
+            let rest: JSArgs = [null; 0];
+            if args_length > 2 {
+                rest = [null; args_length - 2];
+                let i: i32 = 2;
+                while i < args_length {
+                    rest[i - 2] = arguments[i];
+                    i += 1;
+                }
+            }
+            return fs_call_explicit(target as Function, new_this, rest, null);
+        }
+
         fn BoundFunction_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let entries: EntriesArray = scope.entries;
             let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;

@@ -518,6 +518,25 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             W::call("$set_property"),
         ]);
     }
+    // `__es.invoke(f, receiver, ...args)`: a built-in, so that its calls take
+    // the scalar entry (src/call_arguments.rs, fs_scalar_invoke).
+    let (invoke_key, _) = m.add_data("invoke".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    setup.add_instructions(vec![
+        W::local_get("$object"),
+        W::i32_const(invoke_key as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(scope.clone()),
+        W::ref_func("$Function_invoke"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(invoke_key as i32),
+        W::i32_const(2),
+        W::call("$fs_named_builtin"),
+        W::i32_const(5),
+        W::i32_const(0),
+        W::struct_new("$Property"),
+        W::call("$set_property"),
+    ]);
     // Compiler-only Wasm helpers call operations captured by the private __es
     // runtime object. They are not guest-visible properties and have direct
     // signatures for lowering.

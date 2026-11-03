@@ -1,7 +1,7 @@
 // JSON implementation shared by the shared Wasm runtime; no host serialization.
 var JSON = {};
 JSON.parse = (function () {
-  var invoke = Function.prototype.call.bind(Function.prototype.call);
+  var invoke = __es.invoke;
   var defineDataProperty = __es.json_define_data_property, parseText = __es.json_parse;
   var objectKeys = Object.keys;
   var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
@@ -34,21 +34,21 @@ JSON.parse = (function () {
           var child = children === undefined ? undefined : children[i];
           var replacement = internalize(current, index, child);
           if (replacement === undefined) {
-            invoke(deleteProperty, null, current, index);
+            deleteProperty(current, index);
           } else {
-            invoke(defineProperty, null, current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
+            defineProperty(current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
           }
         }
       } else {
-        var keys = invoke(objectKeys, Object, current);
+        var keys = objectKeys(current);
         for (var j = 0; j < keys.length; j++) {
           var property = keys[j];
           var child = children === undefined ? undefined : children[property];
           var replacement = internalize(current, property, child);
           if (replacement === undefined) {
-            invoke(deleteProperty, null, current, property);
+            deleteProperty(current, property);
           } else {
-            invoke(defineProperty, null, current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
+            defineProperty(current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
           }
         }
       }
@@ -68,7 +68,7 @@ JSON.parse = (function () {
   }}).parse;
 })();
 JSON.stringify = (function () {
-  var invoke = Function.prototype.call.bind(Function.prototype.call);
+  var invoke = __es.invoke;
   var arrayJoin = Array.prototype.join;
   var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray, objectKeys = Object.keys;
   var objectCreate = Object.create;

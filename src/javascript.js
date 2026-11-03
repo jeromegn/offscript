@@ -62,7 +62,7 @@ var Date = (function () {
   var TypeErrorIntrinsic = TypeError;
   var RangeErrorIntrinsic = RangeError;
   var symbolToPrimitive = Symbol.toPrimitive;
-  var callFunction = Function.prototype.call.bind(Function.prototype.call);
+  var callFunction = __es.invoke;
   var ObjectIntrinsic = Object;
   var dateUTCForConstruction;
   var parseDateStringForConstruction;

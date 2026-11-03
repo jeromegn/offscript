@@ -29,7 +29,7 @@
   var toPrimitiveSymbol = SymbolCtor.toPrimitive;
   var floor = MathObject.floor;
   var trunc = MathObject.trunc;
-  var invoke = FunctionPrototype.call.bind(FunctionPrototype.call);
+  var invoke = __es.invoke;
   var charCodeAt = StringPrototype.charCodeAt;
   var NaN_ = 0 / 0;
 
