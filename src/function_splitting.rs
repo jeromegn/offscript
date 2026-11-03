@@ -50,13 +50,13 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
     let mut taken: HashSet<String> = module.all_functions().iter().map(|f| f.name.clone()).collect();
     for name in names {
         let function = module.get_function_mut(&name).expect("listed function");
-        let global = local_counts(&function.body.borrow());
+        let mut global = local_counts(&function.body.borrow());
         let mut live = ExceptionLiveness::new(function.params.iter().filter_map(|(name, _)| name.clone())
             .chain(function.locals.keys().cloned()));
         live.before(&function.body.borrow(), LiveSet::default(), &LiveSet::default());
         let mut chunks = Vec::new();
         let body = function.body.clone();
-        split_nested(function, &body, &global, &HashSet::new(), &LiveSet::default(), &live, &mut taken, &mut stats, &mut chunks);
+        split_nested(function, &body, &mut global, &HashSet::new(), &LiveSet::default(), &live, &mut taken, &mut stats, &mut chunks);
         chunks.extend(split_function(function, &mut taken, &mut stats, &Context::default()));
         if !chunks.is_empty() {
             stats.functions += 1;
@@ -216,7 +216,7 @@ fn local_counts(code: &[W]) -> HashMap<String, Counts> {
 fn split_nested(
     function: &mut WatFunction,
     list: &InstructionsListWrapped,
-    global: &HashMap<String, Counts>,
+    global: &mut HashMap<String, Counts>,
     initialized: &HashSet<String>,
     exceptional: &LiveSet,
     liveness: &ExceptionLiveness,
@@ -249,6 +249,23 @@ fn split_nested(
             *nested.body.borrow_mut() = std::mem::take(&mut *child.borrow_mut());
             let outlined = split_function(&mut nested, taken, stats, &context);
             *child.borrow_mut() = std::mem::take(&mut *nested.body.borrow_mut());
+            // Outlined statements left the function and call sites came in
+            // (parameters read, results written, return locals). Enclosing
+            // lists decide what they share from `global`, so it must count
+            // the body as it is now: counting the original statements made
+            // a local that an inner call site writes look private to an
+            // enclosing list, whose chunk then dropped the write.
+            for (name, count) in &counts {
+                if let Some(all) = global.get_mut(name) {
+                    all.uses = all.uses.saturating_sub(count.uses);
+                    all.reads = all.reads.saturating_sub(count.reads);
+                }
+            }
+            for (name, count) in local_counts(&child.borrow()) {
+                let all = global.entry(name).or_default();
+                all.uses += count.uses;
+                all.reads += count.reads;
+            }
             for (name, ty) in &nested.locals {
                 if !function.locals.contains_key(name) { function.add_local_exact(name.clone(), ty.clone()); }
             }
@@ -591,7 +608,15 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
     }
     *function.body.borrow_mut() = new_body;
     if !moved.is_empty() {
-        let moved: HashSet<&str> = moved.iter().map(|&id| types[id as usize].0.as_str()).collect();
+        // `moved` comes from the body before outlining. A nested split
+        // (`split_nested`) already left call sites that use the return
+        // locals' names, so a chunk can take one of those names as its own
+        // while the call sites added here use it too: keep it declared.
+        let moved: HashSet<&str> = moved
+            .iter()
+            .map(|&id| types[id as usize].0.as_str())
+            .filter(|name| !return_locals.iter().any(|local| local == name))
+            .collect();
         function.locals.retain(|name, _| !moved.contains(name.as_str()));
     }
     chunks
@@ -659,6 +684,159 @@ mod tests {
                 assert!(stats.chunks > 0, "nested protected region was not split");
             }
             assert!(module.functions().iter().all(|f| !has_split_blocks(&f.body.borrow())), "statement marker escaped finalization");
+        }
+    }
+
+    fn statement(code: Vec<W>) -> W { W::block(jawsm::SPLIT_BLOCK_LABEL, Default::default(), code) }
+
+    fn undeclared(function: &WatFunction) -> Vec<String> {
+        fn scan(code: &[W], declared: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
+            for instruction in code {
+                if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = instruction {
+                    if !declared(name) { out.push(name.clone()); }
+                }
+                for list in tarnik_ast::rewrite::nested_lists(instruction) { scan(&list.borrow(), declared, out); }
+            }
+        }
+        let declared = |name: &str| function.locals.contains_key(name)
+            || function.params.iter().any(|(param, _)| param.as_deref() == Some(name));
+        let mut out = Vec::new();
+        scan(&function.body.borrow(), &declared, &mut out);
+        out
+    }
+
+    /// A nested split leaves a call site that uses `$fs_split_return0`; the
+    /// enclosing split moves that name into its chunk, and its own call
+    /// site uses the same name, which must stay declared.
+    #[test]
+    fn return_locals_of_a_nested_split_stay_declared_in_the_parent() {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("parent");
+        function.add_param("$p", &WasmType::I32);
+        function.add_local_exact("$a", WasmType::I32);
+        function.set_results(vec![WasmType::I32]);
+        let inner = vec![
+            statement(vec![W::local_get("$p"), W::r#if(vec![W::i32_const(7), W::Return], None)]),
+            statement(vec![W::i32_const(1), W::local_set("$a")]),
+        ];
+        function.set_body(vec![
+            statement(vec![W::i32_const(0), W::local_set("$a")]),
+            statement(vec![W::block("$inner", Default::default(), inner)]),
+            statement(vec![W::local_get("$a"), W::Return]),
+            W::i32_const(0),
+        ]);
+        module.add_function(function);
+        let stats = split(&mut module).unwrap();
+        assert_eq!((stats.chunks, stats.kept_inline), (2, 0));
+        for function in module.functions() {
+            assert_eq!(undeclared(function), Vec::<String>::new(), "{}", function.name);
+        }
+    }
+
+    /// Two inner regions write `$x`, read after the enclosing region: their
+    /// call sites make the enclosing region use `$x` as often as the
+    /// original body did, and its chunk must still share `$x` rather than
+    /// own a private copy whose writes the parent never sees.
+    #[test]
+    fn writes_in_doubly_nested_regions_reach_the_parent() {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("parent");
+        function.add_param("$c", &WasmType::I32);
+        function.add_local_exact("$x", WasmType::I32);
+        function.add_local_exact("$a", WasmType::I32);
+        let arm = |value| vec![
+            statement(vec![W::i32_const(value), W::local_set("$x")]),
+            statement(vec![W::i32_const(value + 1), W::local_set("$a")]),
+        ];
+        let region = vec![
+            statement(vec![W::i32_const(1), W::local_set("$a")]),
+            statement(vec![W::local_get("$c"), W::r#if(arm(5), Some(arm(7)))]),
+            statement(vec![W::i32_const(2), W::local_set("$a")]),
+        ];
+        function.set_body(vec![
+            W::i32_const(0),
+            W::local_set("$x"),
+            W::block("$region", Default::default(), region),
+            W::local_get("$x"),
+            W::drop(),
+        ]);
+        module.add_function(function);
+        let stats = split(&mut module).unwrap();
+        assert_eq!((stats.chunks, stats.kept_inline), (3, 0));
+        for function in module.functions() {
+            assert_eq!(undeclared(function), Vec::<String>::new(), "{}", function.name);
+            if function.name != "parent" {
+                assert!(!function.locals.contains_key("$x"), "{} keeps its own $x", function.name);
+            }
+        }
+    }
+
+    /// Both cases through the compiler: large blocks nested in a large
+    /// function body, one with an early return, one whose inner regions
+    /// write a variable the function returns (docs/large-scripts.md).
+    #[test]
+    fn nested_large_regions_return_and_write_through_outlined_chunks() {
+        use crate::units::{Variant, testing};
+        const STATEMENTS: usize = 1_500;
+        let middle = STATEMENTS / 2;
+        let steps = |var: &str, at_middle: &str| -> String {
+            (0..STATEMENTS).map(|i| {
+                let step = format!("{var} = ({var} * 31 + {i}) % 1000003;\n");
+                if i == middle { step + at_middle + "\n" } else { step }
+            }).collect()
+        };
+        let source = format!(r#"
+function reference(seed, stop) {{
+  var a = seed;
+  for (var i = 0; i < {STATEMENTS}; i++) {{ a = (a * 31 + i) % 1000003; if (i === stop) break; }}
+  return a;
+}}
+function nestedReturn(mode) {{
+  var a = 0;
+  {{
+{early}  }}
+  return a + 1;
+}}
+function nestedWrite(mode) {{
+  var x, a = 0, b = 0;
+  x = -1;
+  {{
+    a = a + 1;
+    if (mode !== 0) {{
+{write_a}    }} else {{
+{write_b}    }}
+    a = a + 2;
+  }}
+  return x;
+}}
+function check(actual, expected, what) {{
+  if (actual !== expected) throw new Error(what + ': ' + actual + ' !== ' + expected);
+}}
+check(nestedReturn(0), reference(0, -1) + 1, 'fall through');
+check(nestedReturn(1), reference(0, {middle}), 'early return');
+check(nestedWrite(1), 1 + reference(1, {middle}), 'inner write');
+check(nestedWrite(0), 2 + reference(0, {middle}), 'other inner write');
+check(nestedWrite(2), 'early ' + reference(1, {middle}), 'inner return');
+print('nested splits passed');
+"#,
+            early = steps("a", "if (mode === 1) return a;"),
+            // One write per region and no other use there: each call
+            // site then uses `x` as often as the statements it replaced.
+            write_a = steps("a", "x = 1 + a; if (mode === 2) return 'early ' + a;"),
+            write_b = steps("b", "x = 2 + b;"),
+        );
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let unit = testing::units(Variant::Script, options, &[&source]).remove(0);
+            // Outlined: no function holds a whole region.
+            let largest = wasmparser::Parser::new(0).parse_all(&unit).filter_map(|payload| match payload.unwrap() {
+                wasmparser::Payload::CodeSectionEntry(body) => Some(body.get_binary_reader().bytes_remaining()),
+                _ => None,
+            }).max().unwrap();
+            let (store, _, result) = testing::start(options, &unit, false);
+            let stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+            assert!(matches!(result, Ok(0)), "{result:?}: {stdout}");
+            assert_eq!(stdout, "nested splits passed\n");
+            assert!(largest < 40_000, "a nested region escaped outlining: {largest} bytes");
         }
     }
 }
