@@ -127,7 +127,9 @@ apply to UTF-16, so the executor still entered the backtracker at every
 position of an unanchored search. Each compiled program now carries a start
 predicate over code units (`vendor/regress/src/unitpredicate.rs`), computed
 from the IR as a FIRST set: assertions and lookarounds consume nothing, a
-nullable node lets the next one contribute, alternatives join, and a run of
+nullable node lets the next one contribute, alternatives join (walked in a
+loop: the IR chains alternatives to the right, and recursing per alternative
+overflowed the engine's 256 KiB stack at about 2,000 of them), and a run of
 literal characters (with zero-width assertions between them) extends a
 literal prefix. A match must begin with that literal (up to 16 units, found
 four units at a time) or with a unit of that set (a bitmap below 256, ranges

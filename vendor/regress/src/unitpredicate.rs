@@ -237,12 +237,29 @@ fn first(node: &Node) -> First {
             First::new(start, true)
         }
         Node::Alt(left, right) => {
-            let left = first(left);
-            let right = first(right);
-            First {
-                start: union(left.start, right.start),
-                nullable: left.nullable || right.nullable,
-                zero_width: left.zero_width && right.zero_width,
+            // The parser nests alternatives to the right (`make_alt`), so a
+            // pattern's alternative count would be this function's recursion
+            // depth: about 2,000 alternatives overflowed the engine's 256 KiB
+            // shadow stack. Walk that chain in a loop instead. Combining is
+            // associative (a common literal prefix, or the union of first
+            // units), so folding left to right gives the same start.
+            let mut found = first(left);
+            let mut rest: &Node = right;
+            loop {
+                let (alternative, next) = match rest {
+                    Node::Alt(left, right) => (left.as_ref(), Some(right.as_ref())),
+                    other => (other, None),
+                };
+                let alternative = first(alternative);
+                found = First {
+                    start: union(found.start, alternative.start),
+                    nullable: found.nullable || alternative.nullable,
+                    zero_width: found.zero_width && alternative.zero_width,
+                };
+                match next {
+                    Some(next) => rest = next,
+                    None => return found,
+                }
             }
         }
         Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
