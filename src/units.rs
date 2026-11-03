@@ -1073,6 +1073,7 @@ fn unit_passes(
         })?;
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+        time("local numeric helpers", || crate::numeric_locals::localize(&mut module));
     }
     time("function local pipeline", || crate::function_pipeline::run(
         &mut module, options.optimize_empty_arguments, options.optimize_bindings))?;

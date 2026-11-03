@@ -2939,3 +2939,119 @@ fn install_tagged_helpers(module: &mut WatModule) -> bool {
     module.add_function(value);
     true
 }
+
+/// The prefix of a unit's own copies of runtime helpers (`localize`).
+const LOCAL_PREFIX: &str = "fs_local_";
+
+/// A unit's own copy of the runtime's numeric helper `name`, under its local
+/// name, when the helper is one `optimize` generates (so the copy has the
+/// runtime's body exactly).
+fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
+    let bare = name.strip_prefix('$')?;
+    let mut function = if bare == "fs_number_to_int32" {
+        integer_conversion_helper(module).ok()?
+    } else {
+        let rest = bare.strip_prefix("fs_unboxed_")?;
+        let (operation_name, mask) = rest.rsplit_once('_')?;
+        let mask: u8 = mask.parse().ok()?;
+        let operation_name = format!("${operation_name}");
+        if bitwise(&operation_name).is_some() {
+            bitwise_helper(&operation_name, mask)
+        } else if operation(&operation_name).is_some() && mask & !3 == 0 && mask != 0 {
+            helper(&operation_name, mask)
+        } else {
+            return None;
+        }
+    };
+    let generated = format!("${}", function.name);
+    if generated != name {
+        return None;
+    }
+    let original = module.get_function(bare)?;
+    if original.params.iter().map(|(_, ty)| ty).ne(function.params.iter().map(|(_, ty)| ty))
+        || original.results != function.results
+    {
+        return None;
+    }
+    function.name = format!("{LOCAL_PREFIX}{bare}");
+    Some(function)
+}
+
+fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<String, String>) {
+    for instruction in list.borrow_mut().iter_mut() {
+        if let W::Call(name) = instruction {
+            if let Some(local) = names.get(name.as_str()) {
+                *name = local.clone();
+            }
+        } else {
+            for nested in tarnik_ast::rewrite::nested_lists(instruction) {
+                rename_calls(&nested, names);
+            }
+        }
+    }
+}
+
+fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<String>) {
+    for instruction in list.borrow().iter() {
+        if let W::Call(name) = instruction {
+            calls.insert(name.clone());
+        } else {
+            for nested in tarnik_ast::rewrite::nested_lists(instruction) {
+                collect_calls(&nested, calls);
+            }
+        }
+    }
+}
+
+/// Give a unit its own copies of the small numeric helpers it calls from its
+/// runtime (`fs_number_to_int32`, the unboxed comparison, arithmetic and
+/// bitwise helpers), so that Wasmtime can inline them: a call to an imported
+/// function crosses into the runtime's instance and is never inlined. The
+/// copies are generated exactly as the runtime's were; they call the
+/// runtime's general operations on their slow paths. Returns the number of
+/// helpers copied.
+pub(crate) fn localize(module: &mut WatModule) -> usize {
+    let own: Vec<String> = module.functions().iter().map(|f| f.name.clone()).collect();
+    let mut calls = BTreeSet::new();
+    for name in &own {
+        let body = module.get_function(name).unwrap().body.clone();
+        collect_calls(&body, &mut calls);
+    }
+    let mut copies = Vec::new();
+    let mut names = HashMap::new();
+    let mut pending: Vec<String> = calls.into_iter().collect();
+    while let Some(name) = pending.pop() {
+        // The pass adds the helpers it needs under the runtime's names, which
+        // the unit then imports; a copy keeps them in the unit.
+        if names.contains_key(&name) || name.starts_with(&format!("${LOCAL_PREFIX}")) {
+            continue;
+        }
+        let Some(copy) = local_copy(module, &name) else { continue };
+        names.insert(name, format!("${}", copy.name));
+        // A bitwise helper converts through fs_number_to_int32.
+        let mut inner = BTreeSet::new();
+        collect_calls(&copy.body, &mut inner);
+        pending.extend(inner);
+        copies.push(copy);
+    }
+    if names.is_empty() {
+        return 0;
+    }
+    for copy in &copies {
+        rename_calls(&copy.body, &names);
+    }
+    for name in &own {
+        // The pass's own definitions under the runtime's names stay as they
+        // are: the unit imports those (or drops them when nothing calls them).
+        if names.contains_key(&format!("${name}")) {
+            continue;
+        }
+        let body = module.get_function(name).unwrap().body.clone();
+        rename_calls(&body, &names);
+    }
+    let count = copies.len();
+    for copy in copies {
+        module.add_function(copy);
+    }
+    count
+}
