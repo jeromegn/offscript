@@ -419,6 +419,11 @@ remove, in expected order of benefit:
 
 ### Retention
 
+Eval and `Function` units that nothing can run any more are now released
+while the program runs (`dynamic::release_units`, docs/dynamic-unit-memory.md);
+what follows describes the retention before that, which still applies to
+units that stay referenced.
+
 Wasmtime frees an instance, and the compiled module it keeps alive, only
 with its store; there is no API to drop one instance. Each distinct unit
 therefore stays for the store's life. Going from 300 to 2,400 distinct
