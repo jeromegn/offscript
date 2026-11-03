@@ -34,8 +34,8 @@ use wasmtime_environ::{
 const GC_REF_ARRAY_ELEMS_OFFSET: u32 = ARRAY_LENGTH_OFFSET + (mem::size_of::<u32>() as u32);
 
 /// Offsets within a `VMCopyingHeader` that the collection loops read directly.
-const OBJECT_SIZE_OFFSET: u32 = VM_GC_HEADER_SIZE;
-const TYPE_INDEX_OFFSET: u32 = VM_GC_HEADER_TYPE_INDEX_OFFSET;
+pub(super) const OBJECT_SIZE_OFFSET: u32 = VM_GC_HEADER_SIZE;
+pub(super) const TYPE_INDEX_OFFSET: u32 = VM_GC_HEADER_TYPE_INDEX_OFFSET;
 const _: () = {
     assert!(VM_GC_HEADER_KIND_OFFSET == 0);
     assert!(OBJECT_SIZE_OFFSET as usize == mem::offset_of!(VMCopyingHeader, object_size));
@@ -108,24 +108,24 @@ unsafe impl GcHeapObject for VMCopyingArrayHeader {
 /// The `u32` slots, after the Rust header struct, that the forwarding
 /// reference at `FORWARDING_REF_OFFSET` needs: none when it falls in the
 /// struct's padding (a 12-byte header), one with upstream's 16-byte header.
-const EXTERNREF_FORWARDING_SLOTS: usize =
+pub(super) const EXTERNREF_FORWARDING_SLOTS: usize =
     (FORWARDING_REF_OFFSET as usize + 4).saturating_sub(mem::size_of::<VMCopyingHeader>()) / 4;
 
 /// The representation of an `externref` in the copying collector.
 #[repr(C)]
-struct VMCopyingExternRef {
+pub(super) struct VMCopyingExternRef {
     header: VMCopyingHeader,
 
     /// NB: Explicitly leave room for the forwarding ref so that our other
     /// fields aren't overwritten after copying to the new semi-space.
-    forwarding_ref: [u32; EXTERNREF_FORWARDING_SLOTS],
+    pub(super) forwarding_ref: [u32; EXTERNREF_FORWARDING_SLOTS],
 
     /// The raw encoding of this ref's `ExternRefHostDataId`; the ID type does
     /// not accept every bit pattern, and heap bytes are untrusted.
-    host_data: u32,
+    pub(super) host_data: u32,
 
     /// Link to the next `externref` in this semi-space.
-    next_extern_ref: Option<VMExternRef>,
+    pub(super) next_extern_ref: Option<VMExternRef>,
 }
 
 unsafe impl GcHeapObject for VMCopyingExternRef {
@@ -148,37 +148,37 @@ const _: () = assert!(
 /// generated one.
 #[derive(Default)]
 #[repr(transparent)]
-struct VMCopyingHeapDataCell {
+pub(super) struct VMCopyingHeapDataCell {
     inner: SendSyncUnsafeCell<VMCopyingHeapData>,
 }
 
 impl VMCopyingHeapDataCell {
-    fn bump_ptr(&self) -> u32 {
+    pub(super) fn bump_ptr(&self) -> u32 {
         // Safety: `inner` is valid to read from.
         unsafe { (*self.inner.get()).bump_ptr }
     }
 
-    fn set_bump_ptr(&mut self, val: u32) {
+    pub(super) fn set_bump_ptr(&mut self, val: u32) {
         self.inner.get_mut().bump_ptr = val;
     }
 
-    fn active_space_end(&self) -> u32 {
+    pub(super) fn active_space_end(&self) -> u32 {
         // Safety: `inner` is valid to read from.
         unsafe { (*self.inner.get()).active_space_end }
     }
 
-    fn set_active_space_end(&mut self, val: u32) {
+    pub(super) fn set_active_space_end(&mut self, val: u32) {
         self.inner.get_mut().active_space_end = val;
     }
 }
 
 /// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
-fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
+pub(super) fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
     debug_assert!(!gc_ref.is_i31());
     gc_ref.as_typed_unchecked()
 }
 
-fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
+pub(super) fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
     let gc_ref = externref.as_gc_ref();
     debug_assert!(!gc_ref.is_i31());
     gc_ref.as_typed_unchecked()
@@ -981,6 +981,36 @@ unsafe impl GcHeap for CopyingHeap {
             .collect();
         result.sort_unstable();
         Ok(result)
+    }
+
+    fn visit_objects(
+        &self,
+        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
+    ) -> Result<bool> {
+        if !self.is_attached() {
+            return Ok(true);
+        }
+        let end = self.bump_ptr();
+        let mut at = self.active_space_start.saturating_add(ALIGN);
+        while at < end {
+            let index =
+                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
+            let reference = VMGcRef::from_heap_index(index)
+                .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
+            let header = self.index(copying_ref(&reference))?;
+            let size = header.object_size();
+            if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
+                bail_bug!("corrupt census object size");
+            }
+            visit(at, header.header.ty());
+            at += size;
+        }
+        Ok(true)
+    }
+
+    fn forget_trace_infos(&mut self) -> bool {
+        self.trace_infos.clear();
+        true
     }
 
     fn reclaim_unused_pages(&mut self, keep_bytes: usize) -> Result<usize> {

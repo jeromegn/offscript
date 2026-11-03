@@ -4650,7 +4650,11 @@ impl FuncEnvironment<'_> {
             )
             && matches!(
                 self.tunables.collector,
-                Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::Null)
+                Some(
+                    wasmtime_environ::Collector::Copying
+                        | wasmtime_environ::Collector::MarkCompact
+                        | wasmtime_environ::Collector::Null
+                )
             )
             && match dst_entity.storage_type(self) {
                 WasmStorageType::Val(WasmValType::Ref(ty)) => matches!(

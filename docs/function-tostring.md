@@ -27,12 +27,19 @@ code units. The closure is created by `fs_function_with_site` instead of
 `fs_function_with_strict` plus `fs_function_with_length`: it sets bit 4 of
 `Function.strict` (bits 0..3 are strictness, the derived-constructor mark and
 the intrinsic cache; bits 8..31 are the realm tag, `docs/realms.md`) and stores
-the descriptor's word address in bits 6..28 of `Function.builtin`, the 23 bits
-that otherwise hold the arity. The arity moves into the descriptor, which
-`fs_function_properties` reads when `length` is first observed. So creating a
-closure costs the same one call it cost before, allocates nothing, and a
-`Function` object is not larger. Functions without source text keep their
-packed arity.
+the descriptor's address in `Function.source`. The arity moves into the
+descriptor, which `fs_function_properties` reads when `length` is first
+observed. So creating a closure costs the same one call it cost before,
+allocates nothing, and a `Function` object is not larger: the field fits in
+the copying collector's 8-byte alignment (a `Function` is 48 bytes either
+way). Functions without source text keep their packed arity.
+
+The address used to be a word address in bits 6..28 of `Function.builtin`,
+the 23 bits that otherwise hold the arity, which put every descriptor below
+32 MiB: once linear memory grew past that (64 MiB of ArrayBuffers, or about
+60 iterations of Octane's CodeLoad), `new Function` and every eval with a
+function in it failed with "Dynamic compilation of this source is not
+supported" (docs/dynamic-unit-memory.md).
 
 Per script that has functions: a 16-byte header, the script's 64-bit FNV-1a
 hash over its UTF-16 units and its length in units, before its descriptors.

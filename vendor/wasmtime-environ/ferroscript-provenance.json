@@ -85,13 +85,16 @@
     "src/wasm_error.rs": "d490c3b4415968e7fbcb63c62272288a013dd88d6782ee5f67e70ac66e565448"
   },
   "patches": [
-    "Copying collector object layout: a 12-byte header (VMGcHeader plus object_size, without the Rust struct's 4 bytes of trailing padding, which become the first field, the array length or the forwarding reference) and 8-byte object alignment instead of 16 and 16; fields keep their natural alignment within the object. Structs, arrays and exception objects shrink by 4 to 12 bytes each (a Number box, String, Object or Property from 32 to 24 bytes)"
+    "Copying collector object layout: a 12-byte header (VMGcHeader plus object_size, without the Rust struct's 4 bytes of trailing padding, which become the first field, the array length or the forwarding reference) and 8-byte object alignment instead of 16 and 16; fields keep their natural alignment within the object. Structs, arrays and exception objects shrink by 4 to 12 bytes each (a Number box, String, Object or Property from 32 to 24 bytes)",
+    "Collector::MarkCompact (Ferroscript's mark-compact collector): the copying collector's object layout and compiled code, one space without a reserve"
   ],
   "modified_files": [
-    "src/gc/copying.rs"
+    "src/gc/copying.rs",
+    "src/tunables.rs"
   ],
-  "patch_sha256": "c565a663e6d0f2b8344452c4660106b69eafab6176b2607a014ce5032af2d3a3",
+  "patch_sha256": "9661f30494a6f8558cd13696e4b0a8163f1d972cc3806b575dda7507e241b049",
   "patched_sha256": {
-    "src/gc/copying.rs": "bcde9694a10a4ca97280c2a11b6592b2584b57fab39720f7c193ae2c9d29ec15"
+    "src/gc/copying.rs": "bcde9694a10a4ca97280c2a11b6592b2584b57fab39720f7c193ae2c9d29ec15",
+    "src/tunables.rs": "1359d33b4c505a89b60cbd6265e9a868d3cc9500ae23eb33a47df87ed72f074d"
   }
 }

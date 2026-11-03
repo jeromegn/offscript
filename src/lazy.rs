@@ -1778,7 +1778,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             W::global_get("$current_function"), W::ref_cast(T::r#ref("$Function")), W::local_set("$current"),
             W::local_get("$scope"), W::local_get("$this"), W::local_get("$arguments"), W::local_get("$meta"),
             W::local_get("$current"),
-            W::Identifier("local.get $current struct.get $Function $builtin i32.const 6 i32.shr_u i32.const 8388607 i32.and i32.const 2 i32.shl i32.load offset=16".into()),
+            W::Identifier("local.get $current struct.get $Function $source i32.load offset=16".into()),
             W::local_get("$current"), W::struct_get("$Function", "$func"), W::return_call(jawsm::lazy::LAZY_ENTER),
         ]);
         module.add_function(trampoline);
@@ -1804,7 +1804,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             W::Identifier(format!(
                 "block $missing
                    global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null br_if $missing
-                   local.get $site i32.const 2 i32.shl i32.load offset=16 local.tee $id
+                   local.get $site i32.load offset=16 local.tee $id
                    i32.const {page_shift} i32.shr_u local.set $index
                    local.get $index local.get $directory array.len i32.ge_u br_if $missing
                    local.get $directory local.get $index array.get $JSArgs
@@ -2353,7 +2353,7 @@ mod tests {
         // A dedicated descriptor page avoids changing existing names/data.
         let descriptor = memory.data_size(&store);
         memory.grow(&mut store, 1).unwrap();
-        let site = (descriptor / 4) as i32;
+        let site = descriptor as i32;
         let plain = crate::call_protocol::PLAIN;
         let create = |store: &mut wasmtime::Store<crate::host::Host>, id: i32, strict: i32| {
             memory.write(&mut *store, descriptor + 16, &id.to_le_bytes()).unwrap();
@@ -2361,7 +2361,8 @@ mod tests {
             let closure = factory.call(&mut *store, (scope, strict, site)).unwrap();
             assert_eq!(store.gc_heap_allocated_bytes() - before, 48, "only the ordinary Function allocation");
             let closure = closure.as_struct(&*store).unwrap().unwrap();
-            assert_eq!(closure.field(&mut *store, 6).unwrap().unwrap_i32(), 32 | (site << 6));
+            assert_eq!(closure.field(&mut *store, 6).unwrap().unwrap_i32(), 32);
+            assert_eq!(closure.field(&mut *store, 8).unwrap().unwrap_i32(), site);
             (closure.field(&mut *store, 1).unwrap().unwrap_i32(), closure.field(&mut *store, 7).unwrap().unwrap_i32())
         };
         let (trampoline, flags) = create(&mut store, 0, 1);
@@ -2436,11 +2437,18 @@ mod tests {
         let extended = normal.module.data.last().unwrap().1.clone();
         assert_eq!(extended.len(), 16 + 2 * 20);
 
+        // Descriptors past 32 MiB, which 23 bits of word address could not
+        // reach, keep the extended layout: a closure keeps a full address.
+        let mut high = translated();
+        high.module.data_offset = (1 << 25) - 32;
+        assert!(jawsm::resolve_lazy_function_sources(&mut high.module, &high.source_table).unwrap());
+        assert_eq!(high.module.data.last().unwrap().1, extended);
+
         // No large allocation: only the prospective data address is high.
         // Omitting lazy words alone is insufficient; the duplicate legacy
         // site must be deduplicated too or its second address is out of range.
         let mut boundary = translated();
-        boundary.module.data_offset = (1 << 25) - 32;
+        boundary.module.data_offset = (1 << 31) - 32;
         assert!(!jawsm::resolve_lazy_function_sources(&mut boundary.module, &boundary.source_table).unwrap());
         assert_eq!(boundary.module.data.last().unwrap().1.len(), 16 + 16);
         let mut plain = translated();

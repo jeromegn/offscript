@@ -225,6 +225,33 @@ impl ModuleRegistry {
         self.modules.iter()
     }
 
+    /// Ferroscript: forget the module `id`, and its code once no other
+    /// registered module shares it. The caller guarantees that nothing in
+    /// the store refers to the module's code or instances any more
+    /// (`StoreOpaque::release_instances`).
+    pub(crate) fn unregister_module(&mut self, id: RegisteredModuleId) {
+        let Some(module) = self.modules.remove(id) else {
+            return;
+        };
+        let key = module.engine_code().text_range().start;
+        let Some(store_code_pc) = self.store_code.get(key).copied() else {
+            return;
+        };
+        let unused = match self.loaded_code.get_mut(store_code_pc) {
+            Some(loaded) => {
+                if let Some(slot) = loaded.modules.get_mut(module.env_module().module_index) {
+                    *slot = None;
+                }
+                loaded.modules.values().all(Option::is_none)
+            }
+            None => false,
+        };
+        if unused {
+            self.loaded_code.remove(store_code_pc);
+            self.store_code.remove(key);
+        }
+    }
+
     /// Registers a new module with the registry.
     ///
     /// Returns an error if `module` was not compiled by `engine`.

@@ -376,6 +376,25 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Ferroscript: call `visit` with the heap index and type of every object
+    /// in the active space, in address order, and return `true`; return
+    /// `false` without visiting anything when this collector cannot walk its
+    /// heap. Immediately after a collection these are the live objects; at
+    /// any other time they are a superset of them.
+    fn visit_objects(
+        &self,
+        _visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Ferroscript: forget cached tracing information, because a module that
+    /// provided some of it is being unregistered. Returns `false` when this
+    /// collector caches tracing information it cannot forget.
+    fn forget_trace_infos(&mut self) -> bool {
+        false
+    }
+
     /// Release backing pages that contain no allocated objects, retaining at
     /// least `keep_bytes` of allocation headroom per space. Does not change
     /// logical capacity. Unsupported collectors/platforms return zero.
@@ -713,6 +732,16 @@ impl GcRootsList {
 pub struct GcRootsIter<'a> {
     list: &'a mut GcRootsList,
     index: usize,
+}
+
+impl GcRootsIter<'_> {
+    /// Ferroscript: start over from the first root, for collectors that
+    /// visit the roots twice (the mark-compact collector marks from them,
+    /// then updates them after computing new addresses).
+    #[inline]
+    pub fn rewind(&mut self) {
+        self.index = 0;
+    }
 }
 
 impl<'a> Iterator for GcRootsIter<'a> {

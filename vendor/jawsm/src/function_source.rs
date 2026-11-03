@@ -5,10 +5,9 @@
 //! UTF-16 code units of the script it came from, the distance back to the
 //! script's header, which names the script by a 64-bit hash and length, and the
 //! function's arity. The closure is created with `fs_function_with_site`, which
-//! stores the descriptor's word address in the bits of `Function.builtin` that
-//! hold the arity of other functions (it reads the arity from the descriptor),
-//! so creating a closure costs nothing beyond what it cost before, and a
-//! `Function` is no larger. `Function.prototype.toString` asks the host for the
+//! stores the descriptor's address in `Function.source` (a field that fits in
+//! the object's alignment, so a `Function` is no larger) and reads the arity
+//! from the descriptor. `Function.prototype.toString` asks the host for the
 //! text through the `ferroscript:js` `script_source` import and builds the
 //! string then.
 //!
@@ -24,9 +23,9 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use tarnik_ast::{WatInstruction as W, WatModule, cursor::InstructionsCursor};
 
-/// Descriptor addresses are stored as word indices in the 23 bits of
-/// `Function.builtin` that otherwise hold the arity.
-const WORD_LIMIT: usize = 1 << 23;
+/// Descriptor addresses are `i32` constants; an address above this is not
+/// one a module can have.
+const ADDRESS_LIMIT: usize = i32::MAX as usize;
 const HEADER_BYTES: usize = 16;
 const DESCRIPTOR_BYTES: usize = 16;
 const SITE_CALL: &str = "$fs_function_with_site";
@@ -327,19 +326,18 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
     // Reuse that lookup when publishing instead of hashing the blob twice.
     let existing = module.data_offset_of(&blob);
     let base = existing.unwrap_or(module.data_offset);
-    let mut words = Vec::with_capacity(offsets.len());
+    let mut addresses = Vec::with_capacity(offsets.len());
     let fits = offsets.iter().all(|offset| {
         let Some(address) = base.checked_add(*offset) else { return false; };
-        let word = address / 4;
-        if word >= WORD_LIMIT { return false; }
-        words.push(word as i32);
+        if address > ADDRESS_LIMIT { return false; }
+        addresses.push(address as i32);
         true
     });
     if !fits {
         if !shared { return Err("function source descriptors lie beyond the addressable data".into()); }
         drop(blob);
         drop(offsets);
-        drop(words);
+        drop(addresses);
         return resolve_kind(module, table, false);
     }
     drop(offsets);
@@ -347,16 +345,16 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
     let keys = module.function_keys();
     let relocation_base=module.unit_data_base;
     let relocatable=relocation_base.is_some();
-    if relocatable {for word in &words {let _=module.source_word(word*4);}}
+    if relocatable {for address in &addresses {let _=module.source_address(*address);}}
     let mut cursor = module.cursor();
     for key in keys.into_iter().skip(table.runtime_functions) {
         cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
-        patch(&mut cursor, &words, relocation_base)?;
+        patch(&mut cursor, &addresses, relocation_base)?;
     }
     Ok(shared)
 }
 
-fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32], relocation_base:Option<usize>) -> Result<(), String> {
+fn patch(cursor: &mut InstructionsCursor<'_>, addresses: &[i32], relocation_base:Option<usize>) -> Result<(), String> {
     while let Some(instruction) = cursor.next() {
         let position = cursor.current_position();
         if matches!(&instruction, W::Call(name) if name == SITE_CALL) {
@@ -364,10 +362,10 @@ fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32], relocation_base:Opt
             let operand = position.checked_sub(1).map(|at| list.borrow()[at].clone());
             match operand {
                 Some(W::I32Const(placeholder)) if placeholder < 0 => {
-                    let word = words
+                    let address = addresses
                         .get(!placeholder as usize)
                         .ok_or("function source placeholder outside the table")?;
-                    list.borrow_mut()[position - 1] = if relocation_base.is_some_and(|base|(*word as usize)*4>=base) {W::global_get(format!("$fs_unit_source_{}",word*4))}else{W::I32Const(*word)};
+                    list.borrow_mut()[position - 1] = if relocation_base.is_some_and(|base|(*address as usize)>=base) {W::global_get(format!("$fs_unit_source_{address}"))}else{W::I32Const(*address)};
                 }
                 _ => return Err("a function source site lost its placeholder".into()),
             }
@@ -375,7 +373,7 @@ fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32], relocation_base:Opt
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().map_err(|error| error.to_string())?;
             while arms.next(cursor) {
-                patch(cursor, words, relocation_base)?;
+                patch(cursor, addresses, relocation_base)?;
             }
             cursor.exit_block();
         }
