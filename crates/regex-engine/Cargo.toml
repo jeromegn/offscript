@@ -15,7 +15,7 @@ path = "lib.rs"
 regress = { path = "../../vendor/regress", default-features = false, features = ["std", "utf16"] }
 
 [profile.release]
-opt-level = "z"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

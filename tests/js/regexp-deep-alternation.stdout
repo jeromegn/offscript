@@ -1,0 +1,12 @@
+3000 [true,"k1500x",false,3,0,1]
+20000 [true,"k10000x",false,3,0,1]
+50000 [true,"k25000x",false,3,0,1]
+200000 [true,"k100000x",false,3,0,1]
+true false
+120 2 true
+127 1 true
+255 1 true
+20 64 true
+40 64 true
+127 3000 true
+255 64 true

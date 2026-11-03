@@ -14,7 +14,7 @@ literals at compile time. It builds for `wasm32-unknown-unknown` unchanged:
 
 ```sh
 rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
-scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~253 KB)
+scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~347 KB)
 scripts/build-regex-engine.sh --names   # the same code with a name section, for profiling
 ```
 
@@ -32,7 +32,7 @@ engine leaves off: it checked the budget at every backtracker step.
 `crates/regex-engine` is a standalone workspace (its own `Cargo.lock`) whose
 `cdylib` exports nine C-ABI functions over buffers in its own linear memory
 (`lib.rs`). Its build uses `std` for the dlmalloc allocator, `panic = "abort"`,
-LTO and `opt-level = "z"`; the module imports nothing. The prebuilt binary is
+LTO and `opt-level = 3` (below); the module imports nothing. The prebuilt binary is
 checked in so ordinary builds need no Wasm target.
 
 Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
@@ -133,7 +133,14 @@ overflowed the engine's 256 KiB stack at about 2,000 of them), and a run of
 literal characters (with zero-width assertions between them) extends a
 literal prefix. A match must begin with that literal (up to 16 units, found
 four units at a time) or with a unit of that set (a bitmap below 256, ranges
-above); a nullable pattern has no predicate. In Unicode mode a candidate at a
+above); a pattern that can match the empty string anywhere has no
+predicate. Where a node can be empty is tracked as a set: only at the
+input's start (behind `^`), only at its end (before `$`; both without the m
+flag) or anywhere, and so is what the matches that can only begin at the
+start begin with. `/^\s*|\s*$/` can then only match at the start, at the
+end or at a whitespace unit, and `(?:^|,)x` looks for `,` elsewhere and
+tests only the first unit at the start (trimming a 130 KB string 20 times:
+1,348 M instructions before, 384 M after). In Unicode mode a candidate at a
 trail surrogate whose lead is in the searched range is not a code point
 boundary and is skipped. The predicate is only a necessary condition: the
 backtracker still decides each candidate, at the positions the old loop
@@ -149,7 +156,7 @@ literal characters that are each one code unit (no surrogates in Unicode
 mode) is one `Units` instruction, compared as a slice in either direction; a
 bracket keeps a bitmap of the code points below 256 (inversion applied) so
 the common case does not binary-search its intervals; and the backtrack
-stack's push is inlined, since the size-optimized build (`opt-level = "z"`)
+stack's push is inlined, since the size-optimized build (`opt-level = "z"`, used then)
 otherwise called `Vec::push` for every alternative and capture (6-9% of the
 samples).
 
@@ -173,8 +180,45 @@ vectors and allocation-free lookarounds to 3.803 / 1.598 / 2.021 G; the
 `Units` instruction and the bracket bitmap changed little: they mostly run
 after the predicate has found the candidate); four subject buffers and the
 range appends to 2.935 / 1.039 / 2.005 G; the protector to 2.529 / 1.012 /
-1.989 G. The engine stays size-optimized: rebuilt at `opt-level` 2 or 3 it
-measured 5-10% fewer instructions on these workloads for 80-95 KB more code.
+1.989 G.
+
+The engine is built at `opt-level` 3 rather than `"z"`. Each level, on the
+workloads that use RegExp (release CLIs, user-space instructions per
+iteration, `scripts/bench.py run`; the engine alone changed):
+
+| Workload | `"z"` | `"s"` | 2 | 3 |
+| --- | ---: | ---: | ---: | ---: |
+| `octane-regexp` | 2.530 G | 2.413 G (-4.7%) | 2.362 G (-6.6%) | 2.315 G (-8.5%) |
+| `tooling-marked` | 0.980 G | 0.937 G (-4.4%) | 0.923 G (-5.9%) | 0.877 G (-10.6%) |
+| `app-text` | 1.256 G | 1.213 G (-3.5%) | 1.187 G (-5.5%) | 1.174 G (-6.6%) |
+| `app-templating` | 0.649 G | 0.642 G (-1.1%) | 0.635 G (-2.1%) | 0.634 G (-2.2%) |
+| `tooling-postcss` | 2.097 G | 2.091 G (-0.3%) | 2.086 G (-0.5%) | 2.085 G (-0.6%) |
+| engine Wasm | 252,629 B | 271,746 B | 331,085 B | 344,278 B |
+| engine native code (`.cwasm`) | 671,680 B | 665,920 B | 770,048 B | 814,352 B |
+
+Summed over the five workloads, level 3 saves 0.428 G instructions per
+iteration for 91.6 KB of Wasm (4.7 M per KB), level 2 0.319 G for 78.5 KB
+(4.1 M per KB); `"s"` saves the most per byte (11.3 M per KB) but less in
+total. Only programs that use RegExp carry the engine: whole modules link it
+only when reachable, and the runtime loads it on first use
+(docs/lazy-engines.md).
+
+The parser chained a pattern's alternatives to the right, `Alt(a, Alt(b,
+...))`, and the IR passes (walker, optimizer, emitter, the tree's drop)
+recurse once per level: about 50,000 loop-free alternatives exhausted the
+call stack (Node handles 200,000). A disjunction of more than 64
+alternatives is now a balanced tree of chains of at most 64. Ordered
+alternation is associative, so the same alternatives are tried in the same
+order and with the same number of backtrack entries, and patterns of up to
+64 alternatives are unchanged; 200,000 alternatives make a tree 76 levels
+deep. Nested groups that each end in a long alternation still multiply
+depth, so every disjunction's tree is measured as it is parsed (without
+recursion) and one deeper than 1,536 levels is a SyntaxError ("too deeply
+nested"), dismantled without recursion; this keeps every tree, including
+one dropped on a later syntax error, far from the stack's limits. At
+`opt-level` 3, the deepest accepted trees pass with a 512 KiB Wasm stack
+(Bowser's) and the engine's 256 KiB shadow stack, which overflowed at about
+5,000 levels (`tests/js/regexp-deep-alternation.js`).
 
 The engine writes capture
 offsets as code-unit indices into a buffer that the runtime reads to build the
@@ -247,6 +291,35 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
   `lastIndex` read) and substitutes or calls the replacement function from
   the engine's captures, without building and reading back a match array,
   and the check also answers `fs_regexp_exec_is_builtin`.
+- The protector also pins %RegExp.prototype%'s `@@match`, `@@matchAll`,
+  `@@replace`, `@@search` and `@@split` methods (symbol-keyed cells: the
+  entry object at its index in the map's symbol entries, its Property and
+  the original function), its `constructor` data property and %RegExp%'s
+  `@@species` getter (`fs_regexp_protect_symbols`).
+  `String.prototype.{match,matchAll,replace,replaceAll,search,split}` call
+  the builtin directly (`fs_regexp_dispatches`) when the argument is a
+  RegExp without symbol-keyed own properties whose prototype is
+  %RegExp.prototype% with that method's cell intact, instead of a symbol
+  lookup through the prototype and a generic call with an arguments array;
+  `matchAll` and `replaceAll` also take IsRegExp and the g flag from the
+  record. For a RegExp with fast bits, `@@split` and `@@matchAll` skip
+  SpeciesConstructor, `Get(R, "flags")` and the Construct when none can run
+  guest code (`fs_regexp_species_unobservable`: `constructor` and `@@species`
+  intact, and `@@match`, which IsRegExp reads in the constructor, intact):
+  split runs its native loop on R's own program and creates no splitter
+  (only if converting the limit, which runs after the splitter would exist,
+  broke the protector is one materialized, with R's source and flags plus
+  `y`, as the specification's would be), and matchAll's matcher shares R's
+  record. `@@search` of such a RegExp with a writable `lastIndex` runs one
+  match from 0 and returns its index: the specification's sets of
+  `lastIndex` restore it, its exec starts at 0, and no match array is built.
+- `RegExpBuiltinExec` reads and writes `lastIndex` through its Property
+  cell: it is a nonconfigurable own data property that RegExpAlloc defines
+  first, so it is normally entry 0 of the RegExp's dictionary map (any
+  other layout is looked up). A Number converts with ToLength without
+  allocating, and storing +0 over +0 is skipped. The match array's `index`,
+  `input` and `groups` go straight into the array's compact property slots,
+  and subjects are copied into the engine two units per 32-bit store.
 - Appending a range of a two-byte string to a one-byte result (replace,
   split pieces) classified it with a call per unit; it now reads the range
   of the array directly, and only the range of a literal rather than the
@@ -254,6 +327,69 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
 - Patches to `regress` are listed in `vendor/regress/FERROSCRIPT.md`. The same
   vendored crate validates literals at compile time, so early errors and
   runtime compilation agree.
+
+## This round: protocol fast paths, opt-level 3, anchors
+
+Against trunk 741bf41b (release CLIs, `scripts/bench.py run --engines ferro
+--references none --reps 2`, user-space instructions per iteration; the
+reference is the checked-in engine, the steps cumulative):
+
+| Workload | 741bf41b | lastIndex cell, protocol fast paths, pair stores | engine at `opt-level` 3 | anchors (final) |
+| --- | ---: | ---: | ---: | ---: |
+| `octane-regexp` | 2.530 G | 2.362 G (-6.7%) | 2.147 G (-15.2%) | 2.127 G (-15.9%) |
+| `tooling-marked` | 0.980 G | 0.940 G (-4.1%) | 0.837 G (-14.6%) | 0.837 G (-14.6%) |
+| `app-text` | 1.256 G | 1.169 G (-7.0%) | 1.087 G (-13.5%) | 1.088 G (-13.4%) |
+| `app-templating` | 0.649 G | 0.612 G (-5.7%) | 0.597 G (-8.0%) | 0.598 G (-7.9%) |
+| `tooling-postcss` | 2.097 G | 2.079 G (-0.9%) | 2.067 G (-1.4%) | 2.067 G (-1.4%) |
+
+The runtime changes alone, step by step on `octane-regexp`: the lastIndex
+cell and the protocol fast paths 2.530 to 2.374 G, the paired subject stores
+to 2.362 G. The deep-alternation change (above) is in the `opt-level` 3
+column, not measured on its own: it changes only disjunctions of more than
+64 alternatives and adds one depth walk per disjunction when compiling.
+
+Sizes: the engine grew from 252,629 to 350,163 bytes (code 165,519 to
+265,504) and its native code from 671,680 to 833,672 bytes; a whole module
+that links it (`console.log(/a+/.exec("baa")[0])`) from 1,189,621 to
+1,290,630 bytes. The runtime additions grow the minimal whole program from
+943,291 to 947,074 bytes (+0.4%). In `scripts/perf-gate.py` (against 741bf41b,
+CPUs 14 and 15) every Zoo workload's instructions stay within 0.01%, while
+the five whose whole modules link the engine (raytrace, richards,
+navier-stokes, deltablue, crypto: reachability cannot rule RegExp out) grow
+by 101,008 bytes (+6.9-7.4%), the approved cost of `opt-level` 3, which needs
+the merge's `--size-budget`; splay and the minimal program grow by 0.4%.
+
+Test262 at this branch's head, against the recorded trunk statuses: the
+stratified sample (559 variants) and `built-ins/RegExp`,
+`built-ins/String/prototype/{match,matchAll,replace,replaceAll,search,split}`
+and `annexB/built-ins/RegExp` (4,504 variants) all pass, in the shipping
+configuration and without the optional passes.
+
+Tried and not kept:
+
+- SIMD scans (`simd128`): eight-unit compares for a unit or a literal's first
+  two units, and 16 units at a time against a set's bitmap (nibble tables
+  and swizzles). Long scans got cheaper (a set over 2,000 CSV lines -40%, a
+  one-unit literal -20%), but `octane-regexp` grew by 2.4% with the whole
+  engine built for `simd128`, by 3.4% with only the scans built for it (as
+  `#[target_feature]` functions, which cannot be inlined into the scalar
+  caller), and by 5.4% with SIMD only for scans of 32 or more units. Its
+  subjects are short, and the extra code in the candidate loop cost more
+  than the scans saved. Wasmtime and Bowser enable SIMD by default, so this
+  could return as a measured change to the loop's structure.
+- A required unit: a literal character every match contains (`@` of
+  `/[\w.]+@[\w.]+/`), searched for before the candidates, so that no
+  attempt starts after its last occurrence. It bounds pathological scans,
+  but cost 4.3% on `octane-regexp` and 1.3-2% on `app-text` and
+  `tooling-marked`, whose subjects mostly contain it.
+
+The engine build is reproducible within a worktree (two clean rebuilds give
+identical bytes), but not across worktree paths: the same sources built at
+this worktree and at the integrator's give different code layout (the path
+of the out-of-workspace `vendor/regress` dependency enters Cargo's metadata
+hash, which orders the LTO output). Instruction counts did not change with
+the layout (measured to 0.01%), so a merge conflict on `src/regex_engine.wasm`
+is resolved by rebuilding it.
 
 ## Size and time cost
 
@@ -283,9 +419,11 @@ data, decoding RGI_Emoji from the six emoji properties it is the union of
 saved 16 KB more, and giving the generic parser one iterator type saved 22 KB
 of code, and one backtracker for Unicode and code-unit patterns 11 KB more.
 The start predicates, scratch reuse, `Units`, bracket bitmaps and larger
-cache grew it from 242,865 to 252,629 bytes (code 156,584 to 165,519).
+cache grew it from 242,865 to 252,629 bytes (code 156,584 to 165,519), and
+`opt-level` 3 to 347,068 bytes (code 262,429).
 Its memory starts at 6 pages: a 256 KiB shadow stack (the parser
-and IR passes recurse at most 256 levels; matching is iterative) and 85 KB of
+recurses at most 256 levels and the IR passes at most 1,536, above;
+matching is iterative) and 85 KB of
 data, which instantiation copies.
 
 The output growth exceeds the 2% gate and needs explicit approval. Wasmtime
