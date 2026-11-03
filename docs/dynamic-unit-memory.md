@@ -119,3 +119,74 @@ readers (`toString`, the `length` property and the lazy trampoline, which
 reads the batch id after the descriptor) load it directly instead of
 shifting and masking. Descriptor addresses are `i32` constants in the code,
 so the limit is now 2 GiB.
+
+## Measurements
+
+Release builds (thin LTO) of `741bf41b` and of this branch, on a shared,
+loaded host, each run pinned to two CPUs. Peak RSS is `wait4`'s `ru_maxrss`
+(`bench/rsswrap.c`); the resident set at the end and its split come from
+sampling `/proc/PID/smaps` once a second (anonymous executable mappings are
+compiled code, anonymous read-only ones its metadata, `rw` the allocator's
+heap; mappings of 64 MiB or more are the GC heap and linear memory).
+Instructions are `perf stat -e instructions:u` of the whole process; wall
+times on this host varied by 2x between identical runs, so the instruction
+counts and CPU times are the ones to compare.
+
+Octane CodeLoad, 200 iterations (an iteration evaluates a new 8 KB Closure
+Library source and a new 95 KB jQuery source):
+
+| | 741bf41b | This branch |
+| --- | ---: | ---: |
+| Peak RSS | 838 MiB | 264 MiB |
+| RSS at the end | 816 MiB | 227 MiB |
+| of which compiled code (`r-x`) and its metadata (`r--`) | 302 + 158 MiB | 39 + 26 MiB |
+| Instructions per iteration (200 minus 0 iterations) | 6.693 G | 6.695 G (+0.03%) |
+| Process CPU time | 199 s | 190 s |
+
+The Closure Library units stay: each iteration declares a new global
+namespace (`goog<hash>`), whose functions the program keeps, as any engine
+would. Release passes cost about 1 to 3 ms each, every 8 MiB or so of compiled
+code; per-eval compile cost is otherwise unchanged (about 0.3 s in Ferro and
+0.25 s in Wasmtime for each jQuery source).
+
+Distinct sources (`new Function` and indirect eval of a function expression,
+alternately, each with a different constant; 16 functions kept at a time):
+
+| | 741bf41b | This branch |
+| --- | ---: | ---: |
+| 9,000 sources: peak RSS | 460 MiB | 74 MiB |
+| 9,000 sources: RSS at the end | 454 MiB | 39 MiB |
+| 9,000 sources: instructions per eval | 33.4 M | 33.5 M (+0.4%) |
+| 9,000 sources: CPU per eval | 6.4 ms | 6.6 ms |
+| 30,000 sources | fails at the 10,001st ("instance count too high") | peak 71 MiB, 74 MiB at the end, 5.2 ms CPU per eval |
+
+The YouTube watch page's base script (`page-youtube-base`) run with `--lazy`
+from an empty cache compiles 26 batches at run time (3.8 MB of Wasm). They are
+the program's own functions and are never released. Seven cold runs of each
+binary peaked at 404-519 MiB (741bf41b) and 433-506 MiB (this branch), within
+the run-to-run spread of parallel compilation; instruction counts agree
+(139.25 G and 139.17 G). The peak is the top-level unit's compile (the
+mappings of 64 MiB or more reach 220-310 MiB while it runs), not the batches:
+at the end the process holds about 25 MiB of code, 16 MiB of code metadata
+and 80 MiB of heap. Warm runs (cached native code) peak at 55-67 MiB with both.
+
+## What remains
+
+- Unit data is never freed: CodeLoad keeps about 31 KB of linear memory per
+  iteration (new names from cache-busted identifiers, strings, descriptors).
+  Freeing it needs liveness for canonical names and static strings.
+- Code-table indices are not reused: each released function leaves 8 bytes
+  in each of the two or three code tables (CodeLoad: about 600 functions per
+  iteration). Reuse would need units compiled with relocatable code indices,
+  as the position-independent script cache does.
+- Released instances' module types stay registered in the store, deduplicated
+  by type, so this is bounded by the distinct types units use.
+- A unit that some kept unit's global read cache still refers to through a
+  deleted global binding, or whose function a runtime-level cache (a `new`
+  site in the prelude) last saw, stays until that cache moves on.
+- Units are only released while a program is compiling new ones; a store
+  that stops evaluating keeps what it has until then.
+- Per-eval compile cost is unchanged: for CodeLoad's jQuery source the
+  largest Ferro phases are numeric locals (68 ms), lexical bindings (34 ms),
+  encoding (34 ms) and parsing (32 ms), and Wasmtime's quick tier takes
+  about 250 ms. Nothing in them is specific to dynamic units.
