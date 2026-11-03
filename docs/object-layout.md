@@ -152,7 +152,7 @@ no free bits for a cached hash or offset.
 
 ## Measurements
 
-Release builds of trunk `741bf41b` and this change. Workloads:
+Release builds of trunk `741bf41b` and this branch. Workloads:
 `scripts/bench.py run --engines ferro` (unit mode, a cached visit), user-space
 instructions per iteration (N iterations minus zero; repeatable to about
 0.01%) and the whole process's peak RSS, both binaries measured in the same
@@ -160,32 +160,61 @@ session:
 
 | Workload | Instructions/iteration, trunk | Branch | Change | Peak RSS, trunk | Branch |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| app-objects | 560.6 M | 558.5 M | -0.4% | 45.1 MiB | 39.1 MiB |
-| app-mapset | 907.2 M | 911.1 M | +0.4% | 48.1 MiB | 41.6 MiB |
-| app-json | 3.818 G | 3.776 G | -1.1% | 169.5 MiB | 150.2 MiB |
-| tooling-acorn | 4.406 G | 4.385 G | -0.5% | 203.4 MiB | 178.8 MiB |
-| tooling-babel-parser | 5.776 G | 5.744 G | -0.6% | 192.1 MiB | 157.2 MiB |
-| tooling-esprima | 6.916 G | 6.871 G | -0.6% | 265.3 MiB | 227.8 MiB |
-| tooling-uglify | 8.674 G | 8.638 G | -0.4% | 113.6 MiB | 110.0 MiB |
-| tooling-terser | 5.626 G | 5.600 G | -0.5% | 68.4 MiB | 64.7 MiB |
-| tooling-source-map | 7.233 G | 7.202 G | -0.4% | 72.2 MiB | 62.2 MiB |
-| octane-typescript | 19.510 G | 19.262 G | -1.3% | 215.4 MiB | 199.9 MiB |
+| app-objects | 560.6 M | 551.8 M | -1.6% | 45.1 MiB | 39.3 MiB |
+| app-mapset | 907.2 M | 901.0 M | -0.7% | 48.1 MiB | 41.4 MiB |
+| app-json | 3.818 G | 3.737 G | -2.1% | 169.5 MiB | 149.9 MiB |
+| tooling-acorn | 4.406 G | 4.378 G | -0.6% | 203.4 MiB | 178.7 MiB |
+| tooling-babel-parser | 5.776 G | 5.648 G | -2.2% | 192.1 MiB | 157.6 MiB |
+| tooling-esprima | 6.916 G | 6.786 G | -1.9% | 265.3 MiB | 229.4 MiB |
+| tooling-uglify | 8.674 G | 7.428 G | -14.4% | 113.6 MiB | 109.8 MiB |
+| tooling-terser | 5.626 G | 5.293 G | -5.9% | 68.4 MiB | 65.3 MiB |
+| tooling-source-map | 7.233 G | 7.204 G | -0.4% | 72.2 MiB | 63.0 MiB |
+| octane-typescript | 19.510 G | 19.199 G | -1.6% | 215.4 MiB | 199.3 MiB |
 
-Digests are unchanged. Peak RSS falls 3.6-37.5 MiB (8-18%, except UglifyJS
-and Terser, 3-5%): the parsers keep large ASTs of objects. app-mapset's +0.4%
-is the 32-bit filter of its dictionaries (a 1,500-key word count and the
-built-in prototypes): with a 64-bit map filter and no shape filters it
-measured -0.1%.
+Digests are unchanged. The re-measured trunk binary repeated its earlier
+recording (`bench-runs/targeted-741bf41b`) to within 0.01% in instructions
+and 1.5 MiB in peak RSS. The memory is the layout's (the first commit alone
+measured the same peaks to within 1.6 MiB; the parsers keep large ASTs of
+objects). Of the instructions, the layout and filters account for -0.4% to
+-1.3% (app-mapset +0.4%), and instanceof, the holder cache and the name cache
+for the rest: UglifyJS -14.0% and Terser -5.5% (instanceof), the parsers and
+octane-typescript -0.2% to -1.7%, app-json -1.0%, app-objects -1.2%,
+app-mapset -1.1%, tooling-source-map 0.0% (its keys are new strings each
+time, which the name cache cannot know).
 
-Per operation (instructions per iteration of a loop in a function minus the
-empty loop, unit mode): `t = {a: i, b: o}` 813 -> 732, `t = new C()` (three
-class fields) 1,110 -> 914, `t = new P(i, o)` 1,196 -> 1,120; own reads and
-stores are within 2%.
+Per operation, instructions per iteration of `for (...) { BODY }` in a
+function minus the empty loop, unit mode (`o = new P(1, 2)`, `C` a class with
+three fields, `big` an 80-key dictionary, `hash` 500 run-time-named keys, `d`
+three constructors below `A`, `c9` nine classes below `K1`):
+
+| Body | Trunk | Branch |
+| --- | ---: | ---: |
+| `t = o.x` | 29.9 | 29.6 |
+| `o.x = i` | 162.0 | 159.0 |
+| `t = o.m` | 185.0 | 179.6 |
+| `t = {a: i, b: o}` | 813.1 | 732.0 (-10%) |
+| `t = {}; t.a = i; t.b = i; t.c = i` | 1,124.6 | 1,034.7 (-8%) |
+| `t = new P(i, o)` | 1,195.6 | 1,120.0 (-6%) |
+| `t = new C()` | 1,109.5 | 914.3 (-18%) |
+| `t = hash[words[i % 500]]` | 1,268.8 | 1,031.8 (-19%) |
+| `t = d instanceof D` | 426.0 | 281.6 (-34%) |
+| `t = d instanceof A` | 506.0 | 353.6 (-30%) |
+| `t = o instanceof A` (a miss) | 490.0 | 332.5 (-32%) |
+| `t = c9.m1()` | 649.0 | 543.7 (-16%) |
+| `t = objs[i & 3].x`, `big.k40`, `o[keys[i & 1]]`, `'x' in o` | | within 1% |
+
+UglifyJS's AST misses (`node instanceof AST_Scope`, walking to null) went from
+755 to 432 instructions, its hits from 510 to 352.
 
 Zoo (`scripts/perf-gate.py --repetitions 1` against `741bf41b`, whole modules,
-instructions): raytrace -1.8%, richards -1.5%, deltablue -1.5%, splay -1.3%,
-navier-stokes 0.0%, crypto +0.3%; outputs -0.0%; compile instructions within
-0.03%. The gate passed.
+instructions): raytrace -1.7%, richards -1.4%, splay -1.3%, deltablue -1.1%,
+navier-stokes 0.0%, crypto +0.4%; outputs +0.1% (885 bytes); compile
+instructions +0.0-0.1%. The layout commit alone measured raytrace -1.8%,
+richards -1.5%, deltablue -1.5%, splay -1.3%, navier-stokes 0.0%, crypto
++0.3% and outputs -0.0%: the later changes cost deltablue, which reads
+nothing more than three levels up and has no `instanceof`, 0.4%. The gate
+passed; its wall-clock scores moved by -10% to +14% in both directions on a
+loaded host.
 
 ## Not done: dictionary entries in arrays
 
