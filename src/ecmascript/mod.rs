@@ -289,6 +289,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 call $fs_json_stringify",
         ),
         (
+            "json_stringify_at",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_json_stringify_at",
+        ),
+        (
             "json_is_boxed_string",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $String) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $StaticString) i32.or else i32.const 0 end call $new_boolean",

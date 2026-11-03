@@ -90,6 +90,7 @@ JSON.stringify = (function () {
     return floor(length);
   }
   var quote = __es.json_quote, stringifyPlain = __es.json_stringify;
+  var stringifyAt = __es.json_stringify_at;
   return ({ stringify(value, replacer, space) {
   var propertyList = null, gap = '';
   if (typeof replacer === 'function') {
@@ -143,6 +144,11 @@ JSON.stringify = (function () {
   }}).stringify;
   function serialize(value, replacer, propertyList, gap) {
   var stack = [], indent = '';
+  // Without a replacer, a container reached here (below a toJSON result,
+  // or beside one) whose own subtree is plain data is written by the
+  // runtime at this depth; it returns null, having done nothing
+  // observable, for anything that needs this algorithm.
+  var plainSubtrees = replacer === undefined && propertyList === null;
   // The pieces of each array and object are joined, and each wrapper is a
   // template literal: one exact allocation per piece (docs/strings.md).
   function encode(holder, key) {
@@ -161,6 +167,10 @@ JSON.stringify = (function () {
       else if (isBoxedBigInt(v)) v = unboxBigInt(v);
     }
     if (v === null) return 'null';
+    if (plainSubtrees && typeof v === 'object' && stack.length < 128) {
+      var plain = stringifyAt(v, gap, stack.length);
+      if (plain !== null) return plain;
+    }
     var type = typeof v;
     if (type === 'string') return quote(v);
     if (type === 'boolean') return v ? 'true' : 'false';

@@ -23084,6 +23084,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_json_gap_length: i32 = 0;
         // Objects being serialized, for the cycle check.
         static mut fs_json_stack: AnyrefArray = [];
+        // The nesting depth a write starts at (fs_json_stringify_at).
+        static mut fs_json_base: i32 = 0;
         // Bit 0: Object.prototype has no toJSON; bit 1: Array.prototype and
         // its chain have none; bit 2: Function.prototype and its chain.
         static mut fs_json_protos: i32 = 0;
@@ -23483,7 +23485,8 @@ pub fn generate_module() -> WatModule {
             }
             let stack: AnyrefArray = fs_json_stack;
             let is_array: i32 = ref_test!(object, Array);
-            let i: i32 = 0;
+            // Levels below the base are json.js's (fs_json_stringify_at).
+            let i: i32 = fs_json_base;
             while i < depth {
                 let entry: anyref = stack[i];
                 if is_array {
@@ -23728,6 +23731,17 @@ pub fn generate_module() -> WatModule {
         // result (a String, or undefined), or null when json.js must run
         // the general algorithm.
         fn fs_json_stringify(value: anyref, gap: anyref) -> anyref {
+            return fs_json_stringify_at(value, gap, 0);
+        }
+
+        // fs_json_stringify for a value json.js's general algorithm reaches
+        // `depth` levels down, with the indentation and nesting limit of that
+        // depth: a container below a toJSON or replacer result whose own
+        // subtree is plain data is written here. A cycle through json.js's
+        // levels returns to the value within this subtree, which takes the
+        // general path (null) as every other cycle does.
+        fn fs_json_stringify_at(value: anyref, gap: anyref, depth: i32) -> anyref {
+            fs_json_base = depth;
             let protos: i32 = 0;
             if !ref_test!(global_object_prototype, null) {
                 let object_prototype: Object = global_object_prototype as Object;
@@ -23753,7 +23767,8 @@ pub fn generate_module() -> WatModule {
             fs_json_track = 0;
             fs_json_top = 0;
             fs_json_high = 0;
-            let status: i32 = fs_json_write(value, 0);
+            let status: i32 = fs_json_write(value, depth);
+            fs_json_base = 0;
             if status != 1 {
                 fs_json_stringify_release();
                 if status == 0 { return null; }
