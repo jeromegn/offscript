@@ -200,7 +200,11 @@ pub fn gc_compiler(func_env: &mut FuncEnvironment<'_>) -> WasmResult<Box<dyn GcC
 
         Some(Collector::Null) => Ok(Box::new(null::NullCompiler::default())),
 
-        Some(Collector::Copying) => Ok(Box::new(copying::CopyingCompiler::default())),
+        // Ferroscript: the mark-compact collector allocates and lays out
+        // objects as the copying collector does, without barriers.
+        Some(Collector::Copying | Collector::MarkCompact) => {
+            Ok(Box::new(copying::CopyingCompiler::default()))
+        }
 
         None => Err(wasm_unsupported!(
             "support for GC types disabled at configuration time"

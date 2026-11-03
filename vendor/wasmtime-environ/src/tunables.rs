@@ -446,6 +446,9 @@ pub enum Collector {
     Null,
     /// The copying collector.
     Copying,
+    /// Ferroscript: the mark-compact collector. Same object layout and
+    /// compiled code as `Copying`, one space without a reserve.
+    MarkCompact,
 }
 
 impl fmt::Display for Collector {
@@ -454,6 +457,7 @@ impl fmt::Display for Collector {
             Collector::DeferredReferenceCounting => write!(f, "deferred reference-counting"),
             Collector::Null => write!(f, "null"),
             Collector::Copying => write!(f, "copying"),
+            Collector::MarkCompact => write!(f, "mark-compact"),
         }
     }
 }

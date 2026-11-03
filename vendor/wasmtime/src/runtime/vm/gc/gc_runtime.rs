@@ -715,6 +715,16 @@ pub struct GcRootsIter<'a> {
     index: usize,
 }
 
+impl GcRootsIter<'_> {
+    /// Ferroscript: start over from the first root, for collectors that
+    /// visit the roots twice (the mark-compact collector marks from them,
+    /// then updates them after computing new addresses).
+    #[inline]
+    pub fn rewind(&mut self) {
+        self.index = 0;
+    }
+}
+
 impl<'a> Iterator for GcRootsIter<'a> {
     type Item = GcRoot<'a>;
 

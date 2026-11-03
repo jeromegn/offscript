@@ -282,7 +282,9 @@
     "Opt-in proportional growth (Store::set_gc_heap_growth_target): size each GC heap growth so the last live set, with collector reserves, uses the given share of the new capacity (by at least a quarter of the current size), instead of doubling",
     "Opt-in quick compiler (Config::ferroscript_quick_compiler, CodeBuilder::ferroscript_quick): a second Cranelift compiler with its own optimization level and register allocator, for modules a user waits for; such modules compile without inlining, record the engine's own settings (both settings are semantics-free in compatibility checks) and leave the engine's compatibility hash unchanged",
     "Opt-in live-set heap policy (Store::set_gc_heap_live_policy): grow each GC heap to a ratio of the last live set that falls from a small-heap ratio to a large-heap ratio, linear in log(live), collect while half that headroom remains, and never past an optional capacity cap",
-    "Copying collector with wasmtime-environ's Ferroscript object layout (12-byte header, 8-byte alignment): the header's fields are written individually (the Rust struct's trailing padding is the object's first field), array lengths are read and written at ARRAY_LENGTH_OFFSET, the externref's forwarding slot is sized from FORWARDING_REF_OFFSET (correct with either layout), small objects copy in 16-byte chunks plus an 8-byte tail; serialized artifacts carry engine-section version 1 when the copying layout differs from upstream's, so artifacts of the other layout are rejected"
+    "Copying collector with wasmtime-environ's Ferroscript object layout (12-byte header, 8-byte alignment): the header's fields are written individually (the Rust struct's trailing padding is the object's first field), array lengths are read and written at ARRAY_LENGTH_OFFSET, the externref's forwarding slot is sized from FORWARDING_REF_OFFSET (correct with either layout), small objects copy in 16-byte chunks plus an 8-byte tail; serialized artifacts carry engine-section version 1 when the copying layout differs from upstream's, so artifacts of the other layout are rejected",
+    "Mark-compact collector (Collector::MarkCompact, src/runtime/vm/gc/enabled/mark_compact.rs, under the gc-copying feature): one space with the copying collector's object layout, JIT allocation state and compiled code, no reserve semi-space. A collection marks live objects in a side bitmap (a bit per 8-byte granule of every live object), computes new addresses from a per-512-byte-block prefix sum plus a population count (popcnt where the CPU has it), updates roots and the externref list (freeing dead externrefs' host data), then slides live objects down in address order, updating their references; references into the dense prefix need no update. Every heap access is bounds-checked or inside an object whose extent was validated. GcRootsIter::rewind lets a collector visit the roots twice; the copying collector's externref layout and JIT-state cell are shared with it",
+    "Record changes that were in the vendored tree but not in this patch: src/lib.rs re-exports wasmtime_cranelift::compilation_progress (host compilation telemetry); src/runtime/type_registry.rs looks up an existing rec group by the module's types borrowed as a slice (Borrow<[WasmSubType]> for RecGroupEntry) and clones them only for a new group; and the current src/engine.rs, src/runtime/code.rs and src/runtime/vm/instance.rs, whose recorded hashes were stale"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -301,25 +303,36 @@
     "src/runtime/vm/instance.rs",
     "src/engine.rs",
     "src/compile/runtime.rs",
-    "src/engine/serialization.rs"
+    "src/engine/serialization.rs",
+    "src/lib.rs",
+    "src/runtime/type_registry.rs",
+    "src/runtime/vm/gc/enabled.rs",
+    "src/runtime/vm/gc/enabled/mark_compact.rs"
   ],
-  "patch_sha256": "8e5c8cdb2bada38a70723585507198492391a35de0290d7b258987941a008300",
+  "patch_sha256": "eda6688237876c2d53b45fe6ad4e6b38d80161d8a7cb5d355c09fd46136deb9c",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
     "src/runtime/store/gc.rs": "51a0b8e6b538fb7cad5b6b2f4969fa1176874ee9c75b40aa91a82032b866f57f",
-    "src/runtime/vm/gc/enabled/copying.rs": "ae522d11ecbdfe075c3f34799a192bd69875910f2b41c34f55dfa756f902b665",
+    "src/runtime/vm/gc/enabled/copying.rs": "6e170c9db7bd97e210afa04186cd5c9e154fdef74c2da4da6c526d1eab39de63",
     "src/runtime/vm/gc/gc_ref.rs": "1912396dbd6b2d7986711d3e2a63ad486907ec56b720ac2f96114b26555c4751",
-    "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
+    "src/runtime/vm/gc/gc_runtime.rs": "1446f8eed723e38ce5c9812f10488f3a708dd93bd6fca70e590c9e6071a3694b",
     "src/runtime/vm/gc.rs": "b867ade0cd5d2ec00f144fa5e994385b3f889a39d01b29f75c605e8691b7ebd1",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
     "src/compile.rs": "7e89435b57bd708d4a772e6e9594110c0ac6f198be94030bbb40130d87035a62",
     "src/compile/code_builder.rs": "1dd6ef475b416a2d5b81d94db3ebbc71ea539b79ccc0d55ba941f2b9360f43c0",
-    "src/config.rs": "49a5f392bdea783c291b0ce6778773b45661ff7462ced7087699e4ce2a7ef70d",
-    "src/runtime/code.rs": "1fd726caf3369445159d5c48ee481d89de148d75aec31cbeb786230d331e356b",
+    "src/config.rs": "2f87d6db2a8db934f27b6039fd7d6e5902d42deba850e429dcf09a694128b1f7",
+    "src/runtime/code.rs": "037ac382461ebe870d134ced3e4964b6c08afcd88c4356dbdfa13f0cd56b31a6",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
-    "src/runtime/vm/instance.rs": "ecbfa188b85682962a38a30d80a75190e3283356c0747508f944403f2b5b0810",
-    "src/engine.rs": "d53432386387730cedf7d05613d99803f1842eeffe122a691686ae843f0588ea",
+    "src/runtime/vm/instance.rs": "1312d18511086717bb2ad51ec5c1fbb87ae0a1d3f28100310d85e31b3fa6a0fa",
+    "src/engine.rs": "c67d264dba3d9d82c903ca517f8abe84ddc530179ca019ea8ced6654dc6c7537",
     "src/compile/runtime.rs": "af94b80251f901707abf46dc219705bd053e94c3712ddf22145af4f9bc109974",
-    "src/engine/serialization.rs": "64235b65a17df4a31ca7ff91e4bd57e735a0653ab40d20473a02c90321f0705b"
-  }
+    "src/engine/serialization.rs": "64235b65a17df4a31ca7ff91e4bd57e735a0653ab40d20473a02c90321f0705b",
+    "src/lib.rs": "ec1c83c786f4309d8b00b7af7dc7d579bd1da5232a6732cef91cdfee096eacd8",
+    "src/runtime/type_registry.rs": "daabc6cdf3e5a42f666408b50f432902097bd69807d0e3d4cfe4e8722090e0d4",
+    "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "9f1d0cb791cffff2a6046dde312958f1c6f48a29331412658c372797ed25d950"
+  },
+  "added_files": [
+    "src/runtime/vm/gc/enabled/mark_compact.rs"
+  ]
 }
