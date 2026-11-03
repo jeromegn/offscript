@@ -171,10 +171,11 @@ impl VMCopyingHeapDataCell {
         self.inner.get_mut().active_space_end = val;
     }
 
-    /// Ferroscript: the generational collector's card table, which compiled
-    /// code reads from here.
-    pub(super) fn set_card_table(&mut self, table: NonNull<u8>) {
-        self.inner.get_mut().card_table = Some(table.into());
+    /// Ferroscript: the generational collector's card table, biased by the
+    /// heap's base (see `VMCopyingHeapData::card_table_biased`), which
+    /// compiled code reads from here.
+    pub(super) fn set_card_table_biased(&mut self, biased: usize) {
+        self.inner.get_mut().card_table_biased = biased;
     }
 }
 

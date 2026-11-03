@@ -224,9 +224,13 @@ struct Nursery {
     /// The live bytes after the last full collection (`post_gc_live_bytes`).
     major_live: u32,
     cards: CardTable,
-    /// For each card of the old space, the start of the object that covers
-    /// the card's first byte (card 0: the first object).
-    crossing: Vec<u32>,
+    /// For each card of the old space, where the object that covers the
+    /// card's first byte starts (`crossing_start`; card 0: the first object).
+    /// Only minor collections read it, so it is not rebuilt while the
+    /// nursery is stopped (`crossing_valid`).
+    crossing: Vec<u16>,
+    /// The crossing map describes the old space.
+    crossing_valid: bool,
     /// The `externref`s allocated since the last collection.
     young_extern_refs: Option<VMExternRef>,
     /// The next collection is a full one (`request_full_collection`).
@@ -245,6 +249,14 @@ struct Nursery {
 }
 
 impl Nursery {
+    /// Whether the nursery stays stopped after the next full collection: after
+    /// a cycle with high survival, it keeps allocating in the old space and
+    /// measures the nursery again only every few cycles.
+    fn pretenure_after_full(&self) -> (bool, u32) {
+        let streak = if self.pretenure { self.pretenure_streak + 1 } else { 0 };
+        (self.pretenure && streak % PRETENURE_RETRY_CYCLES != 0, streak)
+    }
+
     fn new() -> Result<Self> {
         Ok(Nursery {
             start: 0,
@@ -252,6 +264,7 @@ impl Nursery {
             major_live: 0,
             cards: CardTable::new()?,
             crossing: Vec::new(),
+            crossing_valid: true,
             young_extern_refs: None,
             full_requested: false,
             minors_since_major: 0,
@@ -281,7 +294,7 @@ impl CrossingWriter {
 
     /// The object `at .. at + size`, the next one in address order.
     #[inline(always)]
-    fn note(&mut self, crossing: &mut [u32], at: u32, size: u32) -> Result<()> {
+    fn note(&mut self, crossing: &mut [u16], at: u32, size: u32) -> Result<()> {
         let end = at + size;
         if end > self.next_card {
             note_old_object(crossing, at, size)?;
@@ -291,19 +304,49 @@ impl CrossingWriter {
     }
 }
 
+/// A crossing map entry: how many granules before its card's first byte the
+/// object covering that byte starts, or `CROSSING_FAR`: further than that,
+/// and the entry `CROSSING_FAR_CARDS` cards earlier, whose first byte the same
+/// object covers, says where.
+const CROSSING_FAR: u16 = u16::MAX;
+const CROSSING_FAR_CARDS: usize = 1023;
+const _: () = assert!(
+    (CROSSING_FAR_CARDS as u64) << CARD_SHIFT < (CROSSING_FAR as u64) << GRANULE_SHIFT
+);
+
 /// Record, for each card whose first byte the old-space object `at .. at +
 /// size` covers, that the object starts at `at`.
 #[inline(always)]
-fn note_old_object(crossing: &mut [u32], at: u32, size: u32) -> Result<()> {
+fn note_old_object(crossing: &mut [u16], at: u32, size: u32) -> Result<()> {
     let first = at.div_ceil(CARD_SIZE) as usize;
     let last = ((at + size - 1) >> CARD_SHIFT) as usize;
     if first <= last {
-        match crossing.get_mut(first..=last) {
-            Some(cards) => cards.fill(at),
-            None => bail_bug!("old-space object {at:#x} outside the crossing map"),
+        let Some(cards) = crossing.get_mut(first..=last) else {
+            bail_bug!("old-space object {at:#x} outside the crossing map");
+        };
+        for (card, entry) in (first..).zip(cards) {
+            let granules = ((card << CARD_SHIFT) - at as usize) >> GRANULE_SHIFT;
+            *entry = u16::try_from(granules).map_or(CROSSING_FAR, |g| g.min(CROSSING_FAR));
         }
     }
     Ok(())
+}
+
+/// The start of the old-space object that covers the first byte of `card`.
+fn crossing_start(crossing: &[u16], mut card: usize) -> Result<u32> {
+    loop {
+        let Some(&entry) = crossing.get(card) else {
+            bail_bug!("card {card} outside the crossing map");
+        };
+        if entry != CROSSING_FAR {
+            let start = (card << CARD_SHIFT) - (usize::from(entry) << GRANULE_SHIFT);
+            return Ok(u32::try_from(start)?);
+        }
+        if card < CROSSING_FAR_CARDS {
+            bail_bug!("crossing map points before the heap");
+        }
+        card -= CROSSING_FAR_CARDS;
+    }
 }
 
 /// Round a raw GC-heap byte length down to a usable capacity.
@@ -397,11 +440,9 @@ impl Clock {
 impl MarkCompactHeap {
     fn new(generational: bool) -> Result<Self> {
         log::trace!("allocating new mark-compact heap (generational: {generational})");
-        let mut vmctx_data = VMCopyingHeapDataCell::default();
+        let vmctx_data = VMCopyingHeapDataCell::default();
         let nursery = if generational {
-            let nursery = Box::new(Nursery::new()?);
-            vmctx_data.set_card_table(nursery.cards.table.as_non_null());
-            Some(nursery)
+            Some(Box::new(Nursery::new()?))
         } else {
             None
         };
@@ -468,6 +509,13 @@ impl MarkCompactHeap {
         let capacity = self.capacity();
         debug_assert!(self.bump_ptr() <= capacity);
         if let Some(n) = self.nursery.as_deref_mut() {
+            // Compiled code finds a slot's card from its native address, so
+            // the card table's address is biased by the heap's base, whenever
+            // the memory is attached or replaced (it may move as it grows).
+            let base = self.vmmemory.as_ref().unwrap().base.as_ptr() as usize;
+            assert!(base.is_multiple_of(CARD_SIZE as usize));
+            let biased = (n.cards.table.as_ptr() as usize).wrapping_sub(base >> CARD_SHIFT);
+            self.vmctx_data.set_card_table_biased(biased);
             // A fresh heap, or an empty nursery: put it at the new top.
             // Otherwise the nursery extends to the new capacity (a grown heap
             // needs no collection first), and the next collection, minor if
@@ -551,7 +599,7 @@ impl MarkCompactHeap {
                 || n.promoted_extern_refs
                     >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
                         .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL));
-        !n.full_requested && used != 0 && used <= room && !sentinels_due
+        !n.full_requested && n.crossing_valid && used != 0 && used <= room && !sentinels_due
     }
 
     /// A minor collection: copy the nursery objects reachable from the roots
@@ -573,8 +621,8 @@ impl MarkCompactHeap {
         let n = self.nursery.as_deref_mut().unwrap();
         let old_end = n.old_end;
         let young_start = n.start;
-        if young_end - young_start > young_start - old_end {
-            bail_bug!("minor collection without room for the nursery");
+        if young_end - young_start > young_start - old_end || !n.crossing_valid {
+            bail_bug!("minor collection without room for the nursery or a crossing map");
         }
         let mut promoter = Promoter {
             raw,
@@ -633,8 +681,8 @@ impl MarkCompactHeap {
                 let mut at = if index == 0 {
                     ALIGN
                 } else {
-                    match promoter.crossing.get(index) {
-                        Some(&at) if at != 0 && at <= low => at,
+                    match crossing_start(promoter.crossing, index)? {
+                        at if at >= ALIGN && at <= low => at,
                         _ => bail_bug!("no object start for card {index}"),
                     }
                 };
@@ -736,7 +784,7 @@ struct Promoter<'h> {
     /// Where the next promoted object goes; the old space has room for the
     /// whole nursery here (`collect_minor` checks).
     to: u32,
-    crossing: &'h mut Vec<u32>,
+    crossing: &'h mut Vec<u16>,
     crossing_writer: CrossingWriter,
 }
 
@@ -1343,6 +1391,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             n.old_end = ALIGN;
             n.major_live = 0;
             n.crossing = Vec::new();
+            n.crossing_valid = true;
             n.young_extern_refs = None;
             n.full_requested = false;
             n.minors_since_major = 0;
@@ -1714,6 +1763,10 @@ unsafe impl GcHeap for MarkCompactHeap {
                 done: false,
             });
         }
+        let rebuild_crossing = self
+            .nursery
+            .as_deref()
+            .is_some_and(|n| !n.pretenure_after_full().0);
         Box::new(MarkCompactCollection {
             roots,
             trace_state,
@@ -1725,6 +1778,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             destination: 0,
             clock: Clock::start(),
             crossing_writer: CrossingWriter::new(ALIGN),
+            rebuild_crossing,
         })
     }
 
@@ -1781,6 +1835,9 @@ struct MarkCompactCollection<'a, 'b> {
     clock: Clock,
     /// The generational crossing map's progress during the slide.
     crossing_writer: CrossingWriter,
+    /// Whether the slide rebuilds the crossing map: only when minor
+    /// collections follow this collection.
+    rebuild_crossing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1930,6 +1987,7 @@ impl MarkCompactCollection<'_, '_> {
             .heap
             .nursery
             .as_deref_mut()
+            .filter(|_| self.rebuild_crossing)
             .map(|n| mem::take(&mut n.crossing));
         let result = self.slide(&mut trace_infos, crossing.as_mut());
         if let (Some(n), Some(crossing)) = (self.heap.nursery.as_deref_mut(), crossing) {
@@ -1949,7 +2007,7 @@ impl MarkCompactCollection<'_, '_> {
     fn slide(
         &mut self,
         trace_infos: &mut TraceInfos,
-        crossing: Option<&mut Vec<u32>>,
+        crossing: Option<&mut Vec<u16>>,
     ) -> Result<bool> {
         #[cfg(all(feature = "std", target_arch = "x86_64"))]
         if std::is_x86_feature_detected!("popcnt") {
@@ -1964,7 +2022,7 @@ impl MarkCompactCollection<'_, '_> {
     unsafe fn slide_popcnt(
         &mut self,
         trace_infos: &mut TraceInfos,
-        crossing: Option<&mut Vec<u32>>,
+        crossing: Option<&mut Vec<u16>>,
     ) -> Result<bool> {
         self.slide_objects(trace_infos, crossing)
     }
@@ -1973,7 +2031,7 @@ impl MarkCompactCollection<'_, '_> {
     fn slide_objects(
         &mut self,
         trace_infos: &mut TraceInfos,
-        mut crossing: Option<&mut Vec<u32>>,
+        mut crossing: Option<&mut Vec<u16>>,
     ) -> Result<bool> {
         let heap = &*self.heap;
         let raw = heap.raw_heap(self.end);
@@ -2053,10 +2111,10 @@ impl MarkCompactCollection<'_, '_> {
             n.full_requested = false;
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
-            // After a cycle with high survival, keep allocating in the old
-            // space and measure the nursery again only every few cycles.
-            n.pretenure_streak = if n.pretenure { n.pretenure_streak + 1 } else { 0 };
-            n.pretenure = n.pretenure && n.pretenure_streak % PRETENURE_RETRY_CYCLES != 0;
+            let (pretenure, streak) = n.pretenure_after_full();
+            n.pretenure = pretenure;
+            n.pretenure_streak = streak;
+            n.crossing_valid = self.rebuild_crossing;
             n.cards.clear_range(0, capacity);
             n.start = self.end;
         }
@@ -2121,6 +2179,27 @@ mod tests {
                     assert_eq!(set, g >= first && g < first + count, "{first} {count} {g}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn crossing_map_finds_the_object_over_each_card() {
+        let mut crossing = vec![0u16; 40_000];
+        let mut objects = Vec::new();
+        let mut at = ALIGN;
+        // Small objects, then ones spanning more cards than an entry reaches.
+        for size in [24u32, 512, 1000, 8, 6 << 20, 48, 520, 3 << 20, 16] {
+            objects.push((at, size));
+            note_old_object(&mut crossing, at, size).unwrap();
+            at += size;
+        }
+        for card in 1..(at >> CARD_SHIFT) as usize {
+            let first = (card as u32) << CARD_SHIFT;
+            let (start, _) = *objects
+                .iter()
+                .find(|(start, size)| *start <= first && first < start + size)
+                .unwrap();
+            assert_eq!(crossing_start(&crossing, card).unwrap(), start, "card {card}");
         }
     }
 
