@@ -176,6 +176,23 @@ range appends to 2.935 / 1.039 / 2.005 G; the protector to 2.529 / 1.012 /
 1.989 G. The engine stays size-optimized: rebuilt at `opt-level` 2 or 3 it
 measured 5-10% fewer instructions on these workloads for 80-95 KB more code.
 
+The parser chained a pattern's alternatives to the right, `Alt(a, Alt(b,
+...))`, and the IR passes (walker, optimizer, emitter, the tree's drop)
+recurse once per level: about 50,000 loop-free alternatives exhausted the
+call stack (Node handles 200,000). A disjunction of more than 64
+alternatives is now a balanced tree of chains of at most 64. Ordered
+alternation is associative, so the same alternatives are tried in the same
+order and with the same number of backtrack entries, and patterns of up to
+64 alternatives are unchanged; 200,000 alternatives make a tree 76 levels
+deep. Nested groups that each end in a long alternation still multiply
+depth, so every disjunction's tree is measured as it is parsed (without
+recursion) and one deeper than 1,536 levels is a SyntaxError ("too deeply
+nested"), dismantled without recursion; this keeps every tree, including
+one dropped on a later syntax error, far from the stack's limits. At
+`opt-level` 3, the deepest accepted trees pass with a 512 KiB Wasm stack
+(Bowser's) and the engine's 256 KiB shadow stack, which overflowed at about
+5,000 levels (`tests/js/regexp-deep-alternation.js`).
+
 The engine writes capture
 offsets as code-unit indices into a buffer that the runtime reads to build the
 match array with substrings of the original string; no text is copied back.
