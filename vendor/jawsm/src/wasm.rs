@@ -880,6 +880,7 @@ pub fn generate_module() -> WatModule {
         static fs_empty_interned_strings: InternedStringArray = [];
         static fs_empty_property_entries: PropertyEntriesArray = [];
         static fs_empty_string_array: StringArray = [];
+        static fs_empty_case_bytes: StringBytes = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
         static fs_empty_private_brands: PrivateBrandArray = [];
@@ -3958,6 +3959,46 @@ pub fn generate_module() -> WatModule {
             if kind == 20 { return fs_named_builtin(new_function(closure, Array_reverse, null), data!("reverse"), 0); }
             if kind == 21 { return fs_named_builtin(new_function(closure, Array_fill, null), data!("fill"), 1); }
             return fs_named_builtin(new_function(closure, Array_sort, null), data!("sort"), 1);
+        }
+
+        // (kind, general): String.prototype.toUpperCase (kind 0) or
+        // toLowerCase (1), whose general mapping is the prelude's `general`
+        // (src/ecmascript/case_mapping.js).
+        fn JAWSM_StringCaseMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let kind: i32 = (first_argument_or_null(arguments) as Number).value as i32;
+            let closure: Scope = new_scope(null);
+            closure.entries = [second_argument_or_null(arguments); 1];
+            if kind == 0 { return fs_named_builtin(new_function(closure, String_toUpperCase, null), data!("toUpperCase"), 0); }
+            return fs_named_builtin(new_function(closure, String_toLowerCase, null), data!("toLowerCase"), 0);
+        }
+
+        fn String_toUpperCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toUpperCase called on null or undefined")));
+            }
+            return fs_string_case(scope, this, 1);
+        }
+
+        fn String_toLowerCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toLowerCase called on null or undefined")));
+            }
+            return fs_string_case(scope, this, 0);
+        }
+
+        // The default case mapping of ToString(this): in Wasm when every unit
+        // maps to one unit below 0x100 (fs_string_case_fast), otherwise by
+        // the general mapping (the scope's first entry) with the converted
+        // string as its receiver, so ToString runs once.
+        fn fs_string_case(scope: Scope, this: anyref, upper: i32) -> anyref {
+            let input: anyref = this;
+            if !ref_test!(input, String) && !ref_test!(input, StaticString) { input = ToString(this); }
+            let mapped: anyref = fs_string_case_fast(input, upper);
+            if !ref_test!(mapped, null) { return mapped; }
+            let entries: EntriesArray = scope.entries;
+            return fs_call_explicit(entries[0] as Function, input, create_arguments_0(), null);
         }
 
         fn Array_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -21305,6 +21346,93 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // The default case mapping of a string whose units are all below
+        // 0x100 and map to one unit below 0x100: every such lowercase
+        // mapping, and every uppercase one but those of µ (to U+039C), ß (to
+        // "SS") and ÿ (to U+0178). Returns the input when no unit changes,
+        // the mapped one-byte string, or null for the general mapping
+        // (src/ecmascript/case_mapping.js), which then starts over.
+        fn fs_string_case_fast(input: anyref, upper: i32) -> anyref {
+            if ref_test!(input, StaticString) {
+                let literal: StaticString = input as StaticString;
+                let units: StringBytes = fs_memory_bytes(literal.offset, literal.length);
+                if len!(units) != literal.length { return null; }
+                let mapped: anyref = fs_bytes_case_fast(units, 0, literal.length, upper);
+                if ref_test!(mapped, null) { return null; }
+                if ref_test!(mapped, String) { return mapped; }
+                return input;
+            }
+            let text: String = input as String;
+            let data: anyref = fs_string_flat(text);
+            if !ref_test!(data, StringBytes) { return null; }
+            let result: anyref = fs_bytes_case_fast(data as StringBytes, text.info & FS_STRING_START, text.length, upper);
+            if ref_test!(result, String) || ref_test!(result, null) { return result; }
+            return input;
+        }
+
+        // The units of a literal as one-byte storage, or an empty array when
+        // one is 0x100 or more.
+        fn fs_memory_bytes(offset: i32, length: i32) -> StringBytes {
+            let units: StringBytes = [0; length];
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = memory::<u16>[offset + i * 2];
+                if code >= 256 { return fs_empty_case_bytes; }
+                units[i] = code;
+                i += 1;
+            }
+            return units;
+        }
+
+        // fs_string_case_fast over one-byte units: the mapped String, null
+        // to take the general mapping, or a Number (fs_inherited_miss) when
+        // no unit changes.
+        fn fs_bytes_case_fast(bytes: StringBytes, offset: i32, length: i32, upper: i32) -> anyref {
+            // The units that change: [low, low + 26) and [high, high + 31)
+            // but `skip` (× or ÷); each maps to itself xor 32.
+            let low: i32 = 65;
+            let high: i32 = 192;
+            if upper { low = 97; high = 224; }
+            let low_end: i32 = low + 26;
+            let high_end: i32 = high + 31;
+            let skip: i32 = high + 23;
+            let bits: i32 = 0;
+            let i: i32 = 0;
+            let code: i32 = 0;
+            // The unchanged prefix.
+            while i < length {
+                code = bytes[offset + i];
+                if code >= low {
+                    if code < low_end { break; }
+                    if upper {
+                        if code == 181 || code == 223 || code == 255 { return null; }
+                    }
+                    if code >= high && code < high_end && code != skip { break; }
+                }
+                bits = bits | code;
+                i += 1;
+            }
+            if i == length { return fs_inherited_miss; }
+            let output: StringBytes = [0; length];
+            if i > 0 { array_copy(StringBytes, StringBytes, output, 0, bytes, offset, i); }
+            while i < length {
+                code = bytes[offset + i];
+                bits = bits | code;
+                if code >= low {
+                    if code < low_end { code = code ^ 32; }
+                    else {
+                        if upper {
+                            if code == 181 || code == 223 || code == 255 { return null; }
+                        }
+                        if code >= high && code < high_end && code != skip { code = code ^ 32; }
+                    }
+                }
+                output[i] = code;
+                i += 1;
+            }
+            return fs_string_wrap(output, length, bits < 128);
+        }
+
         fn fs_string_alloc(length: i32, two_byte: i32) -> anyref {
             if two_byte {
                 let chars: StringChars = [0; length];
@@ -35639,6 +35767,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_CreateCall3, null));
             set_property(JAWSM, data!("ArrayNativeMethod"),
                 create_property_function(global_scope as Scope, JAWSM_ArrayNativeMethod, null));
+            set_property(JAWSM, data!("StringCaseMethod"),
+                create_property_function(global_scope as Scope, JAWSM_StringCaseMethod, null));
             fs_install_weak_collections(JAWSM);
             set_property(JAWSM, data!("collectionInstall"),
                 create_property_function(global_scope as Scope, JAWSM_CollectionInstall, null));
