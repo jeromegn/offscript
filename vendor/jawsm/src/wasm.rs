@@ -6605,7 +6605,24 @@ pub fn generate_module() -> WatModule {
 
             if ref_test!(prototype, null) { new_instance.own_prototype = get_property_value(constructor, data!("prototype")); }
             else { new_instance.own_prototype = prototype; }
-            set_property_value(new_instance, data!("constructor"), constructor);
+            // As in a sloppy built-in (the protocol runs them sloppy), a
+            // rejected assignment leaves the error without its own property,
+            // whatever the strictness of the code the error comes from: the
+            // error then does not depend on it (src/call_protocol.rs,
+            // AGNOSTIC), and a strict caller does not throw again while
+            // making this error.
+            let previous_strict: i32 = global_strict_mode;
+            global_strict_mode = 0;
+            try {
+                set_property_value(new_instance, data!("constructor"), constructor);
+            } catch(JSException, exception: anyref) {
+                global_strict_mode = previous_strict;
+                throw!(JSException, exception);
+            } catch(GeneratorReturn, return_value: anyref) {
+                global_strict_mode = previous_strict;
+                throw!(GeneratorReturn, return_value);
+            }
+            global_strict_mode = previous_strict;
 
             return new_instance;
         }
@@ -32111,6 +32128,13 @@ pub fn generate_module() -> WatModule {
             return callable;
         }
 
+        // A plain built-in whose body cannot read the strictness either
+        // (bit 6): the frontends call it directly from strict code too.
+        fn fs_agnostic_builtin(callable: Function) -> Function {
+            callable.strict = callable.strict | 96;
+            return callable;
+        }
+
         // The scalar call frontend's cold exit (src/call_arguments.rs).
         fn fs_throw_not_callable() -> anyref {
             throw!(JSException, fs_not_callable_error());
@@ -32138,8 +32162,10 @@ pub fn generate_module() -> WatModule {
             // Called in its own realm (tag, bits 8..31) by code of its own
             // strictness (bit 0), it needs none of fs_call_explicit's globals,
             // so it runs without them and without a try region. A sloppy one
-            // converts its own receiver. -223 keeps bits 0, 5 and 8..31.
-            if ((function.strict ^ (fs_realm_tag | 32 | global_strict_mode)) & -223) == 0 {
+            // converts its own receiver. -224 keeps bits 5 and 8..31; a
+            // strictness-agnostic built-in (bit 6) runs in either.
+            let mismatch: i32 = function.strict ^ (fs_realm_tag | 32 | global_strict_mode);
+            if (mismatch & -224) == 0 && (mismatch & 65) != 1 {
                 if (function.builtin & (1 << 31)) != 0 {
                     current_this = function.this;
                 }
