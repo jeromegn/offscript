@@ -125,12 +125,29 @@ fn walk(
     }
 }
 
-fn scope_argument(args: &[InstructionsList]) -> bool {
-    args.first().is_some_and(|a| a == &[W::local_get("$scope")])
+/// Analysis borrows operand slices instead of cloning instructions and names.
+struct ReadCursor<'a> { module: &'a WatModule, list: &'a [W], at: usize, depth: usize }
+impl<'a> ReadCursor<'a> {
+    fn current_position(&self) -> usize { self.at }
+    fn is_in_top_level_block(&self) -> bool { self.depth == 0 }
+    fn get_call_arguments(&self) -> Option<Vec<&'a [W]>> {
+        Some(tarnik_ast::cursor::argument_slices_before(self.module, &self.list[..self.at],
+            tarnik_ast::cursor::stack_effect(self.module, &self.list[self.at]).0))
+    }
+}
+fn read_walk(module: &WatModule, list: &[W], depth: usize, visit: &mut impl FnMut(&ReadCursor<'_>, &W)) {
+    for (at, instruction) in list.iter().enumerate() {
+        visit(&ReadCursor { module, list, at, depth }, instruction);
+        crate::instruction_facts::children(instruction, |child| read_walk(module, &child.borrow(), depth + 1, visit));
+    }
 }
 
-fn identifier(args: &[InstructionsList]) -> Option<i32> {
-    match args.get(1)?.as_slice() {
+fn scope_argument<A: AsRef<[W]>>(args: &[A]) -> bool {
+    args.first().is_some_and(|a| a.as_ref() == [W::local_get("$scope")])
+}
+
+fn identifier<A: AsRef<[W]>>(args: &[A]) -> Option<i32> {
+    match args.get(1)?.as_ref() {
         [value] => value.i32_identity(),
         _ => None,
     }
@@ -139,10 +156,10 @@ fn identifier(args: &[InstructionsList]) -> Option<i32> {
 /// Exception and loop lowering save/restore a scope in a dedicated local.
 /// Accept only snapshots whose every use is a save, restore or catch-scope
 /// creation; an unfamiliar escape still disables binding optimization.
-fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
+fn scope_snapshots(cursor: &ReadCursor<'_>) -> BTreeSet<String> {
     let mut snapshots = BTreeSet::new();
     let mut invalid = BTreeSet::new();
-    walk(cursor, &mut |cursor, instruction| {
+    read_walk(cursor.module, cursor.list, 0, &mut |cursor, instruction| {
         let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = instruction else {
             return;
         };
@@ -155,8 +172,7 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
         {
             return;
         }
-        let list = cursor.current_instructions_list();
-        let list = list.borrow();
+        let list = cursor.list;
         let at = cursor.current_position();
         let valid = match instruction {
             W::LocalSet(_) => at > 0 && list[at - 1] == W::local_get("$scope"),
@@ -183,13 +199,13 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
     snapshots.difference(&invalid).cloned().collect()
 }
 
-fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Function) {
+fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
     match instruction {
         W::LocalGet(name) if name == "$scope" => {
             info.scope_gets += 1;
-            let list = cursor.current_instructions_list();
+            let list = cursor.list;
             if let Some(W::LocalSet(local) | W::LocalTee(local)) =
-                list.borrow().get(cursor.current_position() + 1)
+                list.get(cursor.current_position() + 1)
             {
                 if info.scope_snapshots.contains(local) {
                     info.known_scope_gets += 1;
@@ -201,12 +217,12 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
         }
         W::LocalSet(name) if name == "$scope" => {
             info.scope_sets += 1;
-            let list = cursor.current_instructions_list();
+            let list = cursor.list;
             if let Some(W::LocalGet(local)) = cursor
                 .current_position()
                 .checked_sub(1)
-                .and_then(|at| list.borrow().get(at).cloned())
-                && info.scope_snapshots.contains(&local)
+                .and_then(|at| list.get(at))
+                && info.scope_snapshots.contains(local)
             {
                 info.known_scope_sets += 1;
             }
@@ -279,7 +295,7 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 if crate::binding_report::enabled()
                     && cursor
                         .get_call_arguments()
-                        .is_some_and(|args| args.iter().any(|arg| arg == &[W::local_get("$scope")]))
+                        .is_some_and(|args| args.iter().any(|arg| *arg == [W::local_get("$scope")]))
                 {
                     info.unfamiliar.insert(name.clone());
                 }
@@ -307,15 +323,15 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 info.known_scope_gets += 1;
             } else {
                 let entry_scope =
-                    name == "$new_scope" && args == [vec![W::local_get("$parentScope")]];
+                    name == "$new_scope" && args.as_slice() == [&[W::local_get("$parentScope")][..]];
                 let snapshot_scope = name == "$new_scope"
-                    && matches!(args.as_slice(), [arg] if matches!(arg.as_slice(),
+                    && matches!(args.as_slice(), [arg] if matches!(*arg,
                         [W::LocalGet(local)] if info.scope_snapshots.contains(local)));
                 // A block saves its outer scope while creating its own; the
                 // `local.get $scope` was already counted with the snapshot.
                 // (The cursor lists an argument's instructions in either order.)
                 let block_scope = name == "$new_scope"
-                    && matches!(args.as_slice(), [arg] if matches!(arg.as_slice(),
+                    && matches!(args.as_slice(), [arg] if matches!(*arg,
                         [W::LocalGet(scope), W::LocalTee(local)] | [W::LocalTee(local), W::LocalGet(scope)]
                             if scope == "$scope" && info.scope_snapshots.contains(local)));
                 if block_scope {
@@ -331,8 +347,8 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 }
             }
             if name == "$new_scope" || name == "$extract_parent_scope" {
-                let list = cursor.current_instructions_list();
-                if list.borrow().get(cursor.current_position() + 1) == Some(&W::local_set("$scope"))
+                let list = cursor.list;
+                if list.get(cursor.current_position() + 1) == Some(&W::local_set("$scope"))
                 {
                     info.known_scope_sets += 1;
                 } else {
@@ -345,7 +361,7 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                     return;
                 };
                 if name == "$declare_variable" {
-                    if let [W::I32Const(flag @ (4 | 8 | 16))] = args[3].as_slice() {
+                    if let [W::I32Const(flag @ (4 | 8 | 16))] = args[3] {
                         *info.declarations.entry(id).or_default() |= flag;
                         if cursor.is_in_top_level_block() {
                             info.root_bindings.insert(id);
@@ -666,9 +682,7 @@ pub(crate) fn optimize_lazy(
     let mut functions = BTreeMap::<String, Function>::new();
     let top = crate::backend::top_level(module);
     {
-        let mut cursor = module.cursor();
         for name in names.iter().chain(&top).map(String::as_str) {
-            cursor.set_current_function(name).unwrap();
             let prefix = [
                 W::local_get("$parentScope"),
                 W::call("$new_scope"),
@@ -676,9 +690,10 @@ pub(crate) fn optimize_lazy(
             ];
             let ordinary_entry = !top.iter().any(|top| top == name)
                 && !suspended.contains(name)
-                && cursor.current_function().body.borrow().starts_with(&prefix);
-            let scope_snapshots = scope_snapshots(&mut cursor);
-            cursor.set_current_function(name).unwrap();
+                && module.get_function(name).unwrap().body.borrow().starts_with(&prefix);
+            let body = module.get_function(name).unwrap().body.borrow();
+            let cursor = ReadCursor { module, list: &body, at: 0, depth: 0 };
+            let scope_snapshots = scope_snapshots(&cursor);
             let mut info = Function {
                 eligible: ordinary_entry,
                 ordinary_entry,
@@ -692,7 +707,7 @@ pub(crate) fn optimize_lazy(
                 }),
                 ..Function::default()
             };
-            walk(&mut cursor, &mut |cursor, instruction| analyze(cursor, instruction, &mut info));
+            read_walk(module, &body, 0, &mut |cursor, instruction| analyze(cursor, instruction, &mut info));
             if info.scope_gets != info.known_scope_gets || info.scope_sets != info.known_scope_sets
             {
                 // An unfamiliar operation might expose bindings to dynamic code.

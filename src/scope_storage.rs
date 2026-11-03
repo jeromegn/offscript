@@ -39,7 +39,7 @@ pub(crate) fn reference(module: &mut WatModule, key: i32, flags: i32) -> Instruc
     vec![W::global_get(name)]
 }
 
-fn constants(module: &WatModule) -> BTreeMap<String, i32> {
+pub(crate) fn constants(module: &WatModule) -> BTreeMap<String, i32> {
     module
         .globals
         .iter()

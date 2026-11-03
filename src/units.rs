@@ -1070,15 +1070,10 @@ fn unit_passes(
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
     }
-    time("numeric helpers", || crate::numeric_helpers::inline(&mut module))?;
+    time("function local pipeline", || crate::function_pipeline::run(
+        &mut module, options.optimize_empty_arguments, options.optimize_bindings))?;
     if options.optimize_constants {
         time("constant numbers", || crate::constant_numbers::pool(&mut module))?;
-    }
-    if options.optimize_empty_arguments {
-        time("empty arguments", || crate::empty_arguments::share(&mut module))?;
-    }
-    if options.optimize_bindings {
-        time("pool declarations", || crate::scope_storage::pool_declarations(&mut module))?;
     }
     if options.optimize_strings {
         time("constant strings", || crate::constant_strings::install(&mut module))?;

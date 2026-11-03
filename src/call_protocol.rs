@@ -91,12 +91,25 @@ pub(crate) struct PadStats {
 struct Facts {
     /// Reuse the call-graph scan when selecting bodies for direct-call rewrites.
     scalar_calls: bool,
+    raw_returns: bool,
+    reads_receiver: bool,
+    sites: Vec<CreationSite>,
     /// Reads one, or calls code this analysis cannot follow.
     observes: bool,
     /// Writes one: one of the protocol's own functions.
     sets: bool,
     /// Direct callees, as indices into the module's functions.
     callees: Vec<usize>,
+}
+
+/// Locations survive until patching: marking changes constants and prologues,
+/// never the instruction lists that contain closure creation sites.
+struct CreationSite {
+    list: tarnik_ast::InstructionsListWrapped,
+    at: usize,
+    code: i32,
+    strict: Option<i32>,
+    builtin_after: usize,
 }
 
 /// The module's direct call graph and each function's own facts, from one
@@ -127,7 +140,7 @@ impl Graph {
             .iter()
             .map(|function| {
                 let mut facts = Facts::default();
-                scan(&function.body.borrow(), &index, imported, &mut facts);
+                scan(&function.body, &index, imported, function.params.get(1).and_then(|p|p.0.as_deref()), &mut facts);
                 facts
             })
             .collect();
@@ -177,6 +190,8 @@ impl Graph {
         self.index.get(&format!("${body}")).is_none_or(|&i| self.called[i])
     }
 
+    fn own(&self, body: &str) -> Option<&Facts> { self.index.get(&format!("${body}")).map(|&i| &self.facts[i]) }
+
     fn observes(&self, body: &str) -> bool {
         let Some(&i) = self.index.get(&format!("${body}")) else {
             return true;
@@ -186,8 +201,22 @@ impl Graph {
     }
 }
 
-fn scan(list: &[W], index: &HashMap<String, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
-    for w in list {
+fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, facts: &mut Facts) {
+    let list = body.borrow();
+    for (at, w) in list.iter().enumerate() {
+        if let Some((code, strict)) = creation(&list[at..]) {
+            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: Some(strict), builtin_after: 0 });
+        } else if let Some((code, after)) = builtin(&list[at..]) {
+            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: None, builtin_after: after });
+        }
+        match w {
+            W::LocalGet(local) | W::LocalTee(local) => facts.reads_receiver |= receiver == Some(local.as_str()),
+            W::Identifier(text) => {
+                facts.reads_receiver |= receiver.is_some_and(|name| text.contains(name));
+                facts.raw_returns |= text.split(|c: char| c.is_whitespace() || c == '(' || c == ')').any(|t|t.starts_with("return"));
+            }
+            _ => {}
+        }
         match w {
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
@@ -206,7 +235,7 @@ fn scan(list: &[W], index: &HashMap<String, usize>, imported: &BTreeSet<String>,
             W::Identifier(text) => raw(text, index, imported, facts),
             _ => {}
         }
-        children(w, |block| scan(&block.borrow(), index, imported, facts));
+        children(w, |block| scan(block, index, imported, receiver, facts));
     }
 }
 
@@ -337,13 +366,11 @@ pub(crate) fn mark(
     let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
     // The functions holding sites: only they are changed (a module's
     // functions may be shared with another until one changes).
-    let mut holders = Vec::new();
-    for function in module.all_functions() {
-        let before = (sites.len(), builtins.len());
-        let mut found = false;
-        collect(&function.body.borrow(), &mut sites, &mut builtins, &mut found);
-        if found || (sites.len(), builtins.len()) != before {
-            holders.push(function.name.clone());
+    let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, base != 0));
+    for own in &graph.facts {
+        for site in &own.sites {
+            if let Some(strict) = site.strict { sites.entry(site.code).or_default().insert(strict); }
+            else { builtins.entry(site.code).or_insert(false); }
         }
     }
     if base != 0 {
@@ -352,7 +379,6 @@ pub(crate) fn mark(
     if sites.is_empty() && builtins.is_empty() {
         return Ok(stats);
     }
-    let graph = Graph::new(module, imported, base != 0);
     // Code index -> bits to add to its creation sites.
     let mut marks = BTreeMap::new();
     let mut receivers = Vec::new();
@@ -386,10 +412,31 @@ pub(crate) fn mark(
     if imported.contains("$fs_sloppy_receiver") || graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
         anyhow::bail!("the sloppy receiver conversion observes the call protocol");
     }
+    for (code, plain) in builtins.iter_mut() {
+        let body = usize::try_from(*code)
+            .ok()
+            .and_then(|index| entries.get(index))
+            .and_then(|name| executed(module, name));
+        *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
+        if *plain {
+            counted.insert(body.unwrap());
+        }
+        stats.builtins += usize::from(*plain);
+    }
+    // Marked functions skip fs_call_explicit, which counts calls: they count
+    // themselves (docs/stack-overflow.md), once every pass that moves code
+    // has run (`landing_pads`). The level's local marks them until then.
+    for body in &counted {
+        module
+            .get_function_mut(body)
+            .unwrap()
+            .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
+    }
+    stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins));
     for body in receivers {
         let function = module.get_function_mut(&body).unwrap();
         let this = function.params[1].0.clone().unwrap();
-        if reads_local(&function.body.borrow(), &this) {
+        if graph.own(&body).is_some_and(|facts| facts.reads_receiver) {
             // Calls without a receiver pass none (null), and method calls
             // usually an ordinary object, which stays.
             function.prepend_instructions(vec![
@@ -419,32 +466,28 @@ pub(crate) fn mark(
             stats.receivers += 1;
         }
     }
-    for (code, plain) in builtins.iter_mut() {
-        let body = usize::try_from(*code)
-            .ok()
-            .and_then(|index| entries.get(index))
-            .and_then(|name| executed(module, name));
-        *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
-        if *plain {
-            counted.insert(body.unwrap());
-        }
-        stats.builtins += usize::from(*plain);
-    }
-    // Marked functions skip fs_call_explicit, which counts calls: they count
-    // themselves (docs/stack-overflow.md), once every pass that moves code
-    // has run (`landing_pads`). The level's local marks them until then.
-    for body in &counted {
-        module
-            .get_function_mut(body)
-            .unwrap()
-            .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
-    }
-    for name in holders {
-        let body = module.get_function_mut(&name).unwrap().body.clone();
-        stats.sites += patch(&mut body.borrow_mut(), &marks, &builtins);
-    }
-    stats.direct = direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions);
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions));
     Ok(stats)
+}
+
+fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
+    let mut count = 0;
+    // Patch saved locations directly; ordinary sites only change a constant.
+    // Builtin insertions run backwards within each list so offsets stay valid.
+    for own in &graph.facts {
+        for site in own.sites.iter().rev() {
+            let mut list = site.list.borrow_mut();
+            if site.strict.is_some() {
+                if let Some(bits) = marks.get(&site.code)
+                    && let W::I32Const(strict) = &mut list[site.at + 3] {
+                    *strict |= bits; count += 1;
+                }
+            } else if builtins.get(&site.code) == Some(&true) {
+                list.insert(site.at + site.builtin_after + 1, W::call("$fs_plain_builtin"));
+            }
+        }
+    }
+    count
 }
 
 /// The marked functions a call through a name may reach directly: name id
@@ -658,9 +701,10 @@ fn countable(module: &WatModule, graph: &Graph, body: &str) -> bool {
         && function.results.len() == 1
         && !function.params.iter().any(|(name, _)| name.as_deref() == Some(LEVEL))
         && !function.locals.contains_key(LEVEL)
-        && !raw_returns(&function.body.borrow())
+        && graph.own(body).is_some_and(|facts| !facts.raw_returns)
 }
 
+#[cfg(test)]
 fn raw_returns(list: &[W]) -> bool {
     list.iter().any(|w| {
         (match w {
@@ -947,6 +991,7 @@ fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
     function.set_body(wrapped);
 }
 
+#[cfg(test)]
 fn reads_local(list: &[W], name: &str) -> bool {
     list.iter().any(|w| {
         (match w {
@@ -1001,6 +1046,7 @@ fn builtin(window: &[W]) -> Option<(i32, usize)> {
     }
 }
 
+#[cfg(test)]
 fn collect(
     list: &[W],
     sites: &mut BTreeMap<i32, BTreeSet<i32>>,
@@ -1021,6 +1067,7 @@ fn collect(
 
 /// Add the marks to creation sites, and mark plain built-ins after their
 /// creation (`fs_plain_builtin`). Returns the creation sites marked.
+#[cfg(test)]
 fn patch(list: &mut Vec<W>, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
     let mut count = 0;
     // Where a plain built-in's creation ends: the call that follows goes
@@ -1085,6 +1132,38 @@ fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_call_facts_and_creation_locations_match_reference_walks() {
+        fn fixture() -> WatModule {
+            let mut module=WatModule::new();
+            let site=vec![W::I32Const(3),W::ref_null_any(),W::call("$new_function"),
+                W::I32Const(1),W::call("$fs_function_with_strict"),W::Drop];
+            let mut function=tarnik_ast::WatFunction::new("owner");
+            function.add_param("$scope",&tarnik_ast::WasmType::Anyref);
+            function.add_param("$this",&tarnik_ast::WasmType::Anyref);
+            function.set_body([site.clone(),vec![W::r#if(site,None),W::local_get("$this"),W::Drop,
+                W::Identifier("return_call $outside".into()),W::I32Const(4),W::ref_null_any(),W::call("$new_function"),
+                W::I32Const(0),W::I32Const(0),W::call("$fs_named_builtin")]].concat());
+            module.add_function(function); module
+        }
+        let mut expected=fixture(); let actual=fixture();
+        let graph=Graph::new(&actual,&BTreeSet::new(),false);
+        let mut sites=BTreeMap::new(); let mut builtins=BTreeMap::new();
+        for function in expected.all_functions() {
+            collect(&function.body.borrow(),&mut sites,&mut builtins,&mut false);
+        }
+        let retained: BTreeMap<_,BTreeSet<_>>=graph.facts.iter().flat_map(|f| &f.sites)
+            .filter_map(|s|s.strict.map(|strict|(s.code,[strict].into_iter().collect()))).collect();
+        assert_eq!(sites,retained);
+        assert_eq!(graph.facts[0].raw_returns,raw_returns(&expected.functions()[0].body.borrow()));
+        assert_eq!(graph.facts[0].reads_receiver,reads_local(&expected.functions()[0].body.borrow(),"$this"));
+        for plain in builtins.values_mut() {*plain=true;}
+        let marks=sites.keys().map(|&code|(code,PLAIN)).collect();
+        let reference=expected.function_keys().into_iter().map(|key|patch(&mut expected.get_function_by_key_unchecked_mut(key).body.borrow_mut(),&marks,&builtins)).sum::<usize>();
+        assert_eq!(patch_saved(&graph,&marks,&builtins),reference);
+        assert_eq!(actual.to_string(),expected.to_string());
+    }
 
     #[test]
     fn inherited_direct_target_names_keep_precedence_aliases_and_dependency_tracking() {

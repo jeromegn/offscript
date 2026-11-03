@@ -65,7 +65,7 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, temp: &mut Option<String>, stats
     }
 }
 
-pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
+pub(crate) fn validate(module: &WatModule) -> Result<()> {
     let constructor = module.get_function("new_number").unwrap();
     // Fail visibly if the runtime constructor ever acquires other semantics.
     ensure!(
@@ -77,6 +77,11 @@ pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
             ],
         "numeric inlining requires new_number to be a plain fresh allocation"
     );
+    Ok(())
+}
+
+pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
+    validate(module)?;
     let keys = module.function_keys();
     let mut cursor = module.cursor();
     let mut stats = Stats::default();

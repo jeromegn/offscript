@@ -9,6 +9,8 @@ pub mod browser;
 mod benchmark;
 mod binding_report;
 mod bindings;
+mod instruction_facts;
+mod function_pipeline;
 mod environments;
 mod bounds;
 mod buffers;

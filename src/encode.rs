@@ -895,6 +895,17 @@ mod tests {
     }
 
     #[test]
+    fn detached_instructions_use_dense_scoped_symbols_and_round_trip() {
+        use tarnik_ast::owned::OwnedInstructions;
+        let mut original=Vec::new();
+        for _ in 0..1024 { original.extend([W::local_get("$value"),W::local_set("$value"),W::call("$same"),W::struct_get("$Object","$value")]); }
+        let before=original.clone();
+        let compact=OwnedInstructions::from_list(original);
+        assert_eq!(compact.symbol_count(),3,"names are stored once per detached tree");
+        assert_eq!(std::thread::spawn(move||OwnedInstructions::from_list(compact.into_list())).join().unwrap().into_list(),before);
+    }
+
+    #[test]
     fn owned_instruction_transfer_detaches_shared_children() {
         use tarnik_ast::{Signature, owned::OwnedInstructions};
         let original = W::block("$shared",Signature::default(),vec![W::i32_const(7)]);
