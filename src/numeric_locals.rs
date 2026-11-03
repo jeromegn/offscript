@@ -2948,9 +2948,7 @@ const LOCAL_PREFIX: &str = "fs_local_";
 /// runtime's body exactly).
 fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
     let bare = name.strip_prefix('$')?;
-    let mut function = if bare == "fs_number_to_int32" {
-        integer_conversion_helper(module).ok()?
-    } else {
+    let mut function = {
         let rest = bare.strip_prefix("fs_unboxed_")?;
         let (operation_name, mask) = rest.rsplit_once('_')?;
         let mask: u8 = mask.parse().ok()?;
@@ -2991,6 +2989,51 @@ fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<Stri
     }
 }
 
+/// Locals of the inline ToInt32 (`inline_int32`).
+const INT32_VALUE: &str = "$fs_int32_value";
+const INT32_RESULT: &str = "$fs_int32_result";
+
+/// Replace each `call $fs_number_to_int32` in `list` by its common case
+/// inline: a value of magnitude below 2^63 (NaN is not) truncates to i64 and
+/// keeps the low 32 bits, exactly as the helper's first branch does; the
+/// helper handles the rest. Returns whether any call was replaced.
+fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
+    let mut replaced = false;
+    let mut out = Vec::new();
+    for instruction in std::mem::take(&mut *list.borrow_mut()) {
+        if matches!(&instruction, W::Call(name) if name == "$fs_number_to_int32") {
+            out.extend([
+                W::local_tee(INT32_VALUE),
+                W::Identifier("f64.abs".into()),
+                W::F64Const(9_223_372_036_854_775_808.0),
+                W::F64Lt,
+                W::r#if(
+                    vec![
+                        W::local_get(INT32_VALUE),
+                        W::I64TruncF64S,
+                        W::I32WrapI64,
+                        W::local_set(INT32_RESULT),
+                    ],
+                    Some(vec![
+                        W::local_get(INT32_VALUE),
+                        W::call("$fs_number_to_int32"),
+                        W::local_set(INT32_RESULT),
+                    ]),
+                ),
+                W::local_get(INT32_RESULT),
+            ]);
+            replaced = true;
+            continue;
+        }
+        for nested in tarnik_ast::rewrite::nested_lists(&instruction) {
+            replaced |= inline_int32(&nested);
+        }
+        out.push(instruction);
+    }
+    *list.borrow_mut() = out;
+    replaced
+}
+
 fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<String>) {
     for instruction in list.borrow().iter() {
         if let W::Call(name) = instruction {
@@ -3004,12 +3047,14 @@ fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSe
 }
 
 /// Give a unit its own copies of the small numeric helpers it calls from its
-/// runtime (`fs_number_to_int32`, the unboxed comparison, arithmetic and
-/// bitwise helpers), so that Wasmtime can inline them: a call to an imported
-/// function crosses into the runtime's instance and is never inlined. The
-/// copies are generated exactly as the runtime's were; they call the
-/// runtime's general operations on their slow paths. Returns the number of
-/// helpers copied.
+/// runtime (the unboxed comparison, arithmetic and bitwise helpers), so that
+/// Wasmtime can inline them: a call to an imported function crosses into the
+/// runtime's instance and is never inlined. The copies are generated exactly
+/// as the runtime's were; they call the runtime's general operations on
+/// their slow paths. ToInt32 of an f64 (`fs_number_to_int32`, about ten
+/// calls per bitwise-heavy expression) becomes inline code with the helper
+/// as its slow path, since large callers exhaust Wasmtime's inlining budget.
+/// Returns the number of helpers copied.
 pub(crate) fn localize(module: &mut WatModule) -> usize {
     let own: Vec<String> = module.functions().iter().map(|f| f.name.clone()).collect();
     let mut calls = BTreeSet::new();
@@ -3034,20 +3079,26 @@ pub(crate) fn localize(module: &mut WatModule) -> usize {
         pending.extend(inner);
         copies.push(copy);
     }
-    if names.is_empty() {
-        return 0;
-    }
-    for copy in &copies {
+    for copy in &mut copies {
         rename_calls(&copy.body, &names);
+        if inline_int32(&copy.body) {
+            copy.add_local_exact(INT32_VALUE, T::F64);
+            copy.add_local_exact(INT32_RESULT, T::I32);
+        }
     }
     for name in &own {
         // The pass's own definitions under the runtime's names stay as they
         // are: the unit imports those (or drops them when nothing calls them).
-        if names.contains_key(&format!("${name}")) {
+        if names.contains_key(&format!("${name}")) || name == "fs_number_to_int32" {
             continue;
         }
         let body = module.get_function(name).unwrap().body.clone();
         rename_calls(&body, &names);
+        if inline_int32(&body) {
+            let function = module.get_function_mut(name).unwrap();
+            function.add_local_exact(INT32_VALUE, T::F64);
+            function.add_local_exact(INT32_RESULT, T::I32);
+        }
     }
     let count = copies.len();
     for copy in copies {
