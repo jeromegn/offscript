@@ -290,8 +290,9 @@ pub(crate) fn start_runtime_scripts(
     sources: &[&str],
     forwarding: bool,
     scalar_arguments: bool,
+    legacy_timers: bool,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, Some(true), Some(true), |_, _| {}, None)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, true, true, Some(true), Some(true), |_, _| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]

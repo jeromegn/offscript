@@ -373,7 +373,10 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     if variant==Variant::Browser { sources.extend(crate::browser::page::bindings().iter().copied()); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
-        crate::backend::start_runtime_scripts(&sources, forwarding, scalar)?;
+        // Shared browser bindings are translated here, before install() can
+        // select the target policy. Bare setTimeout calls inside those bindings
+        // must resolve the browser global, not the CLI's WASI timer intrinsic.
+        crate::backend::start_runtime_scripts(&sources, forwarding, scalar, variant != Variant::Browser)?;
     install(&mut translator, variant, options)?;
     Ok(translator)
 }
