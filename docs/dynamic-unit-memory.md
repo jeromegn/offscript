@@ -78,3 +78,25 @@ of where tracing information lives, deallocates the instance, unregisters its
 module and code, and decrements the store's instance count, so the default
 10,000-instance limit applies to live units only. An instance of the empty
 module holds the slot until the next instance reuses it.
+
+## Source text
+
+The store used to keep every evaluated source twice: in the reuse map's key
+(about 20 MB after CodeLoad's 200 iterations) and in the process's script
+registry (`script_sources`, a 64 MiB least-recently-used cache that
+`Function.prototype.toString` reads). The reuse map is now keyed by the
+SHA-256 of a source's kind, flags, parameters and body, so the store keeps
+32 bytes per unit instead of its source; a lookup hashes the source once
+rather than hashing and comparing it.
+
+A dynamic unit's compile registers its text inside
+`script_sources::transient`, which hands the unit a hold on it
+(`HeldScript`). Releasing a unit releases its holds, and the last release of
+a text that only dynamic units registered removes it from the registry: no
+function of the unit is left to print it. Anything else that registers the
+same text (a program's script, a page script) makes it permanent, as does a
+hold that is dropped without being released (a unit kept until its store
+goes, a module, a script unit), so text is never removed while a function
+can still print it. Eviction is unchanged: past 64 MiB the least recently
+used text goes, and `toString` then reports a NativeFunction string as
+before.

@@ -362,12 +362,14 @@ are byte-identical to before.
   flag errors are SyntaxErrors as the early errors would be, and creates a
   new RegExp object each time.
 - **Reuse.** A unit depends only on names that stay canonical once linked,
-  so a store keeps the entry of every unit it linked, by kind, flags and
-  source, and evaluating the same source again runs the same instance: it
+  so a store keeps the entry of every unit it linked, by the SHA-256 of its
+  kind, flags and source (the store keeps no copy of the source), and
+  evaluating the same source again runs the same instance: it
   links its tables once, and saves and restores its completion and caller
   context around each run, so a recursive evaluation of the same source is
-  safe. The map has one entry per unit the store keeps anyway (below), and
-  its key is smaller than the unit; an earlier 256-entry bound freed no unit
+  safe. The map has one entry per unit the store keeps, which leaves when
+  the unit is released (docs/dynamic-unit-memory.md); an earlier 256-entry
+  bound freed no unit
   and made a program cycling through 300 sources compile one per
   evaluation: 300 sources evaluated 8 times took 11.9 s and peaked at
   173 MiB with the bound, and 1.5 s and 71 MiB without. Nothing is cached

@@ -1252,16 +1252,14 @@ pub(crate) struct State {
     imports: RuntimeImports,
     variant: Variant,
     options: crate::JavascriptOptions,
-    /// Entries of units already linked, by kind and source, so a program
-    /// that evaluates the same source again reuses its unit. A unit depends
-    /// only on names that stay canonical, so an entry never goes stale.
-    /// Wasmtime frees instances only with their store, so forgetting an
-    /// entry would free nothing and compile the source again: there is one
-    /// entry per unit the store keeps, and its key is smaller than the unit.
-    /// Found by `linked_hasher`'s hash of the key, then compared in full, so
-    /// a lookup neither copies the source nor hashes it twice.
-    linked: std::collections::HashMap<u64, Vec<Linked>>,
-    linked_hasher: std::hash::RandomState,
+    /// Entries of units already linked, by the SHA-256 of their kind and
+    /// source (`source_digest`), so a program that evaluates the same source
+    /// again reuses its unit. A unit depends only on names that stay
+    /// canonical, so an entry never goes stale; it leaves with its unit
+    /// (`release_units`). The digest stands for the source: the store keeps
+    /// no copy of it (the text that `Function.prototype.toString` needs is in
+    /// `script_sources`).
+    linked: std::collections::HashMap<[u8; 32], Linked>,
     /// The linked-unit name table as last read or written (`link_names`):
     /// its address, its count, and its names, which requests share. The
     /// table only grows (the host appends a unit's names, the runtime its
@@ -1318,7 +1316,6 @@ impl State {
             variant,
             options,
             linked: Default::default(),
-            linked_hasher: Default::default(),
             names: None,
             id: {
                 static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1470,13 +1467,21 @@ fn recycle_runtime_imports<T: crate::embedding::Host>(
     }
 }
 
-/// A linked dynamic unit's entry and the key it was compiled from.
+/// A linked dynamic unit's entry.
 struct Linked {
-    kind_and_flags: i32,
-    parameters: String,
-    body: String,
     entry: wasmtime::Func,
-    instance: wasmtime::Instance,
+}
+
+/// The reuse map's key for a source: SHA-256 over its kind and flags, the
+/// length of its parameters, its parameters and its body.
+fn source_digest(kind_and_flags: i32, parameters: &str, body: &str) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(kind_and_flags.to_le_bytes());
+    hasher.update((parameters.len() as u64).to_le_bytes());
+    hasher.update(parameters.as_bytes());
+    hasher.update(body.as_bytes());
+    hasher.finalize().into()
 }
 
 /// Bytes a linked unit keeps besides its compiled image (`Module::image_range`):
@@ -1506,9 +1511,13 @@ fn release_min_weight() -> usize {
 /// refers to its code (`release_units`).
 struct Releasable {
     instance: wasmtime::Instance,
+    /// Its entry in the reuse map.
+    key: [u8; 32],
     /// The code-table indices of its functions.
     code: std::ops::Range<u32>,
     weight: usize,
+    /// The text of its scripts, which only its functions need.
+    sources: Vec<crate::script_sources::HeldScript>,
 }
 
 /// How many functions a unit appends to the code tables: the length of its
@@ -1752,18 +1761,13 @@ fn compile<T: crate::embedding::Host>(
         _ => (kind, kind_and_flags, parameters, body),
     };
     let reusable = kind != DynamicKind::Module;
-    let key_hash = {
+    let key = {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-        let hash = reusable.then(|| std::hash::BuildHasher::hash_one(&state.linked_hasher, (kind_and_flags, parameters.as_str(), body.as_str())));
-        let linked = hash.and_then(|hash| state.linked.get(&hash)).and_then(|entries| {
-            entries.iter().find(|linked| {
-                linked.kind_and_flags == kind_and_flags && linked.parameters == parameters && linked.body == body
-            })
-        });
-        if let Some(linked) = linked {
+        let key = reusable.then(|| source_digest(kind_and_flags, &parameters, &body));
+        if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)) {
             return Ok(linked.entry);
         }
-        hash
+        key
     };
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
@@ -1833,17 +1837,18 @@ fn compile<T: crate::embedding::Host>(
     };
     // The names go back to the store's cache, which `register_names` then
     // extends in place.
-    let DynamicRequest { parameters, body, names, .. } = request;
+    let DynamicRequest { names, .. } = request;
     drop(names);
     let (entry, instance, weight) = link_unit(caller, runtime, memory, &unit)?;
     let count = code_count(&unit.wasm);
+    let sources = std::mem::take(&mut unit.sources);
     let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-    if let Some(hash) = key_hash {
-        state.linked.entry(hash).or_default().push(Linked { kind_and_flags, parameters, body, entry, instance });
-        // Modules are compiled once and kept by key (`modules`).
+    // Modules are compiled once and kept by key (`modules`).
+    if let Some(key) = key {
+        state.linked.insert(key, Linked { entry });
         if let Some(count) = count {
             let base = table_length as u32;
-            state.releasable.push(Releasable { instance, code: base..base + count, weight });
+            state.releasable.push(Releasable { instance, key, code: base..base + count, weight, sources });
             state.release_pending += weight;
         }
     }
@@ -1981,18 +1986,21 @@ fn release_units<T: crate::embedding::Host>(
         for (&i, &released) in candidates.iter().zip(&released) {
             gone[i] = released;
         }
-        let freed: Vec<wasmtime::Instance> = units.iter().zip(&gone).filter(|(_, gone)| **gone).map(|(unit, _)| unit.instance).collect();
-        crate::timings::size("dynamic units released", freed.len());
-        crate::timings::size("dynamic units kept", units.len() - freed.len());
-        let kept: Vec<Releasable> = units.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(unit, _)| unit).collect();
         let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-        state.released += freed.len();
-        if !freed.is_empty() {
-            state.linked.retain(|_, entries| {
-                entries.retain(|linked| !freed.contains(&linked.instance));
-                !entries.is_empty()
-            });
+        let mut kept = Vec::new();
+        let mut freed = 0;
+        for (unit, gone) in units.into_iter().zip(gone) {
+            if gone {
+                freed += 1;
+                state.linked.remove(&unit.key);
+                unit.sources.into_iter().for_each(crate::script_sources::HeldScript::release);
+            } else {
+                kept.push(unit);
+            }
         }
+        crate::timings::size("dynamic units released", freed);
+        crate::timings::size("dynamic units kept", kept.len());
+        state.released += freed;
         restore(caller, kept);
         Ok(())
     })
@@ -4460,7 +4468,7 @@ mod tests {
                     let saved = memory.data(&store)[index..index + slots * 8].to_vec();
                     memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
-                    let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new() };
+                    let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new(), sources: Vec::new() };
                     assert!(super::validate_native_names(&mut store, runtime, memory, super::hashed_names(super::borrowed_names(&empty.names)), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
