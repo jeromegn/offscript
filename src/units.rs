@@ -1243,6 +1243,7 @@ fn finish_unit(
     // Units of a runtime that marks calls (it then has the counting helpers).
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     crate::timings::time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+    crate::call_protocol::localize_budget(&mut module, counts);
     if crate::timings::enabled() {
         eprintln!("[timings] function splitting: {split:?}; late cleanup: {cleanup:?}");
     }
@@ -2864,6 +2865,7 @@ fn compile_dynamic_unit(
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+    crate::call_protocol::localize_budget(&mut module, counts);
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
@@ -3187,6 +3189,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+    crate::call_protocol::localize_budget(&mut module, counts);
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];

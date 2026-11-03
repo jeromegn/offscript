@@ -836,6 +836,77 @@ fn leave_before_returns(list: Vec<W>) -> Vec<W> {
     out
 }
 
+/// `fs_call_enter` and `fs_call_leave` under the given names.
+fn budget_helpers(enter_name: &str, exit_name: &str) -> (tarnik_ast::WatFunction, tarnik_ast::WatFunction) {
+    let mut enter = tarnik_ast::WatFunction::new(enter_name);
+    enter.add_result(tarnik_ast::WasmType::I32);
+    enter.add_local_exact("$level", tarnik_ast::WasmType::I32);
+    enter.add_instruction(W::Identifier(format!(
+        "global.get {BUDGET}
+         local.tee $level
+         i32.const 0
+         i32.le_s
+         if
+           global.get {DEPTH}
+           call_ref {DEPTH_TYPE}
+           drop
+           unreachable
+         end
+         local.get $level
+         i32.const 1
+         i32.sub
+         local.tee $level
+         global.set {BUDGET}
+         local.get $level
+"
+    )));
+    let mut exit = tarnik_ast::WatFunction::new(exit_name);
+    exit.add_param("$level", &tarnik_ast::WasmType::I32);
+    exit.add_instruction(W::Identifier(format!(
+        "local.get $level
+         i32.const 1
+         i32.add
+         global.set {BUDGET}
+"
+    )));
+    (enter, exit)
+}
+
+/// Give a unit whose runtime counts calls its own copies of `fs_call_enter`
+/// and `fs_call_leave`: every marked call runs both, and an imported call is
+/// never inlined. Runs after `landing_pads`.
+pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
+    if !counts || module.get_function("fs_local_call_enter").is_some() {
+        return;
+    }
+    let renames = [("$fs_call_enter", "$fs_local_call_enter"), ("$fs_call_leave", "$fs_local_call_leave")];
+    fn rename(list: &tarnik_ast::InstructionsListWrapped, renames: &[(&str, &str)], used: &mut bool) {
+        for instruction in list.borrow_mut().iter_mut() {
+            if let W::Call(name) = instruction {
+                if let Some((_, local)) = renames.iter().find(|(from, _)| from == name) {
+                    *name = (*local).to_owned();
+                    *used = true;
+                }
+            } else {
+                for nested in tarnik_ast::rewrite::nested_lists(instruction) {
+                    rename(&nested, renames, used);
+                }
+            }
+        }
+    }
+    let own: Vec<String> = module.functions().iter().map(|f| f.name.clone()).collect();
+    let mut used = false;
+    for name in &own {
+        let body = module.get_function(name).unwrap().body.clone();
+        rename(&body, &renames, &mut used);
+    }
+    if used {
+        let (enter, exit) = budget_helpers("fs_local_call_enter", "fs_local_call_leave");
+        module.add_function(enter);
+        module.add_function(exit);
+    }
+}
+
 /// The helpers `count` calls, defined by a runtime or a whole program (units
 /// import them). Both are small enough for Wasmtime to inline; the throw is
 /// reached through a reference, so it is not.
@@ -859,38 +930,8 @@ fn install_budget_helpers(module: &mut WatModule) {
             mutable: false,
         },
     );
-    let mut enter = tarnik_ast::WatFunction::new("fs_call_enter");
-    enter.add_result(tarnik_ast::WasmType::I32);
-    enter.add_local_exact("$level", tarnik_ast::WasmType::I32);
-    enter.add_instruction(W::Identifier(format!(
-        "global.get {BUDGET}
-         local.tee $level
-         i32.const 0
-         i32.le_s
-         if
-           global.get {DEPTH}
-           call_ref {DEPTH_TYPE}
-           drop
-           unreachable
-         end
-         local.get $level
-         i32.const 1
-         i32.sub
-         local.tee $level
-         global.set {BUDGET}
-         local.get $level
-"
-    )));
+    let (enter, exit) = budget_helpers("fs_call_enter", "fs_call_leave");
     module.add_function(enter);
-    let mut exit = tarnik_ast::WatFunction::new("fs_call_leave");
-    exit.add_param("$level", &tarnik_ast::WasmType::I32);
-    exit.add_instruction(W::Identifier(format!(
-        "local.get $level
-         i32.const 1
-         i32.add
-         global.set {BUDGET}
-"
-    )));
     module.add_function(exit);
     // The callee of a direct call site (`direct_calls`), or null for the
     // ordinary call: a Function with the expected code, marked, of the
