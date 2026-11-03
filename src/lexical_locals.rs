@@ -138,36 +138,33 @@ pub(crate) fn promote(
         for id in ids.keys() {
             function.add_local_exact(local(*id), WasmType::Anyref);
         }
-        let mut cursor = module.cursor();
-        cursor.set_current_function(name).unwrap();
-        walk(&mut cursor, &mut |cursor| {
-            let Some(W::Call(target)) = cursor.current_instruction() else {
-                return;
-            };
+        let body = module.get_function(name).unwrap().body.clone();
+        tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
+            let W::Call(target) = &instruction else { return Some(instruction); };
             if !matches!(
                 target.as_str(),
                 "$fs_predeclare_local_lexical" | "$declare_variable" | "$get_variable"
                     | "$get_variable_for_typeof" | "$assign_variable" | "$fs_resolve_binding"
                     | "$fs_delete_identifier" | "$fs_get_binding_reference" | "$fs_put_binding_reference"
             ) {
-                return;
+                return Some(instruction);
             }
-            let args = cursor.get_call_arguments().unwrap();
-            let Some([W::I32Const(id)]) = args.get(1).map(Vec::as_slice) else {
-                return;
+            let args = rewriter.argument_slices(&instruction);
+            let Some([W::I32Const(id)]) = args.get(1).copied() else {
+                return Some(instruction);
             };
-            let Some(kind) = ids.get(id) else { return };
+            let Some(kind) = ids.get(id) else { return Some(instruction) };
             let (id, original) = (*id, renamed[id]);
             let check = |helper: &str| vec![W::local_get(local(id)), W::i32_const(original), W::call(helper)];
             let code = match target.as_str() {
                 "$fs_predeclare_local_lexical" => {
                     vec![W::i32_const(UNINITIALIZED), W::ref_i31(), W::local_set(local(id))]
                 }
-                "$declare_variable" => [args[2].clone(), vec![W::local_set(local(id))]].concat(),
+                "$declare_variable" => [args[2].to_vec(), vec![W::local_set(local(id))]].concat(),
                 "$get_variable" | "$get_variable_for_typeof" | "$fs_get_binding_reference" => check(READ),
                 "$assign_variable" | "$fs_put_binding_reference" => {
                     let helper = if *kind == CONST { CONST_WRITE } else { WRITE };
-                    [args[2].clone(), check(helper), vec![W::local_set(local(id))]].concat()
+                    [args[2].to_vec(), check(helper), vec![W::local_set(local(id))]].concat()
                 }
                 // The reference is never consulted: its reads and writes
                 // become local accesses too.
@@ -175,7 +172,9 @@ pub(crate) fn promote(
                 // Lexical bindings are not deletable.
                 _ => vec![W::i32_const(0), W::ref_i31()],
             };
-            cursor.replace_current_call_with_arguments(code);
+            let consumed = args.iter().map(|argument| argument.len()).sum();
+            rewriter.replace_tail(consumed, code);
+            None
         });
         let locals: BTreeSet<String> = ids.keys().map(|id| local(*id)).collect();
         let function = module.get_function_mut(name).unwrap();

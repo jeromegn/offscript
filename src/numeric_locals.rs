@@ -2414,7 +2414,13 @@ pub(crate) fn optimize(
         let outcomes = crate::parallel::map(jobs, |(name, locals, returns, body)| {
             let input = body.into_list();
             let result = match context.analyze(&locals, returns, &input, None, false, false, None) {
-                Ok(outcome) => Ok(outcome.map_output(Owned::from_list)),
+                Ok(outcome) => {
+                    // The analysis may reuse unchanged child lists. Release
+                    // the input before detaching the output, avoiding deep
+                    // copies of children shared only with this dead input.
+                    drop(input);
+                    Ok(outcome.map_output(Owned::from_list))
+                },
                 Err(reason) => Err((reason, Owned::from_list(input))),
             };
             (name, result)

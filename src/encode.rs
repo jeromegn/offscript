@@ -622,7 +622,7 @@ pub(crate) fn encode(
     data: &[Segment<'_>],
     release: bool,
 ) -> Result<Vec<u8>> {
-    if functions.len() >= 4096 && !check() && !crate::wasm_names::keep_all()
+    if functions.len() >= 16_384 && !check() && !crate::wasm_names::keep_all()
         && std::env::var_os("FERROSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
     {
         return streaming(declarations, functions, data);

@@ -2264,15 +2264,20 @@ fn link_independent_script<T:crate::embedding::Host>(
     let index = global_i32(store, runtime, "fs_unit_index_offset")? as usize;
     let slots = global_i32(store, runtime, "fs_unit_index_size")? as usize;
     let indexed = global_i32(store, runtime, "fs_unit_index_count")? as u32;
+    let indexed_slots = if indexed == count { slots } else { 0 };
+    // Unoptimized runtimes have no guest hash index. Build one host lookup
+    // for that fallback rather than performing a full scan for every name.
+    let unindexed = if indexed_slots == 0 && count != 0 { Some(link_names(store,runtime,memory)?) } else { None };
+    let fallback: Option<std::collections::HashMap<&[u8],u32>> = unindexed.as_ref().map(|names| names.iter().map(|(at,text)|(text.as_slice(),*at)).collect());
     let existing = CanonicalNames { data: memory.data(&*store), table: table as usize, count: count as usize,
-        index, slots: if indexed == count { slots } else { 0 } };
+        index, slots: indexed_slots };
     let mut addresses=Vec::with_capacity(unit.names.len());let mut added=Vec::new();
     let mut virtual_added=Vec::new();
     for (offset,text) in &unit.names {
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
         ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=unit.data.len()),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
-        let resolved=existing.find(text, name_hash(text))?.unwrap_or(physical);
+        let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,name_hash(text))? }.unwrap_or(physical);
         addresses.push((*offset,resolved,text.len() as u32));
         if resolved==physical {added.push((physical,text.as_slice()));virtual_added.push((*offset,text.as_slice()));}
     }
