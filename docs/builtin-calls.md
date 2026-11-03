@@ -8,6 +8,29 @@ cached script). Per-operation rows are instructions per iteration of
 (test262-profile build; its Wasm is the release build's). Workload rows are
 per iteration (N iterations minus zero), release builds.
 
+## Summary
+
+Release builds of trunk `b14156e7` and of this branch, instructions per
+iteration (N iterations minus zero, unit mode, CPU 24):
+
+| Workload | Trunk | Branch | Change |
+| --- | ---: | ---: | ---: |
+| `micro-strings` | 212.4 M | 103.3 M | -51.4% |
+| `app-text` | 2,377 M | 1,647 M | -30.7% |
+| `app-templating` | 1,426 M | 1,172 M | -17.8% |
+| `app-mapset` | 1,377 M | 1,223 M | -11.1% |
+| `app-json` | 4,481 M | 4,080 M | -9.0% |
+| `tooling-acorn` | 4,898 M | 4,751 M | -3.0% |
+| `tooling-babel-parser` | 7,047 M | 6,894 M | -2.2% |
+| `tooling-esprima` | 6,997 M | 6,902 M | -1.4% |
+
+`scripts/perf-gate.py` against trunk (CPUs 16-17): workload instructions
+richards -9.6%, crypto -3.1%, splay -2.1%, navier-stokes -1.2%, deltablue
+-0.6%, raytrace -0.4%; compile instructions -0.2%, outputs -0.1%,
+`string-append.scaling` 4.02. A first run at load average 78 failed on
+`richards.score` (-33.9% with 9.6% fewer instructions, while splay's score
+rose 52%); the rerun at load 9-22 passed (richards +7.3%).
+
 ## Map and Set methods
 
 `fs_collection_method` and `fs_collection_getter` installed Map's and Set's
