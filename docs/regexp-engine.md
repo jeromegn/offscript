@@ -14,7 +14,7 @@ literals at compile time. It builds for `wasm32-unknown-unknown` unchanged:
 
 ```sh
 rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
-scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~253 KB)
+scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~347 KB)
 scripts/build-regex-engine.sh --names   # the same code with a name section, for profiling
 ```
 
@@ -32,7 +32,7 @@ engine leaves off: it checked the budget at every backtracker step.
 `crates/regex-engine` is a standalone workspace (its own `Cargo.lock`) whose
 `cdylib` exports nine C-ABI functions over buffers in its own linear memory
 (`lib.rs`). Its build uses `std` for the dlmalloc allocator, `panic = "abort"`,
-LTO and `opt-level = "z"`; the module imports nothing. The prebuilt binary is
+LTO and `opt-level = 3` (below); the module imports nothing. The prebuilt binary is
 checked in so ordinary builds need no Wasm target.
 
 Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
@@ -149,7 +149,7 @@ literal characters that are each one code unit (no surrogates in Unicode
 mode) is one `Units` instruction, compared as a slice in either direction; a
 bracket keeps a bitmap of the code points below 256 (inversion applied) so
 the common case does not binary-search its intervals; and the backtrack
-stack's push is inlined, since the size-optimized build (`opt-level = "z"`)
+stack's push is inlined, since the size-optimized build (`opt-level = "z"`, used then)
 otherwise called `Vec::push` for every alternative and capture (6-9% of the
 samples).
 
@@ -173,8 +173,28 @@ vectors and allocation-free lookarounds to 3.803 / 1.598 / 2.021 G; the
 `Units` instruction and the bracket bitmap changed little: they mostly run
 after the predicate has found the candidate); four subject buffers and the
 range appends to 2.935 / 1.039 / 2.005 G; the protector to 2.529 / 1.012 /
-1.989 G. The engine stays size-optimized: rebuilt at `opt-level` 2 or 3 it
-measured 5-10% fewer instructions on these workloads for 80-95 KB more code.
+1.989 G.
+
+The engine is built at `opt-level` 3 rather than `"z"`. Each level, on the
+workloads that use RegExp (release CLIs, user-space instructions per
+iteration, `scripts/bench.py run`; the engine alone changed):
+
+| Workload | `"z"` | `"s"` | 2 | 3 |
+| --- | ---: | ---: | ---: | ---: |
+| `octane-regexp` | 2.530 G | 2.413 G (-4.7%) | 2.362 G (-6.6%) | 2.315 G (-8.5%) |
+| `tooling-marked` | 0.980 G | 0.937 G (-4.4%) | 0.923 G (-5.9%) | 0.877 G (-10.6%) |
+| `app-text` | 1.256 G | 1.213 G (-3.5%) | 1.187 G (-5.5%) | 1.174 G (-6.6%) |
+| `app-templating` | 0.649 G | 0.642 G (-1.1%) | 0.635 G (-2.1%) | 0.634 G (-2.2%) |
+| `tooling-postcss` | 2.097 G | 2.091 G (-0.3%) | 2.086 G (-0.5%) | 2.085 G (-0.6%) |
+| engine Wasm | 252,629 B | 271,746 B | 331,085 B | 344,278 B |
+| engine native code (`.cwasm`) | 671,680 B | 665,920 B | 770,048 B | 814,352 B |
+
+Summed over the five workloads, level 3 saves 0.428 G instructions per
+iteration for 91.6 KB of Wasm (4.7 M per KB), level 2 0.319 G for 78.5 KB
+(4.1 M per KB); `"s"` saves the most per byte (11.3 M per KB) but less in
+total. Only programs that use RegExp carry the engine: whole modules link it
+only when reachable, and the runtime loads it on first use
+(docs/lazy-engines.md).
 
 The parser chained a pattern's alternatives to the right, `Alt(a, Alt(b,
 ...))`, and the IR passes (walker, optimizer, emitter, the tree's drop)
@@ -300,9 +320,11 @@ data, decoding RGI_Emoji from the six emoji properties it is the union of
 saved 16 KB more, and giving the generic parser one iterator type saved 22 KB
 of code, and one backtracker for Unicode and code-unit patterns 11 KB more.
 The start predicates, scratch reuse, `Units`, bracket bitmaps and larger
-cache grew it from 242,865 to 252,629 bytes (code 156,584 to 165,519).
+cache grew it from 242,865 to 252,629 bytes (code 156,584 to 165,519), and
+`opt-level` 3 to 347,068 bytes (code 262,429).
 Its memory starts at 6 pages: a 256 KiB shadow stack (the parser
-and IR passes recurse at most 256 levels; matching is iterative) and 85 KB of
+recurses at most 256 levels and the IR passes at most 1,536, above;
+matching is iterative) and 85 KB of
 data, which instantiation copies.
 
 The output growth exceeds the 2% gate and needs explicit approval. Wasmtime
