@@ -10,6 +10,7 @@ mod benchmark;
 mod binding_report;
 mod bindings;
 mod instruction_facts;
+mod intrinsics;
 mod function_pipeline;
 mod environments;
 mod bounds;

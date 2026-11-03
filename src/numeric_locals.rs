@@ -929,7 +929,8 @@ impl Pass<'_> {
             let literal = matches!(w, W::Call(name) if name == "$new_number")
                 && matches!(groups[args[0].producer].as_slice(), [W::F64Const(_)]);
             let mut alias_producer = None;
-            let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value");
+            let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
+                || jawsm::intrinsics::split_name(name).is_some());
             match w {
                 W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
                     known_true = true;
@@ -1199,6 +1200,21 @@ impl Pass<'_> {
                         code = vec![W::call("$fs_number_rem"), W::call("$new_number")];
                         self.stats.arithmetic += 1;
                         self.stats.direct += 1;
+                    } else if self.rewrite
+                        && let Some(unboxed) = jawsm::intrinsics::by_helper(name)
+                            .filter(|intrinsic| intrinsic.helper == name.as_str())
+                            .and_then(|intrinsic| intrinsic.unboxed)
+                        && args.len() > 2
+                        && args[2..].iter().all(|value| value.number && !value.undefined)
+                    {
+                        // A call-site intrinsic (src/intrinsics.rs) whose
+                        // arguments are proven Numbers takes them unboxed;
+                        // only its slow path boxes them.
+                        for value in &args[2..] {
+                            self.unbox(*value, &mut groups);
+                        }
+                        code = vec![W::call(unboxed)];
+                        self.stats.removed_boxes += args.len() - 2;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
                         // cannot invoke user code. Retain the exact integer
@@ -2599,7 +2615,10 @@ pub(crate) fn optimize(
         add(module, helper.function());
     }
     for name in needed_elements {
-        module.add_function(crate::element_reads::function(name));
+        // Intrinsics' split variants are the runtime's (src/intrinsics.rs).
+        if module.get_function(name.trim_start_matches('$')).is_none() {
+            module.add_function(crate::element_reads::function(name));
+        }
     }
     for (name, mask) in needed_bitwise {
         add(module, bitwise_helper(&name, mask));

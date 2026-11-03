@@ -3076,27 +3076,72 @@ pub fn generate_module() -> WatModule {
             return ref_test!(value, null) || ref_test!(value, Number);
         }
 
+        // Array_push's case of one value onto an Array of plain storage: the
+        // new length, or -1 (before any change) when the general algorithm
+        // must run. Also the push intrinsic's (src/intrinsics.rs).
+        fn fs_array_push_one(array: Array, value: anyref) -> i32 {
+            let length: i32 = array.length;
+            if length == 2147483647 || !fs_array_plain_storage(array) { return -1; }
+            let numbers: Nullable<F64Array> = array.numbers;
+            if !ref_test!(numbers, null) {
+                if ref_test!(value, Number) {
+                    let pushed: f64 = (value as Number).value;
+                    if length < len!(numbers) {
+                        array.length = length + 1;
+                    } else {
+                        fs_numbers_set_length(array, length + 1);
+                        numbers = array.numbers;
+                    }
+                    if pushed != pushed { pushed = fs_number_cell(pushed); }
+                    numbers[length] = pushed;
+                    return length + 1;
+                }
+                fs_array_box_numbers(array);
+            }
+            let elements: AnyrefArray = array.array;
+            // Cells past the length are always holes, so appending within
+            // the capacity only raises the length.
+            if length < len!(elements) {
+                array.length = length + 1;
+            } else {
+                array_set_length(array, length + 1);
+                elements = array.array;
+            }
+            elements[length] = value;
+            return length + 1;
+        }
+
+        // Array_pop's case of an Array whose length is writable: its last
+        // element, or fs_inherited_miss (before any change) when the general
+        // algorithm must run. Also the pop intrinsic's (src/intrinsics.rs).
+        fn fs_array_pop_plain(array: Array) -> anyref {
+            let length: i32 = array.length;
+            if (array.length_writable & 7) == 1 {
+                if length == 0 { return null; }
+                let value: anyref = fs_array_cell(array, length - 1);
+                // A populated last cell is an own configurable data element.
+                if !is_empty(value) || fs_array_plain_hole_safe(array) {
+                    if is_empty(value) { value = null; }
+                    array_set_length(array, length - 1);
+                    return value;
+                }
+            }
+            return fs_inherited_miss;
+        }
+
         fn Array_push(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, Array) {
                 let array: Array = this as Array;
                 let length: i32 = array.length;
                 let count: i32 = len!(arguments);
+                if count == 1 {
+                    let pushed: i32 = fs_array_push_one(array, arguments[0]);
+                    if pushed >= 0 { return new_number(pushed as f64); }
+                }
                 if count <= 2147483647 - length && fs_array_plain_storage(array) {
                     let numbers: Nullable<F64Array> = array.numbers;
                     if !ref_test!(numbers, null) {
-                        if count == 1 && ref_test!(arguments[0], Number) {
-                            let pushed: f64 = (arguments[0] as Number).value;
-                            if length < len!(numbers) {
-                                array.length = length + 1;
-                            } else {
-                                fs_numbers_set_length(array, length + 1);
-                                numbers = array.numbers;
-                            }
-                            if pushed != pushed { pushed = fs_number_cell(pushed); }
-                            numbers[length] = pushed;
-                            return new_number((length + 1) as f64);
-                        }
                         if fs_numbers_append(array, arguments) { return new_number((length + count) as f64); }
                         fs_array_box_numbers(array);
                     }
@@ -3161,18 +3206,9 @@ pub fn generate_module() -> WatModule {
         fn Array_pop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, Array) {
-                let array: Array = this as Array;
-                let length: i32 = array.length;
-                if (array.length_writable & 7) == 1 {
-                    if length == 0 { return null; }
-                    let value: anyref = fs_array_cell(array, length - 1);
-                    // A populated last cell is an own configurable data element.
-                    if !is_empty(value) || fs_array_plain_hole_safe(array) {
-                        if is_empty(value) { value = null; }
-                        array_set_length(array, length - 1);
-                        return value;
-                    }
-                }
+                let value: anyref = fs_array_pop_plain(this as Array);
+                if !ref_test!(value, Number) { return value; }
+                if !((value as Number) == fs_inherited_miss) { return value; }
             }
             return fs_array_generic(scope, this, arguments);
         }

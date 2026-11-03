@@ -449,6 +449,7 @@ fn unit_baseline_from(
     let (forwarding, scalar) = call_options(variant, options);
     if scalar {
         crate::call_arguments::install_stub(&mut module);
+        crate::intrinsics::install_stubs(&mut module);
     }
     let bytes = unhex(&manifest.name_bytes)?;
     let mut at = 0;
