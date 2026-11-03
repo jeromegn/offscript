@@ -18,6 +18,7 @@ mod call_arguments;
 mod call_protocol;
 mod construction;
 mod collections;
+mod equality;
 #[cfg(test)]
 mod compact_properties;
 pub mod conformance;

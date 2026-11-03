@@ -39,6 +39,14 @@ use crate::type_hints::PROTOCOL_GLOBALS;
 /// The marker bit in `Function.strict` (bits 0..4 are taken, 8..31 hold the
 /// realm tag; see `call_arguments::frontend`).
 pub(crate) const PLAIN: i32 = 32;
+/// With `PLAIN`, marks a built-in whose body cannot read the strictness
+/// global either (`global_strict_mode`, which `PROTOCOL_GLOBALS` leaves
+/// out: marked bodies may read it, so the frontends switch it for them). Its
+/// result does not depend on the caller's strictness, so the frontends call
+/// it directly from strict and sloppy code alike instead of switching the
+/// strictness around the call (`fs_call_scalar_flip`).
+pub(crate) const AGNOSTIC: i32 = 64;
+const STRICTNESS: &str = "$global_strict_mode";
 
 const RECEIVER: &str = "$fs_sloppy_receiver_ref";
 /// The call budget (docs/stack-overflow.md), and the local that holds a
@@ -71,6 +79,8 @@ pub(crate) struct Stats {
     pub sites: usize,
     /// Built-ins (created by the runtime's install code) marked.
     pub builtins: usize,
+    /// Marked built-ins that are also strictness-agnostic (`AGNOSTIC`).
+    pub agnostic: usize,
     /// Call sites that call a marked function directly when its check holds.
     pub direct: usize,
 }
@@ -98,6 +108,11 @@ struct Facts {
     observes: bool,
     /// Writes one: one of the protocol's own functions.
     sets: bool,
+    /// Reads the strictness global (`STRICTNESS`).
+    reads_strictness: bool,
+    /// Writes it: the protocol's functions and the flip save, set and
+    /// restore it, so their callees never see the caller's.
+    sets_strictness: bool,
     /// Direct callees, as indices into the module's functions.
     callees: Vec<usize>,
 }
@@ -120,6 +135,11 @@ struct Graph {
     facts: Vec<Facts>,
     /// Whether each function can observe the protocol's state for its caller.
     observer: Vec<bool>,
+    /// Whether running each function can read the caller's strictness: it
+    /// reads `STRICTNESS`, or a direct callee can, and it does not set it
+    /// itself (the frontends' reads only choose how to call: their callees
+    /// run with their own strictness, or are agnostic).
+    strictness: Vec<bool>,
     /// Whether each function is called directly by another one.
     called: Vec<bool>,
 }
@@ -145,11 +165,36 @@ impl Graph {
             })
             .collect();
         let mut observer = vec![false; functions.len()];
+        let mut strictness = vec![false; functions.len()];
+        let mut strictness_callers = vec![Vec::new(); functions.len()];
         let mut callers = vec![Vec::new(); functions.len()];
         let mut direct = vec![false; functions.len()];
         for own in &facts {
             for &callee in &own.callees {
                 direct[callee] = true;
+            }
+        }
+        for (i, function) in functions.iter().enumerate() {
+            let own = &facts[i];
+            if !own.sets_strictness && !DISPATCHERS.contains(&function.name.as_str()) {
+                strictness[i] = own.reads_strictness;
+                for &callee in &own.callees {
+                    strictness_callers[callee].push(i);
+                }
+            }
+        }
+        for name in imported {
+            if let Some(&i) = index.get(name) {
+                strictness[i] = true;
+            }
+        }
+        let mut pending: Vec<usize> = (0..functions.len()).filter(|&i| strictness[i]).collect();
+        while let Some(i) = pending.pop() {
+            for &caller in &strictness_callers[i] {
+                if !strictness[caller] {
+                    strictness[caller] = true;
+                    pending.push(caller);
+                }
             }
         }
         for (i, function) in functions.iter().enumerate() {
@@ -181,7 +226,7 @@ impl Graph {
         }
         let scalar_functions = functions.iter().zip(&facts)
             .filter(|(_, facts)| facts.scalar_calls).map(|(function, _)| function.name.clone()).collect();
-        Graph { index, facts, observer, called: direct, scalar_functions }
+        Graph { index, facts, observer, strictness, called: direct, scalar_functions }
     }
 
     /// Whether running `body` (a function name without `$`) can observe the
@@ -191,6 +236,11 @@ impl Graph {
     }
 
     fn own(&self, body: &str) -> Option<&Facts> { self.index.get(&format!("${body}")).map(|&i| &self.facts[i]) }
+
+    /// Whether running `body` can read its caller's strictness.
+    fn reads_strictness(&self, body: &str) -> bool {
+        self.index.get(&format!("${body}")).is_none_or(|&i| self.strictness[i])
+    }
 
     fn observes(&self, body: &str) -> bool {
         let Some(&i) = self.index.get(&format!("${body}")) else {
@@ -218,6 +268,8 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usiz
             _ => {}
         }
         match w {
+            W::GlobalGet(g) if g == STRICTNESS => facts.reads_strictness = true,
+            W::GlobalSet(g) if g == STRICTNESS => facts.sets_strictness = true,
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
@@ -269,6 +321,13 @@ fn raw(text: &str, index: &HashMap<String, usize>, imported: &BTreeSet<String>, 
                 }
             }
             "global.get" | "global.set" => {
+                if tokens.peek() == Some(&STRICTNESS) {
+                    if token == "global.get" {
+                        facts.reads_strictness = true;
+                    } else {
+                        facts.sets_strictness = true;
+                    }
+                }
                 if tokens.peek().is_some_and(|name| PROTOCOL_GLOBALS.contains(name)) {
                     if token == "global.get" {
                         facts.observes = true;
@@ -411,6 +470,7 @@ pub(crate) fn mark(
     if imported.contains("$fs_sloppy_receiver") || graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
         anyhow::bail!("the sloppy receiver conversion observes the call protocol");
     }
+    let mut agnostic = BTreeSet::new();
     for (code, plain) in builtins.iter_mut() {
         let body = usize::try_from(*code)
             .ok()
@@ -418,10 +478,15 @@ pub(crate) fn mark(
             .and_then(|name| executed(&graph, name));
         *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
         if *plain {
-            counted.insert(body.unwrap());
+            let body = body.unwrap();
+            if !graph.reads_strictness(&body) {
+                agnostic.insert(*code);
+            }
+            counted.insert(body);
         }
         stats.builtins += usize::from(*plain);
     }
+    stats.agnostic = agnostic.len();
     // Marked functions skip fs_call_explicit, which counts calls: they count
     // themselves (docs/stack-overflow.md), once every pass that moves code
     // has run (`landing_pads`). The level's local marks them until then.
@@ -431,7 +496,7 @@ pub(crate) fn mark(
             .unwrap()
             .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
     }
-    stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins));
+    stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins, &agnostic));
     for body in receivers {
         let function = module.get_function_mut(&body).unwrap();
         let this = function.params[1].0.clone().unwrap();
@@ -469,7 +534,7 @@ pub(crate) fn mark(
     Ok(stats)
 }
 
-fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
+fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>, agnostic: &BTreeSet<i32>) -> usize {
     let mut count = 0;
     // Patch saved locations directly; ordinary sites only change a constant.
     // Builtin insertions run backwards within each list so offsets stay valid.
@@ -482,7 +547,8 @@ fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i3
                     *strict |= bits; count += 1;
                 }
             } else if builtins.get(&site.code) == Some(&true) {
-                list.insert(site.at + site.builtin_after + 1, W::call("$fs_plain_builtin"));
+                let mark = if agnostic.contains(&site.code) { "$fs_agnostic_builtin" } else { "$fs_plain_builtin" };
+                list.insert(site.at + site.builtin_after + 1, W::call(mark));
             }
         }
     }
@@ -1036,8 +1102,11 @@ fn creation(window: &[W]) -> Option<(i32, i32)> {
 
 /// A built-in's creation by the runtime: `i32.const code`, `ref.null any`,
 /// `call $new_function`, then `fs_named_builtin` or `fs_lazy_builtin` with
-/// two constants. Both set bit 0 of `builtin`: no receiver conversion, as in
-/// `fs_call_explicit`. Returns the code and the position of that call.
+/// two constants, or Map's and Set's `fs_collection_method` (one constant;
+/// it calls `fs_lazy_builtin` and installs the method) or
+/// `fs_collection_getter` (none). Each sets bit 0 of `builtin`: no receiver
+/// conversion, as in `fs_call_explicit`, and returns the function. Returns
+/// the code and the position of that call.
 fn builtin(window: &[W]) -> Option<(i32, usize)> {
     match window {
         [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::I32Const(_), W::Call(with), ..]
@@ -1045,6 +1114,16 @@ fn builtin(window: &[W]) -> Option<(i32, usize)> {
                 && matches!(with.as_str(), "$fs_named_builtin" | "$fs_lazy_builtin") =>
         {
             Some((*code, 5))
+        }
+        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::Call(with), ..]
+            if new == "$new_function" && with == "$fs_collection_method" =>
+        {
+            Some((*code, 4))
+        }
+        [W::I32Const(code), W::RefNull(_), W::Call(new), W::Call(with), ..]
+            if new == "$new_function" && with == "$fs_collection_getter" =>
+        {
+            Some((*code, 3))
         }
         _ => None,
     }
@@ -1165,7 +1244,7 @@ mod tests {
         for plain in builtins.values_mut() {*plain=true;}
         let marks=sites.keys().map(|&code|(code,PLAIN)).collect();
         let reference=expected.function_keys().into_iter().map(|key|patch(&mut expected.get_function_by_key_unchecked_mut(key).body.borrow_mut(),&marks,&builtins)).sum::<usize>();
-        assert_eq!(patch_saved(&graph,&marks,&builtins),reference);
+        assert_eq!(patch_saved(&graph,&marks,&builtins,&BTreeSet::new()),reference);
         assert_eq!(actual.to_string(),expected.to_string());
     }
 

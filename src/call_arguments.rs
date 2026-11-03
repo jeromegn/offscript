@@ -550,6 +550,9 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
     // its bit 0 then says whether the strictness differs (bits 1..4 are the
     // callee's other flags).
     let mask = !(0xff ^ plain);
+    // Bit 6 of `strict` is the callee's own `AGNOSTIC` bit: no other operand
+    // of the xor has it.
+    let flip_bits = 1 | crate::call_protocol::AGNOSTIC;
     // Small enough for Wasmtime to inline at call sites: sloppy marked
     // callees convert their own receiver (`call_protocol`), and every exit
     // is a tail call.
@@ -588,9 +591,12 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
              {arguments}
              return_call $fs_call_scalar_explicit
            end
+           ;; Only the strictness differs, and the callee is not agnostic.
            local.get $strict
-           i32.const 1
+           i32.const {flip_bits}
            i32.and
+           i32.const 1
+           i32.eq
            if
              local.get $function
              local.get $this

@@ -18,6 +18,11 @@
   var lowercaseScalar = __es.lowercase_scalar;
   var lowercaseExpansionLength = __es.lowercase_expansion_length;
   var lowercaseExpansionValue = __es.lowercase_expansion_value;
+  // String.prototype.toUpperCase and toLowerCase are native built-ins
+  // (String_toUpperCase in vendor/jawsm/src/wasm.rs) that map strings of
+  // units below 0x100 mapping within one byte, and call the functions below
+  // with the converted string as receiver for the rest.
+  var caseMethod = JAWSM.StringCaseMethod;
 
   function codeAt(string, index) {
     return callFunction(charCodeAt, string, index);
@@ -188,6 +193,9 @@
     return writer === undefined ? input :
       writer.finish(callFunction(stringSlice, input, runStart, length));
   }}).toLowerCase;
+
+  toUpperCase = caseMethod(0, toUpperCase);
+  toLowerCase = caseMethod(1, toLowerCase);
 
   // No locale-specific tailoring is implemented, so the locale-sensitive
   // methods use the default mappings (the locales argument is ignored).

@@ -880,6 +880,8 @@ pub fn generate_module() -> WatModule {
         static fs_empty_interned_strings: InternedStringArray = [];
         static fs_empty_property_entries: PropertyEntriesArray = [];
         static fs_empty_string_array: StringArray = [];
+        static fs_empty_case_bytes: StringBytes = [];
+        static mut fs_typeof_names: AnyrefArray = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
         // The `values` of a dictionary map that is never indexed.
@@ -3972,6 +3974,46 @@ pub fn generate_module() -> WatModule {
             return fs_named_builtin(new_function(closure, Array_sort, null), data!("sort"), 1);
         }
 
+        // (kind, general): String.prototype.toUpperCase (kind 0) or
+        // toLowerCase (1), whose general mapping is the prelude's `general`
+        // (src/ecmascript/case_mapping.js).
+        fn JAWSM_StringCaseMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let kind: i32 = (first_argument_or_null(arguments) as Number).value as i32;
+            let closure: Scope = new_scope(null);
+            closure.entries = [second_argument_or_null(arguments); 1];
+            if kind == 0 { return fs_named_builtin(new_function(closure, String_toUpperCase, null), data!("toUpperCase"), 0); }
+            return fs_named_builtin(new_function(closure, String_toLowerCase, null), data!("toLowerCase"), 0);
+        }
+
+        fn String_toUpperCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toUpperCase called on null or undefined")));
+            }
+            return fs_string_case(scope, this, 1);
+        }
+
+        fn String_toLowerCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toLowerCase called on null or undefined")));
+            }
+            return fs_string_case(scope, this, 0);
+        }
+
+        // The default case mapping of ToString(this): in Wasm when every unit
+        // maps to one unit below 0x100 (fs_string_case_fast), otherwise by
+        // the general mapping (the scope's first entry) with the converted
+        // string as its receiver, so ToString runs once.
+        fn fs_string_case(scope: Scope, this: anyref, upper: i32) -> anyref {
+            let input: anyref = this;
+            if !ref_test!(input, String) && !ref_test!(input, StaticString) { input = ToString(this); }
+            let mapped: anyref = fs_string_case_fast(input, upper);
+            if !ref_test!(mapped, null) { return mapped; }
+            let entries: EntriesArray = scope.entries;
+            return fs_call_explicit(entries[0] as Function, input, create_arguments_0(), null);
+        }
+
         fn Array_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = ToObject(this);
@@ -6617,7 +6659,24 @@ pub fn generate_module() -> WatModule {
 
             if ref_test!(prototype, null) { new_instance.own_prototype = get_property_value(constructor, data!("prototype")); }
             else { new_instance.own_prototype = prototype; }
-            set_property_value(new_instance, data!("constructor"), constructor);
+            // As in a sloppy built-in (the protocol runs them sloppy), a
+            // rejected assignment leaves the error without its own property,
+            // whatever the strictness of the code the error comes from: the
+            // error then does not depend on it (src/call_protocol.rs,
+            // AGNOSTIC), and a strict caller does not throw again while
+            // making this error.
+            let previous_strict: i32 = global_strict_mode;
+            global_strict_mode = 0;
+            try {
+                set_property_value(new_instance, data!("constructor"), constructor);
+            } catch(JSException, exception: anyref) {
+                global_strict_mode = previous_strict;
+                throw!(JSException, exception);
+            } catch(GeneratorReturn, return_value: anyref) {
+                global_strict_mode = previous_strict;
+                throw!(GeneratorReturn, return_value);
+            }
+            global_strict_mode = previous_strict;
 
             return new_instance;
         }
@@ -21562,6 +21621,93 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // The default case mapping of a string whose units are all below
+        // 0x100 and map to one unit below 0x100: every such lowercase
+        // mapping, and every uppercase one but those of µ (to U+039C), ß (to
+        // "SS") and ÿ (to U+0178). Returns the input when no unit changes,
+        // the mapped one-byte string, or null for the general mapping
+        // (src/ecmascript/case_mapping.js), which then starts over.
+        fn fs_string_case_fast(input: anyref, upper: i32) -> anyref {
+            if ref_test!(input, StaticString) {
+                let literal: StaticString = input as StaticString;
+                let units: StringBytes = fs_memory_bytes(literal.offset, literal.length);
+                if len!(units) != literal.length { return null; }
+                let mapped: anyref = fs_bytes_case_fast(units, 0, literal.length, upper);
+                if ref_test!(mapped, null) { return null; }
+                if ref_test!(mapped, String) { return mapped; }
+                return input;
+            }
+            let text: String = input as String;
+            let data: anyref = fs_string_flat(text);
+            if !ref_test!(data, StringBytes) { return null; }
+            let result: anyref = fs_bytes_case_fast(data as StringBytes, text.info & FS_STRING_START, text.length, upper);
+            if ref_test!(result, String) || ref_test!(result, null) { return result; }
+            return input;
+        }
+
+        // The units of a literal as one-byte storage, or an empty array when
+        // one is 0x100 or more.
+        fn fs_memory_bytes(offset: i32, length: i32) -> StringBytes {
+            let units: StringBytes = [0; length];
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = memory::<u16>[offset + i * 2];
+                if code >= 256 { return fs_empty_case_bytes; }
+                units[i] = code;
+                i += 1;
+            }
+            return units;
+        }
+
+        // fs_string_case_fast over one-byte units: the mapped String, null
+        // to take the general mapping, or a Number (fs_inherited_miss) when
+        // no unit changes.
+        fn fs_bytes_case_fast(bytes: StringBytes, offset: i32, length: i32, upper: i32) -> anyref {
+            // The units that change: [low, low + 26) and [high, high + 31)
+            // but `skip` (× or ÷); each maps to itself xor 32.
+            let low: i32 = 65;
+            let high: i32 = 192;
+            if upper { low = 97; high = 224; }
+            let low_end: i32 = low + 26;
+            let high_end: i32 = high + 31;
+            let skip: i32 = high + 23;
+            let bits: i32 = 0;
+            let i: i32 = 0;
+            let code: i32 = 0;
+            // The unchanged prefix.
+            while i < length {
+                code = bytes[offset + i];
+                if code >= low {
+                    if code < low_end { break; }
+                    if upper {
+                        if code == 181 || code == 223 || code == 255 { return null; }
+                    }
+                    if code >= high && code < high_end && code != skip { break; }
+                }
+                bits = bits | code;
+                i += 1;
+            }
+            if i == length { return fs_inherited_miss; }
+            let output: StringBytes = [0; length];
+            if i > 0 { array_copy(StringBytes, StringBytes, output, 0, bytes, offset, i); }
+            while i < length {
+                code = bytes[offset + i];
+                bits = bits | code;
+                if code >= low {
+                    if code < low_end { code = code ^ 32; }
+                    else {
+                        if upper {
+                            if code == 181 || code == 223 || code == 255 { return null; }
+                        }
+                        if code >= high && code < high_end && code != skip { code = code ^ 32; }
+                    }
+                }
+                output[i] = code;
+                i += 1;
+            }
+            return fs_string_wrap(output, length, bits < 128);
+        }
+
         fn fs_string_alloc(length: i32, two_byte: i32) -> anyref {
             if two_byte {
                 let chars: StringChars = [0; length];
@@ -27613,12 +27759,15 @@ pub fn generate_module() -> WatModule {
             return method;
         }
 
-        fn fs_collection_getter(target: Object, name: i32, getter_name: i32, callable: Function) {
+        // Returns the getter, which src/call_protocol.rs marks after this
+        // call when its body cannot observe the call protocol.
+        fn fs_collection_getter(target: Object, name: i32, getter_name: i32, callable: Function) -> Function {
             let getter: Function = fs_lazy_builtin(callable, getter_name, 0);
             set_property(target, name, Property {
                 value: AccessorMethod { get: getter, set: null },
                 flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
+            return getter;
         }
 
         fn fs_collection_internal(callable: Function) -> Function {
@@ -32568,6 +32717,13 @@ pub fn generate_module() -> WatModule {
             return callable;
         }
 
+        // A plain built-in whose body cannot read the strictness either
+        // (bit 6): the frontends call it directly from strict code too.
+        fn fs_agnostic_builtin(callable: Function) -> Function {
+            callable.strict = callable.strict | 96;
+            return callable;
+        }
+
         // The scalar call frontend's cold exit (src/call_arguments.rs).
         fn fs_throw_not_callable() -> anyref {
             throw!(JSException, fs_not_callable_error());
@@ -32595,8 +32751,10 @@ pub fn generate_module() -> WatModule {
             // Called in its own realm (tag, bits 8..31) by code of its own
             // strictness (bit 0), it needs none of fs_call_explicit's globals,
             // so it runs without them and without a try region. A sloppy one
-            // converts its own receiver. -223 keeps bits 0, 5 and 8..31.
-            if ((function.strict ^ (fs_realm_tag | 32 | global_strict_mode)) & -223) == 0 {
+            // converts its own receiver. -224 keeps bits 5 and 8..31; a
+            // strictness-agnostic built-in (bit 6) runs in either.
+            let mismatch: i32 = function.strict ^ (fs_realm_tag | 32 | global_strict_mode);
+            if (mismatch & -224) == 0 && (mismatch & 65) != 1 {
                 if (function.builtin & (1 << 31)) != 0 {
                     current_this = function.this;
                 }
@@ -33800,7 +33958,33 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // src/equality.rs replaces this with its WAT, which compares
+        // references, Numbers and strings itself and calls the general
+        // comparison below for BigInts.
         fn strict_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            return fs_strict_equal_general(arg1, arg2);
+        }
+
+        // `x === null` (immediate 2), `x === true` (1) or `x === false`
+        // (0) without the general comparison: those values are the i31
+        // immediates and nothing else.
+        fn fs_is_immediate(value: anyref, immediate: i32) -> i32 {
+            if ref_test!(value, null) { return 0; }
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32 == immediate; }
+            return 0;
+        }
+
+        // `x == null` and `x == undefined`: null, undefined, and what
+        // loose_equal makes equal to them (a host's [[IsHTMLDDA]] object,
+        // which is a Function).
+        fn fs_loose_nullish(value: anyref) -> i32 {
+            if ref_test!(value, null) { return 1; }
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32 == 2; }
+            if ref_test!(value, Function) { return loose_equal(value, null) as i32; }
+            return 0;
+        }
+
+        fn fs_strict_equal_general(arg1: anyref, arg2: anyref) -> i31ref {
             let mut i: i32 = 0;
             let mut len: i32 = 0;
             let str1: String;
@@ -34412,46 +34596,52 @@ pub fn generate_module() -> WatModule {
             return 1 as i31ref;
         }
 
-        fn type_of(arg: anyref) -> StaticString {
-            if ref_test!(arg, null) {
-                return new_static_string(data!("undefined"), 9);
-            }
-
+        // The kind of a value's typeof (FS_TYPEOF_*), the order in which
+        // fs_typeof_names holds their names.
+        fn fs_typeof_kind(arg: anyref) -> i32 {
+            if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 let val: i32 = arg as i31ref as i32;
-                if val == 0 || val == 1 {
-                    return new_static_string(data!("boolean"), 7);
-                }
-                if val == 2 {
-                    return new_static_string(data!("object"), 6);
-                }
-                return new_static_string(data!("undefined"), 9);
+                if val == 0 || val == 1 { return 2; }
+                if val == 2 { return 1; }
+                return 0;
             }
-
-            if ref_test!(arg, Number) {
-                return new_static_string(data!("number"), 6);
-            }
-
+            if ref_test!(arg, Number) { return 3; }
             if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) || ref_test!(arg, GlobalThis) {
-                return new_static_string(data!("object"), 6);
+                return 1;
             }
+            if ref_test!(arg, StaticString) || ref_test!(arg, String) { return 4; }
+            if ref_test!(arg, BigInt) { return 7; }
+            if ref_test!(arg, Symbol) { return 6; }
+            if ref_test!(arg, Function) { return 5; }
+            return 0;
+        }
 
-            if ref_test!(arg, StaticString) || ref_test!(arg, String) {
-                return new_static_string(data!("string"), 6);
+        // typeof's result: one shared literal per kind.
+        fn type_of(arg: anyref) -> StaticString {
+            if len!(fs_typeof_names) == 0 {
+                fs_typeof_names = [
+                    new_static_string(data!("undefined"), 9), new_static_string(data!("object"), 6),
+                    new_static_string(data!("boolean"), 7), new_static_string(data!("number"), 6),
+                    new_static_string(data!("string"), 6), new_static_string(data!("function"), 8),
+                    new_static_string(data!("symbol"), 6), new_static_string(data!("bigint"), 6)
+                ];
             }
+            let names: AnyrefArray = fs_typeof_names;
+            return names[fs_typeof_kind(arg)] as StaticString;
+        }
 
-            if ref_test!(arg, BigInt) {
-                return new_static_string(data!("bigint"), 6);
+        // `typeof x === name` without the string: whether x's typeof is the
+        // kind (FS_TYPEOF_*; -1 for a name typeof never returns). A Function's
+        // goes through type_of, which a host may extend (the Test262
+        // [[IsHTMLDDA]] object's is "undefined"): a Function's typeof is
+        // "function" (8 units) or "undefined".
+        fn fs_typeof_is(arg: anyref, kind: i32) -> i32 {
+            let actual: i32 = fs_typeof_kind(arg);
+            if actual == 5 {
+                if type_of(arg).length != 8 { actual = 0; }
             }
-            if ref_test!(arg, Symbol) {
-                return new_static_string(data!("symbol"), 6);
-            }
-
-            if ref_test!(arg, Function) {
-                return new_static_string(data!("function"), 8);
-            }
-
-            return new_static_string(data!("undefined"), 9);
+            return actual == kind;
         }
 
         fn IsStringPrefix(prefix: String, str: String) -> i32 {
@@ -36141,6 +36331,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_CreateCall3, null));
             set_property(JAWSM, data!("ArrayNativeMethod"),
                 create_property_function(global_scope as Scope, JAWSM_ArrayNativeMethod, null));
+            set_property(JAWSM, data!("StringCaseMethod"),
+                create_property_function(global_scope as Scope, JAWSM_StringCaseMethod, null));
             fs_install_weak_collections(JAWSM);
             set_property(JAWSM, data!("collectionInstall"),
                 create_property_function(global_scope as Scope, JAWSM_CollectionInstall, null));
