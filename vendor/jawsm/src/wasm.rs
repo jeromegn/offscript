@@ -34502,10 +34502,56 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // `instance instanceof function` for the common case, or -1: a plain
+        // (not bound) function in a program without other realms that
+        // inherits the intrinsic @@hasInstance (so GetMethod is unobservable
+        // and OrdinaryHasInstance runs), whose own `prototype` is a data
+        // property holding an Object (an unobservable Get), and an Object
+        // instance whose chain is Objects without a Proxy up to that
+        // prototype or null. Anything else takes the general path, which
+        // performs the same steps observably where they are.
+        fn fs_instance_of_object(instance: Object, function: Function) -> i32 {
+            if fs_realm_count != 0 || (function.builtin & 16) != 0 { return -1; }
+            let own: anyref = function.properties;
+            if !ref_test!(own, PropertyMap) { return -1; }
+            let map: PropertyMap = own as PropertyMap;
+            if !ref_test!(map.shape, null) { return -1; }
+            let slot: i32 = fs_dictionary_index(map, data!("prototype"));
+            if slot < 0 { return -1; }
+            let entries: PropertyEntriesArray = map.entries;
+            let record: Property = entries[slot] as Property;
+            if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return -1; }
+            let target: anyref = record.value;
+            if !ref_test!(target, Object) { return -1; }
+            if !fs_inherits_function_has_instance(function) { return -1; }
+            let wanted: Object = target as Object;
+            if ref_test!(instance.value, ProxyRecord) { return -1; }
+            let current: anyref = instance.own_prototype;
+            while 1 {
+                if !ref_test!(current, Object) {
+                    // The end of the chain: a null [[Prototype]] is stored
+                    // as JavaScript null (Object.prototype's, and that of
+                    // Object.create(null)) or as an absent reference.
+                    if ref_test!(current, null) { return 0; }
+                    if is_null(current) { return 0; }
+                    return -1;
+                }
+                let level: Object = current as Object;
+                if level == wanted { return 1; }
+                if ref_test!(level.value, ProxyRecord) { return -1; }
+                current = level.own_prototype;
+            }
+            return -1;
+        }
+
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
             // Ordinary functions, classes and bound functions inherit the
             // intrinsic @@hasInstance, which is OrdinaryHasInstance.
             if ref_test!(constructor, Function) {
+                if ref_test!(instance, Object) {
+                    let fast: i32 = fs_instance_of_object(instance as Object, constructor as Function);
+                    if fast >= 0 { return fast as i31ref; }
+                }
                 if fs_inherits_function_has_instance(constructor as Function) {
                     return fs_ordinary_has_instance(instance, constructor);
                 }

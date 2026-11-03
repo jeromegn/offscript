@@ -1,12 +1,13 @@
 # Folded property maps and cheaper property paths
 
 Lane: property-maps. Status: implemented. Code: the `Object` and `PropertyMap`
-definitions, `fs_new_object` and `fs_map_may_hold` in
+definitions, `fs_new_object`, `fs_map_may_hold` and `fs_instance_of_object` in
 `vendor/jawsm/src/wasm.rs`; the hit paths in `src/lookups.rs` and the field
-installer in `src/construction.rs`. Regression:
-`tests/js/object-layout-fold.js`, whose output matches Node.js. This carries
-out steps 3 and 4 of docs/object-model.md (without inline slots, below) and
-one of the remaining costs of docs/property-access.md (site-cell hits).
+installer in `src/construction.rs`. Regressions:
+`tests/js/object-layout-fold.js` and `instanceof-fast-path.js`, whose outputs
+match Node.js. This carries out steps 3 and 4 of docs/object-model.md (without
+inline slots, below) and one of the remaining costs of docs/property-access.md
+(site-cell hits).
 
 All sizes are GC heap bytes with the copying collector's 12-byte header and
 8-byte alignment (docs/memory-gc-survey.md): a struct of n 4-byte fields takes
@@ -92,6 +93,27 @@ bytes: a `{x, y}` literal 96 -> 72 bytes and three allocations (Object, map,
 values) -> two (Object, values); `{}` one instead of two; `new P(V, V)`,
 `new C()` and `new D(V, V)` 104 -> 80 bytes, two allocations instead of three.
 A Map, Set, Date, RegExp, Proxy or wrapper object is 24 bytes smaller too.
+
+## instanceof
+
+`instance_of` read `C.prototype` through `propertymap_peek` and
+`propertymap_get`, then walked the instance's chain in
+`fs_ordinary_has_instance`, which dispatched every non-Object level through
+`get_own_prototype`. Every chain ends there: a null [[Prototype]] is stored as
+JavaScript null (`i31` 2), which is not an Object, so every miss
+(`node instanceof AST_Scope` in UglifyJS and Terser) took the generic step.
+
+`fs_instance_of_object` serves an Object instance and a plain function in a
+program without other realms: `C.prototype` through the function map's entry
+(`fs_dictionary_index`, the site paths' lookup), then
+`fs_inherits_function_has_instance` (so GetMethod(C, @@hasInstance) is the
+intrinsic and unobservable), then a walk over Objects that ends at an absent
+reference or JavaScript null and skips the Proxy test for levels without an
+internal value. It returns -1, and the general path runs, for bound
+functions, accessor or non-Object prototypes (a primitive one must throw),
+Proxies anywhere on the chain (the trap is observable), a non-Object level
+(`Array.prototype` in the chain) and other realms. A primitive instance never
+reaches it, since OrdinaryHasInstance returns false before Get(C, "prototype").
 
 ## Measurements
 
