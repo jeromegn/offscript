@@ -332,7 +332,14 @@ the unit registers as a name. A tagged offset uses the text-key fallback
 for names that must stay map-local (see [data-literals-recovery.md](data-literals-recovery.md)). A duplicate
 key is resolved when encoding, keeping its first position and last value.
 The encoding is raw data (`WatModule::add_raw_data`): not a name, so the
-name tables and indexes of modules and units leave it out.
+name tables and indexes of modules and units leave it out. Lazy batches
+encode the literals of deferred bodies in their own data; their keys are
+names the initial unit made canonical. A position-independent script unit
+cannot hold its names' addresses, which its linker resolves per realm: a
+key among the unit's names is its index in the unit's names, tagged with
+bit 1, and `$fs_data_literal_keyed` reads it from the key table the linker
+writes after the unit's data (one word per name; see
+[position-independent-script-cache.md](position-independent-script-cache.md)).
 
 Evaluating such a literal creates the same values as compiling it (ECMA-262
 13.2.5.5 PropertyDefinitionEvaluation): new ordinary objects and arrays of

@@ -1597,6 +1597,16 @@ impl WatModule {
             self.unit_constant("data", value, value)
         } else { WatInstruction::I32Const(value) }
     }
+    /// The address of a position-independent unit's key table: one word per
+    /// unit name, which its linker fills with the name's address in the
+    /// realm (`$fs_data_literal_keyed`). Only units with `unit_data_base`.
+    pub fn unit_key_table(&mut self) -> WatInstruction {
+        let name = "$fs_unit_key_table";
+        self.globals.entry(name.into()).or_insert_with(|| Global {
+            name: name.into(), ty: WasmType::I32, mutable: false, init: vec![WatInstruction::I32Const(0)],
+        });
+        WatInstruction::GlobalGet(name.into())
+    }
     pub fn code_address(&mut self, value:i32)->WatInstruction {
         if self.unit_table_base.is_some_and(|base|value>=0 && value as usize>=base) {
             self.unit_constant("code",value,value)

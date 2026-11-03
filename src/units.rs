@@ -2009,7 +2009,7 @@ fn print_unit<'m>(
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     let mut code = String::new();
     for global in globals {
-        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_")) {continue;}
+        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
@@ -2082,7 +2082,7 @@ fn print_unit<'m>(
     );
     let mut declared = Vec::new();
     for name in &referenced {
-        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base") {
+        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             writeln!(imports,"(import \"ferroscript:unit\" \"{}\" (global {name} i32))",&name[1..])?;
         }
         if let Some(function) = manifest.functions.get(name) {
@@ -2431,10 +2431,16 @@ pub(crate) fn data_literal_keys(wasm: &[u8]) -> Result<Vec<(u32, u32)>> {
 /// Offsets mentioned by neither code nor key relocations are no evidence
 /// and are left out.
 pub(crate) fn value_names(wasm: &[u8], names: &[u32]) -> Vec<u32> {
-    value_uses(wasm, names).unwrap_or_default()
+    value_uses(wasm, names, true).unwrap_or_default()
 }
 
-fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
+/// `value_names` for a linker that cannot tag encoded literal keys (a
+/// native cache record keeps no relocations): those names are not values.
+pub(crate) fn value_names_without_keys(wasm: &[u8], names: &[u32]) -> Vec<u32> {
+    value_uses(wasm, names, false).unwrap_or_default()
+}
+
+fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u32>> {
     use wasmparser::{KnownCustom, Name, Operator, OperatorsReader, Payload, TypeRef};
     #[derive(Clone, Copy, PartialEq)]
     enum Op {
@@ -2500,7 +2506,7 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
         }
     };
     for offset in encoded_keys {
-        if wanted.contains(&offset) { note(offset, true); }
+        if wanted.contains(&offset) { note(offset, keys_are_values); }
     }
     for mut reader in readers {
         // The two operators before the current one.
@@ -2868,6 +2874,10 @@ fn compile_dynamic_unit(
             names.push((u32::try_from(*offset)?, bytes.clone()));
         }
     }
+    let relocations = data_literal_relocations(&module, &data, data_start)?;
+    if relocatable {
+        index_data_literal_keys(&module, &mut data, data_start, &names)?;
+    }
     let bases = module
         .function_tables
         .keys()
@@ -2947,7 +2957,7 @@ fn compile_dynamic_unit(
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
     let mut wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
-    append_data_literal_keys(&mut wasm, &module, &data, data_start)?;
+    append_data_literal_keys(&mut wasm, &relocations);
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
@@ -3176,18 +3186,18 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     let data_start = request.data_start as usize;
-    let names: Vec<(u32, Vec<u8>)> = module
-        .data
-        .iter()
-        .filter(|(offset, _)| *offset >= data_start)
-        .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, bytes.clone())))
-        .collect::<Result<_>>()?;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
-    for (offset, bytes) in &names {
-        let at = *offset as usize - data_start;
+    let mut names: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (offset, bytes) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
+        let at = offset - data_start;
         data[at..at + bytes.len()].copy_from_slice(bytes);
+        // Raw data (a large literal's encoding) is not a name.
+        if module.is_name(*offset) {
+            names.push((u32::try_from(*offset)?, bytes.clone()));
+        }
     }
+    let relocations = data_literal_relocations(&module, &data, data_start)?;
     let bases = module.function_tables.keys().map(|name| (name.clone(), request.table_length)).collect();
     let link = table_link(&module, &bases)?;
     module.globals.insert(
@@ -3204,7 +3214,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic))?;
-    let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
+    let mut wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
+    append_data_literal_keys(&mut wasm, &relocations);
     if let Some(((names, sites), stats)) = record_census {
         match crate::global_records::reader_wasm_stats(&wasm) {
             Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
@@ -3233,27 +3244,54 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names }, dependencies })
 }
 
-/// Append the relocations of encoded literal member keys in `data` (placed
-/// at `data_start`) to a unit's Wasm, as the custom section
-/// `DATA_LITERAL_KEYS`: (byte position in data, name offset) pairs.
-fn append_data_literal_keys(wasm: &mut Vec<u8>, module: &WatModule, data: &[u8], data_start: usize) -> Result<()> {
+/// The relocations of the encoded literal member keys in a unit's `data`
+/// (placed at `data_start`): (byte position in data, name offset) pairs,
+/// for the custom section `DATA_LITERAL_KEYS`. Read before
+/// `index_data_literal_keys` rewrites the words.
+fn data_literal_relocations(module: &WatModule, data: &[u8], data_start: usize) -> Result<Vec<u8>> {
+    let mut relocations = Vec::new();
+    for &position in &module.data_literal_keys {
+        let Some(at) = position.checked_sub(data_start) else { continue };
+        relocations.extend(u32::try_from(at)?.to_le_bytes());
+        relocations.extend_from_slice(data.get(at..at + 4).context("encoded key outside unit data")?);
+    }
+    Ok(relocations)
+}
+
+fn append_data_literal_keys(wasm: &mut Vec<u8>, relocations: &[u8]) {
+    if relocations.is_empty() {
+        return;
+    }
+    use wasm_encoder::Encode;
+    wasm.push(0); // custom section id
+    wasm_encoder::CustomSection {
+        name: std::borrow::Cow::Borrowed(DATA_LITERAL_KEYS),
+        data: std::borrow::Cow::Borrowed(relocations),
+    }.encode(wasm);
+}
+
+/// In a position-independent unit, replace each encoded key that is one of
+/// the unit's `names` (ordered by offset) by its index there, tagged with
+/// bit 1: the linker resolves the unit's names to the realm's addresses, and
+/// writes them to the unit's key table in that order (dynamic.rs,
+/// `link_independent_script`). Keys of the runtime's names keep their
+/// addresses, which every realm shares.
+fn index_data_literal_keys(module: &WatModule, data: &mut [u8], data_start: usize, names: &[(u32, Vec<u8>)]) -> Result<()> {
     if module.data_literal_keys.is_empty() {
         return Ok(());
     }
-    use wasm_encoder::Encode;
-    let mut relocations = Vec::with_capacity(module.data_literal_keys.len() * 8);
+    ensure!(names.windows(2).all(|pair| pair[0].0 < pair[1].0), "unit names out of order");
     for &position in &module.data_literal_keys {
-        if position < data_start { continue; }
-        let position = position - data_start;
-        relocations.extend(u32::try_from(position)?.to_le_bytes());
-        relocations.extend_from_slice(data.get(position..position + 4).context("encoded key outside unit data")?);
-    }
-    if !relocations.is_empty() {
-        wasm.push(0); // custom section id
-        wasm_encoder::CustomSection {
-            name: std::borrow::Cow::Borrowed(DATA_LITERAL_KEYS),
-            data: std::borrow::Cow::Borrowed(&relocations),
-        }.encode(wasm);
+        let Some(at) = position.checked_sub(data_start) else { continue };
+        let word = data.get_mut(at..at + 4).context("encoded key outside unit data")?;
+        let key = u32::from_le_bytes((&*word).try_into()?);
+        if (key as usize) < data_start {
+            continue;
+        }
+        let index = names.binary_search_by_key(&key, |(offset, _)| *offset)
+            .map_err(|_| anyhow::anyhow!("encoded key {key} is not a name of the unit"))?;
+        let index = u32::try_from(index).ok().filter(|index| *index < 1 << 29).context("too many unit names")?;
+        word.copy_from_slice(&(index << 2 | 2).to_le_bytes());
     }
     Ok(())
 }

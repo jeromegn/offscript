@@ -2311,12 +2311,17 @@ fn link_independent_script<T:crate::embedding::Host>(
         index, slots: indexed_slots };
     let mut addresses=Vec::with_capacity(unit.names.len());let mut added=Vec::new();
     let mut virtual_added=Vec::new();
+    // Encoded literals' keys among the unit's names read their addresses
+    // from a table of every name's, in order (units::index_data_literal_keys).
+    let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
+    let mut keys:Vec<u32>=if key_table {Vec::with_capacity(unit.names.len())} else {Vec::new()};
     for (offset,text) in &unit.names {
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
         ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=unit.data.len()),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
         let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,name_hash(text))? }.unwrap_or(physical);
         addresses.push((*offset,resolved,text.len() as u32));
+        if key_table {keys.push(resolved);}
         if resolved==physical {added.push((physical,text.as_slice()));virtual_added.push((*offset,text.as_slice()));}
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
@@ -2340,13 +2345,23 @@ fn link_independent_script<T:crate::embedding::Host>(
     if let Some(kept)=kept {
         let allowed:std::collections::HashSet<u32>=kept.iter().map(|(offset,_)|*offset).collect();
         added.retain(|(offset,_)|offset.checked_sub(data_start).and_then(|delta|unit.data_start.checked_add(delta)).is_some_and(|at|allowed.contains(&at)));
+        // A new name left map-local keeps its text unregistered: its encoded
+        // keys take the runtime's string-key fallback (bit 0).
+        for ((offset,_),key) in unit.names.iter().zip(keys.iter_mut()) {
+            let new=offset.checked_sub(unit.data_start).and_then(|relative|data_start.checked_add(relative))==Some(*key);
+            if new && !allowed.contains(offset) {*key|=1;}
+        }
     }
+    // After the unit's data, in the pages grown for it.
+    let data_end=data_start.checked_add(u32::try_from(unit.data.len())?).and_then(|end|end.checked_add(3)).context("unit data overflow")? & !3;
+    let table_end=data_end.checked_add(u32::try_from(keys.len()*4)?).context("unit key table overflow")?;
     drop(names_phase);
     let imports_phase = crate::timings::phase("script link: imports");
     let imports=runtime_imports_with(store,runtime,module, |store,import| {
         if import.module()=="ferroscript:unit" {
             let name=import.name();
             let value=if name=="fs_unit_table_base" {table_length}
+            else if name=="fs_unit_key_table" {data_end}
             else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}
             else if let Some(offset)=name.strip_prefix("fs_unit_source_") {
                 let value=address(offset.parse()?)?;
@@ -2360,10 +2375,14 @@ fn link_independent_script<T:crate::embedding::Host>(
     })?;
     drop(imports_phase);
     let data_phase = crate::timings::phase("script link: data and registration");
-    let pages=(unit.data.len() as u64).div_ceil(65536).max(1);
+    let pages=u64::from(table_end-data_start).div_ceil(65536).max(1);
     let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
     memory.grow(&mut *store,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;memory.write(&mut *store,data_start as usize,&unit.data)?;
-    set_arena(store,runtime,data_start.checked_add(u32::try_from(unit.data.len())?).context("unit data overflow")?.checked_add(3).context("unit alignment overflow")? & !3,end)?;
+    if key_table {
+        let table=memory.data_mut(&mut *store).get_mut(data_end as usize..table_end as usize).context("unit key table out of bounds")?;
+        for (word,key) in table.chunks_exact_mut(4).zip(&keys) {word.copy_from_slice(&key.to_le_bytes());}
+    }
+    set_arena(store,runtime,table_end,end)?;
     register_names(store,runtime,memory,added.iter().copied())?;
     drop(data_phase);
     let _instantiate_phase = crate::timings::phase("script link: instantiation and tables");
@@ -3344,6 +3363,50 @@ mod tests {
         }
     }
 
+    /// A position-independent unit's encoded literal keys resolve in each
+    /// realm it links into: to a name the realm already holds (at its own
+    /// address), to the unit's own new name, to a runtime name, or, for a
+    /// name the realm holds map-locally, to the string-key fallback.
+    #[test]
+    fn independent_data_literals_resolve_keys_in_each_realm() {
+        use crate::units::{Variant,testing};
+        let key=format!("{}MapLocal","q".repeat(80));
+        let values=(0..300).map(|value|value.to_string()).collect::<Vec<_>>().join(",");
+        let source=format!(r#"function makeLiteral(){{ return {{"{key}": 7, sharedKey: 'sharedKey', uniqueLiteralKey: -0, list: [{values}], nested: {{sharedKey: 1, length: 2}}}}; }}
+            var fresh=makeLiteral(), again=makeLiteral();
+            var keys=Object.keys(fresh).join('+');
+            if(keys!==[key,'sharedKey','uniqueLiteralKey','list','nested'].join('+'))throw Error('keys '+keys);
+            if(fresh===again||fresh.list===again.list||fresh.nested===again.nested)throw Error('fresh');
+            if(!Object.is(fresh.uniqueLiteralKey,-0)||fresh.nested.length!==2||fresh.list[299]!==299)throw Error('values');
+            var descriptor=Object.getOwnPropertyDescriptor(fresh,key);
+            if(!descriptor.writable||!descriptor.enumerable||!descriptor.configurable)throw Error('descriptor');
+            fresh[key]=9; delete again[key];
+            if(again.hasOwnProperty(key)||fresh[key]!==9||Object.keys(again).length!==4)throw Error('mutation');
+            var computed='shared'+'Key';
+            print([fresh[computed],fresh.nested[computed],String(old[key]),setterCalls,fresh[key],again.uniqueLiteralKey===0].join(' '));"#);
+        for options in [crate::JavascriptOptions::default(),crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var literalRealm=0;"],|_,_|{})).unwrap();
+            let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+            let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+            // The second realm holds `sharedKey` canonically at an address of
+            // its own and the long key map-locally, with an inherited setter.
+            for (store,setup) in [(&mut first,"var key='q'.repeat(80)+'MapLocal'; var old={}; var setterCalls=0;"),
+                (&mut second,"var key='q'.repeat(80)+'MapLocal'; var old={}; old[key]=11; var setterCalls=0; var padding={unrelatedA:1,unrelatedB:2}; var sharedKey=5; Object.defineProperty(Object.prototype,key,{set:function(){setterCalls++;},configurable:true});")] {
+                let unit=super::compile_script_unit(&mut *store,setup).unwrap();let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+                super::link_script_unit(&mut *store,&unit,&module).unwrap().call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            }
+            let left=super::snapshot_independent_script_unit(&mut first,&source).unwrap();let right=super::snapshot_independent_script_unit(&mut second,&source).unwrap();
+            assert_eq!(left.cache_bucket_material().unwrap(),right.cache_bucket_material().unwrap());
+            let mut unit=super::compile_script_snapshot(&left).unwrap();assert!(unit.position_independent);assert!(right.adopt_cached(&mut unit));
+            let native=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+            assert!(native.imports().any(|import|import.name()=="fs_unit_key_table"),"keys among the unit's names use its key table");
+            let data=unit.data.clone();
+            for store in [&mut first,&mut second] {super::link_script_unit(&mut *store,&unit,&native).unwrap().call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();}
+            assert_eq!(unit.data,data,"linking leaves the unit's data unchanged");
+            assert_eq!(String::from_utf8_lossy(&first.data().stdout),"sharedKey 1 undefined 0 9 true\n");
+            assert_eq!(String::from_utf8_lossy(&second.data().stdout),"sharedKey 1 11 0 9 true\n");
+        }
+    }
     #[test]
     fn independent_native_script_relocates_data_names_tables_and_reflection() {
         use crate::units::{Variant,testing};

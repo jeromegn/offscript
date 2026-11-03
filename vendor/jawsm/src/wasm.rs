@@ -22457,8 +22457,18 @@ pub fn generate_module() -> WatModule {
         // encoding, as literals' stay views of their data. Runs no user code,
         // so the cursor is never reentered.
         static mut fs_data_literal_at: i32 = 0;
+        // The key table of the position-independent unit whose literal is
+        // being built: a member key with bit 1 set is the index (shifted
+        // left by 2) of the word there that holds it, which its linker wrote.
+        static mut fs_data_literal_keys: i32 = 0;
 
         fn fs_data_literal(at: i32) -> anyref {
+            fs_data_literal_at = at;
+            return fs_data_literal_value();
+        }
+
+        fn fs_data_literal_keyed(at: i32, keys: i32) -> anyref {
+            fs_data_literal_keys = keys;
             fs_data_literal_at = at;
             return fs_data_literal_value();
         }
@@ -22488,6 +22498,7 @@ pub fn generate_module() -> WatModule {
                         let key: i32 = memory::<i32>[fs_data_literal_at];
                         let length: i32 = memory::<i32>[fs_data_literal_at + 4];
                         fs_data_literal_at = fs_data_literal_at + 8;
+                        if key & 2 { key = memory::<i32>[fs_data_literal_keys + (key & -4)]; }
                         let value: anyref = fs_data_literal_value();
                         if key & 1 {
                             // A dynamic link kept this name map-local. The
@@ -22511,6 +22522,7 @@ pub fn generate_module() -> WatModule {
                         let key: i32 = memory::<i32>[fs_data_literal_at];
                         let length: i32 = memory::<i32>[fs_data_literal_at + 4];
                         fs_data_literal_at = fs_data_literal_at + 8;
+                        if key & 2 { key = memory::<i32>[fs_data_literal_keys + (key & -4)]; }
                         let value: anyref = fs_data_literal_value();
                         if key & 1 { fs_define_literal_property(object, fs_memory_utf16_string(key & -2, length), value); }
                         else { fs_define_literal_named(object, key, value); }

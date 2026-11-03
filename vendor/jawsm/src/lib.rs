@@ -1392,7 +1392,9 @@ mod data_kind {
     /// That many values next.
     pub const ARRAY: u32 = 6;
     /// That many members next: key offset, UTF-16 length, then value. Bit 0
-    /// of a key offset requests string-key definition instead of a name.
+    /// of a key offset requests string-key definition instead of a name;
+    /// bit 1 marks the index of a unit name in the unit's key table
+    /// (shifted left by 2), whose word holds the key.
     pub const OBJECT: u32 = 7;
 }
 
@@ -5644,10 +5646,16 @@ impl WasmTranslator {
         will_use_return: bool,
     ) -> InstructionsList {
         if will_use_return && matches!(expression, Expression::ArrayLiteral(_) | Expression::ObjectLiteral(_)) {
-            if let Some(offset) = self.data_literal(expression) {
+            if let Some((offset, keyed)) = self.data_literal(expression) {
                 // A large literal of data evaluates from its values encoded
                 // at compile time (docs/large-scripts.md).
-                return vec![self.module.data_address(offset), W::call("$fs_data_literal")];
+                let at = self.module.data_address(offset);
+                if keyed {
+                    // Keys among a position-independent unit's own names
+                    // resolve through the table its linker fills.
+                    return vec![at, self.module.unit_key_table(), W::call("$fs_data_literal_keyed")];
+                }
+                return vec![at, W::call("$fs_data_literal")];
             }
         }
         // Every expression produces one value. Discard it at the boundary,
@@ -7547,17 +7555,27 @@ impl WasmTranslator {
     /// and creates new ordinary objects and arrays of the running realm,
     /// with data properties defined in source order: a duplicate key keeps
     /// its first position and its last value, which the encoding resolves.
-    /// The encoding is raw data, not a name.
-    fn data_literal(&mut self, expression: &Expression) -> Option<i32> {
+    /// The encoding is raw data, not a name. Its member keys are name
+    /// offsets, whose low two bits the runtime reads as tags, so a name at
+    /// an unaligned offset (none is placed so) leaves the literal ordinary.
+    /// Also returns whether a key is a name of a position-independent
+    /// unit (`unit_data_base`): such a unit's linker relocates its names,
+    /// so the encoding's keys go through the unit's key table.
+    fn data_literal(&mut self, expression: &Expression) -> Option<(i32, bool)> {
         if self.data_literal_values(expression, 0)? < DATA_LITERAL_VALUES {
             return None;
         }
         let mut out = Vec::new();
         let mut keys = Vec::new();
         self.write_data_literal(expression, &mut out, &mut keys);
+        let key = |position: usize| u32::from_le_bytes(out[position..position + 4].try_into().unwrap());
+        if keys.iter().any(|&position| key(position) & 3 != 0) {
+            return None;
+        }
+        let keyed = self.module.unit_data_base.is_some_and(|base| keys.iter().any(|&position| key(position) as usize >= base));
         let offset = self.module.add_raw_data(out);
         self.module.data_literal_keys.extend(keys.into_iter().map(|key| offset + key));
-        Some(i32::try_from(offset).expect("data offset"))
+        Some((i32::try_from(offset).expect("data offset"), keyed))
     }
 
     /// The number of values of a literal of data, or None if it is not one.

@@ -2518,6 +2518,65 @@ mod tests {
         }
     }
 
+    /// Large literals of data in deferred bodies: batches compile them to
+    /// encodings in their own data, whose keys are the store's names. Every
+    /// batch size matches eager compilation, and a native batch restored in
+    /// another store builds the same fresh values.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn deferred_data_literals_match_eager_and_reuse_native_batches() {
+        let values = (0..300).map(|value| if value % 3 == 0 { format!("'s{value}\\u00e9'") } else { (value - 150).to_string() })
+            .collect::<Vec<_>>().join(",");
+        let source = format!(r#"// deferred data literals process {pid}
+            function deferredLiteral() {{ return {{ alpha: 1, list: [{values}], nested: {{ alpha: -0, beta: 'x', deferredOnlyKey: [1e400, -1.5] }}, alpha: 3 }}; }}
+            function deferredReader() {{
+                var first = deferredLiteral(), second = deferredLiteral(); second.list[0] = 'changed';
+                var keyed = {{}}; keyed[first.list[3]] = 'value key';
+                return [Object.keys(first).join('+'), Object.keys(first.nested).join('+'), first.alpha, Object.is(first.nested.alpha, -0),
+                    first.list[3], first.list[299], first.list[0], first !== second, first.nested !== second.nested,
+                    first.nested.deferredOnlyKey[0], keyed['s3\u00e9']].join(' ');
+            }}
+            print(deferredReader());"#, pid = std::process::id());
+        let expected = "alpha+list+nested alpha+beta+deferredOnlyKey 3 true s3é 149 s0é true true Infinity value key\n";
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let lazy = super::LazyOptions { batch_bytes: 1, ..Default::default() };
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[&source, "__fsDrain();"], &lazy)
+            }).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().batches(), 2);
+            for visit in 0..2 {
+                let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
+                let state = store.data().embedded.dynamic.as_ref().unwrap();
+                assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts), if visit == 0 { (0, 2) } else { (2, 0) }, "visit {visit}");
+            }
+            assert_eq!(run_eager(options, &source), expected);
+            for batch_bytes in [1, 64 * 1024] {
+                assert_eq!(run_lazy(options, &source, &super::LazyOptions { batch_bytes, ..Default::default() }), expected);
+            }
+        }
+    }
+
+    /// The same in a page unit whose deferred handler runs after an eager
+    /// script prefix, and its browser compilation.
+    #[test]
+    fn deferred_page_data_literals_run_after_the_eager_prefix() {
+        let values = (0..300).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+        let handler = format!("function pageLiteral() {{ return {{ pageKey: 'p', list: [{values}] }}; }} function pageHandler() {{ var a = pageLiteral(), b = pageLiteral(); return [a.pageKey, a.list[299], a !== b, a.list !== b.list].join(' '); }}");
+        let top = format!("var topLiteral = {{ topKey: 1, list: [{values}] }};");
+        let scripts = [top.as_str(), handler.as_str(), "print(pageHandler() + ' ' + topLiteral.list[299]);"];
+        let options = crate::JavascriptOptions::default();
+        let lazy = super::LazyOptions { eager_prefix: 1, batch_bytes: 1, ..Default::default() };
+        let artifact = crate::units::on_compiler_thread(|| crate::units::runtime(Variant::Script, options)?.compile_page_lazy(&scripts, &lazy)).unwrap();
+        assert!(artifact.lazy_program.as_ref().unwrap().functions() >= 2);
+        let (store, _, result) = testing::start(options, &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(store.data().stdout, b"p 299 true true 299\n");
+        let compiled = crate::browser::page::compile_with_options(&scripts, &lazy).unwrap();
+        assert!(compiled.unit.lazy_program.as_ref().unwrap().functions() >= 2);
+    }
+
     #[test]
     fn recovery_fixtures_match_eager_with_real_stubs() {
         let fixtures = [
