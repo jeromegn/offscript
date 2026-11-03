@@ -6,8 +6,11 @@ ahead-of-time bytecode on the workloads under `bench/workloads/`, and writes a
 JSON scoreboard. `bench/RESULTS.md` holds the latest results and the ranked list
 of where Ferroscript loses; `bench/results/baseline.json` is the scoreboard at
 3662c9d with every engine (also QuickJS compiled to Wasm and V8 with its JIT, as
-reference columns), `bench/results/trunk-93595ce1.json` the Ferroscript rerun at
-trunk 93595ce1 against the baseline's reference engines.
+reference columns), `bench/results/trunk-93595ce1.json` and
+`bench/results/trunk-868ae6ff.json` (eager) / `trunk-868ae6ff-lazy.json` (lazy
+compilation, `run --lazy` below) the Ferroscript reruns at trunk 93595ce1 and
+868ae6ff against the baseline's reference engines. Earlier write-ups are kept as
+`bench/results/RESULTS-<commit>.md`.
 
 **Scoreboard runs are expensive** (about 90 minutes of two cores for
 Ferroscript alone, hours with every engine) and the host is shared, so the
@@ -28,13 +31,34 @@ scripts/bench.py fetch                    # third-party sources, verified by SHA
 scripts/bench.py run --jobs 2 --output /tmp/new.json            # Ferroscript + the baseline's reference engines
 scripts/bench.py report /tmp/new.json                           # markdown tables
 scripts/bench.py compare bench/results/baseline.json /tmp/new.json
+scripts/bench.py lazy-pair app-vdom tooling-acorn --jobs 2     # eager and lazy interleaved on one core: lazy / eager
 scripts/bench.py rank /tmp/new.json                             # losses against the best reference, by metric
 scripts/bench.py cold /tmp/new.json                             # repeat the cold Wasmtime compiles (median of 3)
 scripts/bench.py profile tooling-babel-parser --iterations 3    # perf record of the execution, Wasm functions named
 scripts/bench.py effects --profiles DIR --results /tmp/new.json # losses weighted by their share of real code's cycles
-scripts/bench.py page --profile                                 # the YouTube watch page, as a cached visit
+                                                                # (--metric instructions: ratios that do not depend on the host's load)
+scripts/bench.py page --profile --families DIR/page.families.json   # the YouTube watch page, as a cached visit
 scripts/bench.py compile-phases octane-pdfjs                    # where the compile time goes
 ```
+
+`run --lazy` (or `BENCH_FERRO_LAZY=1`) measures Ferroscript compiling lazily
+instead: the artifact that runs is the script itself, `ferroscript run --lazy
+script.js`, whose first run compiles the top-level unit and the batches it calls
+and keeps them (and their descriptors) in the CLI's cache, so the counted runs
+find all of it, as eager runs find a unit's native code. Use a fresh
+`BENCH_FERRO_CACHE` for it (lazy entries are keyed by the script's text, not by a
+Wasm hash, so the cold run is only cold in an empty cache). The compile columns
+then give `compile --lazy --link runtime` (the top-level unit only), the cold
+Wasmtime compile of that unit, and `first_use`: the first run of the full script,
+with the batches compiled (instructions, cycles, wall, CPU, peak RSS). Pages and
+modules stay eager (docs/lazy-compilation.md), so `page --lazy` runs the page's
+scripts as one script (the `page-youtube-*` workloads), eager against `run --lazy`,
+from an empty cache (a first visit) and then cached. The cycle and wall differences
+of two scoreboards recorded at different times are dominated by the host's load
+(the instruction counts are exact), so `lazy-pair` interleaves eager and lazy on one
+core, workload by workload. Lazy scoreboards
+carry `ferro_mode: "lazy"` and each workload `mode: "lazy"`, and are otherwise
+read by `compare`, `rank` and `effects` like the eager ones.
 
 `run --quick zoo-richards ...` is the cheap loop for a lane: Ferroscript only,
 `iterations_quick` where a workload has it. Set `BENCH_FERRO_CACHE` to a fresh
@@ -211,6 +235,13 @@ scripts/bench.py try <id> --iterations 2     # all engines, digests compared
   Instructions are the number to track between commits (they do not move with
   load); cycles say how big the loss is in time without the host's noise; wall
   time is what a user would see on a quiet machine.
+* **Reused references and cycles.** The reference engines' recorded cycles come from the window in which the
+  baseline was measured (load average 28-38). Re-measured in a quiet window, QuickJS-NG, V8 jitless and Hermes
+  used 1.54-1.68x fewer cycles (and the same instructions) while Ferroscript used about 0.9x of its scoreboard
+  cycles, so a Ferroscript run recorded at a lower load looks about 1.4-1.5x better against the reused references
+  than it is (`bench/results/calibration-868ae6ff.json`, `bench/RESULTS.md`). Compare instructions across runs;
+  for cycles, measure the engines being compared in the same window (`run --engines ferro,qjs,... --references none`
+  on a few workloads, or `lazy-pair` for eager against lazy).
 * **Native vs Wasm QuickJS.** `qjs` is a native build and the fast reference;
   `qjs-wasm` is the same engine compiled like Bowser's page engine, which is what
   Bowser pays today (about 1.3x the instructions of native). It runs without fuel

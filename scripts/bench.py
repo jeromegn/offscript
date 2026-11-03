@@ -412,6 +412,13 @@ def base_env():
     return env
 
 
+def ferro_lazy():
+    """Whether Ferroscript runs the scripts lazily: `run --lazy script.js`, with the script's top-level
+    unit, its descriptors and its batches' native code kept in the CLI's cache (BENCH_FERRO_LAZY=1, or
+    `bench.py run --lazy`)."""
+    return os.environ.get('BENCH_FERRO_LAZY', '') not in ('', '0')
+
+
 def ferro_env(timings=True):
     env = base_env()
     cache = Path(os.environ.get('BENCH_FERRO_CACHE') or WORK / 'ferro-cache')
@@ -530,6 +537,7 @@ class Ferro(Engine):
         self.executable = Path(executable).resolve()
         self.name = name
         self.label = ENGINE_LABELS[name]
+        self.lazy = ferro_lazy()
 
     def available(self):
         return self.executable.exists()
@@ -546,8 +554,8 @@ class Ferro(Engine):
 
     def compile(self, script, output, cpu, timeout):
         """One `compile --link runtime`: a Run, with its parsed timings."""
-        run = run_process([self.executable, 'compile', script, '--link', 'runtime', '-o', output],
-                          self.env(), cpu, timeout)
+        run = run_process([self.executable, 'compile', script, *(['--lazy'] if self.lazy else []),
+                           '--link', 'runtime', '-o', output], self.env(), cpu, timeout)
         return run, parse_timings(run.stderr)
 
     def prepare(self, script, directory, cpu, timeout):
@@ -567,10 +575,14 @@ class Ferro(Engine):
             'artifact_bytes': timings['sizes'].get('unit Wasm'),
             'wat_bytes': timings['sizes'].get('unit WAT'),
         }
-        return output, record
+        # A lazily compiled script is not a detached unit: the artifact that runs is the script, which
+        # the CLI compiles on its first run and then finds in its cache (the unit, the descriptors
+        # and the native code of the batches the run compiled). The compile above is the cost of
+        # the top-level unit; the batches are compiled by the runs.
+        return (script if self.lazy else output), record
 
     def command(self, artifact):
-        return [self.executable, 'run', artifact]
+        return [self.executable, 'run', *(['--lazy'] if self.lazy else []), artifact]
 
     def fingerprint(self):
         return sha256_files(self.executable)
@@ -579,11 +591,20 @@ class Ferro(Engine):
         """Run the unit once with its cached native code removed, so the next runs find it cached
         (the CLI keys a unit's native code by the SHA-256 of its Wasm). A measured cold run returns
         what Wasmtime's compile cost and what the whole process held while it did."""
-        digest = sha256_file(artifact)
-        cache = Path(self.env()['FERROSCRIPT_CACHE_DIR']) / 'runtimes'
-        for stale in cache.glob(f'unit-*-n{digest}-*.cwasm'):
-            stale.unlink()
-        run = run_process([self.executable, 'run', artifact], self.env(), cpu, timeout, count_instructions=False)
+        if self.lazy:
+            # Cached entries are keyed by the script's text and the lazy configuration, not by a
+            # Wasm hash: a run with a fresh BENCH_FERRO_CACHE is the cold one. The unmeasured run of
+            # the full script is measured instead, as the first use (compiling every batch it calls).
+            run = run_process(self.command(artifact), self.env(), cpu, timeout, count_instructions=not measured)
+            if not measured:
+                return {'ok': run.ok, 'first_use': {'wall_s': run.wall, 'cpu_s': run.cpu, 'rss_mib': run.rss_mib,
+                                                    'instructions': run.instructions, 'cycles': run.cycles}}
+        else:
+            digest = sha256_file(artifact)
+            cache = Path(self.env()['FERROSCRIPT_CACHE_DIR']) / 'runtimes'
+            for stale in cache.glob(f'unit-*-n{digest}-*.cwasm'):
+                stale.unlink()
+            run = run_process([self.executable, 'run', artifact], self.env(), cpu, timeout, count_instructions=False)
         if not measured:
             return {'ok': run.ok}
         timings = parse_timings(run.stderr)
@@ -795,6 +816,8 @@ def prepare_engine(engine, workload, sources, iterations, cpu, options, root, re
     result['script_sha256'] = sha256_file(full)
     result['engine_sha256'] = engine.fingerprint()
     result['run_once'] = workload.run_once
+    if getattr(engine, 'lazy', False):
+        result['mode'] = 'lazy'
     timeout = workload.timeout * options.timeout_scale
     artifact, record = engine.prepare(full, directory, cpu, timeout)
     heavy = False
@@ -833,7 +856,9 @@ def prepare_engine(engine, workload, sources, iterations, cpu, options, root, re
         cold = engine.cold_run(base_artifact, cpu, timeout, True)
         if cold:
             record.update({k: v for k, v in cold.items() if k != 'ok'})
-            engine.cold_run(artifact, cpu, timeout, False)
+            full_cold = engine.cold_run(artifact, cpu, timeout, False)
+            if full_cold and full_cold.get('first_use'):
+                record['first_use'] = full_cold['first_use']
     else:
         base_artifact, artifact = base, full
     return {'engine': engine, 'full': artifact, 'base': base_artifact, 'heavy': heavy, 'timeout': timeout}
@@ -1153,6 +1178,8 @@ def cmd_backfill_hashes(args):
 
 
 def cmd_run(args):
+    if args.lazy:
+        os.environ['BENCH_FERRO_LAZY'] = '1'
     workloads = load_workloads(args.workloads or None)
     if args.group:
         workloads = [w for w in workloads if w.group in args.group.split(',')]
@@ -1185,7 +1212,7 @@ def cmd_run(args):
     document = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'git': git_describe(),
                 'cpus': cpus, 'loadavg_start': load_average(), 'options': {k: v for k, v in vars(args).items() if k != 'func'},
                 'ferro_sha256': sha256_file(Path(args.ferro).resolve()) if ferro_engine else None,
-                'ferro_path': str(Path(args.ferro).resolve()),
+                'ferro_path': str(Path(args.ferro).resolve()), 'ferro_mode': 'lazy' if ferro_lazy() else 'eager',
                 'tools': {name: str(p) for name, p in tool_paths().items()}, 'workloads': {}}
     if out_path.exists() and args.merge:
         previous = json.loads(out_path.read_text())
@@ -1644,8 +1671,40 @@ def perf_categories(executable, variant, event, cpu):
     return totals
 
 
+def perf_families(executable, variant, cpu, event='cycles:u', repeats=12):
+    """The Wasm part of warm runs of a page variant by family of runtime functions (`profile_family`),
+    as {family: percent of the Wasm samples, 'wasm_share_of_visit': percent of all samples}: the page
+    input of `bench.py effects` (page.families.json). A visit is short, so the samples of `repeats` runs add up."""
+    env = ferro_env(False)
+    env['FERROSCRIPT_PERF_MAP'] = '1'
+    command = [str(c) for c in page_command(executable, variant)]
+    subprocess.run(['taskset', '-c', str(cpu), *command], env=env, capture_output=True)
+    families, wasm, total = collections.Counter(), 0, 0
+    for i in range(repeats):
+        data = WORK / f'page-families-{variant.replace(" ", "-")}-{event.replace(":", "-")}.data'
+        subprocess.run(['taskset', '-c', str(cpu), 'perf', 'record', '-e', event, '-F', '10000', '-o', str(data), '--', *command],
+                       env=env, capture_output=True)
+        report = subprocess.run(['perf', 'report', '-i', str(data), '--no-children', '-F', 'sample,dso,sym', '--stdio', '-g', 'none'],
+                                capture_output=True, text=True, env={**env, 'LC_ALL': 'C'}).stdout
+        for line in report.splitlines():
+            match = re.match(r'\s*(\d+)\s+(\S+)\s+\[.\]\s+(.*?)\s*$', line)
+            if not match:
+                continue
+            count, dso, symbol = int(match.group(1)), match.group(2), short_symbol(match.group(3))
+            total += count
+            if re.match(r'(runtime|unit)-v\d+|runtime-engine', dso):
+                wasm += count
+                families[profile_family('Wasm', re.sub(r'^wasm\[0\]::function\[\d+\]::', '', symbol))] += count
+    shares = {family: 100 * count / wasm for family, count in families.most_common()} if wasm else {}
+    shares['wasm_share_of_visit'] = round(100 * wasm / total, 1) if total else 0
+    shares['samples'] = total
+    return shares
+
+
 def cmd_page(args):
     """Where a cached visit to the YouTube watch page goes: phases, instructions, cycles and memory."""
+    if args.lazy:
+        return cmd_page_lazy(args)
     executable = Path(args.ferro).resolve()
     cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
     # FERROSCRIPT_TIMINGS resets the kernel's peak-RSS counter at every phase (clear_refs), so the
@@ -1730,6 +1789,64 @@ def cmd_page(args):
     print('\n'.join(out))
     if args.output:
         Path(args.output).write_text(json.dumps(details, indent=1) + '\n')
+    if args.families:
+        Path(args.families).write_text(json.dumps(perf_families(executable, 'full page', cpu), indent=1) + '\n')
+
+
+def cmd_page_lazy(args):
+    """The YouTube watch page's scripts as one classic script (the page-youtube-* workloads: pages and modules
+    cannot run lazily), run eagerly and with `run --lazy`, each in an empty cache that has only the runtime:
+    a first visit, then cached visits."""
+    executable = Path(args.ferro).resolve()
+    cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
+    root = WORK / 'page-lazy'
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+    warm = root / 'warm.js'
+    warm.write_text('print(1);\n')
+    details, rows = {}, []
+    for name in ('page-youtube-base', 'page-youtube-all'):
+        workload = load_workloads([name])[0]
+        sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
+        script = root / f'{name}.js'
+        script.write_text(assemble(workload, workload.iterations, sources))
+        for mode, flags in (('eager', []), ('lazy', ['--lazy'])):
+            cache = root / f'cache-{name}-{mode}'
+            (cache / 'runtimes').mkdir(parents=True)
+            cache.chmod(0o700)
+            (cache / 'runtimes').chmod(0o700)
+            env = ferro_env(False)
+            env['FERROSCRIPT_CACHE_DIR'] = str(cache)
+            env['FERROSCRIPT_LOAD_TIMINGS'] = '1'
+            run_process([executable, 'run', warm], env, cpu, 600, False)   # the runtime's native code, as the browser build has it
+            command = [executable, 'run', *flags, script]
+            first = run_process(command, env, cpu, 1800, count_instructions=True)
+            label = f'{name} {mode}'
+            if not first.ok:
+                print(f'page: {label} failed: {failure_text(first)}', file=sys.stderr)
+                details[label] = {'error': failure_text(first)}
+                continue
+            runs = [run_process(command, env, cpu, 900, count_instructions=True) for _ in range(args.reps)]
+            digests = sorted({(parse_bench(r.stdout)[0] or {}).get('digest', '?') for r in runs + [first]})
+            marks = [parse_load_timings(r.stderr) for r in runs]
+            details[label] = {
+                'first_visit': {'wall_s': first.wall, 'cpu_s': first.cpu, 'instructions': first.instructions,
+                                'cycles': first.cycles, 'rss_mib': first.rss_mib},
+                'wall_s': median([r.wall for r in runs]), 'wall_s_min': min(r.wall for r in runs),
+                'instructions': median([r.instructions for r in runs]), 'cycles': median([r.cycles for r in runs]),
+                'rss_mib': median([r.rss_mib for r in runs]), 'digests': digests,
+                'phases': {k: v for k, v in marks[0].items() if isinstance(v, dict) and 'ms' in v},
+                'units_mapped': marks[0].get('units mapped from the cache'),
+            }
+            d = details[label]
+            rows.append([label, f'{first.wall:.1f}', f'{(first.instructions or 0) / 1e9:.0f}', f'{first.rss_mib:,.0f}',
+                         f'{d["wall_s"] * 1000:,.0f} ({d["wall_s_min"] * 1000:,.0f})', f'{d["instructions"] / 1e9:.2f}',
+                         f'{d["cycles"] / 1e9:.2f}', f'{d["rss_mib"]:.0f}', ','.join(digests)])
+    print(f'### YouTube watch-page scripts as one script, eager and lazy (median of {args.reps} cached visits after one first visit; one core)\n')
+    print(table(['script', 'first visit s', 'first visit G instr', 'first visit peak MiB', 'cached wall ms (min)',
+                 'cached G instr', 'cached G cycles', 'cached peak MiB', 'digest'], rows) + '\n')
+    if args.output:
+        Path(args.output).write_text(json.dumps(details, indent=1) + '\n')
 
 
 # Families of runtime functions, for weighting the losses by how much of real code's time they take.
@@ -1783,6 +1900,7 @@ def cmd_effects(args):
     fraction of those cycles that matching the best reference would save (1 - 1 / ratio)."""
     document = load_results([args.results])
     directory = Path(args.profiles)
+    key = f'{args.metric}_per_iter'
     profiles = {p.stem: profile_shares(p) for p in sorted(directory.glob('*.md'))}
     real = [n for n in profiles if n.startswith(('tooling-', 'octane-'))]
     page = json.loads((directory / 'page.families.json').read_text()) if (directory / 'page.families.json').exists() else {}
@@ -1797,14 +1915,14 @@ def cmd_effects(args):
         for workload in FAMILY_EVIDENCE.get(family, []):
             entry = document['workloads'].get(workload, {})
             f = ok_result(entry, 'ferro')
-            refs = [r['exec'].get('cycles_per_iter') for e in REFERENCES if (r := ok_result(entry, e))]
-            if f and refs and f['exec'].get('cycles_per_iter'):
-                ratios.append(f['exec']['cycles_per_iter'] / min(v for v in refs if v))
+            refs = [r['exec'].get(key) for e in REFERENCES if (r := ok_result(entry, e))]
+            if f and refs and f['exec'].get(key):
+                ratios.append(f['exec'][key] / min(v for v in refs if v))
         ratio = math.exp(sum(map(math.log, ratios)) / len(ratios)) if ratios else None
         effect = weighted * (1 - 1 / ratio) if ratio and ratio > 1 else 0
         rows.append((effect, family, mean, page_share, weighted, ratio))
     rows.sort(reverse=True)
-    lines = ['| rank | family | tooling and Octane real code: share of cycles | page visit: share of cycles | weighted share | loss ratio (cycles, vs best reference) | estimated effect: share of Ferroscript\'s cycles recoverable |',
+    lines = [f'| rank | family | tooling and Octane real code: share of cycles | page visit: share of cycles | weighted share | loss ratio ({args.metric}, vs best reference) | estimated effect: share of Ferroscript\'s cycles recoverable |',
              '| ---: | --- | ---: | ---: | ---: | ---: | ---: |']
     for rank, (effect, family, mean, page_share, weighted, ratio) in enumerate(rows, 1):
         lines.append(f'| {rank} | {family} | {mean:.1f}% | {page_share:.1f}% | {weighted:.1f}% | {fmt_x(ratio)} | {effect:.1f}% |')
@@ -1814,6 +1932,65 @@ def cmd_effects(args):
     for name, shares in profiles.items():
         lines.append(f'| {name} | ' + ' | '.join(f'{shares.get(n, 0):.0f}' for n in names) + ' |')
     print('\n'.join(lines))
+
+
+def cmd_lazy_pair(args):
+    """Eager and lazy Ferroscript interleaved on the same core, workload by workload (each repetition runs both,
+    in a rotating order): the cycle and wall differences of two scoreboards measured at different times are
+    dominated by the host's load, these are not. Prints lazy over eager per workload and per group."""
+    exe = Path(args.ferro).resolve()
+    workloads = load_workloads(args.workloads or None)
+    cpus = [int(c) for c in args.cpus.split(',')] if args.cpus != 'auto' else pick_cpus(max(args.jobs, 1))
+    eager, lazy = Ferro(exe), Ferro(exe)
+    eager.lazy, lazy.lazy, lazy.name = False, True, 'ferro-lazy'
+    options = argparse.Namespace(iterations=None, quick=False, timeout_scale=1.0, compile_reps=1, heavy_seconds=15,
+                                 base_reps=3, base_perf_reps=2, reps=args.reps)
+    eager.warm(cpus[0])
+    free = queue.Queue()
+    for cpu in cpus:
+        free.put(cpu)
+
+    def job(workload):
+        cpu = free.get()
+        try:
+            try:
+                return workload, measure_workload(workload, [eager, lazy], cpu, options, WORK / 'scripts-pair')
+            except Exception as error:
+                return workload, {e.name: {'status': 'harness-error', 'error': repr(error)} for e in (eager, lazy)}
+        finally:
+            free.put(cpu)
+
+    document = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'git': git_describe(), 'cpus': cpus,
+                'loadavg_start': load_average(), 'ferro_sha256': sha256_file(exe), 'workloads': {}}
+    rows, groups = [], collections.defaultdict(lambda: collections.defaultdict(list))
+    with ThreadPoolExecutor(max(1, min(args.jobs, len(cpus)))) as pool:
+        for future in [pool.submit(job, w) for w in workloads]:
+            workload, results = future.result()
+            document['workloads'][workload.id] = dict(results, group=workload.group)
+            e, l = results.get('ferro', {}), results.get('ferro-lazy', {})
+            if e.get('status') != 'ok' or l.get('status') != 'ok':
+                print(f'{workload.id:30s} eager {e.get("status")} lazy {l.get("status")}', flush=True)
+                continue
+            line = {}
+            for kind in ('instructions', 'cycles'):
+                line[kind] = l['exec'][f'{kind}_per_iter'] / e['exec'][f'{kind}_per_iter']
+            line['wall'] = l['exec']['per_iter_ms'] / e['exec']['per_iter_ms']
+            line['rss'] = l['exec']['rss_mib'] / e['exec']['rss_mib']
+            rows.append([workload.id, workload.group] + [f'{line[k]:.3f}' for k in ('instructions', 'cycles', 'wall', 'rss')])
+            for k, v in line.items():
+                groups[workload.group][k].append(v)
+                groups['all'][k].append(v)
+            print(rows[-1], flush=True)
+            document['loadavg_end'] = load_average()
+    summary = []
+    for group, values in groups.items():
+        summary.append([group, len(values['cycles'])] + [f'{math.exp(sum(map(math.log, values[k])) / len(values[k])):.3f}'
+                                                         for k in ('instructions', 'cycles', 'wall', 'rss')])
+    print('\n### Lazy over eager, interleaved on one core (geometric means)\n')
+    print(table(['group', 'workloads', 'instructions', 'cycles', 'wall', 'peak RSS'], summary) + '\n')
+    print(table(['workload', 'group', 'instructions', 'cycles', 'wall', 'peak RSS'], rows))
+    if args.output:
+        Path(args.output).write_text(json.dumps(document, indent=1) + '\n')
 
 
 def cmd_cold(args):
@@ -2079,6 +2256,7 @@ def build_parser():
                    help='recorded scoreboard to take the reference engines (qjs, v8-jitless, hermes) from, '
                         'unless they are measured; refused if a workload or an engine binary differs; "none" to skip')
     p.add_argument('--force-references', action='store_true', help='merge references although a hash differs')
+    p.add_argument('--lazy', action='store_true', help='Ferroscript compiles lazily (`run --lazy`; use a fresh BENCH_FERRO_CACHE)')
     common(p)
     p.set_defaults(func=cmd_run, engines='ferro')
     p = sub.add_parser('report')
@@ -2100,12 +2278,27 @@ def build_parser():
     p.add_argument('--cpu', default='auto')
     p.add_argument('--reps', type=int, default=5)
     p.add_argument('--profile', action='store_true', help='also perf-record one warm run per event and split the samples')
+    p.add_argument('--families', help='write the Wasm samples of a warm full-page run by family of runtime functions '
+                   'to this file (page.families.json, for `effects`)')
+    p.add_argument('--lazy', action='store_true', help='instead: the page\'s scripts as one script (page-youtube-base, '
+                   'page-youtube-all), eager against `run --lazy`')
     p.add_argument('--output')
     p.set_defaults(func=cmd_page)
     p = sub.add_parser('effects', help='losses ordered by (share of real code\'s cycles) x (what matching the references would save)')
     p.add_argument('--profiles', required=True, help='directory of `bench.py profile` outputs (NAME.md) and page.families.json')
     p.add_argument('--results', required=True)
+    p.add_argument('--metric', choices=('cycles', 'instructions'), default='cycles',
+                   help='the loss ratio: cycles (noisy across hosts and load) or instructions (exact, overstates a loss by '
+                        'Ferroscript\'s higher IPC)')
     p.set_defaults(func=cmd_effects)
+    p = sub.add_parser('lazy-pair', help='eager and lazy Ferroscript interleaved on one core: lazy over eager per workload and group')
+    p.add_argument('workloads', nargs='*')
+    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--cpus', default='auto')
+    p.add_argument('--jobs', type=int, default=1)
+    p.add_argument('--reps', type=int, default=5)
+    p.add_argument('--output')
+    p.set_defaults(func=cmd_lazy_pair)
     p = sub.add_parser('cold', help='re-measure the cold Wasmtime compile of the units in a recording')
     p.add_argument('file')
     p.add_argument('--ferro', default=str(DEFAULT_FERRO))
