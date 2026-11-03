@@ -51,9 +51,10 @@ fn native_record_loop_allocates_one_struct_per_iteration_without_number_boxes() 
     assert!(!comparison.scalar_functions[1].1.contains("struct.new"));
     assert!(!comparison.scalar_functions[1].1.contains("struct.get"));
     assert_eq!(hybrid.work.number_allocations, 25);
-    // Per iteration: Object, PropertyMap, entries, keyed descriptor, Number.
-    // The descriptor now carries its key without a separate entry wrapper.
-    assert_eq!(hybrid.work.gc_allocations, 25 * 5);
+    // Per iteration: Object (its own property map, docs/object-layout.md),
+    // entries, keyed descriptor, Number. The descriptor carries its key
+    // without a separate entry wrapper.
+    assert_eq!(hybrid.work.gc_allocations, 25 * 4);
     assert_eq!(typed.work.number_allocations, 0);
     assert_eq!(typed.work.gc_allocations, 25);
     assert!(typed.work.fuel < hybrid.work.fuel);

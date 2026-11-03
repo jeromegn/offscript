@@ -1,0 +1,53 @@
+"x [b] [] [b]" 0
+["a","b","","c"] ["a",","] [] ["a","b","c"]
+[""] [] []
+2 -1 -1 0
+-1 5
+1 2
+["11","23","35"]
+["1","22"]
+[2,3] 2
+"a-b-" 1 ["b","b"]
+"b" 2 2
+2 4
+-1 2
+["A","b","C"] ["a"] ["a","1","b","2",""]
+"replaceAll" "TypeError"
+"matchAll" "TypeError"
+"search" "TypeError"
+"search" "TypeError"
+1 true
+1 true
+["a","b"] 2
+["a","b"] ["species"]
+["a","b"]
+["a","b"]
+"own exec" "abc"
+"own exec" "abc"
+-1 "abc" ["a","b"]
+"own split"
+["a","b"] 1
+["a","b"] 2 "bb" ["flags","flags","flags","flags","flags"]
+1
+"patched replace" "patched replace"
+"axc"
+"patched search" "patched search"
+1
+"match" "TypeError"
+["a","b"] 2
+"b"
+["patched matchAll"] ["patched matchAll"]
+"patched split"
+["a","b"] 1 2
+["a","b"] 2
+["a","b"] 1 2
+["a","b"] 2
+["a","b"] 1
+"patched exec" "-" "y" 0
+"patched exec" "-" "y" 1
+"patched exec" "-" "y" 2
+"patched exec" "-" "y" 3
+"patched exec" "-" "y" 4
+["a-b-c"]
+["a","b+c"] "\\+"
+["a","b"]

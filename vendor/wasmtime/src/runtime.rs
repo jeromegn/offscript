@@ -86,6 +86,8 @@ cfg_select! {
     }
 }
 
+#[cfg(feature = "gc")]
+pub mod ferroscript;
 pub use bug::WasmtimeBug;
 pub(crate) use bug::{bail_bug, bug};
 pub use code_memory::CodeMemory;

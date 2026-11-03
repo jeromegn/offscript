@@ -1612,9 +1612,9 @@ impl WatModule {
             self.unit_constant("code",value,value)
         } else { WatInstruction::I32Const(value) }
     }
-    pub fn source_word(&mut self, address:i32)->WatInstruction {
-        if self.unit_data_base.is_some_and(|base|address>=0 && address as usize>=base) {self.unit_constant("source",address,address/4)}
-        else {WatInstruction::I32Const(address/4)}
+    pub fn source_address(&mut self, address:i32)->WatInstruction {
+        if self.unit_data_base.is_some_and(|base|address>=0 && address as usize>=base) {self.unit_constant("source",address,address)}
+        else {WatInstruction::I32Const(address)}
     }
     fn unit_constant(&mut self,kind:&str,id:i32,value:i32)->WatInstruction {
         let name=format!("$fs_unit_{kind}_{id}");

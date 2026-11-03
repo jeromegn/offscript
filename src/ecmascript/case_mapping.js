@@ -10,7 +10,7 @@
   var fromCharCode = String.fromCharCode;
   var stringSlice = String.prototype.slice;
   var arrayJoin = Array.prototype.join;
-  var callFunction = Function.prototype.call.bind(Function.prototype.call);
+  var callFunction = __es.invoke;
   var defineArrayDataProperty = __es.define_array_data_property;
   var uppercaseScalar = __es.uppercase_scalar;
   var uppercaseExpansionLength = __es.uppercase_expansion_length;

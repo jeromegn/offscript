@@ -507,7 +507,11 @@ tables, compiles the source against them with the Ferroscript compiler
 (`Runtime::compile_dynamic`), places the unit's data in the store's arena,
 registers the unit's new names, instantiates the unit with the
 runtime's exports, and keeps the result by source so the same source later is
-the same instance. Names are data offsets, so a string some property map
+the same instance. The reference host also releases eval and `Function` units
+that nothing can run any more, through the patched Wasmtime's
+`wasmtime::ferroscript` API (docs/dynamic-unit-memory.md): a host must not
+keep a unit's `Instance`, entry or other exports itself, since a later unit
+can reuse a released instance's slot. Names are data offsets, so a string some property map
 interned locally cannot become a canonical name: the host refuses such a unit
 (`UNSUPPORTED`) rather than compile it wrong.
 

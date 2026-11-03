@@ -340,7 +340,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            br_on_cast $object_case anyref (ref $Object)
            drop br $miss)
          local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-         local.get $object struct.get $Object $properties local.tee $map
+         local.get $object local.tee $map
          struct.get $PropertyMap $shape br_on_null $miss local.set $shape";
     // The same, except that a dictionary's own data property at the cell's
     // entry hint (fs_read_own_entry_at) is read too: `Math.PI`, a namespace
@@ -351,7 +351,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            drop br $miss)
          local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
          {dictionary}";
-    let dictionary = "local.get $object struct.get $Object $properties local.tee $map
+    let dictionary = "local.get $object local.tee $map
          (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
            struct.get $PropertyMap $shape br_on_non_null $compact
            local.get $map struct.get $PropertyMap $size
@@ -380,7 +380,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            local.get $object struct.get $Object $own_prototype
            br_on_cast $first_case anyref (ref $Object)
            drop br $miss)
-         struct.get $Object $properties struct.get $PropertyMap $identity
+         struct.get $PropertyMap $identity
          i32.const {mask} i32.and
          local.get $site i32.load offset=12 i32.const {watched} i32.or
          i32.ne br_if $miss
@@ -410,12 +410,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          local.get $values local.get $hint local.get $value array.set $PropertyValuesArray
          local.get $map local.get $next struct.set $PropertyMap $shape
          local.get $map local.get $hint i32.const 1 i32.add struct.set $PropertyMap $size
-         local.get $map
-         local.get $map struct.get $PropertyMap $key_filter
-         i64.const 1
-         local.get $name i32.const -1028477387 i32.mul i32.const 26 i32.shr_u
-         i64.extend_i32_u i64.shl i64.or
-         struct.set $PropertyMap $key_filter
          local.get $site local.get $hint i32.store
          local.get $map struct.get $PropertyMap $identity i32.const {watched} i32.and
          if
@@ -494,7 +488,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                        br_on_cast $holder_case anyref (ref $Object)
                        drop br $own)
                      local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $own
-                     local.get $holder struct.get $Object $properties local.tee $held
+                     local.get $holder local.tee $held
                      struct.get $PropertyMap $size
                      local.get $site i32.load offset=4 local.tee $hint
                      i32.le_u br_if $own
@@ -576,9 +570,10 @@ pub(crate) fn install(
         & !3;
     // Two 512-entry slot caches, then the global read cache's 256 two-way
     // sets of 16-byte entries, then the prototype chain cache's 4,096
-    // entries of 24 bytes (fs_chain_entry).
+    // entries of 24 bytes (fs_chain_entry), then the holder cache's 1,024
+    // keys of 12 bytes (fs_read_inherited_at).
     let cache_end = cache_start
-        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)
+        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)
         .context("slot cache size overflow")?;
     ensure!(
         cache_end <= i32::MAX as usize,
@@ -605,6 +600,11 @@ pub(crate) fn install(
         "$fs_chain_cache_offset",
         i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32)?,
     );
+    constant(
+        module,
+        "$fs_holder_cache_offset",
+        i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)?,
+    );
     Ok(())
 }
 
@@ -612,6 +612,10 @@ pub(crate) fn install(
 /// receiver shape, first prototype and name (vendor/jawsm/src/wasm.rs,
 /// fs_chain_entry).
 const CHAIN_CACHE_BYTES: usize = 4096 * 24;
+
+/// The holder cache's keys: 1,024 entries of (site, watch epoch, first
+/// prototype's identity), whose holders are a GC array (fs_holder_refs).
+const HOLDER_CACHE_BYTES: usize = 1024 * 12;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some(instruction) = cursor.next() {
@@ -651,6 +655,7 @@ pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
         "$fs_variable_slots_offset",
         "$fs_global_reads_offset",
         "$fs_chain_cache_offset",
+        "$fs_holder_cache_offset",
         "$fs_string_concat_enabled",
         "$fs_compact_properties_enabled",
     ] {

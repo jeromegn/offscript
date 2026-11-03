@@ -326,6 +326,26 @@ impl Global {
         }
     }
 
+    /// Ferroscript: the address of the `VMFuncRef` a function-reference
+    /// global holds, or `None` for a null or non-function global.
+    pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
+        match self._ty(store).content() {
+            ValType::Ref(ref_ty) if ref_ty.heap_type().top() == crate::HeapTopType::Func => {
+                let address = unsafe { self.definition(store).as_ref().as_func_ref() } as usize;
+                (address != 0).then_some(address)
+            }
+            _ => None,
+        }
+    }
+
+    /// Ferroscript: the instance that defines this global, if any.
+    pub(crate) fn ferroscript_instance(&self) -> Option<InstanceId> {
+        match self.kind {
+            VMGlobalKind::Instance(_) => Some(InstanceId::from_u32(self.instance)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn from_host(store: StoreId, index: DefinedGlobalIndex) -> Global {
         Global {
             store,

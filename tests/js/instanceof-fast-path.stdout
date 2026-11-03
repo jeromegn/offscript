@@ -1,0 +1,24 @@
+chain: true,true,true,true,false
+null prototype: false,false
+null-ended chain: false
+primitives: false,false,false,false
+classes: true,false,true
+getPrototypeOf trap
+proxy instance: true
+proxy level: true
+prototype trap
+proxy constructor: true
+hook number
+hook object
+hasInstance: true,false
+hook number
+inherited hasInstance: true
+non-object prototype: TypeError
+non-object prototype, primitive: false
+bound: true,false
+intrinsics: true,true,true,true,true
+prototype replaced: false
+prototype set: true
+redefined prototype: true
+not callable: TypeError
+repeated: true,false,false,true,false,false,true,false,false

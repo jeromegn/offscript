@@ -449,6 +449,7 @@ fn unit_baseline_from(
     let (forwarding, scalar) = call_options(variant, options);
     if scalar {
         crate::call_arguments::install_stub(&mut module);
+        crate::intrinsics::install_stubs(&mut module);
     }
     let bytes = unhex(&manifest.name_bytes)?;
     let mut at = 0;
@@ -1072,6 +1073,7 @@ fn unit_passes(
         })?;
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+        time("local numeric helpers", || crate::numeric_locals::localize(&mut module));
     }
     time("function local pipeline", || crate::function_pipeline::run(
         &mut module, options.optimize_empty_arguments, options.optimize_bindings))?;
@@ -1193,8 +1195,8 @@ fn finish_unit(
         crate::lazy::share_stubs(&mut module, &stubs)?;
     }
     if deferred_index {
-        // Keep spare capacity after source descriptors: it cannot push their
-        // 23-bit word addresses out of range. The ordered table stays immutable
+        // Keep spare capacity after source descriptors, so that it does not
+        // move their addresses. The ordered table stays immutable
         // (capacity zero) and moves on first append. This index may be updated
         // in place, so never alias it with equal literal/descriptor data.
         let bytes = crate::lookups::lazy_string_index(&names)?;
@@ -1241,6 +1243,7 @@ fn finish_unit(
     // Units of a runtime that marks calls (it then has the counting helpers).
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     crate::timings::time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+    crate::call_protocol::localize_budget(&mut module, counts);
     if crate::timings::enabled() {
         eprintln!("[timings] function splitting: {split:?}; late cleanup: {cleanup:?}");
     }
@@ -2397,6 +2400,10 @@ pub struct DynamicUnit {
     pub data: Vec<u8>,
     /// The unit's new names, which become canonical when it is linked.
     pub names: Vec<(u32, Vec<u8>)>,
+    /// Holds on the text of the scripts its functions come from, which
+    /// `Function.prototype.toString` reads while they live
+    /// (`script_sources::transient`).
+    pub sources: Vec<crate::script_sources::HeldScript>,
 }
 
 const DATA_LITERAL_KEYS: &str = "ferroscript.data-literal-keys.v1";
@@ -2845,7 +2852,10 @@ fn compile_dynamic_unit(
     }
     // Its functions report the text they were parsed from. A module's
     // lowering keeps the functions and classes of the module it was given.
-    time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))?;
+    let (lowered, sources) = crate::script_sources::transient(|| {
+        time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))
+    });
+    lowered?;
     let options = runtime.options;
     let (mut module, site_functions, _) = unit_passes(&mut translator, options, runtime.arities(), &crate::bindings::Lazy::default())?;
     lower_tables(&mut module, runtime, request.table_length)?;
@@ -2862,6 +2872,7 @@ fn compile_dynamic_unit(
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+    crate::call_protocol::localize_budget(&mut module, counts);
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
@@ -2967,7 +2978,7 @@ fn compile_dynamic_unit(
             Some(request.names[at].clone())
         }).collect()
     }).unwrap_or_default();
-    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names},dependencies})
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies})
 }
 
 impl Runtime {
@@ -3185,6 +3196,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
+    crate::call_protocol::localize_budget(&mut module, counts);
     let data_start = request.data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
@@ -3241,7 +3253,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             Some(request.names[at].clone())
         }).collect()
     } else { Vec::new() };
-    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names }, dependencies })
+    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies })
 }
 
 /// The relocations of the encoded literal member keys in a unit's `data`

@@ -57,8 +57,9 @@ use, calls the closures in reverse order, checks distinct captures after
 healing, and constructs through a healed closure. It runs with default,
 indexed non-scalar and unoptimized options at one-byte and 64 KiB batching.
 An address-boundary regression checks fallback and legacy deduplication near
-32 MiB without allocating that much data, and verifies reuse of an earlier
-extended blob. Export/global/table/raw-reference guards reject unexpected
+the 2 GiB limit of an `i32` address (32 MiB while descriptors were word
+addresses in 23 bits) without allocating that much data, and verifies reuse
+of an earlier extended blob. Export/global/table/raw-reference guards reject unexpected
 remaining references before deleting a stub definition.
 The 14 JavaScript regression cases in both compiler configurations and all
 160 optimized Function.prototype.toString Test262 variants pass as well.

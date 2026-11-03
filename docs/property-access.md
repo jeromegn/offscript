@@ -157,6 +157,11 @@ raytrace runs of each binary had the same median, 1,366 and 1,362.
 
 ## Remaining costs
 
+Since docs/object-layout.md: the map is folded into the Object (one load
+fewer per hit), deep inherited reads use a holder cache, computed keys are
+found by string identity before any index probe, and instanceof has a direct
+path; dictionary records remain (measured there).
+
 - **Site-cell hits.** In the parsers and TypeScript, property access is the
   hit paths of the read and store cells (`fs_read_named_property_at`,
   `set_property_value_at`, `fs_read_method_at`): dependent loads of the

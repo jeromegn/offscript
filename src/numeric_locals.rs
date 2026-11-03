@@ -929,7 +929,8 @@ impl Pass<'_> {
             let literal = matches!(w, W::Call(name) if name == "$new_number")
                 && matches!(groups[args[0].producer].as_slice(), [W::F64Const(_)]);
             let mut alias_producer = None;
-            let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value");
+            let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
+                || jawsm::intrinsics::split_name(name).is_some());
             match w {
                 W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
                     known_true = true;
@@ -1199,6 +1200,21 @@ impl Pass<'_> {
                         code = vec![W::call("$fs_number_rem"), W::call("$new_number")];
                         self.stats.arithmetic += 1;
                         self.stats.direct += 1;
+                    } else if self.rewrite
+                        && let Some(unboxed) = jawsm::intrinsics::by_helper(name)
+                            .filter(|intrinsic| intrinsic.helper == name.as_str())
+                            .and_then(|intrinsic| intrinsic.unboxed)
+                        && args.len() > 2
+                        && args[2..].iter().all(|value| value.number && !value.undefined)
+                    {
+                        // A call-site intrinsic (src/intrinsics.rs) whose
+                        // arguments are proven Numbers takes them unboxed;
+                        // only its slow path boxes them.
+                        for value in &args[2..] {
+                            self.unbox(*value, &mut groups);
+                        }
+                        code = vec![W::call(unboxed)];
+                        self.stats.removed_boxes += args.len() - 2;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
                         // cannot invoke user code. Retain the exact integer
@@ -2599,7 +2615,10 @@ pub(crate) fn optimize(
         add(module, helper.function());
     }
     for name in needed_elements {
-        module.add_function(crate::element_reads::function(name));
+        // Intrinsics' split variants are the runtime's (src/intrinsics.rs).
+        if module.get_function(name.trim_start_matches('$')).is_none() {
+            module.add_function(crate::element_reads::function(name));
+        }
     }
     for (name, mask) in needed_bitwise {
         add(module, bitwise_helper(&name, mask));
@@ -2919,4 +2938,171 @@ fn install_tagged_helpers(module: &mut WatModule) -> bool {
     value.set_body(body);
     module.add_function(value);
     true
+}
+
+/// The prefix of a unit's own copies of runtime helpers (`localize`).
+const LOCAL_PREFIX: &str = "fs_local_";
+
+/// A unit's own copy of the runtime's numeric helper `name`, under its local
+/// name, when the helper is one `optimize` generates (so the copy has the
+/// runtime's body exactly).
+fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
+    let bare = name.strip_prefix('$')?;
+    let mut function = {
+        let rest = bare.strip_prefix("fs_unboxed_")?;
+        let (operation_name, mask) = rest.rsplit_once('_')?;
+        let mask: u8 = mask.parse().ok()?;
+        let operation_name = format!("${operation_name}");
+        if bitwise(&operation_name).is_some() {
+            bitwise_helper(&operation_name, mask)
+        } else if operation(&operation_name).is_some() && mask & !3 == 0 && mask != 0 {
+            helper(&operation_name, mask)
+        } else {
+            return None;
+        }
+    };
+    let generated = format!("${}", function.name);
+    if generated != name {
+        return None;
+    }
+    let original = module.get_function(bare)?;
+    if original.params.iter().map(|(_, ty)| ty).ne(function.params.iter().map(|(_, ty)| ty))
+        || original.results != function.results
+    {
+        return None;
+    }
+    function.name = format!("{LOCAL_PREFIX}{bare}");
+    Some(function)
+}
+
+fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<String, String>) {
+    for instruction in list.borrow_mut().iter_mut() {
+        if let W::Call(name) = instruction {
+            if let Some(local) = names.get(name.as_str()) {
+                *name = local.clone();
+            }
+        } else {
+            for nested in tarnik_ast::rewrite::nested_lists(instruction) {
+                rename_calls(&nested, names);
+            }
+        }
+    }
+}
+
+/// Locals of the inline ToInt32 (`inline_int32`).
+const INT32_VALUE: &str = "$fs_int32_value";
+const INT32_RESULT: &str = "$fs_int32_result";
+
+/// Replace each `call $fs_number_to_int32` in `list` by its common case
+/// inline: a value of magnitude below 2^63 (NaN is not) truncates to i64 and
+/// keeps the low 32 bits, exactly as the helper's first branch does; the
+/// helper handles the rest. Returns whether any call was replaced.
+fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
+    let mut replaced = false;
+    let mut out = Vec::new();
+    for instruction in std::mem::take(&mut *list.borrow_mut()) {
+        if matches!(&instruction, W::Call(name) if name == "$fs_number_to_int32") {
+            out.extend([
+                W::local_tee(INT32_VALUE),
+                W::Identifier("f64.abs".into()),
+                W::F64Const(9_223_372_036_854_775_808.0),
+                W::F64Lt,
+                W::r#if(
+                    vec![
+                        W::local_get(INT32_VALUE),
+                        W::I64TruncF64S,
+                        W::I32WrapI64,
+                        W::local_set(INT32_RESULT),
+                    ],
+                    Some(vec![
+                        W::local_get(INT32_VALUE),
+                        W::call("$fs_number_to_int32"),
+                        W::local_set(INT32_RESULT),
+                    ]),
+                ),
+                W::local_get(INT32_RESULT),
+            ]);
+            replaced = true;
+            continue;
+        }
+        for nested in tarnik_ast::rewrite::nested_lists(&instruction) {
+            replaced |= inline_int32(&nested);
+        }
+        out.push(instruction);
+    }
+    *list.borrow_mut() = out;
+    replaced
+}
+
+fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<String>) {
+    for instruction in list.borrow().iter() {
+        if let W::Call(name) = instruction {
+            calls.insert(name.clone());
+        } else {
+            for nested in tarnik_ast::rewrite::nested_lists(instruction) {
+                collect_calls(&nested, calls);
+            }
+        }
+    }
+}
+
+/// Give a unit its own copies of the small numeric helpers it calls from its
+/// runtime (the unboxed comparison, arithmetic and bitwise helpers), so that
+/// Wasmtime can inline them: a call to an imported function crosses into the
+/// runtime's instance and is never inlined. The copies are generated exactly
+/// as the runtime's were; they call the runtime's general operations on
+/// their slow paths. ToInt32 of an f64 (`fs_number_to_int32`, about ten
+/// calls per bitwise-heavy expression) becomes inline code with the helper
+/// as its slow path, since large callers exhaust Wasmtime's inlining budget.
+/// Returns the number of helpers copied.
+pub(crate) fn localize(module: &mut WatModule) -> usize {
+    let own: Vec<String> = module.functions().iter().map(|f| f.name.clone()).collect();
+    let mut calls = BTreeSet::new();
+    for name in &own {
+        let body = module.get_function(name).unwrap().body.clone();
+        collect_calls(&body, &mut calls);
+    }
+    let mut copies = Vec::new();
+    let mut names = HashMap::new();
+    let mut pending: Vec<String> = calls.into_iter().collect();
+    while let Some(name) = pending.pop() {
+        // The pass adds the helpers it needs under the runtime's names, which
+        // the unit then imports; a copy keeps them in the unit.
+        if names.contains_key(&name) || name.starts_with(&format!("${LOCAL_PREFIX}")) {
+            continue;
+        }
+        let Some(copy) = local_copy(module, &name) else { continue };
+        names.insert(name, format!("${}", copy.name));
+        // A bitwise helper converts through fs_number_to_int32.
+        let mut inner = BTreeSet::new();
+        collect_calls(&copy.body, &mut inner);
+        pending.extend(inner);
+        copies.push(copy);
+    }
+    for copy in &mut copies {
+        rename_calls(&copy.body, &names);
+        if inline_int32(&copy.body) {
+            copy.add_local_exact(INT32_VALUE, T::F64);
+            copy.add_local_exact(INT32_RESULT, T::I32);
+        }
+    }
+    for name in &own {
+        // The pass's own definitions under the runtime's names stay as they
+        // are: the unit imports those (or drops them when nothing calls them).
+        if names.contains_key(&format!("${name}")) || name == "fs_number_to_int32" {
+            continue;
+        }
+        let body = module.get_function(name).unwrap().body.clone();
+        rename_calls(&body, &names);
+        if inline_int32(&body) {
+            let function = module.get_function_mut(name).unwrap();
+            function.add_local_exact(INT32_VALUE, T::F64);
+            function.add_local_exact(INT32_RESULT, T::I32);
+        }
+    }
+    let count = copies.len();
+    for copy in copies {
+        module.add_function(copy);
+    }
+    count
 }

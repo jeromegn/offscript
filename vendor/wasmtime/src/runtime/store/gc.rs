@@ -1396,6 +1396,19 @@ impl StoreOpaque {
             .insert(ty.index(), (ty, trace_info));
     }
 
+    /// Ferroscript: keep the type `index` registered, with its tracing
+    /// information, for the rest of this store's life, as a module's types
+    /// are while the module is registered (`release_instances`).
+    pub(crate) fn ferroscript_root_type(&mut self, index: wasmtime_environ::VMSharedTypeIndex) -> Result<()> {
+        if self.gc_data.gc_host_alloc_types.contains_key(&index) {
+            return Ok(());
+        }
+        let ty = RegisteredType::try_root(self.engine(), index)
+            .context("released module's type is not registered")?;
+        self.insert_gc_host_alloc_type(ty);
+        Ok(())
+    }
+
     /// Performs a lazy allocation of the `GcStore` within this store, returning
     /// the previous allocation if it's already present.
     ///

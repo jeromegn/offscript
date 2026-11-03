@@ -295,7 +295,7 @@ fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
 mod tests {
     #[test]
     fn record_roundtrip_and_corruption_are_bounded() {
-        let unit = super::DynamicUnit { wasm: vec![0; 29], data: vec![65, 0, 66, 0, 0, 0, 0, 0], names: vec![(100, vec![65, 0]), (102, vec![66, 0])] };
+        let unit = super::DynamicUnit { sources: Vec::new(), wasm: vec![0; 29], data: vec![65, 0, 66, 0, 0, 0, 0, 0], names: vec![(100, vec![65, 0]), (102, vec![66, 0])] };
         let record = super::encode(&unit, &[102], 100, [17; 32], &[(4, vec![67, 0])]).unwrap();
         let restored = super::decode(record.clone(), 100).unwrap();
         assert_eq!(restored.data(), unit.data);
@@ -314,9 +314,9 @@ mod tests {
             assert!(super::decode(corrupt, 100).is_none());
         }
         // These carry valid checksums, so range validation is exercised.
-        let overlap = super::DynamicUnit { wasm: vec![], data: vec![0; 16], names: vec![(100, vec![0; 12]), (102, vec![0; 12])] };
+        let overlap = super::DynamicUnit { sources: Vec::new(), wasm: vec![], data: vec![0; 16], names: vec![(100, vec![0; 12]), (102, vec![0; 12])] };
         assert!(super::decode(super::encode(&overlap, &[], 100, [0; 32], &[]).unwrap(), 100).is_none());
-        let empty = super::DynamicUnit { wasm: vec![], data: vec![65, 0], names: vec![(100, vec![]), (100, vec![65, 0])] };
+        let empty = super::DynamicUnit { sources: Vec::new(), wasm: vec![], data: vec![65, 0], names: vec![(100, vec![]), (100, vec![65, 0])] };
         assert_eq!(super::decode(super::encode(&empty, &[], 100, [0; 32], &[]).unwrap(), 100).unwrap().names().collect::<Vec<_>>(), empty.names.iter().map(|(o, t)| (*o, t.as_slice())).collect::<Vec<_>>());
         for dependencies in [vec![(100, vec![65, 0])], vec![(4, vec![65])],
             vec![(4, vec![65, 0]), (4, vec![66, 0])], vec![(8, vec![65, 0]), (4, vec![66, 0])]] {
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn record_views_share_the_buffer_and_reject_invalid_value_ranges() {
         use sha2::{Digest, Sha256};
-        let unit = super::DynamicUnit { wasm: vec![], data: (65..71).flat_map(|x: u16| x.to_le_bytes()).collect(),
+        let unit = super::DynamicUnit { sources: Vec::new(), wasm: vec![], data: (65..71).flat_map(|x: u16| x.to_le_bytes()).collect(),
             names: (0..6).map(|i| (100 + 2 * i, (65 + i as u16).to_le_bytes().to_vec())).collect() };
         let bytes = super::encode(&unit, &[100, 104, 110], 100, [0; 32], &[(4, vec![0, 0]), (8, vec![])]).unwrap();
         let pointer = bytes.as_ptr();

@@ -40,3 +40,14 @@ program (docs/regexp-engine.md). Local changes:
 - The browser work budget (`find_with_limit`, `src/budget.rs`) is behind the
   default feature `budget` rather than `std`, so the engine (default
   features off) does not check it at every backtracker step.
+- `make_alt` builds a disjunction of more than 64 alternatives as a balanced
+  tree of right-leaning chains of at most 64 (ordered alternation is
+  associative), and the parser refuses a disjunction whose tree is deeper
+  than 1,536 levels with "Regular expression is too deeply nested",
+  measuring and dismantling it without recursion, so that the recursive IR
+  passes and drops cannot exhaust the call stack.
+- `unitpredicate` tracks where a node can match the empty string (only at
+  the input's start behind `^`, only at its end before `$`, without the m
+  flag, or anywhere) and what the matches that can only begin at the start
+  begin with, so a pattern such as `/^\s*|\s*$/` gets a predicate (the
+  start, the end, or a whitespace unit) instead of trying every position.

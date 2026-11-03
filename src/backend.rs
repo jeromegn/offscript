@@ -432,6 +432,7 @@ fn start_scripts_options(
     translator.optimize_scalar_arguments = scalar_arguments;
     if scalar_arguments {
         crate::call_arguments::install_stub(&mut translator.module);
+        crate::intrinsics::install_stubs(&mut translator.module);
     }
     translator.legacy_timers = legacy_timers;
     // Index zero is the backend's prelude. Every other script that is not a
@@ -873,6 +874,9 @@ fn finish_partition(
         && module.get_function("fs_call_scalar").is_some())
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
+    if call_argument_stats.is_some() {
+        time("intrinsics", || crate::intrinsics::lower(&mut module))?;
+    }
     time("local slots before call protocol", || crate::local_slots::run(&mut module));
     // Code indices are final: mark closures that need no call protocol.
     let call_protocol_stats = function_table_stats

@@ -1,7 +1,7 @@
 // JSON implementation shared by the shared Wasm runtime; no host serialization.
 var JSON = {};
 JSON.parse = (function () {
-  var invoke = Function.prototype.call.bind(Function.prototype.call);
+  var invoke = __es.invoke;
   var defineDataProperty = __es.json_define_data_property, parseText = __es.json_parse;
   var objectKeys = Object.keys;
   var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
@@ -34,21 +34,21 @@ JSON.parse = (function () {
           var child = children === undefined ? undefined : children[i];
           var replacement = internalize(current, index, child);
           if (replacement === undefined) {
-            invoke(deleteProperty, null, current, index);
+            deleteProperty(current, index);
           } else {
-            invoke(defineProperty, null, current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
+            defineProperty(current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
           }
         }
       } else {
-        var keys = invoke(objectKeys, Object, current);
+        var keys = objectKeys(current);
         for (var j = 0; j < keys.length; j++) {
           var property = keys[j];
           var child = children === undefined ? undefined : children[property];
           var replacement = internalize(current, property, child);
           if (replacement === undefined) {
-            invoke(deleteProperty, null, current, property);
+            deleteProperty(current, property);
           } else {
-            invoke(defineProperty, null, current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
+            defineProperty(current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
           }
         }
       }
@@ -68,7 +68,7 @@ JSON.parse = (function () {
   }}).parse;
 })();
 JSON.stringify = (function () {
-  var invoke = Function.prototype.call.bind(Function.prototype.call);
+  var invoke = __es.invoke;
   var arrayJoin = Array.prototype.join;
   var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray, objectKeys = Object.keys;
   var objectCreate = Object.create;
@@ -90,6 +90,7 @@ JSON.stringify = (function () {
     return floor(length);
   }
   var quote = __es.json_quote, stringifyPlain = __es.json_stringify;
+  var stringifyAt = __es.json_stringify_at;
   return ({ stringify(value, replacer, space) {
   var propertyList = null, gap = '';
   if (typeof replacer === 'function') {
@@ -143,6 +144,11 @@ JSON.stringify = (function () {
   }}).stringify;
   function serialize(value, replacer, propertyList, gap) {
   var stack = [], indent = '';
+  // Without a replacer, a container reached here (below a toJSON result,
+  // or beside one) whose own subtree is plain data is written by the
+  // runtime at this depth; it returns null, having done nothing
+  // observable, for anything that needs this algorithm.
+  var plainSubtrees = replacer === undefined && propertyList === null;
   // The pieces of each array and object are joined, and each wrapper is a
   // template literal: one exact allocation per piece (docs/strings.md).
   function encode(holder, key) {
@@ -161,6 +167,10 @@ JSON.stringify = (function () {
       else if (isBoxedBigInt(v)) v = unboxBigInt(v);
     }
     if (v === null) return 'null';
+    if (plainSubtrees && typeof v === 'object' && stack.length < 128) {
+      var plain = stringifyAt(v, gap, stack.length);
+      if (plain !== null) return plain;
+    }
     var type = typeof v;
     if (type === 'string') return quote(v);
     if (type === 'boolean') return v ? 'true' : 'false';

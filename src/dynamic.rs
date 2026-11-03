@@ -1252,16 +1252,14 @@ pub(crate) struct State {
     imports: RuntimeImports,
     variant: Variant,
     options: crate::JavascriptOptions,
-    /// Entries of units already linked, by kind and source, so a program
-    /// that evaluates the same source again reuses its unit. A unit depends
-    /// only on names that stay canonical, so an entry never goes stale.
-    /// Wasmtime frees instances only with their store, so forgetting an
-    /// entry would free nothing and compile the source again: there is one
-    /// entry per unit the store keeps, and its key is smaller than the unit.
-    /// Found by `linked_hasher`'s hash of the key, then compared in full, so
-    /// a lookup neither copies the source nor hashes it twice.
-    linked: std::collections::HashMap<u64, Vec<Linked>>,
-    linked_hasher: std::hash::RandomState,
+    /// Entries of units already linked, by the SHA-256 of their kind and
+    /// source (`source_digest`), so a program that evaluates the same source
+    /// again reuses its unit. A unit depends only on names that stay
+    /// canonical, so an entry never goes stale; it leaves with its unit
+    /// (`release_units`). The digest stands for the source: the store keeps
+    /// no copy of it (the text that `Function.prototype.toString` needs is in
+    /// `script_sources`).
+    linked: std::collections::HashMap<[u8; 32], Linked>,
     /// The linked-unit name table as last read or written (`link_names`):
     /// its address, its count, and its names, which requests share. The
     /// table only grows (the host appends a unit's names, the runtime its
@@ -1285,6 +1283,21 @@ pub(crate) struct State {
     /// The lazily compiled program linked into this store (lazy.rs), found
     /// and pinned at instantiation, before its first lazy call.
     lazy: Option<std::sync::Arc<crate::lazy::Program>>,
+    /// Eval and `Function` units that `release_units` may free, in the
+    /// order they were linked (so by increasing code-table base).
+    releasable: Vec<Releasable>,
+    /// Weight (`link_unit`) of the units linked since the last release pass,
+    /// and of those the last pass kept.
+    release_pending: usize,
+    release_kept: usize,
+    /// The weight of linked units that starts a pass, at least.
+    release_min_weight: usize,
+    /// Units released so far.
+    pub(crate) released: usize,
+    /// The runtime's `Function` and `NewSite` types, once looked up; `None`
+    /// inside when a function's code is not an index this host can census,
+    /// which disables releasing.
+    census_types: Option<Option<(wasmtime::StructType, wasmtime::StructType)>>,
     #[cfg(test)]
     pub(crate) lazy_native_hits: usize,
     #[cfg(test)]
@@ -1303,7 +1316,6 @@ impl State {
             variant,
             options,
             linked: Default::default(),
-            linked_hasher: Default::default(),
             names: None,
             id: {
                 static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1315,6 +1327,12 @@ impl State {
             digest_read: 0,
             modules: Default::default(),
             lazy: None,
+            releasable: Vec::new(),
+            release_pending: 0,
+            release_kept: 0,
+            release_min_weight: release_min_weight(),
+            released: 0,
+            census_types: None,
             #[cfg(test)]
             lazy_native_hits: 0,
             #[cfg(test)]
@@ -1449,12 +1467,84 @@ fn recycle_runtime_imports<T: crate::embedding::Host>(
     }
 }
 
-/// A linked dynamic unit's entry and the key it was compiled from.
+/// A linked dynamic unit's entry.
 struct Linked {
-    kind_and_flags: i32,
-    parameters: String,
-    body: String,
     entry: wasmtime::Func,
+}
+
+/// The reuse map's key for a source: SHA-256 over its kind and flags, the
+/// length of its parameters, its parameters and its body.
+fn source_digest(kind_and_flags: i32, parameters: &str, body: &str) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(kind_and_flags.to_le_bytes());
+    hasher.update((parameters.len() as u64).to_le_bytes());
+    hasher.update(parameters.as_bytes());
+    hasher.update(body.as_bytes());
+    hasher.finalize().into()
+}
+
+/// Bytes a linked unit keeps besides its compiled image (`Module::image_range`):
+/// its instance and vmctx, its module's metadata and its registrations. 500
+/// copies of a two-function unit kept 54 KiB each against a 22.7 KB image
+/// (docs/runtime-split.md, "Retention").
+const UNIT_OVERHEAD: usize = 32 * 1024;
+/// The weight of units linked since the last pass that starts another, at
+/// least: a pass collects the whole GC heap and walks it once.
+const RELEASE_MIN_WEIGHT: usize = 8 << 20;
+/// `Function`'s code field: an index into the code tables
+/// (`function_tables`), the only place a function's code is kept.
+const FUNCTION_CODE_FIELD: usize = 1;
+/// The runtime's tables that units append their functions to, all indexed by
+/// the same code index.
+const CODE_TABLES: [&str; 3] = ["table/fs_js_code_table", "table/fs_scalar_code_table", "table/fs_typed_code_table"];
+
+fn release_min_weight() -> usize {
+    #[cfg(test)]
+    if let Some(weight) = tests::RELEASE_MIN_WEIGHT.with(|weight| weight.get()) {
+        return weight;
+    }
+    RELEASE_MIN_WEIGHT
+}
+
+/// An eval or `Function` unit that may be released once no function object
+/// refers to its code (`release_units`).
+struct Releasable {
+    instance: wasmtime::Instance,
+    /// Its entry in the reuse map.
+    key: [u8; 32],
+    /// The code-table indices of its functions.
+    code: std::ops::Range<u32>,
+    weight: usize,
+    /// The text of its scripts, which only its functions need.
+    sources: Vec<crate::script_sources::HeldScript>,
+}
+
+/// How many functions a unit appends to the code tables: the length of its
+/// longest passive element segment (`units::table_link`), which precede its
+/// code. `None` when the Wasm cannot be read.
+fn code_count(wasm: &[u8]) -> Option<u32> {
+    let mut count = 0;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload.ok()? {
+            wasmparser::Payload::ElementSection(reader) => {
+                for element in reader {
+                    let element = element.ok()?;
+                    if matches!(element.kind, wasmparser::ElementKind::Passive) {
+                        let items = match element.items {
+                            wasmparser::ElementItems::Functions(items) => items.count(),
+                            wasmparser::ElementItems::Expressions(_, items) => items.count(),
+                        };
+                        count = count.max(items);
+                    }
+                }
+                return Some(count);
+            }
+            wasmparser::Payload::CodeSectionStart { .. } => return Some(count),
+            _ => {}
+        }
+    }
+    Some(count)
 }
 
 /// Let `runtime` compile dynamic source by storing the host's compiler in its
@@ -1671,24 +1761,20 @@ fn compile<T: crate::embedding::Host>(
         _ => (kind, kind_and_flags, parameters, body),
     };
     let reusable = kind != DynamicKind::Module;
-    let key_hash = {
+    let key = {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-        let hash = reusable.then(|| std::hash::BuildHasher::hash_one(&state.linked_hasher, (kind_and_flags, parameters.as_str(), body.as_str())));
-        let linked = hash.and_then(|hash| state.linked.get(&hash)).and_then(|entries| {
-            entries.iter().find(|linked| {
-                linked.kind_and_flags == kind_and_flags && linked.parameters == parameters && linked.body == body
-            })
-        });
-        if let Some(linked) = linked {
+        let key = reusable.then(|| source_digest(kind_and_flags, &parameters, &body));
+        if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)) {
             return Ok(linked.entry);
         }
-        hash
+        key
     };
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
             return literal_entry(caller, runtime, literal);
         }
     }
+    release_units(caller, runtime)?;
     let names = link_names(caller, runtime, memory)?;
     crate::timings::size("dynamic request names", names.len());
     let names_key = {
@@ -1751,14 +1837,174 @@ fn compile<T: crate::embedding::Host>(
     };
     // The names go back to the store's cache, which `register_names` then
     // extends in place.
-    let DynamicRequest { parameters, body, names, .. } = request;
+    let DynamicRequest { names, .. } = request;
     drop(names);
-    let entry = link_unit(caller, runtime, memory, &unit)?;
+    let (entry, instance, weight) = link_unit(caller, runtime, memory, &unit)?;
+    let count = code_count(&unit.wasm);
+    let sources = std::mem::take(&mut unit.sources);
     let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-    if let Some(hash) = key_hash {
-        state.linked.entry(hash).or_default().push(Linked { kind_and_flags, parameters, body, entry });
+    // Modules are compiled once and kept by key (`modules`).
+    if let Some(key) = key {
+        state.linked.insert(key, Linked { entry });
+        if let Some(count) = count {
+            let base = table_length as u32;
+            state.releasable.push(Releasable { instance, key, code: base..base + count, weight, sources });
+            state.release_pending += weight;
+        }
     }
     Ok(entry)
+}
+
+/// The runtime's `Function` struct type, if its code field holds a code
+/// index (`function_tables`): scope, code index, receiver, home object,
+/// properties, prototype, flags, strictness and source descriptor; and its
+/// `NewSite` type, the
+/// cache a `new` site keeps in a global of its unit. Anything else disables
+/// releasing units.
+fn census_types<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>,
+    runtime: wasmtime::Instance,
+) -> Option<(wasmtime::StructType, wasmtime::StructType)> {
+    use wasmtime::{HeapType, StorageType, ValType};
+    let concrete = |ty: Option<ValType>| match ty? {
+        ValType::Ref(reference) => match reference.heap_type() {
+            HeapType::ConcreteStruct(ty) => Some(ty.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let with_site = runtime.get_func(&mut *caller, "func/fs_function_with_site")?;
+    let function = concrete(with_site.ty(&*caller).params().next())?;
+    let new_site = runtime.get_func(&mut *caller, "func/fs_new_site")?;
+    let new_site = concrete(new_site.ty(&*caller).results().next())?;
+    let fields: Vec<_> = function.fields().map(|field| field.element_type().clone()).collect();
+    let i32 = |field: &StorageType| matches!(field, StorageType::ValType(ValType::I32));
+    let reference = |field: &StorageType| matches!(field, StorageType::ValType(ValType::Ref(_)));
+    let shaped = fields.len() == 9
+        && reference(&fields[0])
+        && i32(&fields[FUNCTION_CODE_FIELD])
+        && fields[2..6].iter().all(reference)
+        && fields[6..9].iter().all(i32);
+    shaped.then_some((function, new_site))
+}
+
+/// Free the eval and `Function` units that nothing can run any more, once
+/// the units linked since the last pass weigh as much as the ones it kept
+/// (and at least `RELEASE_MIN_WEIGHT`), so passes cost time in proportion to
+/// what is compiled.
+///
+/// A unit's code is reachable only through code indices, which
+/// `function_tables` confines to `Function` objects (any other GC type, global
+/// or import holding one fails that pass) and to the dispatch that loads one
+/// and calls it at once; through its frames while it runs, including its
+/// entry; and through the reuse map's entry. So after a collection, a unit
+/// is unreachable when no `Function` in the heap holds an index in its range
+/// and none of its frames is on the stack, which Wasmtime checks along with
+/// every function reference it can see (`wasmtime::ferroscript`). Its entry
+/// leaves the reuse map: the same source compiles again. Its data stays: its
+/// names are canonical and strings may point into it.
+fn release_units<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>,
+    runtime: wasmtime::Instance,
+) -> std::result::Result<(), Failure> {
+    let (ty, units) = {
+        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        if state.release_pending < state.release_min_weight.max(state.release_kept) {
+            return Ok(());
+        }
+        state.release_pending = 0;
+        let ty = state.census_types.clone();
+        (ty, std::mem::take(&mut state.releasable))
+    };
+    let ty = match ty {
+        Some(ty) => ty,
+        None => {
+            let ty = census_types(caller, runtime);
+            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().census_types = Some(ty.clone());
+            ty
+        }
+    };
+    let restore = |caller: &mut wasmtime::Caller<'_, T>, units: Vec<Releasable>| {
+        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        state.release_kept = units.iter().map(|unit| unit.weight).sum();
+        // Nothing links a unit during a pass.
+        debug_assert!(state.releasable.is_empty());
+        state.releasable = units;
+    };
+    let (Some((ty, new_site)), Some(table)) = (ty, runtime.get_table(&mut *caller, CODE_TABLES[0])) else {
+        restore(caller, units);
+        return Ok(());
+    };
+    let trap = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
+    crate::timings::time("dynamic unit release", || -> std::result::Result<(), Failure> {
+        let size = table.size(&*caller) as usize;
+        // A unit's `new` sites cache the constructor they last saw, often its
+        // own, in its own globals, which are GC roots: clear the caches of
+        // units that are not running (a site recreates its cache on its next
+        // construction) so that they do not keep their units.
+        let instances: Vec<_> = units.iter().map(|unit| unit.instance).collect();
+        let running = wasmtime::ferroscript::instances_on_stack(&*caller, &instances);
+        for (unit, running) in units.iter().zip(&running) {
+            if !running {
+                wasmtime::ferroscript::clear_struct_globals(&mut *caller, unit.instance, &new_site).map_err(trap)?;
+            }
+        }
+        // A store that cannot collect here (an async resource limiter) keeps
+        // its units.
+        if caller.gc(None).is_err() {
+            restore(caller, units);
+            return Ok(());
+        }
+        let mut live = vec![0_u64; size.div_ceil(64)];
+        let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, FUNCTION_CODE_FIELD, |index| {
+            if let Some(word) = usize::try_from(index).ok().filter(|&index| index < size) {
+                live[word / 64] |= 1 << (word % 64);
+            }
+        })
+        .map_err(trap)?;
+        if !walked {
+            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().census_types = Some(None);
+            restore(caller, units);
+            return Ok(());
+        }
+        let referenced = |range: std::ops::Range<usize>| range.into_iter().any(|index| live[index / 64] & (1 << (index % 64)) != 0);
+        let candidates: Vec<usize> = (0..units.len())
+            .filter(|&i| {
+                let code = &units[i].code;
+                !running[i] && !referenced(code.start as usize..(code.end as usize).min(size))
+            })
+            .collect();
+        let instances: Vec<_> = candidates.iter().map(|&i| units[i].instance).collect();
+        let clear: Vec<_> = CODE_TABLES.iter().filter_map(|name| runtime.get_table(&mut *caller, name)).collect();
+        // SAFETY: the candidates' code indices are in no Function object
+        // (above) and so in nothing else; Wasmtime checks the rest.
+        let released = if instances.is_empty() {
+            Vec::new()
+        } else {
+            unsafe { wasmtime::ferroscript::release_instances(&mut *caller, &instances, &clear) }.map_err(trap)?
+        };
+        let mut gone = vec![false; units.len()];
+        for (&i, &released) in candidates.iter().zip(&released) {
+            gone[i] = released;
+        }
+        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let mut kept = Vec::new();
+        let mut freed = 0;
+        for (unit, gone) in units.into_iter().zip(gone) {
+            if gone {
+                freed += 1;
+                state.linked.remove(&unit.key);
+                unit.sources.into_iter().for_each(crate::script_sources::HeldScript::release);
+            } else {
+                kept.push(unit);
+            }
+        }
+        crate::timings::size("dynamic units released", freed);
+        crate::timings::size("dynamic units kept", kept.len());
+        state.released += freed;
+        restore(caller, kept);
+        Ok(())
+    })
 }
 
 /// Compile and link the batch holding lazy function `id` of the store's
@@ -1838,7 +2084,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             #[cfg(test)]
             { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
-            let entry = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
+            let (entry, _) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
                 &cached.module, |offset| cached.record.is_value(offset), None)?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
@@ -1899,7 +2145,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     let module = compile_unit_module(caller, &unit, program.full_tier())?;
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
-    let entry = link_unit_module(caller, runtime, memory, &unit, &module)?;
+    let (entry, _) = link_unit_module(caller, runtime, memory, &unit, &module)?;
     let link_time = linking.elapsed();
     let persist = std::time::Instant::now();
     if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
@@ -1933,25 +2179,19 @@ fn compile_lazy<T: crate::embedding::Host>(
 /// Link a compiled dynamic unit into the store: check its names against
 /// the runtime's filter, compile it with Wasmtime (the quick tier), place its
 /// data, make its names canonical, instantiate it and return its entry.
+/// Compile and link an eval or `Function` unit: its entry, its instance and
+/// the bytes its compiled module keeps (`release_units`).
 fn link_unit<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
     unit: &crate::units::DynamicUnit,
-) -> std::result::Result<wasmtime::Func, Failure> {
-    link_unit_tier(caller, runtime, memory, unit, false)
-}
-
-/// `link_unit`, compiling with the engine's full optimization when `full`.
-fn link_unit_tier<T: crate::embedding::Host>(
-    caller: &mut wasmtime::Caller<'_, T>,
-    runtime: wasmtime::Instance,
-    memory: wasmtime::Memory,
-    unit: &crate::units::DynamicUnit,
-    full: bool,
-) -> std::result::Result<wasmtime::Func, Failure> {
-    let module = compile_unit_module(caller, unit, full)?;
-    link_unit_module(caller, runtime, memory, unit, &module)
+) -> std::result::Result<(wasmtime::Func, wasmtime::Instance, usize), Failure> {
+    let module = compile_unit_module(caller, unit, false)?;
+    let image = module.image_range();
+    let weight = (image.end as usize).saturating_sub(image.start as usize) + UNIT_OVERHEAD;
+    let (entry, instance) = link_unit_module(caller, runtime, memory, unit, &module)?;
+    Ok((entry, instance, weight))
 }
 
 fn compile_unit_module<T: crate::embedding::Host>(
@@ -1969,7 +2209,7 @@ fn link_unit_module<T: crate::embedding::Host>(
     memory: wasmtime::Memory,
     unit: &crate::units::DynamicUnit,
     module: &wasmtime::Module,
-) -> std::result::Result<wasmtime::Func, Failure> {
+) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     let mut values = None;
     link_unit_with_names(caller, runtime, memory, &unit.data, borrowed_names(&unit.names), module, |offset| {
         let values = values.get_or_insert_with(|| {
@@ -1989,7 +2229,7 @@ fn link_unit_with_names<'a, T: crate::embedding::Host>(
     module: &wasmtime::Module,
     values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
-) -> std::result::Result<wasmtime::Func, Failure> {
+) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), module, values, wasm)
 }
 
@@ -2002,7 +2242,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     module: &wasmtime::Module,
     values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
-) -> std::result::Result<wasmtime::Func, Failure> {
+) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
@@ -2041,7 +2281,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
         .map_err(Failure::Trap)?;
-    Ok(entry)
+    Ok((entry, instance))
 }
 
 /// A script compiled to be linked into a store at the link state the store
@@ -2379,10 +2619,8 @@ fn link_independent_script<T:crate::embedding::Host>(
             let value=if name=="fs_unit_table_base" {table_length}
             else if name=="fs_unit_key_table" {data_end}
             else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}
-            else if let Some(offset)=name.strip_prefix("fs_unit_source_") {
-                let value=address(offset.parse()?)?;
-                ensure!(value%4==0 && value/4<(1<<23),"function source descriptor exceeds runtime address space");value/4
-            }else if let Some(index)=name.strip_prefix("fs_unit_code_") {
+            else if let Some(offset)=name.strip_prefix("fs_unit_source_") {address(offset.parse()?)?}
+            else if let Some(index)=name.strip_prefix("fs_unit_code_") {
                 table_length.checked_add(index.parse::<u32>()?.checked_sub(unit.table_length).context("code relocation precedes unit")?).context("function table overflow")?
             }else {bail!("unknown unit relocation import");};
             let global=Global::new(&mut *store,GlobalType::new(ValType::I32,Mutability::Const),Val::I32(value as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
@@ -3156,6 +3394,118 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     use crate::embedding::Host as _;
+
+    thread_local! {
+        /// `release_min_weight` for stores created on this thread.
+        pub(super) static RELEASE_MIN_WEIGHT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Run `source` with release passes every `weight` bytes of linked
+    /// units; its output and how many units were released.
+    fn run_releasing(weight: usize, source: &str) -> (String, usize) {
+        use crate::units::{Variant, testing};
+        let options = crate::JavascriptOptions::default();
+        let unit = testing::units(Variant::Script, options, &[source]).remove(0);
+        RELEASE_MIN_WEIGHT.with(|cell| cell.set(Some(weight)));
+        let (store, _, result) = testing::start(options, &unit, true);
+        RELEASE_MIN_WEIGHT.with(|cell| cell.set(None));
+        let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+        if let Err(error) = result {
+            panic!("script failed: {error:#}\n{stdout}");
+        }
+        (stdout, store.data().ferroscript().dynamic.as_ref().unwrap().released)
+    }
+
+    /// Units nothing refers to are released while the program runs; the
+    /// functions, constructors and prototypes of the ones still referenced
+    /// keep working, print their exact source, and a released source
+    /// compiles again.
+    #[test]
+    fn unreferenced_dynamic_units_are_released() {
+        let (stdout, released) = run_releasing(256 * 1024, r#"
+            function check(actual, expected, label) {
+                if (actual !== expected) throw new Error(label + ': ' + actual + ' !== ' + expected);
+            }
+            var kept = [], objects = [], sum = 0, expected = 0;
+            for (var i = 0; i < 240; i++) {
+                var f = new Function('a', 'return a + ' + i + ';');
+                if (i % 40 === 0) kept.push([i, f]);
+                sum += f(1); expected += 1 + i;
+                var C = (0, eval)('(function () { function K' + i + '(v) { this.v = v; }' +
+                    ' K' + i + '.prototype.get = function () { return this.v * 2; }; return K' + i + '; })()');
+                var o = new C(i), p = new C(i + 1);
+                if (i % 60 === 0) objects.push([i, o, C]);
+                sum += o.get() + p.get(); expected += 4 * i + 2;
+            }
+            check(sum, expected, 'sum');
+            kept.forEach(function (entry) {
+                check(entry[1](10), 10 + entry[0], 'kept function ' + entry[0]);
+                check(entry[1].toString(), 'function anonymous(a\n) {\nreturn a + ' + entry[0] + ';\n}', 'source ' + entry[0]);
+                check(entry[1].length, 1, 'length');
+            });
+            objects.forEach(function (entry) {
+                check(entry[1].get(), 2 * entry[0], 'kept method ' + entry[0]);
+                check(new entry[2](3).get(), 6, 'kept constructor ' + entry[0]);
+                check(entry[1] instanceof entry[2], true, 'instanceof');
+            });
+            check(new Function('a', 'return a + 7;')(1), 8, 'recompiled');
+            print('ok');
+        "#);
+        assert_eq!(stdout, "ok
+");
+        assert!(released > 100, "released only {released} units");
+    }
+
+    /// A function compiled after memory has grown past 32 MiB keeps its
+    /// source text and arity: its descriptor's address is a field of its
+    /// own, not 23 bits of word address.
+    #[test]
+    fn functions_compiled_beyond_32_mib_keep_their_source() {
+        let output = crate::units::testing::run(r#"
+            var buffers = [];
+            for (var i = 0; i < 3; i++) buffers.push(new ArrayBuffer(16 * 1024 * 1024));
+            var f = new Function('a', 'b', 'return a + b');
+            var g = (0, eval)('(function named(x) { return x * 2; })');
+            print([f(1, 2), f.length, String(f), g(4), g.length, String(g)].join('|'));
+        "#);
+        assert_eq!(output, "3|2|function anonymous(a,b\n) {\nreturn a + b\n}|8|1|function named(x) { return x * 2; }\n");
+    }
+
+    /// A pass that runs while eval code is on the stack leaves that code,
+    /// its completion value and its direct-eval environment alone, and
+    /// generators and closures created by released code's survivors keep
+    /// their state.
+    #[test]
+    fn units_on_the_stack_survive_release_passes() {
+        let (stdout, released) = run_releasing(256 * 1024, r#"
+            function check(actual, expected, label) {
+                if (actual !== expected) throw new Error(label + ': ' + actual + ' !== ' + expected);
+            }
+            function work(n, tag) {
+                var total = 0;
+                for (var j = 0; j < n; j++) total += (0, eval)('(function () { return ' + j + ' + "' + tag + '".length; })')();
+                return total;
+            }
+            var generator = (0, eval)('(function* () { var x = yield 1; yield x + 1; })')();
+            check(generator.next().value, 1, 'generator start');
+            var r = (0, eval)('"outer"; var w = work(150, "abc");');
+            check(r, 'outer', 'completion across passes');
+            function local(k) {
+                var captured = k * 3;
+                var inner = eval('"direct"; var v = work(80, "d"); (function () { return captured + v; })');
+                return inner;
+            }
+            var closure = local(5);
+            check(closure(), 15 + work(80, 'd'), 'direct eval closure');
+            check(generator.next(41).value, 42, 'generator resumed');
+            var nested = (0, eval)('(0, eval)("var deep = work(100, String.fromCharCode(120)); 9") + 1');
+            check(nested, 10, 'nested completion');
+            print('ok');
+        "#);
+        assert_eq!(stdout, "ok
+");
+        assert!(released > 50, "released only {released} units");
+    }
     #[test]
     fn independent_link_names_preserve_indexed_and_unindexed_aliases() {
         use crate::units::{Variant,testing};
@@ -4132,7 +4482,7 @@ mod tests {
                     let saved = memory.data(&store)[index..index + slots * 8].to_vec();
                     memory.data_mut(&mut store)[index..index + slots * 8].fill(0);
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count - 1).unwrap();
-                    let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new() };
+                    let empty = crate::units::DynamicUnit { wasm: Vec::new(), data: Vec::new(), names: Vec::new(), sources: Vec::new() };
                     assert!(super::validate_native_names(&mut store, runtime, memory, super::hashed_names(super::borrowed_names(&empty.names)), super::borrowed_names(&names)).unwrap());
                     memory.write(&mut store, index, &saved).unwrap();
                     super::set_global_i32(&mut store, runtime, "fs_unit_index_count", initial_count).unwrap();
