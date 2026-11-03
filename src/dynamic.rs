@@ -3110,14 +3110,15 @@ mod tests {
     #[test]
     fn independent_large_minified_sequences_outline_and_execute() {
         use crate::units::{Variant, testing};
-        let source = include_str!("../tests/js/large-minified-sequences.js");
+        let source = [include_str!("../tests/js/large-minified-sequences.js"),
+            include_str!("../tests/js/large-protected-constructions.js")].join("\n");
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             let artifact = crate::units::on_compiler_thread(|| {
                 crate::units::runtime(Variant::Script, options)?.compile(&["var existing = 1;"], |_, _| {})
             }).unwrap();
             let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
-            let snapshot = super::snapshot_independent_script_unit(&mut store, source).unwrap();
+            let snapshot = super::snapshot_independent_script_unit(&mut store, &source).unwrap();
             let unit = super::compile_script_snapshot(&snapshot).unwrap();
             let largest = wasmparser::Parser::new(0).parse_all(&unit.wasm).filter_map(|payload| {
                 match payload.unwrap() {
@@ -3129,7 +3130,7 @@ mod tests {
             let native = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
             super::link_script_unit(&mut store, &unit, &native).unwrap()
                 .call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
-            assert_eq!(store.data().stdout, b"large minified sequences passed\n");
+            assert_eq!(store.data().stdout, b"large minified sequences passed\nlarge protected constructions passed\n");
         }
     }
 

@@ -596,7 +596,7 @@ mod tests {
             ("read by catch", vec![], read(), false, true),
             ("overwritten by catch", read(), vec![W::i32_const(0), W::local_set("$value")], false, false),
             ("rethrow to outer catch", vec![], vec![W::throw("$tag")], true, true),
-            ("branch preserves destination liveness", vec![W::block("$exit", Default::default(), vec![W::Br("$exit"), W::i32_const(0), W::local_set("$value")]), W::local_get("$value"), W::drop()], vec![], false, true),
+            ("branch preserves destination liveness", vec![W::block("$exit", Default::default(), vec![W::Br("$exit".into()), W::i32_const(0), W::local_set("$value")]), W::local_get("$value"), W::drop()], vec![], false, true),
         ] {
             let protected = wrapped(vec![W::call("$may_throw")]);
             let inner = W::Try { try_block: protected.clone(), catches: vec![], catch_all: Some(wrapped(catch)) };
