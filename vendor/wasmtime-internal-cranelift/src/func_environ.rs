@@ -4650,9 +4650,12 @@ impl FuncEnvironment<'_> {
             )
             && matches!(
                 self.tunables.collector,
+                // The generational collector marks the destination's cards
+                // after the `memmove` (`gc::emit_card_range_mark`).
                 Some(
                     wasmtime_environ::Collector::Copying
                         | wasmtime_environ::Collector::MarkCompact
+                        | wasmtime_environ::Collector::Generational
                         | wasmtime_environ::Collector::Null
                 )
             )
@@ -4673,8 +4676,14 @@ impl FuncEnvironment<'_> {
                 src_entity,
                 dst_entity,
             };
+            let generational =
+                self.tunables.collector == Some(wasmtime_environ::Collector::Generational);
             if const_count.is_some() {
-                return self.raw_bulk_memory_operation(builder, memmove);
+                self.raw_bulk_memory_operation(builder, memmove)?;
+                if generational {
+                    gc::emit_card_range_mark(self, builder, dst_elem_addr, dst_copy_byte_len)?;
+                }
+                return Ok(());
             }
             const LOOP_COPY_MAX_BYTES: i64 = 16;
             let loop_block = builder.create_block();
@@ -4692,6 +4701,9 @@ impl FuncEnvironment<'_> {
             builder.seal_block(loop_block);
             builder.switch_to_block(memmove_block);
             self.raw_bulk_memory_operation(builder, memmove)?;
+            if generational {
+                gc::emit_card_range_mark(self, builder, dst_elem_addr, dst_copy_byte_len)?;
+            }
             builder.ins().jump(join, &[]);
             builder.switch_to_block(loop_block);
             join_block = Some(join);

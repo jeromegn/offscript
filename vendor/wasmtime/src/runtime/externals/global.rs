@@ -308,15 +308,20 @@ impl Global {
 
     #[cfg(feature = "gc")]
     pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
-        if let Some(ref_ty) = self._ty(store).content().as_ref() {
-            if !ref_ty.is_vmgcref_type_and_points_to_object() {
-                return;
-            }
-
-            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
-                unsafe {
-                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
-                }
+        // Ferroscript: decide from the module's Wasm type. Building the public
+        // `GlobalType` (`_ty`) registers and roots the global's type, which
+        // cost every collection that much per global. A global of a bottom
+        // type only ever holds null, which `as_gc_ref_mut` skips, so the roots
+        // are the same.
+        let wasmtime_environ::WasmValType::Ref(ref_ty) = self.wasmtime_ty(store).wasm_ty else {
+            return;
+        };
+        if !ref_ty.is_vmgcref_type_and_not_i31() {
+            return;
+        }
+        if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
+            unsafe {
+                gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
             }
         }
     }

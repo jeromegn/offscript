@@ -698,7 +698,10 @@ pub fn configure_gc_heap<T>(store: &mut Store<T>) {
     store
         .set_gc_heap_growth_target(Some(GC_HEAP_GROWTH_TARGET_PERCENT))
         .expect("the growth target is in range");
-    if store.engine().get_collector() == Some(wasmtime::Collector::MarkCompact) {
+    if matches!(
+        store.engine().get_collector(),
+        Some(wasmtime::Collector::MarkCompact | wasmtime::Collector::Generational)
+    ) {
         store
             .set_gc_heap_target_utilization(MARK_COMPACT_TARGET_UTILIZATION_PERCENT)
             .expect("the target utilization is in range");
@@ -759,13 +762,15 @@ pub fn runtime_config() -> Config {
 }
 
 /// The collector `runtime_config` selects: Wasmtime's copying collector
-/// unless `FERROSCRIPT_GC=mark-compact` selects the mark-compact collector
-/// (docs/gc-generational.md). Both compile the same code, but an artifact
+/// unless `FERROSCRIPT_GC=mark-compact` selects the mark-compact collector or
+/// `FERROSCRIPT_GC=generational` the generational one, a nursery over
+/// mark-compact (docs/gc-generational.md). Both compile the same code, but an artifact
 /// compiled for one is refused by an engine using the other. Embedders select
 /// one with `Config::collector`.
 pub fn collector_from_environment() -> wasmtime::Collector {
     match std::env::var("FERROSCRIPT_GC").as_deref() {
         Ok("mark-compact") => wasmtime::Collector::MarkCompact,
+        Ok("generational") => wasmtime::Collector::Generational,
         _ => wasmtime::Collector::Copying,
     }
 }
@@ -1382,11 +1387,24 @@ mod mark_compact_collector {
     /// ones, frees unreachable `externref` host data and keeps reachable ones.
     #[test]
     fn slides_live_objects_and_frees_dead_externrefs() -> wasmtime::Result<()> {
+        collect_with(Collector::MarkCompact)
+    }
+
+    /// The same with a nursery, plus references from old objects to young
+    /// ones that only the card marks of compiled code's stores keep alive
+    /// through minor collections (allocation, not `Store::gc`, which collects
+    /// fully).
+    #[test]
+    fn generational_keeps_young_objects_stored_into_old_ones() -> wasmtime::Result<()> {
+        collect_with(Collector::Generational)
+    }
+
+    fn collect_with(collector: Collector) -> wasmtime::Result<()> {
         let mut config = Config::new();
         config
             .wasm_gc(true)
             .wasm_function_references(true)
-            .collector(Collector::MarkCompact)
+            .collector(collector)
             .gc_heap_initial_size(1 << 20);
         let engine = Engine::new(&config)?;
         let module = Module::new(
@@ -1431,6 +1449,22 @@ mod mark_compact_collector {
                     (local.set $i (i32.add (local.get $i) (i32.const 1)))
                     (br_if $l (i32.lt_u (local.get $i) (local.get $len))))
                   (struct.set $Node $items (global.get $head) (global.get $big)))
+                ;; A young node stored into element $i of the (old) big array.
+                (func (export "young_into_old") (param $i i32) (param $v i32)
+                  (array.set $Items (global.get $big) (local.get $i)
+                    (struct.new $Node (local.get $v) (ref.null $Node) (ref.null $Items))))
+                (func (export "get_big") (param $i i32) (result i32)
+                  (struct.get $Node $v (array.get $Items (global.get $big) (local.get $i))))
+                ;; A young array holding a young node, stored into the second
+                ;; (old) node of the list.
+                (func (export "young_array_into_old") (param $v i32)
+                  (struct.set $Node $items (struct.get $Node $next (global.get $head))
+                    (array.new_fixed $Items 1
+                      (struct.new $Node (local.get $v) (ref.null $Node) (ref.null $Items)))))
+                (func (export "get_second_items") (result i32)
+                  (struct.get $Node $v (array.get $Items
+                    (struct.get $Node $items (struct.get $Node $next (global.get $head)))
+                    (i32.const 0))))
                 ;; Dead structs and arrays only.
                 (func (export "garbage") (param $n i32) (local $i i32)
                   (loop $l
@@ -1473,6 +1507,38 @@ mod mark_compact_collector {
         store.gc(None)?;
         assert_eq!(check.call(&mut store, ())?, big);
         assert_eq!(sum.call(&mut store, ())?, expected);
+
+        if collector == Collector::Generational {
+            // Everything above is old after a full collection; slot 250 of the
+            // big array is in a card after its header's.
+            store.gc(None)?;
+            let young_into_old = instance.get_typed_func::<(i32, i32), ()>(&mut store, "young_into_old")?;
+            let get_big = instance.get_typed_func::<i32, i32>(&mut store, "get_big")?;
+            let young_array_into_old = instance.get_typed_func::<i32, ()>(&mut store, "young_array_into_old")?;
+            let get_second_items = instance.get_typed_func::<(), i32>(&mut store, "get_second_items")?;
+            let minors = |store: &Store<()>| {
+                store
+                    .gc_heap_diagnostics()
+                    .into_iter()
+                    .find(|(name, _)| *name == "minor_collections")
+                    .map_or(0, |(_, count)| count)
+            };
+            let before = minors(&store);
+            young_into_old.call(&mut store, (250, 777_777))?;
+            young_array_into_old.call(&mut store, 888_888)?;
+            garbage.call(&mut store, 20_000)?;
+            assert!(minors(&store) > before, "garbage ran minor collections");
+            assert_eq!(get_big.call(&mut store, 250)?, 777_777);
+            assert_eq!(get_second_items.call(&mut store, ())?, 888_888);
+            young_into_old.call(&mut store, (251, 999_999))?;
+            garbage.call(&mut store, 20_000)?;
+            assert_eq!(get_big.call(&mut store, 250)?, 777_777);
+            assert_eq!(get_big.call(&mut store, 251)?, 999_999);
+            assert_eq!(sum.call(&mut store, ())?, expected);
+            young_into_old.call(&mut store, (250, 29_997 - 750))?;
+            young_into_old.call(&mut store, (251, 29_997 - 753))?;
+            assert_eq!(check.call(&mut store, ())?, big);
+        }
 
         // A dropped externref's host data is freed; a global's is kept.
         let dead = Arc::new(1);

@@ -212,6 +212,7 @@ impl<T> Store<T> {
             if let Some(live) = gc.last_post_gc_allocated_bytes {
                 result.push(("last_post_gc_occupied_bytes", live as u64));
             }
+            result.extend(gc.gc_heap.statistics());
         }
         if let Some(d) = &self.inner.gc_data.diagnostics {
             result.extend([
@@ -454,6 +455,12 @@ impl<'a, T> StoreContextMut<'a, T> {
     /// Same as [`Store::gc`].
     pub fn gc(&mut self, why: Option<&GcHeapOutOfMemory<()>>) -> Result<()> {
         let (mut limiter, store) = self.0.validate_sync_resource_limiter_and_store_opaque()?;
+        // Ferroscript: an explicit collection is a full one.
+        if why.is_none()
+            && let Some(gc) = store.optional_gc_store_mut()
+        {
+            gc.gc_heap.request_full_collection();
+        }
         vm::assert_ready(store.gc(
             limiter.as_mut(),
             None,

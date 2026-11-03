@@ -47,6 +47,19 @@ pub const FORWARDING_REF_OFFSET: u32 = HEADER_SIZE;
 /// forwarding reference that the copying collector writes during collection.
 pub const MIN_OBJECT_SIZE: u32 = FORWARDING_REF_OFFSET + mem::size_of::<u32>() as u32;
 
+/// Ferroscript: log2 of the generational collector's card size. A card is the
+/// unit of its remembered set: compiled code marks the card of every slot it
+/// stores a reference into, and a minor collection scans the objects of the
+/// old space's marked cards.
+pub const CARD_SHIFT: u32 = 9;
+
+/// Ferroscript: the generational collector's card size in bytes.
+pub const CARD_SIZE: u32 = 1 << CARD_SHIFT;
+
+/// Ferroscript: the size of a card table covering the 32-bit GC heap index
+/// space, so that every slot a store can reach has a card.
+pub const CARD_TABLE_BYTES: usize = (1usize << 32) >> CARD_SHIFT;
+
 /// The layout of Wasm GC objects in the copying collector.
 #[derive(Default)]
 pub struct CopyingTypeLayouts;

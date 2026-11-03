@@ -284,7 +284,9 @@
     "Opt-in live-set heap policy (Store::set_gc_heap_live_policy): grow each GC heap to a ratio of the last live set that falls from a small-heap ratio to a large-heap ratio, linear in log(live), collect while half that headroom remains, and never past an optional capacity cap",
     "Copying collector with wasmtime-environ's Ferroscript object layout (12-byte header, 8-byte alignment): the header's fields are written individually (the Rust struct's trailing padding is the object's first field), array lengths are read and written at ARRAY_LENGTH_OFFSET, the externref's forwarding slot is sized from FORWARDING_REF_OFFSET (correct with either layout), small objects copy in 16-byte chunks plus an 8-byte tail; serialized artifacts carry engine-section version 1 when the copying layout differs from upstream's, so artifacts of the other layout are rejected",
     "Mark-compact collector (Collector::MarkCompact, src/runtime/vm/gc/enabled/mark_compact.rs, under the gc-copying feature): one space with the copying collector's object layout, JIT allocation state and compiled code, no reserve semi-space. A collection marks live objects in a side bitmap (a bit per 8-byte granule of every live object), computes new addresses from a per-512-byte-block prefix sum plus a population count (popcnt where the CPU has it), updates roots and the externref list (freeing dead externrefs' host data), then slides live objects down in address order, updating their references; references into the dense prefix need no update. Every heap access is bounds-checked or inside an object whose extent was validated. GcRootsIter::rewind lets a collector visit the roots twice; the copying collector's externref layout and JIT-state cell are shared with it",
-    "Record changes that were in the vendored tree but not in this patch: src/lib.rs re-exports wasmtime_cranelift::compilation_progress (host compilation telemetry); src/runtime/type_registry.rs looks up an existing rec group by the module's types borrowed as a slice (Borrow<[WasmSubType]> for RecGroupEntry) and clones them only for a new group; and the current src/engine.rs, src/runtime/code.rs and src/runtime/vm/instance.rs, whose recorded hashes were stale"
+    "Record changes that were in the vendored tree but not in this patch: src/lib.rs re-exports wasmtime_cranelift::compilation_progress (host compilation telemetry); src/runtime/type_registry.rs looks up an existing rec group by the module's types borrowed as a slice (Borrow<[WasmSubType]> for RecGroupEntry) and clones them only for a new group; and the current src/engine.rs, src/runtime/code.rs and src/runtime/vm/instance.rs, whose recorded hashes were stale",
+    "Generational collector (Collector::Generational, the mark-compact heap with a nursery): a nursery at the top of the heap (4 MiB, or a quarter of a smaller heap) where compiled code bump-allocates; minor collections copy what the roots and the old space's marked cards reach to the end of the old space, Cheney-style, keeping a per-card object-start map; full collections are the mark-compact collection of the whole heap. An 8 MiB lazily committed card table covers the 32-bit index space; VMCopyingHeapData carries its address for compiled code. Young externrefs are all promoted, so sentinel deaths are reported by full collections, which run once externrefs were promoted and either 16 minor collections (or as many as the live set has nurseries) or 4,096 promoted externrefs (or one per 256 live bytes) have passed. When minor collections promote more than 60% of what they collect, the nursery stops until the next full collection, and is measured again every fourth. Large objects go to the old space. GcHeap hooks: reference_stored (host write barrier, called by GcRef::write_val), request_full_collection (Store::gc and gc_async without an out-of-memory reason), post_gc_live_bytes (the growth heuristics see the last full collection's live set), statistics (full and minor collection counters in Store::gc_heap_diagnostics)",
+    "Global::trace_root decides from the module's Wasm type whether a global holds a GC reference instead of building its public GlobalType, which registered and rooted the type for every global at every collection (about 400,000 instructions per collection of Ferroscript's runtime); the roots are unchanged"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -307,20 +309,22 @@
     "src/lib.rs",
     "src/runtime/type_registry.rs",
     "src/runtime/vm/gc/enabled.rs",
-    "src/runtime/vm/gc/enabled/mark_compact.rs"
+    "src/runtime/vm/gc/enabled/mark_compact.rs",
+    "src/runtime/externals/global.rs",
+    "src/runtime/store/async_.rs"
   ],
-  "patch_sha256": "eda6688237876c2d53b45fe6ad4e6b38d80161d8a7cb5d355c09fd46136deb9c",
+  "patch_sha256": "4da29eeb55e512365cddbb52c8d20d4e792d5bdbbe657e30854d41256fc3bc9e",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
-    "src/runtime/store/gc.rs": "51a0b8e6b538fb7cad5b6b2f4969fa1176874ee9c75b40aa91a82032b866f57f",
-    "src/runtime/vm/gc/enabled/copying.rs": "6e170c9db7bd97e210afa04186cd5c9e154fdef74c2da4da6c526d1eab39de63",
-    "src/runtime/vm/gc/gc_ref.rs": "1912396dbd6b2d7986711d3e2a63ad486907ec56b720ac2f96114b26555c4751",
-    "src/runtime/vm/gc/gc_runtime.rs": "1446f8eed723e38ce5c9812f10488f3a708dd93bd6fca70e590c9e6071a3694b",
-    "src/runtime/vm/gc.rs": "b867ade0cd5d2ec00f144fa5e994385b3f889a39d01b29f75c605e8691b7ebd1",
+    "src/runtime/store/gc.rs": "9db1e677b4ea7de0924d52be0706a226d9dd48640473572d8665c5b9bd262a7c",
+    "src/runtime/vm/gc/enabled/copying.rs": "90b45859ebd996a181e463cf4b519047afd20405b3d5ff47b14fa93d442537d9",
+    "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
+    "src/runtime/vm/gc/gc_runtime.rs": "063a6d439221b6cdecb912b56bfc577254e31494c47173846d6871ff85fed17e",
+    "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
     "src/compile.rs": "7e89435b57bd708d4a772e6e9594110c0ac6f198be94030bbb40130d87035a62",
     "src/compile/code_builder.rs": "1dd6ef475b416a2d5b81d94db3ebbc71ea539b79ccc0d55ba941f2b9360f43c0",
-    "src/config.rs": "2f87d6db2a8db934f27b6039fd7d6e5902d42deba850e429dcf09a694128b1f7",
+    "src/config.rs": "cb98d3fc8e51ab044bd93668e3405cfe52a2bea63dbe873be41a52cf357f6c53",
     "src/runtime/code.rs": "037ac382461ebe870d134ced3e4964b6c08afcd88c4356dbdfa13f0cd56b31a6",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
     "src/runtime/vm/instance.rs": "1312d18511086717bb2ad51ec5c1fbb87ae0a1d3f28100310d85e31b3fa6a0fa",
@@ -330,7 +334,9 @@
     "src/lib.rs": "ec1c83c786f4309d8b00b7af7dc7d579bd1da5232a6732cef91cdfee096eacd8",
     "src/runtime/type_registry.rs": "daabc6cdf3e5a42f666408b50f432902097bd69807d0e3d4cfe4e8722090e0d4",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "9f1d0cb791cffff2a6046dde312958f1c6f48a29331412658c372797ed25d950"
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "b570647d7ca819dd767a95a79e9dc463cbc8eb82903c9b8e91f30c30cbfc7064",
+    "src/runtime/externals/global.rs": "66114c2731215047104ba1fb83434a0a803ae7953d7cb224814a1f860001f499",
+    "src/runtime/store/async_.rs": "9d0dfb3f30cc1157f8a6ecef50cd71b6dde0a764c182f55a8f8eda3d90deb2b9"
   },
   "added_files": [
     "src/runtime/vm/gc/enabled/mark_compact.rs"

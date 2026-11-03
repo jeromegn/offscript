@@ -2861,6 +2861,7 @@ impl Config {
                     Collector::Null => EnvCollector::Null,
                     Collector::Copying => EnvCollector::Copying,
                     Collector::MarkCompact => EnvCollector::MarkCompact,
+                    Collector::Generational => EnvCollector::Generational,
                     Collector::Auto => unreachable!(),
                 })
             }
@@ -3040,6 +3041,13 @@ impl Config {
                 }
                 #[cfg(not(feature = "gc-copying"))]
                 Collector::MarkCompact => unreachable!(),
+
+                #[cfg(feature = "gc-copying")]
+                Collector::Generational => try_new::<Arc<_>>(
+                    crate::runtime::vm::MarkCompactCollector::generational(),
+                )? as _,
+                #[cfg(not(feature = "gc-copying"))]
+                Collector::Generational => unreachable!(),
 
                 Collector::Auto => unreachable!(),
             }))
@@ -3790,6 +3798,18 @@ pub enum Collector {
     /// collection does more work per live byte (a trace, then a pass that
     /// updates and moves the live objects).
     MarkCompact,
+
+    /// Ferroscript: the generational collector.
+    ///
+    /// The mark-compact collector's heap with a nursery: objects are
+    /// bump-allocated in a region at the top of the heap (1 MiB, or a quarter
+    /// of a smaller heap), and a minor collection, when it fills, copies its
+    /// survivors to the end of the old space. Compiled code marks a card for
+    /// every reference it stores into an object, and a minor collection also
+    /// scans the old objects of marked cards. A major collection is the
+    /// mark-compact collection of the whole heap. Needs the `gc-copying`
+    /// feature.
+    Generational,
 }
 
 impl Default for Collector {
@@ -3845,9 +3865,9 @@ impl Collector {
             ),
 
             #[cfg(feature = "gc-copying")]
-            Some(c @ Collector::MarkCompact) => Ok(c),
+            Some(c @ (Collector::MarkCompact | Collector::Generational)) => Ok(c),
             #[cfg(not(feature = "gc-copying"))]
-            Some(Collector::MarkCompact) => bail!(
+            Some(Collector::MarkCompact | Collector::Generational) => bail!(
                 "cannot create an engine using the mark-compact collector because \
                  the `gc-copying` feature was not enabled at compile time",
             ),
