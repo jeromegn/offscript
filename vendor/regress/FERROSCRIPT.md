@@ -32,7 +32,8 @@ program (docs/regexp-engine.md). Local changes:
   allocating both per evaluation.
 - With `utf16`, `CompiledRegex::unit_pred` (`src/unitpredicate.rs`) is a
   start predicate over code units (literal prefix or first-unit set) that the
-  UTF-16 executor uses to skip positions; runs of one-unit literal characters
+  UTF-16 executor uses to skip positions (its FIRST-set walk loops over a
+  chain of alternatives rather than recursing per alternative); runs of one-unit literal characters
   are emitted as one `Insn::Units`; brackets compile to `CompiledBracket`
   with a bitmap of the code points below 256; the backtrack stack's push is
   inlined.
