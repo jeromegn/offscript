@@ -7,8 +7,9 @@
 //! exports) are printed and parsed, exactly as the text path prints them.
 //! Function bodies and data segments become `wast` syntax trees directly,
 //! with legacy `try` blocks built as the adapter rewrites them, and `wast`
-//! resolves and encodes the whole module, so the binary is the one the text
-//! path produces (`FERROSCRIPT_CHECK_ENCODE=1` compares them on every
+//! resolves and encodes the module. Large units instead resolve the interface
+//! once and stream function conversion/encoding on bounded workers. The
+//! binary is the one the text path produces (`FERROSCRIPT_CHECK_ENCODE=1` compares them on every
 //! compile). Anything the conversion does not expect, such as a numeric
 //! branch label or a legacy exception instruction in raw text, is an error,
 //! and callers then take the text path.

@@ -117,3 +117,66 @@ ordered linking and duplicate-source execution. The fresh-profile YouTube audit
 `bowser-youtube-bounded-j09bngws` rendered and opened its guide on a real pointer
 click, hit all 40 unchanged script lookups on reload, and peaked at 3.42 GiB
 under an 8 GiB/no-swap limit, with no OOM or memory retries.
+
+
+## Parallel frontend, streaming encoder, and independent linking
+
+The next controlled browser replay uses the same saved source and emitted
+Wasm hash. Two interleaved runs per build, with script/native caches disabled
+and the shared built-in frontend runtime warmed for each executable, measured:
+
+| Stage | Before median | After median |
+| --- | ---: | ---: |
+| Frontend worker | 34.23 s | 30.77 s |
+| Native worker | 8.33 s | 6.61 s |
+| Combined compilation | 42.56 s | 37.38 s |
+| Maximum sampled frontend RSS | 2.89 GiB | 2.70 GiB |
+| Maximum sampled native RSS | 2.07 GiB | 2.30 GiB |
+
+This is about 12% less combined time for one bundle, not a whole-page claim.
+The native before-runs varied from 7.62 to 9.04 seconds; after-runs were
+6.60–6.61 seconds. Both builds ran under an 8 GiB/no-swap cgroup. Native thread
+count stays at eight; the allocator has up to eight arenas scaled with thread
+count, which reduces contention compared with the previous two-arena limit.
+Hard allocation limits and aggregate compiler admission budgets are unchanged.
+
+Large unhinted JavaScript units detach numeric-analysis jobs into owned trees
+and use immutable arity/type facts with up to four workers. The representation
+contains no Rc/RefCell and statically bounds its instruction slot to 56 bytes.
+Shared children detach safely. Dead inputs are dropped before transferring an
+analysis result, so reused output children need no deep copy merely because a
+finished input still held them. Results and helper decisions merge in order.
+Small units and typed-entry decisions retain their existing serial path.
+
+The emitter freezes an interface before function work: type/function indices,
+imports and exports are resolved once. Individual functions are converted,
+resolved and encoded on workers, rather than retaining a second full-module
+instruction AST. A vendored Wast 262.0.0 exposes its existing resolution and
+instruction encoding through two small APIs; instruction semantics are reused.
+The path applies to units with at least 16,384 functions, restores its inputs for
+fallback, preserves bulk-memory data-count sections and supports GC/exception
+instructions. Tests compare serial/parallel and legacy output, validate the
+result, and cover shared trees, missing-symbol failures and unsupported implicit
+multi-value types. Function-name collection uses hashing then sorted emission;
+call cleanup traversals are combined; lexical rewrites build output forwards.
+
+Independent linking now uses the realm's canonical-name hash index, with an
+unindexed host-map fallback. Relocations use a sorted compact vector and borrow
+name bytes. Imports reuse the bounded per-realm export cache, while relocation
+globals remain local to the instance. Name resolution, imports, registration,
+and instantiation/table setup have separate opt-in phase timings.
+
+The saved 46,272,449-byte unit has 75,617 names and 324,973 imports. It linked in
+70.36–73.08 ms over three fresh browser realms (median 70.86 ms): roughly 3.1 ms
+names, 37.6 ms imports, 11.9 ms data/registration, and 18.8 ms instantiation and
+table setup. That is below 0.2% of its combined compilation time. This profile
+loads/binds the unit without executing site code. It supports focusing further
+cold-start work on translation and code generation, while retaining ordered
+store mutation and JavaScript execution.
+
+Compiler validation passed 214 library tests (14 manual tests ignored), plus
+optimized/unoptimized JavaScript cases for call protocols, large locals,
+protected construction, minified sequences and lexical/TDZ behavior. Bowser
+keeps the raw before/after and link profiles under
+`docs/benchmarks/ferroscript-cold-parallel-linux-2026-11-02.json`; its reproducible
+driver is `scripts/bench-ferro-cold.py`.
