@@ -61,6 +61,31 @@ enum BacktrackInsn<Input: InputIndexer> {
     },
 }
 
+/// Ferroscript: `Vec::push` whose common case is inlined into the
+/// backtracker even in a size-optimized build; growing stays out of line.
+#[inline(always)]
+fn push_bt<T>(vector: &mut Vec<T>, value: T) {
+    if cfg!(feature = "prohibit-unsafe") {
+        vector.push(value);
+        return;
+    }
+    if vector.len() == vector.capacity() {
+        grow_bt(vector);
+    }
+    // SAFETY: the capacity exceeds the length.
+    unsafe {
+        let len = vector.len();
+        vector.as_mut_ptr().add(len).write(value);
+        vector.set_len(len + 1);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn grow_bt<T>(vector: &mut Vec<T>) {
+    vector.reserve(vector.capacity().max(16));
+}
+
 #[derive(Debug, Default)]
 struct State<Position: PositionType> {
     loops: Vec<LoopData<Position>>,
@@ -72,6 +97,13 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
+    // Ferroscript: capture groups saved by the lookarounds being run,
+    // innermost last.
+    saved: Vec<GroupData<Input::Position>>,
+    // Ferroscript: the index of the Exhausted entry that backstops the
+    // current attempt; a lookaround pushes its own on the same stack rather
+    // than allocating one.
+    base: usize,
 }
 
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
@@ -83,12 +115,14 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
             },
+            saved: Vec::new(),
+            base: 0,
         }
     }
 
     #[inline(always)]
     fn push_backtrack(&mut self, bt: BacktrackInsn<Input>) {
-        self.bts.push(bt)
+        push_bt(&mut self.bts, bt)
     }
 
     #[inline(always)]
@@ -108,7 +142,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         loop_fields: &LoopFields,
         loop_data: &mut LoopData<Input::Position>,
     ) {
-        bts.push(BacktrackInsn::SetLoopData {
+        push_bt(bts, BacktrackInsn::SetLoopData {
             id: loop_fields.loop_id,
             data: *loop_data,
         });
@@ -157,7 +191,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 // Both arms are viable; backtrack into the loop.
                 let orig_pos = loop_data.entry;
                 loop_data.entry = pos;
-                self.bts.push(BacktrackInsn::EnterNonGreedyLoop {
+                push_bt(&mut self.bts, BacktrackInsn::EnterNonGreedyLoop {
                     ip,
                     orig_pos,
                     data: *loop_data,
@@ -167,7 +201,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             (true, true) => {
                 debug_assert!(loop_fields.greedy, "Should be greedy");
                 // Both arms are viable; backtrack out of the loop.
-                self.bts.push(BacktrackInsn::SetPosition {
+                push_bt(&mut self.bts, BacktrackInsn::SetPosition {
                     ip: loop_not_taken_ip,
                     pos,
                 });
@@ -432,7 +466,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                     max: max_pos,
                 }
             };
-            self.bts.push(bti);
+            push_bt(&mut self.bts, bti);
         }
 
         // Start at the max (min) if greedy (nongreedy).
@@ -457,35 +491,38 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // Copy capture groups, because if the match fails (or if we are inverted)
         // we need to restore these.
         let range = (start_group as usize)..(end_group as usize);
-        // TODO: consider retaining storage here?
-        // Temporarily defeat backtracking.
-        let saved_groups = self.s.groups.iat(range.clone()).to_vec();
-
-        // Start with an "empty" backtrack stack.
-        // TODO: consider using a stack-allocated array.
-        let mut saved_bts = vec![BacktrackInsn::Exhausted];
-        core::mem::swap(&mut self.bts, &mut saved_bts);
+        // Ferroscript: save the groups on a stack kept across attempts, and
+        // backstop the lookaround's backtracking with an Exhausted entry on
+        // the same stack, instead of allocating both for every lookaround.
+        let saved = self.saved.len();
+        self.saved.extend_from_slice(self.s.groups.iat(range.clone()));
+        let base = self.bts.len();
+        self.bts.push(BacktrackInsn::Exhausted);
+        let outer = core::mem::replace(&mut self.base, base);
 
         // Enter into the lookaround's instruction stream.
         let matched = self.try_at_pos(*input, ip, pos, Dir::new()).is_some();
 
-        // Put back our bts.
-        core::mem::swap(&mut self.bts, &mut saved_bts);
+        // Drop the lookaround's backstop.
+        self.base = outer;
+        self.bts.truncate(base);
 
         // If we are a positive lookahead that successfully matched, retain the
         // capture groups (but we need to set up backtracking). Otherwise restore
         // them.
         if matched && !negate {
-            for (idx, cg) in saved_groups.iter().enumerate() {
+            for idx in 0..range.len() {
                 debug_assert!(idx + (start_group as usize) < MAX_CAPTURE_GROUPS);
+                let data = self.saved[saved + idx];
                 self.push_backtrack(BacktrackInsn::SetCaptureGroup {
                     id: (idx as CaptureGroupID) + start_group,
-                    data: *cg,
+                    data,
                 });
             }
         } else {
-            self.s.groups.splice(range, saved_groups);
+            self.s.groups[range].copy_from_slice(&self.saved[saved..]);
         }
+        self.saved.truncate(saved);
         matched != negate
     }
 
@@ -499,7 +536,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         _dir: Dir,
     ) -> bool {
         loop {
-            #[cfg(feature = "std")]
+            #[cfg(feature = "budget")]
             if !crate::budget::step() { return false; }
             // We always have a single Exhausted instruction backstopping our stack,
             // so we do not need to check for empty bts.
@@ -633,10 +670,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         mut pos: Input::Position,
         dir: Dir,
     ) -> Option<Input::Position> {
-        #[cfg(feature = "std")]
-        if !crate::budget::step() { self.bts.truncate(1); return None; }
+        #[cfg(feature = "budget")]
+        if !crate::budget::step() { self.bts.truncate(self.base + 1); return None; }
         debug_assert!(
-            self.bts.len() == 1,
+            self.bts.len() == self.base + 1,
             "Should be only initial exhausted backtrack insn"
         );
         // TODO: we are inconsistent about passing Input by reference or value.
@@ -646,8 +683,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // to.
         #[allow(clippy::never_loop)]
         'nextinsn: loop {
-            #[cfg(feature = "std")]
-            if !crate::budget::step() { self.bts.truncate(1); return None; }
+            #[cfg(feature = "budget")]
+            if !crate::budget::step() { self.bts.truncate(self.base + 1); return None; }
             'backtrack: loop {
                 // Helper macro to either increment ip and go to the next insn, or backtrack.
                 macro_rules! next_or_bt {
@@ -807,7 +844,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     &Insn::BeginCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        self.bts.push(BacktrackInsn::SetCaptureGroup {
+                        push_bt(&mut self.bts, BacktrackInsn::SetCaptureGroup {
                             id: cg_idx,
                             data: *cg,
                         });
@@ -847,7 +884,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     &Insn::ResetCaptureGroup(cg_idx) => {
                         let cg = self.s.groups.mat(cg_idx as usize);
-                        self.bts.push(BacktrackInsn::SetCaptureGroup {
+                        push_bt(&mut self.bts, BacktrackInsn::SetCaptureGroup {
                             id: cg_idx,
                             data: *cg,
                         });
@@ -973,12 +1010,17 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
                     Insn::Goal => {
                         // Keep all but the initial give-up bts.
-                        self.bts.truncate(1);
+                        self.bts.truncate(self.base + 1);
                         return Some(pos);
                     }
 
                     Insn::JustFail => {
                         break 'backtrack;
+                    }
+
+                    #[cfg(feature = "utf16")]
+                    Insn::Units(units) => {
+                        next_or_bt!(input.match_units(dir, &mut pos, units))
                     }
                 }
             }
@@ -989,7 +1031,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 continue 'nextinsn;
             } else {
                 // We have exhausted the backtracking stack.
-                debug_assert!(self.bts.len() == 1, "Should have exhausted backtrack stack");
+                debug_assert!(
+                    self.bts.len() == self.base + 1,
+                    "Should have exhausted backtrack stack"
+                );
                 return None;
             }
         }
@@ -1001,6 +1046,91 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             #![allow(unreachable_code)]
             rs_unreachable!("Should not fall to end of nextinsn loop")
         }
+    }
+}
+
+/// Ferroscript: the backtracker's vectors, kept between UTF-16 executions so
+/// that a match allocates nothing once they have grown. Between executions
+/// they are empty and their positions' lifetime is erased.
+#[cfg(feature = "utf16")]
+#[derive(Debug, Default)]
+pub struct Utf16Scratch {
+    bts: Vec<BacktrackInsn<crate::indexing::Utf16Input<'static>>>,
+    loops: Vec<LoopData<crate::position::IndexPosition<'static>>>,
+    groups: Vec<GroupData<crate::position::IndexPosition<'static>>>,
+    saved: Vec<GroupData<crate::position::IndexPosition<'static>>>,
+}
+
+/// Entries of a scratch vector kept between executions; a larger one (a
+/// deep backtrack on a long subject) is freed rather than retained.
+#[cfg(feature = "utf16")]
+const RETAINED_ENTRIES: usize = 1 << 14;
+
+/// Reinterpret a vector of `A` as a vector of `B`.
+///
+/// # Safety
+/// `A` and `B` must differ only in lifetimes.
+#[cfg(feature = "utf16")]
+unsafe fn relabel<A, B>(vector: Vec<A>) -> Vec<B> {
+    const {
+        assert!(core::mem::size_of::<A>() == core::mem::size_of::<B>());
+        assert!(core::mem::align_of::<A>() == core::mem::align_of::<B>());
+    }
+    let mut vector = core::mem::ManuallyDrop::new(vector);
+    // SAFETY: same layout (asserted) and the caller guarantees same type up
+    // to lifetimes; the allocation moves from one vector to the other.
+    unsafe { Vec::from_raw_parts(vector.as_mut_ptr().cast::<B>(), vector.len(), vector.capacity()) }
+}
+
+#[cfg(feature = "utf16")]
+fn emptied<T>(mut vector: Vec<T>) -> Vec<T> {
+    if vector.capacity() > RETAINED_ENTRIES {
+        return Vec::new();
+    }
+    vector.clear();
+    vector
+}
+
+#[cfg(feature = "utf16")]
+impl<'a, 't> MatchAttempter<'a, crate::indexing::Utf16Input<'t>> {
+    /// A matcher whose vectors come from `scratch`.
+    pub(crate) fn with_scratch(
+        re: &'a CompiledRegex,
+        entry: crate::position::IndexPosition<'t>,
+        scratch: &mut Utf16Scratch,
+    ) -> Self {
+        // SAFETY: the scratch types differ from ours only in lifetimes.
+        let (mut bts, mut loops, mut groups, saved): (Vec<BacktrackInsn<_>>, Vec<LoopData<_>>, Vec<GroupData<_>>, Vec<GroupData<_>>) = unsafe {
+            (
+                relabel(core::mem::take(&mut scratch.bts)),
+                relabel(core::mem::take(&mut scratch.loops)),
+                relabel(core::mem::take(&mut scratch.groups)),
+                relabel(core::mem::take(&mut scratch.saved)),
+            )
+        };
+        bts.push(BacktrackInsn::Exhausted);
+        loops.resize(re.loops as usize, LoopData::new(entry));
+        groups.resize(re.groups as usize, GroupData::new());
+        Self { re, bts, s: State { loops, groups }, saved, base: 0 }
+    }
+
+    /// Return the vectors to `scratch`, emptied.
+    pub(crate) fn into_scratch(self, scratch: &mut Utf16Scratch) {
+        // SAFETY: as in with_scratch.
+        unsafe {
+            scratch.bts = relabel(emptied(self.bts));
+            scratch.loops = relabel(emptied(self.s.loops));
+            scratch.groups = relabel(emptied(self.s.groups));
+            scratch.saved = relabel(emptied(self.saved));
+        }
+    }
+}
+
+#[cfg(feature = "utf16")]
+impl<'r, 't> BacktrackExecutor<'r, crate::indexing::Utf16Input<'t>> {
+    /// Ferroscript: give the matcher's vectors back to `scratch`.
+    pub(crate) fn into_scratch(self, scratch: &mut Utf16Scratch) {
+        self.matcher.into_scratch(scratch)
     }
 }
 
@@ -1018,23 +1148,43 @@ impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
 }
 
 #[cfg(feature = "utf16")]
-impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
+#[cfg(feature = "utf16")]
+impl<'t> BacktrackExecutor<'_, crate::indexing::Utf16Input<'t>> {
     /// Ferroscript: find the leftmost match at or after code unit `start`,
     /// or only at `start` when `sticky`, without allocating a `Match`.
     /// On success, `out` receives the match range followed by each capture
     /// group's range as code unit offsets, with -1 for unmatched groups.
+    ///
+    /// Positions whose code units cannot begin a match (the compiled
+    /// `unit_pred`) are skipped without entering the backtracker. A pattern
+    /// anchored at the input's start (`^` without `m` heading every
+    /// alternative) can only match at the start: trying the first position
+    /// is enough, rather than failing at every later one.
     pub(crate) fn exec_into(&mut self, start: usize, sticky: bool, out: &mut [i32]) -> bool {
         let inp = self.input;
-        let Some(mut pos) = inp.try_move_right(inp.left_end(), start) else {
+        let units = inp.units();
+        if start > units.len() {
             return false;
-        };
-        // A pattern anchored at the input's start (`^` without `m` heading
-        // every alternative) can only match at the start: trying the first
-        // position is enough, rather than failing at every later one.
-        let anchored = matches!(self.matcher.re.start_pred, StartPredicate::StartAnchored);
+        }
+        let re = self.matcher.re;
+        let once = sticky || matches!(re.start_pred, StartPredicate::StartAnchored);
+        let predicate = &re.unit_pred;
+        let unicode = inp.unicode();
+        let mut at = start;
         loop {
+            if once {
+                if !predicate.may_start_at(units, at) {
+                    return false;
+                }
+            } else {
+                match predicate.next_candidate(units, at, unicode) {
+                    Some(found) => at = found,
+                    None => return false,
+                }
+            }
+            let pos = inp.left_end() + at;
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
-                out[0] = inp.pos_to_offset(pos) as i32;
+                out[0] = at as i32;
                 out[1] = inp.pos_to_offset(end) as i32;
                 for (index, group) in self.matcher.s.groups.iter_mut().enumerate() {
                     let (first, last) = match group.as_range() {
@@ -1051,13 +1201,13 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 }
                 return true;
             }
-            if sticky || anchored {
+            if once {
                 return false;
             }
-            let Some(next) = inp.next_right_pos(pos) else {
-                return false;
-            };
-            pos = next;
+            match inp.next_right_pos(pos) {
+                Some(next) => at = inp.pos_to_offset(next),
+                None => return false,
+            }
         }
     }
 }

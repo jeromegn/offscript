@@ -46,6 +46,36 @@ impl BracketContents {
     }
 }
 
+/// Ferroscript: a bracket as the matchers use it, with the membership of the
+/// code points below 256 (inversion applied) in a bitmap, so that the common
+/// case does not search the intervals.
+#[derive(Debug, Clone)]
+pub struct CompiledBracket {
+    pub contents: BracketContents,
+    low: [u32; 8],
+}
+
+impl CompiledBracket {
+    pub fn new(contents: BracketContents) -> CompiledBracket {
+        let mut low = [0u32; 8];
+        for cp in 0..256u32 {
+            if contents.cps.contains(cp) != contents.invert {
+                low[(cp >> 5) as usize] |= 1 << (cp & 31);
+            }
+        }
+        CompiledBracket { contents, low }
+    }
+
+    /// Whether the bracket matches code point `cp`, respecting `invert`.
+    #[inline(always)]
+    pub fn matches(&self, cp: u32) -> bool {
+        if cp < 256 {
+            return self.low[(cp >> 5) as usize] & (1 << (cp & 31)) != 0;
+        }
+        self.contents.cps.contains(cp) != self.contents.invert
+    }
+}
+
 /// An instruction pointer.
 pub type IP = usize;
 

@@ -380,6 +380,11 @@ impl<'m> Iterator for NamedGroups<'m> {
 impl<'m> ExactSizeIterator for NamedGroups<'m> {}
 impl<'m> FusedIterator for NamedGroups<'m> {}
 
+/// Ferroscript: reusable backtracking state for [`Regex::exec_utf16_with`].
+#[cfg(feature = "utf16")]
+#[derive(Debug, Default)]
+pub struct ExecScratch(classicalbacktrack::Utf16Scratch);
+
 /// A Regex is the compiled version of a pattern.
 #[derive(Debug, Clone)]
 pub struct Regex {
@@ -434,11 +439,11 @@ impl Regex {
     }
 
     /// Searches `text` to find the first match.
-    pub fn program_size(&self)->usize {self.cr.insns.len()*core::mem::size_of::<crate::insn::Insn>()+self.cr.brackets.iter().map(|b|core::mem::size_of_val(b.cps.intervals())).sum::<usize>()+self.cr.group_names.iter().map(|n|n.len()).sum::<usize>()}
+    pub fn program_size(&self)->usize {self.cr.insns.len()*core::mem::size_of::<crate::insn::Insn>()+self.cr.brackets.iter().map(|b|core::mem::size_of_val(b.contents.cps.intervals())).sum::<usize>()+self.cr.group_names.iter().map(|n|n.len()).sum::<usize>()}
 
     /// Search with a shared instruction budget, including nested assertions and backtracking.
     /// `Err(())` means the budget was exhausted, rather than a non-match.
-    #[cfg(feature = "std")]
+    #[cfg(feature = "budget")]
     pub fn find_with_limit(&self, text: &str, steps: usize) -> Result<Option<Match>, ()> {
         crate::budget::run(steps, || self.find(text))
     }
@@ -531,15 +536,32 @@ impl Regex {
     /// backtracking state.
     #[cfg(feature = "utf16")]
     pub fn exec_utf16(&self, text: &[u16], start: usize, sticky: bool, out: &mut [i32]) -> bool {
+        self.exec_utf16_with(&mut ExecScratch::default(), text, start, sticky, out)
+    }
+
+    /// Ferroscript: `exec_utf16` with the backtracking state's vectors taken
+    /// from and returned to `scratch`, so that repeated matches do not
+    /// allocate.
+    #[cfg(feature = "utf16")]
+    pub fn exec_utf16_with(
+        &self,
+        scratch: &mut ExecScratch,
+        text: &[u16],
+        start: usize,
+        sticky: bool,
+        out: &mut [i32],
+    ) -> bool {
         debug_assert!(out.len() >= 2 * (self.cr.groups as usize + 1));
         // Utf16Input reads code units as characters without u or v, which
         // keeps one instance of the backtracker in a Wasm build.
         let input = Utf16Input::new(text, self.cr.flags.unicode || self.cr.flags.unicode_sets);
-        super::classicalbacktrack::BacktrackExecutor::new(
+        let mut executor = super::classicalbacktrack::BacktrackExecutor::new(
             input,
-            MatchAttempter::new(&self.cr, input.left_end()),
-        )
-        .exec_into(start, sticky, out)
+            MatchAttempter::with_scratch(&self.cr, input.left_end(), &mut scratch.0),
+        );
+        let found = executor.exec_into(start, sticky, out);
+        executor.into_scratch(&mut scratch.0);
+        found
     }
 
     /// Ferroscript: the number of capture groups, excluding the whole match.

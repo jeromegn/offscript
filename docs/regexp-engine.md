@@ -14,8 +14,20 @@ literals at compile time. It builds for `wasm32-unknown-unknown` unchanged:
 
 ```sh
 rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
-scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~243 KB)
+scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~253 KB)
+scripts/build-regex-engine.sh --names   # the same code with a name section, for profiling
 ```
+
+The build is reproducible: it remaps the source paths that panic locations
+embed (the checkout, Cargo's registry, rust-src) and bypasses any
+`RUSTC_WRAPPER`, so a rebuild of an unchanged tree is byte-identical in any
+worktree. `--names` keeps wasm-ld's name section (+44 KB) and is otherwise
+byte-identical in code and data, so profiles of a CLI built with it name the
+engine's functions (`try_at_pos`, `fs_regex_exec`, ...) instead of
+`wasm[0]::function[N]` and the indices match the shipped engine. Do not
+commit a `--names` build. `vendor/regress`'s Bowser work budget
+(`find_with_limit`) is behind its own default feature, `budget`, which the
+engine leaves off: it checked the budget at every backtracker step.
 
 `crates/regex-engine` is a standalone workspace (its own `Cargo.lock`) whose
 `cdylib` exports nine C-ABI functions over buffers in its own linear memory
@@ -67,7 +79,7 @@ dependent on the Ferroscript host.
 Strings are GC arrays of UTF-16 code units (`$String`) or code units in the
 runtime's linear memory (`$StaticString`). They are copied into the engine's
 buffers (`fs_regex_write_units`): patterns into the input buffer when
-compiling, subjects into one of two subject buffers. A literal takes one
+compiling, subjects into one of four subject buffers. A literal takes one
 `memory.copy` between the memories; a GC string takes one store per unit,
 since Wasm cannot copy a GC array to memory. The runtime remembers what each
 subject buffer holds: the string (by reference), its flat units and the
@@ -75,14 +87,22 @@ range copied (a literal by static offset). A subject that one holds, the same
 string or a slice of the same units, is matched there without a copy:
 `fs_regex_exec` takes the buffer and the subject's first unit in it, and the
 match sees only the slice, so anchors, word boundaries and lookbehind stop at
-its ends. A subject neither holds is copied into the buffer not used last.
-So global `exec` loops, `replace`, `split` and `matchAll` copy each subject
-once; a tokenizer that matches its source with `lastIndex` between matches
-against short strings keeps the source in one buffer (postcss tests
-`css.charAt(next)` between `RE_WORD_END.test(css)` calls, and copied its
-281 KB input once per word: 48% of its samples); and a lexer that consumes
-its input with `slice()` or `substring()` (marked) matches every remaining
-slice in place.
+its ends. A subject none holds replaces the buffer of lowest priority under
+GreedyDual-Size: a buffer's priority is the clock when it was last used plus
+the cost of copying it again (its length plus 64), and the clock advances to
+each evicted priority. A long source therefore survives any number of short
+strings matched between its matches, yet ages out once unused. So global
+`exec` loops, `replace`, `split` and `matchAll` copy each subject once; a
+tokenizer that matches its source with `lastIndex` between matches against
+short strings keeps the source (postcss tests `css.charAt(next)` between
+`RE_WORD_END.test(css)` calls, and copied its 281 KB input once per word: 48%
+of its samples); a lexer that consumes its input with `slice()` or
+`substring()` (marked) matches every remaining slice in place; and marked's
+list tokenizer, which matches the remaining document (`itemRegex.exec(src)`)
+between tests of each line, its tab-expanded copy and other short strings,
+no longer recopies the document per line (with two buffers and
+least-recently-used replacement, the third string evicted it:
+`fs_regex_write_units` was 18% of marked's samples).
 
 Matching tries every start position from `lastIndex` unless the regex is
 sticky, or anchored: regress computes that a pattern can only match at the
@@ -100,7 +120,61 @@ remaining source per token: 90% fewer instructions per iteration.
 
 (`scripts/bench.py run` on the benchmark lane's workloads, `test262`-profile
 CLI. The rebuilt engine's code differs from the checked-in build in layout,
-since the build embeds its path; `octane-regexp`'s 0.2% is within that.) The engine writes capture
+since the build embeds its path; `octane-regexp`'s 0.2% is within that.)
+
+The byte-oriented start predicates (literal prefixes, first-byte sets) cannot
+apply to UTF-16, so the executor still entered the backtracker at every
+position of an unanchored search. Each compiled program now carries a start
+predicate over code units (`vendor/regress/src/unitpredicate.rs`), computed
+from the IR as a FIRST set: assertions and lookarounds consume nothing, a
+nullable node lets the next one contribute, alternatives join, and a run of
+literal characters (with zero-width assertions between them) extends a
+literal prefix. A match must begin with that literal (up to 16 units, found
+four units at a time) or with a unit of that set (a bitmap below 256, ranges
+above); a nullable pattern has no predicate. In Unicode mode a candidate at a
+trail surrogate whose lead is in the searched range is not a code point
+boundary and is skipped. The predicate is only a necessary condition: the
+backtracker still decides each candidate, at the positions the old loop
+would have visited.
+
+The backtracker itself allocated on every `exec`: its three vectors, and two
+more per lookaround evaluation (the saved groups and a fresh backtrack stack).
+The engine now keeps the vectors between executions (`ExecScratch`; a vector
+that grew beyond 16 Ki entries is freed instead), and a lookaround saves its
+groups on a reusable stack and backstops its backtracking with an `Exhausted`
+entry on the shared stack. Other changes in the matcher: a run of two or more
+literal characters that are each one code unit (no surrogates in Unicode
+mode) is one `Units` instruction, compared as a slice in either direction; a
+bracket keeps a bitmap of the code points below 256 (inversion applied) so
+the common case does not binary-search its intervals; and the backtrack
+stack's push is inlined, since the size-optimized build (`opt-level = "z"`)
+otherwise called `Vec::push` for every alternative and capture (6-9% of the
+samples).
+
+With the four subject buffers, the RegExp protector and the faster range
+appends below, against trunk b14156e7 (release CLIs, `scripts/bench.py run
+--references none --reps 3`, user-space instructions per iteration, which
+repeat to within 0.01%):
+
+| Workload | trunk b14156e7 | this change | |
+| --- | ---: | ---: | ---: |
+| `octane-regexp` | 5.035 G | 2.529 G | -49.8% |
+| `tooling-marked` | 1.888 G | 1.012 G | -46.4% |
+| `app-templating` | 1.124 G | 0.884 G | -21.4% |
+| `app-text` | 2.367 G | 1.989 G | -16.0% |
+| `tooling-postcss` | 2.665 G | 2.534 G | -4.9% |
+
+Step by step on `octane-regexp` / `tooling-marked` / `app-text`: the start
+predicates 5.035 / 1.888 / 2.367 G to 3.934 / 1.743 / 2.059 G; reused
+vectors and allocation-free lookarounds to 3.803 / 1.598 / 2.021 G; the
+1,024-program cache and the inlined push to 3.499 / 1.516 / 1.994 G (the
+`Units` instruction and the bracket bitmap changed little: they mostly run
+after the predicate has found the candidate); four subject buffers and the
+range appends to 2.935 / 1.039 / 2.005 G; the protector to 2.529 / 1.012 /
+1.989 G. The engine stays size-optimized: rebuilt at `opt-level` 2 or 3 it
+measured 5-10% fewer instructions on these workloads for 80-95 KB more code.
+
+The engine writes capture
 offsets as code-unit indices into a buffer that the runtime reads to build the
 match array with substrings of the original string; no text is copied back.
 Group names are converted once per compiled pattern.
@@ -112,14 +186,20 @@ or `v` it combines surrogate pairs (`Utf16Input`).
 ## Lifetime and bounds
 
 Wasm GC has no finalizers, so the engine cannot free a program when its
-`RegExp` dies. Instead the engine keeps at most 64 compiled programs, reuses a
-program for an identical (pattern, flags) pair, and evicts the least recently
-used one. A `RegExp` keeps its source and flags in its record
+`RegExp` dies. Instead the engine keeps at most 1,024 compiled programs and
+at most 2 MiB of them (program, pattern and entry, by
+`Regex::program_size`), reuses a program for an identical (pattern, flags)
+pair (compared by hash first), and evicts the least recently used ones. It
+kept 64 before: Octane's RegExp benchmark and marked's lexer cycle through
+more patterns than that, so every pass recompiled them (4% of Octane's
+instructions). A `RegExp` keeps its source and flags in its record
 (`$RegExpRecord`, in the object's value field); when its 64-bit handle was
 evicted, `exec` recompiles from them. Engine buffers larger than 64 Ki code
 units shrink again once a much smaller input follows. The subject cache keeps
-one reference to the last subject string until another subject replaces it;
-that is the price of copying a subject once across separate `exec` calls. Each regex literal site
+a reference to the string in each of its four buffers until another subject
+replaces it; that is the price of copying a subject once across separate
+`exec` calls. The backtracker's reused vectors are freed when they grew
+beyond 16 Ki entries. Each regex literal site
 caches its record in a global, so evaluating a literal allocates only the
 object and its `lastIndex` property.
 
@@ -151,6 +231,24 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
   loops require the internal `g` flag, as the specification's loops do. On a
   20,000-field string this took `split(/,/)` from 591 to 3 ms and a global
   string replace from 3.2 s (quadratic concatenation) to 4 ms.
+- `@@replace` and `@@match` read `Get(R, "flags")`, which calls the `flags`
+  getter and, through it, eight flag getters: 14% of Octane's RegExp
+  benchmark. A protector (`fs_regexp_protect`, as for promises) pins the
+  cells of `%RegExp.prototype%`'s `exec`, `flags` and flag getters: each
+  must still be at its index in the prototype's entries with its original
+  value, flags and getter function. For a plain RegExp (its only own
+  property is `lastIndex`, its prototype the intrinsic) whose prototype is
+  intact, the read is unobservable and `fs_regexp_fast_bits` returns the
+  record's flag bits instead; any change to those properties, an own
+  property, or a subclass takes the specification's path. Under the same
+  condition a non-global `@@replace` runs one `RegExpBuiltinExec` (with its
+  `lastIndex` read) and substitutes or calls the replacement function from
+  the engine's captures, without building and reading back a match array,
+  and the check also answers `fs_regexp_exec_is_builtin`.
+- Appending a range of a two-byte string to a one-byte result (replace,
+  split pieces) classified it with a call per unit; it now reads the range
+  of the array directly, and only the range of a literal rather than the
+  whole literal.
 - Patches to `regress` are listed in `vendor/regress/FERROSCRIPT.md`. The same
   vendored crate validates literals at compile time, so early errors and
   runtime compilation agree.
@@ -182,6 +280,8 @@ The engine started at 515 KB. Packing the Unicode tables saved 208 KB of
 data, decoding RGI_Emoji from the six emoji properties it is the union of
 saved 16 KB more, and giving the generic parser one iterator type saved 22 KB
 of code, and one backtracker for Unicode and code-unit patterns 11 KB more.
+The start predicates, scratch reuse, `Units`, bracket bitmaps and larger
+cache grew it from 242,865 to 252,629 bytes (code 156,584 to 165,519).
 Its memory starts at 6 pages: a 256 KiB shadow stack (the parser
 and IR passes recurse at most 256 levels; matching is iterative) and 85 KB of
 data, which instantiation copies.

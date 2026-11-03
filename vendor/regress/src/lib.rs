@@ -192,9 +192,11 @@ mod startpredicate;
 mod types;
 mod unicode;
 mod unicodetables;
+#[cfg(feature = "utf16")]
+mod unitpredicate;
 
 #[cfg(feature = "backend-pikevm")]
 mod pikevm;
 
-#[cfg(feature = "std")]
+#[cfg(feature = "budget")]
 mod budget;

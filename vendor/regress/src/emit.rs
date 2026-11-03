@@ -209,6 +209,9 @@ impl Emitter {
             EndCaptureGroup {
                 group: CaptureGroupID,
             },
+            /// A run of literal characters of one code unit each.
+            #[cfg(feature = "utf16")]
+            Units(&'a [Node]),
         }
 
         let mut stack = vec![Emitter::Node(node)];
@@ -272,13 +275,55 @@ impl Emitter {
                     }
                 }
                 Emitter::EndCaptureGroup { group } => self.emit_insn(Insn::EndCaptureGroup(group)),
+                #[cfg(feature = "utf16")]
+                Emitter::Units(nodes) => {
+                    // A lookbehind's concatenations are reversed; the
+                    // instruction holds its units in text order.
+                    let mut units: Vec<u16> = nodes
+                        .iter()
+                        .map(|node| match node {
+                            Node::Char { c } => *c as u16,
+                            _ => unreachable!("Units are built from chars"),
+                        })
+                        .collect();
+                    if self.in_lookbehind {
+                        units.reverse();
+                    }
+                    self.emit_insn(Insn::Units(units.into_boxed_slice()))
+                }
                 Emitter::Node(node) => match node {
                     Node::Empty => {}
                     Node::Goal => self.emit_insn(Insn::Goal),
                     Node::Char { c } => self.emit_insn(Insn::Char(*c)),
+                    #[cfg(not(feature = "utf16"))]
                     Node::Cat(children) => {
                         for nn in children.iter().rev() {
                             stack.push(Emitter::Node(nn));
+                        }
+                    }
+                    #[cfg(feature = "utf16")]
+                    Node::Cat(children) => {
+                        // Runs of two or more characters of one code unit
+                        // each become one Units instruction.
+                        let unicode = self.result.flags.unicode || self.result.flags.unicode_sets;
+                        let unit = |node: &Node| match *node {
+                            Node::Char { c } => {
+                                c <= 0xFFFF && !(unicode && (0xD800..=0xDFFF).contains(&c))
+                            }
+                            _ => false,
+                        };
+                        let mut end = children.len();
+                        while end > 0 {
+                            let mut start = end - 1;
+                            while start > 0 && unit(&children[start]) && unit(&children[start - 1]) {
+                                start -= 1;
+                            }
+                            if end - start >= 2 {
+                                stack.push(Emitter::Units(&children[start..end]));
+                            } else {
+                                stack.push(Emitter::Node(&children[start]));
+                            }
+                            end = start;
                         }
                     }
                     Node::Alt(left, right) => {
@@ -296,7 +341,9 @@ impl Emitter {
                             self.emit_insn(Insn::AsciiBracket(ascii_contents))
                         } else {
                             let idx = self.result.brackets.len();
-                            self.result.brackets.push(contents.clone());
+                            self.result
+                                .brackets
+                                .push(crate::types::CompiledBracket::new(contents.clone()));
                             self.emit_insn(Insn::Bracket(idx))
                         }
                     }
@@ -454,6 +501,8 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             group_names: Box::new([]),
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
+            #[cfg(feature = "utf16")]
+            unit_pred: crate::unitpredicate::predicate_for_node(&n.node),
         },
     };
     emitter.emit_node(&n.node);
