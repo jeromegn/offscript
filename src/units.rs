@@ -2640,8 +2640,8 @@ impl Runtime {
             }
         };
         let mut interner = Interner::default();
-        let script = parse_source(&source, &mut interner)?;
-        crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
+        let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
+        crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
         // CreateDynamicFunction's source text names the function
         // `anonymous`, but the parsed function must not bind that name.
         let shown = match request.kind {
@@ -2660,7 +2660,9 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported)
+        let result = compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported);
+        crate::timings::time("drop parsed source", || drop(script));
+        result
     }
 }
 
@@ -2903,7 +2905,8 @@ fn compile_dynamic_unit(
     ))));
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
-    let wasm = crate::wasm_names::prune(wasm)?;
+    let wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
+    time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
         offsets.into_iter().filter_map(|offset| {
