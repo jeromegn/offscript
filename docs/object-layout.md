@@ -1,14 +1,14 @@
 # Folded property maps and cheaper property paths
 
 Lane: property-maps. Status: implemented. Code: the `Object` and `PropertyMap`
-definitions, `fs_new_object`, `fs_map_may_hold`, `fs_instance_of_object` and
-`fs_read_inherited_at` in `vendor/jawsm/src/wasm.rs`; the hit paths in
-`src/lookups.rs` and the field installer in `src/construction.rs`.
-Regressions: `tests/js/object-layout-fold.js`, `instanceof-fast-path.js` and
-`inherited-holder-cache.js`, whose outputs match Node.js. This carries out
-steps 3 and 4 of docs/object-model.md (without inline slots, below) and two of
-the remaining costs of docs/property-access.md (site-cell hits, deep inherited
-reads).
+definitions and `fs_new_object`, `fs_map_may_hold`, `fs_instance_of_object`,
+`fs_read_inherited_at`, `fs_find_static_string` and `fs_remember_name` in
+`vendor/jawsm/src/wasm.rs`; the hit paths in `src/lookups.rs` and the field
+installer in `src/construction.rs`. Regressions: `tests/js/object-layout-fold.js`,
+`instanceof-fast-path.js`, `inherited-holder-cache.js` and
+`name-lookup-cache.js`, whose outputs match Node.js. This carries out steps 3
+and 4 of docs/object-model.md (without inline slots, below) and three of the
+remaining costs in docs/property-access.md.
 
 All sizes are GC heap bytes with the copying collector's 12-byte header and
 8-byte alignment (docs/memory-gc-survey.md): a struct of n 4-byte fields takes
@@ -137,6 +137,19 @@ instead of 530 (the longer function; moving the probe into a function of its
 own kept that and cost the hits 26). tooling-babel-parser -0.75%,
 octane-typescript -0.2%.
 
+## Computed keys found by string identity
+
+`obj[key]` with a String key resolves the key's name offset by hashing its
+text and probing the runtime's name index, then a linked unit's, comparing
+text with memory at each candidate. A 256-entry cache by hash answered
+repeated lookups of the same string value, but only for unit names and only
+after the runtime index's probe. The cache (`fs_find_static_string`,
+`fs_remember_name`) now has 1,024 entries, holds names found in either index,
+and is consulted right after hashing, before any probe. Names never move, so
+entries never go stale; strings of more than 64 units are not kept, so at most
+1,024 strings of up to 64 units stay referenced. Hashing remains: a String has
+no free bits for a cached hash or offset.
+
 ## Measurements
 
 Release builds of trunk `741bf41b` and this change. Workloads:
@@ -203,8 +216,9 @@ keep shapes (`clone_propertymap`, the constructor shape cache and
 - **WeakMap keys.** An object used as a WeakMap or WeakSet key gets a 48-byte
   `Interner` only to reach its `WeakTable` (app-mapset ends with 9,052
   Interners, 434 KB, beside 9,000 WeakTables).
-- **String keys.** A computed key's name offset is found by hashing its text
-  and probing the name indexes (docs/property-access.md).
+- **String keys.** A computed key is still hashed per lookup (about a fifth of
+  `hash[words[i]]`); a key string that is new each time (`cache[str.slice()]`
+  in source-map) misses the identity cache.
 - **Own hits** are unchanged at about 30 instructions: the folded map saves
   one load, and the rest is the receiver's type test, the internal-value
   check and two bounds-checked array reads.

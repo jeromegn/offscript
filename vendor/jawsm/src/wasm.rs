@@ -893,7 +893,7 @@ pub fn generate_module() -> WatModule {
         // The least depth (levels from the receiver to the holder) whose
         // watched inherited reads use the holder cache: below it, walking
         // the prototype pointers costs less than a cache probe.
-        static FS_HOLDER_CACHE_DEPTH: i32 = 4;
+        static FS_HOLDER_CACHE_DEPTH: i32 = 5;
         // What fs_iterator_step returns for a finished iterator.
         static fs_iterator_done_marker: CollectionIteratorRecord = CollectionIteratorRecord { table: null, position: 0, kind: 0 };
         static mut fs_global_read_epoch: i32 = 1;
@@ -36346,9 +36346,28 @@ pub fn generate_module() -> WatModule {
             return ((wide * (size as i64)) >> (32 as i64)) as i32;
         }
 
+        // The strings that the name indexes found last answer a lookup with
+        // the same string value by identity, before the indexes are probed
+        // and their text is compared with memory: computed keys usually come
+        // from the same string values again (words of a vocabulary, keys of
+        // an earlier object, `obj[key]` in a loop over keys). Direct-mapped
+        // by hash; a name's offset never changes, so entries never go
+        // stale, and only names of up to 64 units are kept: at most 1,024
+        // strings stay referenced.
+        static mut fs_name_lookup_strings: StringArray = [];
+        static mut fs_name_lookup_offsets: I32Array = [];
         fn fs_find_static_string(str: String) -> i32 {
             let length: i32 = str.length;
             let hash: i32 = fs_string_hash(str);
+            let recent: i32 = (hash ^ (hash >> 10)) & 1023;
+            if len!(fs_name_lookup_offsets) != 0 {
+                let strings: StringArray = fs_name_lookup_strings;
+                let wanted: Nullable<String> = str;
+                if strings[recent] == wanted {
+                    let offsets: I32Array = fs_name_lookup_offsets;
+                    return offsets[recent];
+                }
+            }
             let mut slot: i32 = fs_index_slot(hash, fs_string_index_size);
             let mut address: i32;
             let mut offset: i32;
@@ -36357,12 +36376,17 @@ pub fn generate_module() -> WatModule {
                 offset = memory[address];
                 if offset == 0 {
                     if fs_unit_index_size != 0 {
-                        return fs_find_unit_string(str, hash);
+                        offset = fs_find_unit_string(str, hash);
+                        if offset != 0 { fs_remember_name(str, recent, offset); }
+                        return offset;
                     }
                     return 0;
                 }
                 if memory[address + 4] == length {
-                    if fs_string_equals_memory(str, offset) { return offset; }
+                    if fs_string_equals_memory(str, offset) {
+                        fs_remember_name(str, recent, offset);
+                        return offset;
+                    }
                 }
                 slot += 1;
                 if slot == fs_string_index_size { slot = 0; }
@@ -36370,25 +36394,21 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
-        // The same probe over a linked script unit's own name index. The
-        // strings it found last, by hash, answer a lookup with the same string
-        // without comparing its text with memory: computed keys usually come
-        // from the same string values again (words of a vocabulary, keys of
-        // an earlier object). A name's offset never changes, so entries never
-        // go stale; at most 256 names of up to 64 units stay referenced.
-        static mut fs_unit_lookup_strings: StringArray = [];
-        static mut fs_unit_lookup_offsets: I32Array = [];
+        fn fs_remember_name(str: String, recent: i32, offset: i32) {
+            if str.length > 64 { return; }
+            if len!(fs_name_lookup_offsets) == 0 {
+                fs_name_lookup_strings = [null; 1024];
+                fs_name_lookup_offsets = [0; 1024];
+            }
+            let strings: StringArray = fs_name_lookup_strings;
+            strings[recent] = str;
+            let offsets: I32Array = fs_name_lookup_offsets;
+            offsets[recent] = offset;
+        }
+
+        // The same probe over a linked script unit's own name index.
         fn fs_find_unit_string(str: String, hash: i32) -> i32 {
             let length: i32 = str.length;
-            let recent: i32 = hash & 255;
-            if len!(fs_unit_lookup_offsets) != 0 {
-                let strings: StringArray = fs_unit_lookup_strings;
-                let wanted: Nullable<String> = str;
-                if strings[recent] == wanted {
-                    let offsets: I32Array = fs_unit_lookup_offsets;
-                    return offsets[recent];
-                }
-            }
             let mut slot: i32 = fs_index_slot(hash, fs_unit_index_size);
             let mut address: i32;
             let mut offset: i32;
@@ -36397,19 +36417,7 @@ pub fn generate_module() -> WatModule {
                 offset = memory[address];
                 if offset == 0 { return 0; }
                 if memory[address + 4] == length {
-                    if fs_string_equals_memory(str, offset) {
-                        if length <= 64 {
-                            if len!(fs_unit_lookup_offsets) == 0 {
-                                fs_unit_lookup_strings = [null; 256];
-                                fs_unit_lookup_offsets = [0; 256];
-                            }
-                            let strings_out: StringArray = fs_unit_lookup_strings;
-                            strings_out[recent] = str;
-                            let offsets_out: I32Array = fs_unit_lookup_offsets;
-                            offsets_out[recent] = offset;
-                        }
-                        return offset;
-                    }
+                    if fs_string_equals_memory(str, offset) { return offset; }
                 }
                 slot += 1;
                 if slot == fs_unit_index_size { slot = 0; }

@@ -451,9 +451,10 @@ what made inline scripts reading a JSON-created config fail before.
   any later eval or inline script would hit it.
 - **Lookups by such keys.** A string that is a run-time name is found in the
   unit index, whose probe compares the text with memory, where an interned
-  key used to be found by string identity first. The last 256 strings the
-  unit index found (up to 64 units each), by hash, answer a lookup with the
-  same string value without that comparison (`fs_find_unit_string`). Names
+  key used to be found by string identity first. The last 1,024 strings the
+  name indexes found (up to 64 units each), by hash, answer a lookup with the
+  same string value without that comparison (`fs_find_static_string`, since
+  docs/object-layout.md; 256 strings of the unit index before). Names
   never move, so these entries never go stale.
 - **Compiling later units.** The store's list of the table's names, which
   requests share, and the compiler threads' layers of them
