@@ -30,7 +30,27 @@
  
  /// The offset of the length field in a `VMCopyingArrayHeader`.
  pub const ARRAY_LENGTH_OFFSET: u32 = HEADER_SIZE;
-@@ -173,7 +182,7 @@
+@@ -38,6 +47,19 @@
+ /// forwarding reference that the copying collector writes during collection.
+ pub const MIN_OBJECT_SIZE: u32 = FORWARDING_REF_OFFSET + mem::size_of::<u32>() as u32;
+ 
++/// Ferroscript: log2 of the generational collector's card size. A card is the
++/// unit of its remembered set: compiled code marks the card of every slot it
++/// stores a reference into, and a minor collection scans the objects of the
++/// old space's marked cards.
++pub const CARD_SHIFT: u32 = 9;
++
++/// Ferroscript: the generational collector's card size in bytes.
++pub const CARD_SIZE: u32 = 1 << CARD_SHIFT;
++
++/// Ferroscript: the size of a card table covering the 32-bit GC heap index
++/// space, so that every slot a store can reach has a card.
++pub const CARD_TABLE_BYTES: usize = (1usize << 32) >> CARD_SHIFT;
++
+ /// The layout of Wasm GC objects in the copying collector.
+ #[derive(Default)]
+ pub struct CopyingTypeLayouts;
+@@ -173,7 +195,7 @@
  
      fn array_layout(&self, ty: &WasmArrayType) -> GcArrayLayout {
          let mut layout = common_array_layout(ty, HEADER_SIZE, ALIGN, ARRAY_LENGTH_OFFSET);
@@ -39,7 +59,7 @@
          layout.align = ALIGN;
          debug_assert!(layout.base_size >= MIN_OBJECT_SIZE);
          layout
-@@ -187,7 +196,6 @@
+@@ -187,7 +209,6 @@
              layout.size = MIN_OBJECT_SIZE;
          }
          layout.size = layout.size.next_multiple_of(ALIGN);
@@ -47,7 +67,7 @@
          layout.align = ALIGN;
          debug_assert!(layout.size >= MIN_OBJECT_SIZE);
          Ok(layout)
-@@ -196,7 +204,6 @@
+@@ -196,7 +217,6 @@
      fn exn_layout(&self, ty: &WasmExnType) -> Result<GcStructLayout, OutOfMemory> {
          let mut layout = common_exn_layout(ty, HEADER_SIZE, ALIGN)?;
          layout.size = layout.size.next_multiple_of(ALIGN);
@@ -57,21 +77,43 @@
          Ok(layout)
 --- a/src/tunables.rs
 +++ b/src/tunables.rs
-@@ -446,6 +446,9 @@
+@@ -446,6 +446,13 @@
      Null,
      /// The copying collector.
      Copying,
 +    /// Ferroscript: the mark-compact collector. Same object layout and
 +    /// compiled code as `Copying`, one space without a reserve.
 +    MarkCompact,
++    /// Ferroscript: the generational collector, a bump-allocated nursery over
++    /// the mark-compact old space. Same object layout as `Copying`; compiled
++    /// code also marks a card for every reference stored into an object.
++    Generational,
  }
  
  impl fmt::Display for Collector {
-@@ -454,6 +457,7 @@
+@@ -454,6 +461,8 @@
              Collector::DeferredReferenceCounting => write!(f, "deferred reference-counting"),
              Collector::Null => write!(f, "null"),
              Collector::Copying => write!(f, "copying"),
 +            Collector::MarkCompact => write!(f, "mark-compact"),
++            Collector::Generational => write!(f, "generational"),
          }
      }
  }
+--- a/src/vmtypes.rs
++++ b/src/vmtypes.rs
+@@ -748,6 +748,14 @@
+ 
+                 /// End of the active semi-space.
+                 pub active_space_end: u32,
++
++                /// Ferroscript: the generational collector's card table, one
++                /// byte per `CARD_SIZE` bytes of the GC heap's whole 32-bit
++                /// index space (`CARD_TABLE_BYTES`), which compiled code sets
++                /// to 1 for every reference it stores into an object. Fixed
++                /// for the heap's life; null for the other collectors.
++                #[readonly]
++                pub card_table: Option<VmPtr<u8>>,
+             }
+ 
+             /// The null collector's JIT-accessible bump-allocation state.

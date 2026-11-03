@@ -63,7 +63,8 @@
     "GC array element addresses check, in 64-bit arithmetic, that array_ref + base_size + index * elem_size is below 4 GiB when the GC heap's reservation and guard cover the 32-bit index space (bounds_checks::index_space_slack), instead of the array size's 64-bit multiplication and two overflow-checked additions; the Wasm-visible index < length check and TRAP_GC_HEAP_CORRUPT for a corrupt length are unchanged. Spectre: the address is the GC heap base plus the low 32 bits of that sum (equal to it whenever the check passes), or, for a constant index whose offset fits in the guard region beyond 4 GiB, the reference plus that offset, so an access under a misprediction of both checks stays inside the reservation and guard",
     "The fact scopes are checked against the control stack (count and the innermost frame's kind) at every if, else and end; a mismatch fails the function's compilation with WasmError::Unsupported instead of leaving facts in force",
     "Collector::MarkCompact compiles as Collector::Copying (the copying GcCompiler: inline bump allocation, no barriers) and takes the reference-array memmove of array.copy",
-    "Record changes that were in the vendored tree but not in this patch: src/compilation_progress.rs and its module in src/lib.rs (an optional process-wide observer of finished function compilations, one relaxed atomic load when disabled) and its call in src/compiler.rs"
+    "Record changes that were in the vendored tree but not in this patch: src/compilation_progress.rs and its module in src/lib.rs (an optional process-wide observer of finished function compilations, one relaxed atomic load when disabled) and its call in src/compiler.rs",
+    "Collector::Generational compiles as Collector::Copying plus a card mark after every reference stored into a GC object (write_field_at_addr: card_table[(addr - heap base) >> 9] = 1, no branch) and a card-range loop after an array.copy memmove of references; the card table's stores have their own alias region"
   ],
   "modified_files": [
     "src/bounds_checks.rs",
@@ -76,13 +77,14 @@
     "src/translate/stack.rs",
     "src/compiler.rs",
     "src/lib.rs",
-    "src/compilation_progress.rs"
+    "src/compilation_progress.rs",
+    "src/alias_region.rs"
   ],
-  "patch_sha256": "65c4bc677064d04c539182a840058014720327389faa4c882d534cb76792a920",
+  "patch_sha256": "f3ddb0309ae1ff9af1820c23a3ef1cb51549adc5fb0d674f5781806153e61150",
   "patched_sha256": {
     "src/bounds_checks.rs": "6d6a6d9702c6a44a2e230f7db89c6bc3ecc2c7d0d8523085172c3665684ec2b6",
-    "src/func_environ.rs": "0ff3d3fa4950578c24ee393df5db88756909957aa6aef8d0a7e91026d596cea4",
-    "src/func_environ/gc.rs": "f34857c3c19aa8a59b683f563e20630b93b573291ae05341e29a147e5e4fe794",
+    "src/func_environ.rs": "42ac21a17c37968cfd75aec9b2549c5e8564b0fb10e39269b4f032dd987520bb",
+    "src/func_environ/gc.rs": "65803b20e1a1e938f73baafbc8962febb9f701c5feb059c44edd35122269245a",
     "src/translate/cast_facts.rs": "628b82278831f31e40fd25eba90a6d9ed76d234a3e1b82d8148457925c2f6dac",
     "src/translate/code_translator.rs": "fa42052b8204e37f2116c428827fc1a6e0355c824104a087b8ae9934c7392a26",
     "src/translate/func_translator.rs": "40c816e002bd63ac7db71e61d55e168f3f875e8de375ea28e661a1d3dbc957c7",
@@ -90,7 +92,8 @@
     "src/translate/stack.rs": "a950cde172d7cd4a022de0b7e2635319d7e4a72fb023bb52d3a7b765bdaa5eb7",
     "src/compiler.rs": "dac7598e0113635660db6a712856dcfdf28d92fe8abe9aaafcd3b594fb260c11",
     "src/lib.rs": "6e62fb3029214d941c880b05182c952d635b2f6affe5f355779b0f2badfb9210",
-    "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137"
+    "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137",
+    "src/alias_region.rs": "ea546924d8c7a6cfc428ccf92cb42c4781ee64007ce38324239a154bfcbe2213"
   },
   "added_files": [
     "src/compilation_progress.rs",

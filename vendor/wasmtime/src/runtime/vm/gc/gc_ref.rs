@@ -565,7 +565,10 @@ impl VMGcRef {
                 let store = store.require_gc_store_mut()?;
                 store.write_gc_ref(&mut gc_ref, e.as_ref())?;
                 let data = store.gc_object_data(self)?;
-                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))
+                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
+                // Ferroscript: the generational collector's write barrier.
+                store.gc_heap.reference_stored(self, offset);
+                Ok(())
             }
             Val::AnyRef(a) => {
                 let raw = data.read_u32(offset)?;
@@ -577,7 +580,10 @@ impl VMGcRef {
                 let store = store.require_gc_store_mut()?;
                 store.write_gc_ref(&mut gc_ref, a.as_ref())?;
                 let data = store.gc_object_data(self)?;
-                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))
+                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
+                // Ferroscript: the generational collector's write barrier.
+                store.gc_heap.reference_stored(self, offset);
+                Ok(())
             }
             Val::ExnRef(e) => {
                 let raw = data.read_u32(offset)?;
@@ -589,7 +595,10 @@ impl VMGcRef {
                 let store = store.require_gc_store_mut()?;
                 store.write_gc_ref(&mut gc_ref, e.as_ref())?;
                 let data = store.gc_object_data(self)?;
-                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))
+                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
+                // Ferroscript: the generational collector's write barrier.
+                store.gc_heap.reference_stored(self, offset);
+                Ok(())
             }
 
             Val::FuncRef(f) => {

@@ -202,7 +202,10 @@ pub fn gc_compiler(func_env: &mut FuncEnvironment<'_>) -> WasmResult<Box<dyn GcC
 
         // Ferroscript: the mark-compact collector allocates and lays out
         // objects as the copying collector does, without barriers.
-        Some(Collector::Copying | Collector::MarkCompact) => {
+        // Ferroscript: the mark-compact and generational collectors allocate
+        // and lay out objects as the copying collector does; the generational
+        // one adds a card mark to heap reference stores (`write_field_at_addr`).
+        Some(Collector::Copying | Collector::MarkCompact | Collector::Generational) => {
             Ok(Box::new(copying::CopyingCompiler::default()))
         }
 
@@ -541,6 +544,103 @@ fn write_func_ref_at_addr(
     Ok(())
 }
 
+/// Ferroscript: the generational collector's write barrier. Mark the card of
+/// the GC heap slot at the native address `field_addr`, into which a reference
+/// was just stored: `card_table[(field_addr - heap_base) >> CARD_SHIFT] = 1`.
+/// The store came first, so the slot is inside the heap, whose indices are
+/// 32-bit, and the card table covers that whole index space. No branch; the
+/// table's address is read-only for the heap's life.
+fn emit_card_mark(
+    func_env: &mut FuncEnvironment<'_>,
+    builder: &mut FunctionBuilder<'_>,
+    field_addr: ir::Value,
+) -> WasmResult<()> {
+    let heap_base = func_env.get_gc_heap_base(builder)?;
+    let index = builder.ins().isub(field_addr, heap_base);
+    let card = builder
+        .ins()
+        .ushr_imm_u(index, i64::from(wasmtime_environ::copying::CARD_SHIFT));
+    let vmctx = func_env.vmctx_val(&mut builder.cursor());
+    let heap_data = func_env
+        .alias_regions
+        .vmctx()
+        .gc_heap_data()
+        .load(&mut builder.cursor(), vmctx);
+    let table = func_env
+        .alias_regions
+        .vm_copying_heap_data()
+        .card_table()
+        .load(&mut builder.cursor(), heap_data);
+    let address = builder.ins().iadd(table, card);
+    let dirty = builder.ins().iconst(ir::types::I8, 1);
+    let region = func_env.alias_regions.gc_card_table_region(builder.func);
+    builder.ins().store(
+        ir::MemFlagsData::trusted().with_alias_region(Some(region)),
+        dirty,
+        address,
+        0,
+    );
+    Ok(())
+}
+
+/// Ferroscript: the generational collector's barrier for a bulk copy of
+/// references (`array.copy` as `memmove`): mark the cards of the `len` bytes
+/// from the native address `addr` in the GC heap, one store per card.
+pub(crate) fn emit_card_range_mark(
+    func_env: &mut FuncEnvironment<'_>,
+    builder: &mut FunctionBuilder<'_>,
+    addr: ir::Value,
+    len: ir::Value,
+) -> WasmResult<()> {
+    use wasmtime_environ::copying::{CARD_SHIFT, CARD_SIZE};
+    let pointer_type = func_env.pointer_type();
+    let heap_base = func_env.get_gc_heap_base(builder)?;
+    let start = builder.ins().isub(addr, heap_base);
+    let end = builder.ins().iadd(start, len);
+    let first = builder.ins().ushr_imm_u(start, i64::from(CARD_SHIFT));
+    let end = builder.ins().iadd_imm(end, i64::from(CARD_SIZE - 1));
+    let end_card = builder.ins().ushr_imm_u(end, i64::from(CARD_SHIFT));
+    let vmctx = func_env.vmctx_val(&mut builder.cursor());
+    let heap_data = func_env
+        .alias_regions
+        .vmctx()
+        .gc_heap_data()
+        .load(&mut builder.cursor(), vmctx);
+    let table = func_env
+        .alias_regions
+        .vm_copying_heap_data()
+        .card_table()
+        .load(&mut builder.cursor(), heap_data);
+    let region = func_env.alias_regions.gc_card_table_region(builder.func);
+
+    let head = builder.create_block();
+    let body = builder.create_block();
+    let done = builder.create_block();
+    let card = builder.append_block_param(head, pointer_type);
+    builder.ins().jump(head, &[first.into()]);
+    builder.switch_to_block(head);
+    let more = builder
+        .ins()
+        .icmp(ir::condcodes::IntCC::UnsignedLessThan, card, end_card);
+    builder.ins().brif(more, body, &[], done, &[]);
+    builder.switch_to_block(body);
+    builder.seal_block(body);
+    let address = builder.ins().iadd(table, card);
+    let dirty = builder.ins().iconst(ir::types::I8, 1);
+    builder.ins().store(
+        ir::MemFlagsData::trusted().with_alias_region(Some(region)),
+        dirty,
+        address,
+        0,
+    );
+    let next = builder.ins().iadd_imm(card, 1);
+    builder.ins().jump(head, &[next.into()]);
+    builder.seal_block(head);
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    Ok(())
+}
+
 pub fn init_field_at_addr(
     func_env: &mut FuncEnvironment<'_>,
     builder: &mut FunctionBuilder<'_>,
@@ -580,6 +680,9 @@ pub fn write_field_at_addr(
                 gc_compiler(func_env)?.translate_write_gc_reference(
                     func_env, builder, r, field_addr, new_val, flags,
                 )?;
+                if func_env.tunables.collector == Some(Collector::Generational) {
+                    emit_card_mark(func_env, builder, field_addr)?;
+                }
             }
             WasmHeapTopType::Cont => {
                 write_cont_ref_at_addr(func_env, builder, r, flags, field_addr, new_val)
