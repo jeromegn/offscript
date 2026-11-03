@@ -2052,6 +2052,15 @@ pub struct ScriptCacheIdentity {
     pub source_bytes: usize,
 }
 impl ScriptSnapshot {
+    /// Prepare a source-only unit without constructing or borrowing a realm.
+    pub fn independent(variant:Variant,options:crate::JavascriptOptions,source:String)->Self {
+        Self {variant,options,position_independent:true,names_digest:[0;32],request:DynamicRequest {
+            kind:DynamicKind::Script,strict_caller:false,in_function:false,in_parameters:false,
+            in_derived_constructor:false,in_field_initializer:false,has_new_target:false,
+            in_method:false,in_class:false,in_with:false,in_parameter_expressions:false,
+            parameters:String::new(),body:source,names:Default::default(),names_key:(0,0),data_start:0,table_length:0,
+        }}
+    }
     pub fn cache_identity(&self) -> Result<ScriptCacheIdentity> {
         use sha2::Digest;
         Ok(ScriptCacheIdentity {
