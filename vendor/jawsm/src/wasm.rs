@@ -28520,12 +28520,20 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
-                    if !ref_test!(inner, null) {
+                    // A Map, Set, Date, RegExp, Error or wrapper object has
+                    // ordinary named properties, as a plain Object does: its
+                    // map and its prototype's (fs_plain_object_value). The
+                    // site's hit paths take plain Objects only, so these
+                    // reads of their methods are served here.
+                    let ordinary: i32 = ref_test!(inner, null);
+                    if !ordinary {
                         if name == data!("length") && ref_test!(inner, Uint8ArrayRecord) {
                             let typed_length: i32 = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord);
                             if typed_length >= 0 { return new_number(typed_length as f64); }
                         }
-                    } else {
+                        ordinary = fs_plain_object_value(inner);
+                    }
+                    if ordinary {
                         let map: PropertyMap = object.properties;
                         if !ref_test!(map.shape, null) {
                             let shape: PropertyShape = map.shape as PropertyShape;
@@ -29111,6 +29119,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_value(target: anyref, offset: i32) -> anyref {
+            // An own property of a plain compact Object, such as an iterator
+            // result's `done` and `value`: its slot, without the walk.
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object.properties;
+                    let slot: i32 = fs_compact_slot(map, offset);
+                    if slot >= 0 {
+                        let values: PropertyValuesArray = map.values;
+                        return values[slot];
+                    }
+                }
+            }
             if !ref_test!(fs_proxy_record(target), null) {
                 return fs_proxy_get(target, fs_name_text(offset), target);
             }
@@ -30172,7 +30193,22 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
                     if ref_test!((target as Object).value, null) {
                         let key_offset: i32 = fs_string_key_offset(prop_name);
-                        if key_offset > 0 { return fs_get_property_value_walk(target, key_offset); }
+                        if key_offset > 0 {
+                            // An own property without the walk: a compact
+                            // slot, or a dictionary's (`table[key]`) entry.
+                            let keyed_map: PropertyMap = (target as Object).properties;
+                            if ref_test!(keyed_map.shape, null) {
+                                let keyed_own: Nullable<Property> = propertymap_get(keyed_map, key_offset);
+                                if !ref_test!(keyed_own, null) { return get_value_of_property(keyed_own, target); }
+                            } else {
+                                let keyed_slot: i32 = fs_compact_slot(keyed_map, key_offset);
+                                if keyed_slot >= 0 {
+                                    let keyed_values: PropertyValuesArray = keyed_map.values;
+                                    return keyed_values[keyed_slot];
+                                }
+                            }
+                            return fs_get_property_value_walk(target, key_offset);
+                        }
                     }
                 }
             }
