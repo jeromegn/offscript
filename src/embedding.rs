@@ -61,6 +61,12 @@ pub trait Host: 'static {
     }
 
 }
+/// Every runtime import of a standalone artifact (a custom target's, such as
+/// the Bowser app target, docs/custom-targets.md): `ferroscript:js` Math, clock
+/// and randomness through the CLI's own functions, `ferroscript:weak`,
+/// Temporal, Intl, and a `script_source` that finds no text. The artifact's
+/// own imports, its console among them, are the host's
+/// (docs/host-contract.md, "Standalone artifacts").
 pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
     // App artifacts provide an isolated guest implementation. Unknown sources
@@ -85,6 +91,98 @@ mod tests {
         assert!(!state.weak().reserve(state.weak_limit));
         assert_eq!(state.weak().pop_slot(), Some(42));
         assert!(state.weak().reserve(state.weak_limit));
+    }
+
+    /// `link` supplies every runtime import of a standalone app artifact
+    /// (`browser::compile_app`), with the CLI's results: the program prints
+    /// each value's bits, and the app's output equals the CLI host's. Only
+    /// the target's own imports are the host's: its console, and the
+    /// `bowser_app_v1` calls, which this program never makes.
+    #[test]
+    fn link_runs_app_artifacts_with_the_cli_math() {
+        use wasmtime::{Caller, Linker, Module, Store};
+        let source = r#"
+const view = new DataView(new ArrayBuffer(8));
+const bits = x => (view.setFloat64(0, x), view.getBigUint64(0).toString(16));
+console.log([
+    Math.exp(1.5), Math.exp(-745.1), Math.exp(709.7), Math.exp(1e-300),
+    Math.pow(1.1, 7.3), Math.pow(-8, 1 / 3), Math.pow(1, Infinity), Math.pow(-0, -3),
+    Math.pow(2, -1074), Math.pow(10, 308.25), Math.pow(0.5, 0.5),
+    Math.hypot(3e-160, 4e-160), Math.hypot(1e300, 1e300), Math.hypot(0.1, 0.2),
+    Math.hypot(-Infinity, NaN), Math.hypot(1, 1e-17),
+    Math.sin(1e10), Math.cbrt(27.5), Math.log1p(1e-9), Math.atan2(-0, -1), Math.sinh(0.7),
+].map(bits).join(' '), Date.now() > 0, (r => r >= 0 && r < 1)(Math.random()));
+"#;
+        let cli = crate::units::testing::run(source);
+        let app = crate::browser::compile_app(
+            source,
+            crate::browser::Mode::Javascript,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+        .artifact;
+
+        struct App {
+            state: super::State,
+            console: Vec<u8>,
+        }
+        impl super::Host for App {
+            fn ferroscript(&self) -> &super::State {
+                &self.state
+            }
+            fn ferroscript_mut(&mut self) -> &mut super::State {
+                &mut self.state
+            }
+            fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {
+                Ok(())
+            }
+        }
+        let engine = crate::units::testing::engine();
+        let module = Module::new(engine, &app.wasm).unwrap();
+        let mut linker = Linker::new(engine);
+        super::link(&mut linker).unwrap();
+        linker
+            .func_wrap(
+                "bowser_console_v1",
+                "fd_write",
+                |mut caller: Caller<'_, App>, _fd: i32, iovs: i32, count: i32, _written: i32| -> wasmtime::Result<i32> {
+                    let memory = caller.get_export("memory").and_then(|export| export.into_memory()).unwrap();
+                    let (data, app) = memory.data_and_store_mut(&mut caller);
+                    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+                    for vector in 0..count as usize {
+                        let at = iovs as usize + vector * 8;
+                        app.console.extend_from_slice(&data[word(at)..][..word(at + 4)]);
+                    }
+                    Ok(0)
+                },
+            )
+            .unwrap();
+        let mut runtime = Vec::new();
+        for import in module.imports() {
+            match import.module() {
+                "bowser_app_v1" => {
+                    let ty = import.ty().unwrap_func().clone();
+                    linker
+                        .func_new("bowser_app_v1", import.name(), ty, |_, _, _| {
+                            wasmtime::bail!("the program makes no UI call")
+                        })
+                        .unwrap();
+                }
+                "bowser_console_v1" => {}
+                namespace => runtime.push(format!("{namespace} {}", import.name())),
+            }
+        }
+        for import in ["exp", "pow", "hypot", "now", "random"] {
+            assert!(runtime.contains(&format!("ferroscript:js {import}")), "{runtime:?}");
+        }
+        let mut store = Store::new(engine, App { state: super::State::default(), console: Vec::new() });
+        crate::configure_gc_heap(&mut store);
+        let instance = linker.instantiate(&mut store, &module).unwrap();
+        let init = instance.get_typed_func::<i64, ()>(&mut store, "app_init").unwrap();
+        init.call(&mut store, 1).unwrap();
+        let output = String::from_utf8(store.data().console.clone()).unwrap();
+        assert_eq!(output, cli);
+        assert!(output.ends_with(" true true\n"), "{output}");
     }
 }
 
