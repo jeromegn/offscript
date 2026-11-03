@@ -1,0 +1,196 @@
+{
+ "full page": {
+  "wall_s": 0.08141642389819026,
+  "wall_s_min": 0.08131506387144327,
+  "instructions": 493576762,
+  "cycles": 226830367,
+  "rss_mib": 131.203125,
+  "units_mapped": 6,
+  "gc_collections": null,
+  "phases": {
+   "engine": {
+    "ms": 4.6,
+    "anon_mib": 5.1,
+    "file_mib": 8.0,
+    "peak_mib": 13.0
+   },
+   "bootstrap native": {
+    "ms": 0.3,
+    "anon_mib": 5.1,
+    "file_mib": 10.1,
+    "peak_mib": 15.2
+   },
+   "runtime native": {
+    "ms": 1.8,
+    "anon_mib": 6.5,
+    "file_mib": 11.0,
+    "peak_mib": 17.5
+   },
+   "instantiate": {
+    "ms": 1.4,
+    "anon_mib": 7.2,
+    "file_mib": 16.9,
+    "peak_mib": 24.1
+   },
+   "link scripts": {
+    "ms": 10.4,
+    "anon_mib": 17.5,
+    "file_mib": 24.6,
+    "peak_mib": 42.1
+   },
+   "scripts": {
+    "ms": 39.8,
+    "anon_mib": 42.5,
+    "file_mib": 88.7,
+    "peak_mib": 131.2
+   }
+  }
+ },
+ "external scripts only": {
+  "wall_s": 0.04591405484825373,
+  "wall_s_min": 0.045859392965212464,
+  "instructions": 276018154,
+  "cycles": 112506965,
+  "rss_mib": 81.25,
+  "units_mapped": 6,
+  "gc_collections": null,
+  "phases": {
+   "engine": {
+    "ms": 3.4,
+    "anon_mib": 4.2,
+    "file_mib": 7.7,
+    "peak_mib": 11.9
+   },
+   "bootstrap native": {
+    "ms": 0.3,
+    "anon_mib": 4.2,
+    "file_mib": 9.9,
+    "peak_mib": 14.1
+   },
+   "runtime native": {
+    "ms": 1.8,
+    "anon_mib": 5.6,
+    "file_mib": 10.8,
+    "peak_mib": 16.4
+   },
+   "instantiate": {
+    "ms": 1.3,
+    "anon_mib": 6.3,
+    "file_mib": 16.8,
+    "peak_mib": 23.1
+   },
+   "link scripts": {
+    "ms": 10.2,
+    "anon_mib": 16.6,
+    "file_mib": 24.5,
+    "peak_mib": 41.1
+   },
+   "scripts": {
+    "ms": 11.1,
+    "anon_mib": 20.8,
+    "file_mib": 60.5,
+    "peak_mib": 81.3
+   }
+  }
+ },
+ "shim + base.js": {
+  "wall_s": 0.045936336973682046,
+  "wall_s_min": 0.04589233500882983,
+  "instructions": 265253106,
+  "cycles": 109583240,
+  "rss_mib": 79.890625,
+  "units_mapped": 2,
+  "gc_collections": null,
+  "phases": {
+   "engine": {
+    "ms": 3.4,
+    "anon_mib": 4.1,
+    "file_mib": 8.0,
+    "peak_mib": 12.1
+   },
+   "bootstrap native": {
+    "ms": 0.3,
+    "anon_mib": 4.1,
+    "file_mib": 10.1,
+    "peak_mib": 14.2
+   },
+   "runtime native": {
+    "ms": 1.8,
+    "anon_mib": 5.5,
+    "file_mib": 11.0,
+    "peak_mib": 16.5
+   },
+   "instantiate": {
+    "ms": 1.4,
+    "anon_mib": 6.2,
+    "file_mib": 17.0,
+    "peak_mib": 23.2
+   },
+   "link scripts": {
+    "ms": 9.6,
+    "anon_mib": 16.4,
+    "file_mib": 23.4,
+    "peak_mib": 39.8
+   },
+   "scripts": {
+    "ms": 10.9,
+    "anon_mib": 20.6,
+    "file_mib": 59.5,
+    "peak_mib": 80.1
+   }
+  }
+ },
+ "shim only": {
+  "wall_s": 0.025666736997663975,
+  "wall_s_min": 0.025635587982833385,
+  "instructions": 40947389,
+  "cycles": 17087417,
+  "rss_mib": 21.7890625,
+  "units_mapped": 0,
+  "gc_collections": null,
+  "phases": {
+   "engine": {
+    "ms": 0.2,
+    "anon_mib": 1.5,
+    "file_mib": 8.0,
+    "peak_mib": 9.6
+   },
+   "bootstrap native": {
+    "ms": null,
+    "anon_mib": null,
+    "file_mib": null,
+    "peak_mib": null
+   },
+   "runtime native": {
+    "ms": 1.8,
+    "anon_mib": 3.0,
+    "file_mib": 11.5,
+    "peak_mib": 14.5
+   },
+   "instantiate": {
+    "ms": 0.5,
+    "anon_mib": 3.3,
+    "file_mib": 12.9,
+    "peak_mib": 16.2
+   },
+   "link scripts": {
+    "ms": null,
+    "anon_mib": null,
+    "file_mib": null,
+    "peak_mib": null
+   },
+   "scripts": {
+    "ms": null,
+    "anon_mib": null,
+    "file_mib": null,
+    "peak_mib": null
+   }
+  }
+ },
+ "first visit": {
+  "wall_s": 20.741249467944726,
+  "rss_mib": 941.6640625,
+  "instructions": 221751092910,
+  "cycles": 105805642525
+ }
+}
