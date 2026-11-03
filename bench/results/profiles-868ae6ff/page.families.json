@@ -1,0 +1,12 @@
+{
+ "property access: hash lookups, prototype walk, stores": 26.646090534979425,
+ "RegExp: engine and subject copy": 25.720164609053498,
+ "other runtime Wasm": 23.97119341563786,
+ "strings": 12.345679012345679,
+ "call dispatch": 4.11522633744856,
+ "compiled JavaScript (the program)": 3.4979423868312756,
+ "numbers: boxing, conversion, operators": 2.1604938271604937,
+ "name-keyed variable and global lookup": 1.5432098765432098,
+ "wasm_share_of_visit": 9.3,
+ "samples": 10408
+}
