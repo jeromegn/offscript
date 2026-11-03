@@ -252,6 +252,22 @@ are byte-identical to before.
   compiler's layer incrementally too. Linking a cached script unit needs
   only the table's digest (below). Measurements are in docs/object-model.md,
   "Run-time names".
+
+  The host reserves 16 KiB plus three times a source's bytes before
+  compiling it (docs/compiler-throughput.md). When the arena's rest is
+  smaller and the arena ends where memory does, `dynamic::unit_arena` grows
+  it in place instead of starting a fresh region, which would leave that
+  rest unused for good. A source too large for the scratch area is staged in
+  pages at the end of memory (`$fs_dynamic_staging`), which every later
+  source that fits reuses: the host copies the source before it runs any
+  code. Units' data is never freed, and a closure addresses its source
+  descriptor with 23 bits of words (`jawsm::function_source`), so a unit
+  whose data lies beyond 32 MiB cannot be linked ("Dynamic compilation of
+  this source is not supported"). Octane's CodeLoad, which evaluates a new
+  95 KB jQuery source and an 8 KB Closure source each iteration, grew memory
+  by about 512 KiB per iteration (three staging pages and a fresh 5-page
+  region) and failed at about the 62nd; it now grows by the 31 KB its units
+  keep, 7.5 MB after its 200 iterations.
 - **Canonical names.** A property key is a name's data offset, or a key local
   to one map for strings that were not names. A string first used as a key
   at run time (`JSON.parse` keys, `o[k]`, `globalThis[name] = v`,
