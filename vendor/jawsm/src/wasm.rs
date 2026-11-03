@@ -881,6 +881,7 @@ pub fn generate_module() -> WatModule {
         static fs_empty_property_entries: PropertyEntriesArray = [];
         static fs_empty_string_array: StringArray = [];
         static fs_empty_case_bytes: StringBytes = [];
+        static mut fs_typeof_names: AnyrefArray = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
         static fs_empty_private_brands: PrivateBrandArray = [];
@@ -33497,7 +33498,33 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // src/equality.rs replaces this with its WAT, which compares
+        // references, Numbers and strings itself and calls the general
+        // comparison below for BigInts.
         fn strict_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            return fs_strict_equal_general(arg1, arg2);
+        }
+
+        // `x === null` (immediate 2), `x === true` (1) or `x === false`
+        // (0) without the general comparison: those values are the i31
+        // immediates and nothing else.
+        fn fs_is_immediate(value: anyref, immediate: i32) -> i32 {
+            if ref_test!(value, null) { return 0; }
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32 == immediate; }
+            return 0;
+        }
+
+        // `x == null` and `x == undefined`: null, undefined, and what
+        // loose_equal makes equal to them (a host's [[IsHTMLDDA]] object,
+        // which is a Function).
+        fn fs_loose_nullish(value: anyref) -> i32 {
+            if ref_test!(value, null) { return 1; }
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32 == 2; }
+            if ref_test!(value, Function) { return loose_equal(value, null) as i32; }
+            return 0;
+        }
+
+        fn fs_strict_equal_general(arg1: anyref, arg2: anyref) -> i31ref {
             let mut i: i32 = 0;
             let mut len: i32 = 0;
             let str1: String;
@@ -34038,46 +34065,52 @@ pub fn generate_module() -> WatModule {
             return 1 as i31ref;
         }
 
-        fn type_of(arg: anyref) -> StaticString {
-            if ref_test!(arg, null) {
-                return new_static_string(data!("undefined"), 9);
-            }
-
+        // The kind of a value's typeof (FS_TYPEOF_*), the order in which
+        // fs_typeof_names holds their names.
+        fn fs_typeof_kind(arg: anyref) -> i32 {
+            if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 let val: i32 = arg as i31ref as i32;
-                if val == 0 || val == 1 {
-                    return new_static_string(data!("boolean"), 7);
-                }
-                if val == 2 {
-                    return new_static_string(data!("object"), 6);
-                }
-                return new_static_string(data!("undefined"), 9);
+                if val == 0 || val == 1 { return 2; }
+                if val == 2 { return 1; }
+                return 0;
             }
-
-            if ref_test!(arg, Number) {
-                return new_static_string(data!("number"), 6);
-            }
-
+            if ref_test!(arg, Number) { return 3; }
             if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) || ref_test!(arg, GlobalThis) {
-                return new_static_string(data!("object"), 6);
+                return 1;
             }
+            if ref_test!(arg, StaticString) || ref_test!(arg, String) { return 4; }
+            if ref_test!(arg, BigInt) { return 7; }
+            if ref_test!(arg, Symbol) { return 6; }
+            if ref_test!(arg, Function) { return 5; }
+            return 0;
+        }
 
-            if ref_test!(arg, StaticString) || ref_test!(arg, String) {
-                return new_static_string(data!("string"), 6);
+        // typeof's result: one shared literal per kind.
+        fn type_of(arg: anyref) -> StaticString {
+            if len!(fs_typeof_names) == 0 {
+                fs_typeof_names = [
+                    new_static_string(data!("undefined"), 9), new_static_string(data!("object"), 6),
+                    new_static_string(data!("boolean"), 7), new_static_string(data!("number"), 6),
+                    new_static_string(data!("string"), 6), new_static_string(data!("function"), 8),
+                    new_static_string(data!("symbol"), 6), new_static_string(data!("bigint"), 6)
+                ];
             }
+            let names: AnyrefArray = fs_typeof_names;
+            return names[fs_typeof_kind(arg)] as StaticString;
+        }
 
-            if ref_test!(arg, BigInt) {
-                return new_static_string(data!("bigint"), 6);
+        // `typeof x === name` without the string: whether x's typeof is the
+        // kind (FS_TYPEOF_*; -1 for a name typeof never returns). A Function's
+        // goes through type_of, which a host may extend (the Test262
+        // [[IsHTMLDDA]] object's is "undefined"): a Function's typeof is
+        // "function" (8 units) or "undefined".
+        fn fs_typeof_is(arg: anyref, kind: i32) -> i32 {
+            let actual: i32 = fs_typeof_kind(arg);
+            if actual == 5 {
+                if type_of(arg).length != 8 { actual = 0; }
             }
-            if ref_test!(arg, Symbol) {
-                return new_static_string(data!("symbol"), 6);
-            }
-
-            if ref_test!(arg, Function) {
-                return new_static_string(data!("function"), 8);
-            }
-
-            return new_static_string(data!("undefined"), 9);
+            return actual == kind;
         }
 
         fn IsStringPrefix(prefix: String, str: String) -> i32 {

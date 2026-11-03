@@ -5297,6 +5297,94 @@ impl WasmTranslator {
                     W::call("$fs_operator_in_named"),
                 ]
             }
+            BinaryOp::Relational(
+                relational_op @ (RelationalOp::StrictEqual
+                | RelationalOp::StrictNotEqual
+                | RelationalOp::Equal
+                | RelationalOp::NotEqual),
+            ) if self.typeof_comparison(binary.lhs(), binary.rhs()).is_some() => {
+                // `typeof x === 'name'` (or `==`, which is the same for two
+                // strings): whether x's typeof is that name, without the
+                // string (fs_typeof_is; -1 for a name typeof never returns).
+                let (target, name) = self.typeof_comparison(binary.lhs(), binary.rhs()).unwrap();
+                let kind = match name.as_str() {
+                    "undefined" => 0,
+                    "object" => 1,
+                    "boolean" => 2,
+                    "number" => 3,
+                    "string" => 4,
+                    "function" => 5,
+                    "symbol" => 6,
+                    "bigint" => 7,
+                    _ => -1,
+                };
+                let mut result = self.translate_typeof_operand(target);
+                result.extend([W::i32_const(kind), W::call("$fs_typeof_is")]);
+                if matches!(relational_op, RelationalOp::StrictNotEqual | RelationalOp::NotEqual) {
+                    result.push(W::I32Eqz);
+                }
+                result.push(W::ref_i31());
+                result
+            }
+            BinaryOp::Relational(
+                relational_op @ (RelationalOp::StrictEqual
+                | RelationalOp::StrictNotEqual
+                | RelationalOp::Equal
+                | RelationalOp::NotEqual),
+            ) => {
+                let lhs = self.translate_expression(binary.lhs(), true);
+                let rhs = self.translate_expression(binary.rhs(), true);
+                let negate = matches!(relational_op, RelationalOp::StrictNotEqual | RelationalOp::NotEqual);
+                let strict = matches!(relational_op, RelationalOp::StrictEqual | RelationalOp::StrictNotEqual);
+                // A comparison with undefined, null or a boolean literal: those
+                // values are references with no other value equal to them
+                // (null and undefined loosely equal each other, and a host's
+                // [[IsHTMLDDA]] object, in fs_loose_nullish).
+                let (operand, constant) = match (Self::immediate_operand(&lhs), Self::immediate_operand(&rhs)) {
+                    (_, Some(constant)) => (Some(lhs.clone()), Some(constant)),
+                    (Some(constant), _) => (Some(rhs.clone()), Some(constant)),
+                    _ => (None, None),
+                };
+                let test = match (operand, constant) {
+                    (Some(mut operand), Some(None)) if strict => {
+                        operand.push(W::ref_test(WasmType::NullRef));
+                        Some(operand)
+                    }
+                    (Some(mut operand), Some(Some(immediate))) if strict => {
+                        operand.extend([W::i32_const(immediate), W::call("$fs_is_immediate")]);
+                        Some(operand)
+                    }
+                    (Some(mut operand), Some(None | Some(2))) => {
+                        operand.push(W::call("$fs_loose_nullish"));
+                        Some(operand)
+                    }
+                    _ => None,
+                };
+                if let Some(mut test) = test {
+                    if negate {
+                        test.push(W::I32Eqz);
+                    }
+                    test.push(W::ref_i31());
+                    return test;
+                }
+                let func_name = match relational_op {
+                    RelationalOp::Equal => "$loose_equal",
+                    RelationalOp::NotEqual => "$loose_not_equal",
+                    RelationalOp::StrictEqual => "$strict_equal",
+                    _ => "$strict_not_equal",
+                };
+                let rhs_local = self.current_function().add_local("$rhs", WasmType::Anyref);
+                let lhs_local = self.current_function().add_local("$lhs", WasmType::Anyref);
+                vec![
+                    ..lhs,
+                    W::local_set(&lhs_local),
+                    ..rhs,
+                    W::local_set(&rhs_local),
+                    W::local_get(&lhs_local),
+                    W::local_get(&rhs_local),
+                    W::call(func_name),
+                ]
+            }
             BinaryOp::Relational(relational_op) => {
                 let func_name = match relational_op {
                     RelationalOp::Equal => "$loose_equal",
@@ -8895,25 +8983,63 @@ impl WasmTranslator {
         }
     }
 
+    /// The operand of `typeof`, evaluated as typeof does: an unresolvable
+    /// name reads as undefined instead of throwing.
+    fn translate_typeof_operand(&mut self, target: &Expression) -> InstructionsList {
+        let mut target = self.translate_expression(target, true);
+        if let Some(W::Call(name)) = target.last().clone() {
+            if name == "$get_variable" {
+                target.pop();
+                target.push(W::call("$get_variable_for_typeof"));
+            } else if name == "$fs_global_get" {
+                target.pop();
+                target.push(W::call("$fs_global_typeof"));
+            }
+        }
+        target
+    }
+
+    /// `typeof x` compared with a string literal, in either order: the
+    /// operand of typeof and the literal's text.
+    fn typeof_comparison<'e>(&self, lhs: &'e Expression, rhs: &'e Expression) -> Option<(&'e Expression, String)> {
+        use boa_ast::expression::operator::unary::UnaryOp;
+        let unwrap = |mut expression: &'e Expression| {
+            while let Expression::Parenthesized(parenthesized) = expression {
+                expression = parenthesized.expression();
+            }
+            expression
+        };
+        let (lhs, rhs) = (unwrap(lhs), unwrap(rhs));
+        let typeof_target = |expression: &'e Expression| match expression {
+            Expression::Unary(unary) if unary.op() == UnaryOp::TypeOf => Some(unary.target()),
+            _ => None,
+        };
+        let literal = |expression: &Expression| match expression {
+            Expression::Literal(Literal::String(sym)) => Some(self.interner.resolve_expect(*sym).to_string()),
+            _ => None,
+        };
+        match (typeof_target(lhs), literal(rhs), literal(lhs), typeof_target(rhs)) {
+            (Some(target), Some(name), _, _) | (_, _, Some(name), Some(target)) => Some((target, name)),
+            _ => None,
+        }
+    }
+
+    /// An operand that is exactly undefined (`None`) or an i31 immediate
+    /// (null 2, true 1, false 0) as lowering emits them.
+    fn immediate_operand(code: &[W]) -> Option<Option<i32>> {
+        match code {
+            [W::RefNull(WasmType::Anyref)] => Some(None),
+            [W::I32Const(value @ 0..=2), W::RefI31] => Some(Some(*value)),
+            _ => None,
+        }
+    }
+
     fn translate_unary(&mut self, unary: &Unary, will_use_return: bool) -> InstructionsList {
         use boa_ast::expression::access::PropertyAccessField;
         use boa_ast::expression::operator::unary::UnaryOp;
 
         if let UnaryOp::TypeOf = unary.op() {
-            let result_local = self
-                .current_function()
-                .add_local("$result", WasmType::Anyref);
-            let (offset, length) = self.insert_data_string("undefined");
-            let mut target = self.translate_expression(unary.target(), true);
-            if let Some(W::Call(name)) = target.last().clone() {
-                if name == "$get_variable" {
-                    target.pop();
-                    target.push(W::call("$get_variable_for_typeof"));
-                } else if name == "$fs_global_get" {
-                    target.pop();
-                    target.push(W::call("$fs_global_typeof"));
-                }
-            }
+            let mut target = self.translate_typeof_operand(unary.target());
             target.push(W::call("$type_of"));
             target
         } else if let UnaryOp::Delete = unary.op() {

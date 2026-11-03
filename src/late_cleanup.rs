@@ -25,6 +25,10 @@
 //!   Wasmtime compiles as a full type check; `ref.as_non_null` is the null
 //!   test it needs (one byte instead of three or four). A cast to a type the
 //!   operand already has is dropped (docs/cast-elision.md).
+//! - A comparison's result is an i31 boolean that a branch converts back
+//!   with `cast_ref_to_i32_bool`, a call; for a comparison the conversion
+//!   is `i31.get_u`, and for an i32 boolean boxed by `ref.i31` nothing
+//!   (docs/builtin-calls.md).
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
@@ -44,6 +48,7 @@ pub(crate) struct Stats {
     pub function_creations: usize,
     pub casts_to_null_tests: usize,
     pub casts_removed: usize,
+    pub boolean_tests: usize,
 }
 
 const FUNCTION_AT: &str = "fs_new_function_at";
@@ -204,6 +209,67 @@ fn padded_arity(before: &[W]) -> Option<i32> {
         .then_some(arity)
 }
 
+const TRUTHINESS: &str = "$cast_ref_to_i32_bool";
+
+/// The comparison functions, whose results are the i31 booleans 0 and 1
+/// (never null, which `i31.get_u` would trap on), and their negations.
+fn comparison(name: &str) -> Option<Option<&'static str>> {
+    let base = name.strip_prefix("$fs_unboxed_").and_then(|rest| rest.rsplit_once('_')).map_or(name, |(op, _)| op);
+    let base = base.strip_prefix('$').unwrap_or(base);
+    Some(match base {
+        "strict_equal" | "loose_equal" | "less_than" | "less_than_or_equal" | "greater_than"
+        | "greater_than_or_equal" => None,
+        // Not inverted helpers: their generated bodies compare directly.
+        "strict_not_equal" if !name.starts_with("$fs_unboxed_") => Some("$strict_equal"),
+        "loose_not_equal" if !name.starts_with("$fs_unboxed_") => Some("$loose_equal"),
+        "strict_not_equal" | "loose_not_equal" => None,
+        _ => return None,
+    })
+}
+
+/// Whether `w` leaves an i32 that is 0 or 1.
+fn boolean_i32(w: &W) -> bool {
+    match w {
+        W::I32Eqz | W::I32Eq | W::I32Ne | W::RefTest(_) => true,
+        W::Call(name) => matches!(name.as_str(), "$fs_typeof_is" | "$fs_is_immediate" | "$fs_loose_nullish"),
+        _ => false,
+    }
+}
+
+/// `cast_ref_to_i32_bool` of a comparison becomes `i31.get_u` (a negated
+/// one, the comparison and `i32.eqz`), and of `ref.i31` of an i32 boolean
+/// nothing.
+fn boolean_tests(list: &mut InstructionsList) -> usize {
+    let mut count = 0;
+    let mut output: InstructionsList = Vec::with_capacity(list.len());
+    for instruction in std::mem::take(list) {
+        for_each_list(&instruction, |child| count += boolean_tests(child));
+        if matches!(&instruction, W::Call(name) if name == TRUTHINESS) {
+            match output.as_slice() {
+                [.., W::Call(name)] if comparison(name).is_some() => {
+                    if let Some(Some(positive)) = comparison(name) {
+                        *output.last_mut().unwrap() = W::call(positive);
+                        output.extend([W::I31GetU, W::I32Eqz]);
+                    } else {
+                        output.push(W::I31GetU);
+                    }
+                    count += 1;
+                    continue;
+                }
+                [.., boolean, W::RefI31] if boolean_i32(boolean) => {
+                    output.pop();
+                    count += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        output.push(instruction);
+    }
+    *list = output;
+    count
+}
+
 /// The two call-pattern rewrites have disjoint terminal calls. Visit each
 /// child once and reuse one output vector instead of rebuilding every list
 /// separately for each pattern.
@@ -275,6 +341,7 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         if remove_unused_new_target(function) {
             stats.new_target += 1;
         }
+        stats.boolean_tests += boolean_tests(&mut function.body.borrow_mut());
         let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
