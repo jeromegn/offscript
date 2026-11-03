@@ -1,8 +1,8 @@
 //! Custom compilation targets, built outside Ferroscript (docs/custom-targets.md).
 //!
 //! A target turns a program into a standalone Wasm module with imports and
-//! exports of its own, as the Bowser app target (`browser::compile_app`)
-//! does. It drives the compiler's stages through this module only:
+//! exports of its own, as Bowser's app target (the `bowser-app-target` crate
+//! in Bowser) does. It drives the compiler's stages through this module only:
 //!
 //! 1. [`on_compiler_thread`] runs the work on a thread with the compiler's
 //!    stack and TypeScript arena, and hands it a [`Compiler`];
@@ -18,12 +18,14 @@
 //!
 //! Phase timings go through [`crate::timings`]. A host links the artifact with
 //! [`crate::embedding::link`] plus the target's own imports, console output
-//! among them ([`Translation::install_host_boundary`]).
+//! among them ([`Translation::install_host_boundary`]). The test
+//! `embedding::tests::link_runs_target_artifacts_with_the_cli_math` builds the
+//! smallest such target and runs it that way.
 //!
 //! Target code names runtime functions and types in WAT (`$ToString`,
 //! `$JSArgs`, ...). Those, the [`wat`] syntax tree and the [`typescript`]
 //! checker types are the compiler's own and change with it: a target is built
-//! against one Ferroscript revision, as Bowser vendors one.
+//! against one Ferroscript revision, as Bowser's lock file pins one.
 use std::marker::PhantomData;
 
 use anyhow::{Result, ensure};

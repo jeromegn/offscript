@@ -32,7 +32,7 @@ needs first.
 | Error stacks (`Error.prototype.stack`, `Error.captureStackTrace`, `Error.stackTraceLimit`) | **Not implemented.** A working prototype is shelved on `agent/error-stack` (head `bb7b4895`, not merged, not fully gated); it adds two mandatory imports, described under "Pending branches" | `docs/error-stack.md` on that branch |
 | Engines loaded on first use (`ferroscript:engines`), merged after the first version of this document | T | `docs/lazy-engines.md` |
 | Intl (`ferroscript:intl`, engine number 3 of `ferroscript:engines`) | P `agent/intl` (`f408b17e`, 16 commits ahead of trunk) | `docs/intl.md` on the branch |
-| Standalone artifacts of custom targets (the Bowser app target's `bowser_app_v1`), linked with `embedding::link`; the public `ferroscript::target` API | T, the API on `agent/target-api` | "Standalone artifacts" below, `docs/custom-targets.md` |
+| Standalone artifacts of custom targets (such as Bowser's app target, `bowser_app_v1`, which lives in Bowser), linked with `embedding::link`; the public `ferroscript::target` API | T | "Standalone artifacts" below, `docs/custom-targets.md` |
 
 `agent/async-perf-2` adds nothing to the host contract: eight of its ten
 commits are already on trunk, one is the same change as a trunk commit, and the
@@ -846,14 +846,15 @@ It is generic over the embedder's store data through `embedding::Host`: the
 call first (Math, clock, randomness, `sentinel`, `collect`, Temporal's, and
 Intl's for the bytes of each string they read), so the host can charge fuel or
 account work and stop the guest with an error. The host links the target's own imports beside it, its console
-among them. `embedding::tests::link_runs_app_artifacts_with_the_cli_math`
-instantiates an app artifact from `browser::compile_app` with only `link`, a
-console that collects the output and trapping stubs for `bowser_app_v1`; the
-program prints the bits of `Math.exp`, `pow`, `hypot` and others at their
-special and extreme inputs, and the output equals the CLI host's. A
-JavaScript app using Temporal and Intl, a TypeScript one and a native UI
-subset one were also instantiated with `link` alone plus stubs for the
-`bowser_*` imports.
+among them. `embedding::tests::link_runs_target_artifacts_with_the_cli_math`
+builds the smallest target with the public `target` API alone (the runtime
+preludes, the program, the host boundary and an export that runs the scripts)
+and instantiates its artifact with only `link` and a console that collects the
+output; the program prints the bits of `Math.exp`, `pow`, `hypot` and others
+at their special and extreme inputs, and the output equals the CLI host's.
+When the app target still lived in Ferroscript, a JavaScript app using
+Temporal and Intl, a TypeScript one and a native UI subset one were also
+instantiated with `link` alone plus stubs for the `bowser_*` imports.
 
 Retired imports are not defined: modules compiled before `996156ce` import
 `ferroscript:http` `parse_decimal` and `format_decimal` (and older ones
@@ -861,11 +862,14 @@ Retired imports are not defined: modules compiled before `996156ce` import
 binaries defines (Bowser's own `ferroscript-runtime-host` crate does, for
 saved app binaries).
 
-### The Bowser app target
+### Bowser's app target
 
-`browser::compile_app` (JavaScript, checked TypeScript or the native UI
-subset) is built on the public `ferroscript::target` API only and is to move
-into a Bowser crate; Ferroscript keeps page support and the API. Its modules:
+Bowser's app target (JavaScript, checked TypeScript or the native UI subset)
+lives in Bowser, in the `bowser-app-target` crate (`crates/app-target`), and is
+built on the public `ferroscript::target` API only; it is the reference
+out-of-tree target. Ferroscript does not ship it: it keeps page support, the
+host boundary and the API. Bowser owns this interface; when the target moved,
+its modules had:
 
 | Import or export | Signature | Meaning |
 | --- | --- | --- |
@@ -890,10 +894,9 @@ something the runtime can do:
   runtime, the way the HTTP runtime variant (`src/http/`) does for requests; the
   extension points are `src/javascript.rs` (imports), `src/ecmascript/` and the
   preludes (`__es` is the private namespace for host glue), and
-  `docs/runtime-split.md`'s "Hosts" (a runtime variant per host). The
-  Bowser app target (`src/browser/app.rs`, "Standalone artifacts" above) is
-  a separate, UI-only compile target with its own `bowser_app_v1` imports and
-  no WASI.
+  `docs/runtime-split.md`'s "Hosts" (a runtime variant per host). Bowser's
+  app target (in Bowser, "Standalone artifacts" above) is a separate,
+  UI-only compile target with its own `bowser_app_v1` imports and no WASI.
 - No per-script timing, memory limit or cancellation; use fuel, epochs and
   `Store` limits.
 - No ABI version for the host imports. Imports are identified by module and

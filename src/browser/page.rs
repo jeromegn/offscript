@@ -175,7 +175,8 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     for name in ["page_init","page_alloc","page_free","page_set_eval_allowed","page_compile","page_import_bytecode","page_execute","page_event","page_complete","page_import_complete","page_jobs","page_heap_stats"] {
         m.add_export(name,"func",format!("${name}"));
     }
-    // Keep this state distinct from the standalone app target's root handle.
+    // Keep this state distinct from `$br_root`, which a standalone target
+    // (Bowser's app target) keeps for its host.
     m.globals.insert("$bp_version".into(),Global{name:"$bp_version".into(),ty:T::I32,mutable:false,init:vec![W::i32_const(1)]});
     Ok(())
 }

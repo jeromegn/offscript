@@ -1,9 +1,10 @@
 # Custom compilation targets
 
-Status: on `agent/target-api`. `ferroscript::target` (`src/target.rs`) is the
-public API for building a compilation target outside Ferroscript; the Bowser
-app target (`src/browser/app.rs`, `native.rs`, `native_runtime.rs`, `ui.js`,
-`host.d.ts`) is built on it alone and is to move into Bowser.
+Status: on trunk. `ferroscript::target` (`src/target.rs`) is the public API
+for building a compilation target outside Ferroscript. Bowser's app target
+(`bowser_app_v1`) lives in Bowser, in the `bowser-app-target` crate
+(`crates/app-target`), built on this API alone; it is the reference
+out-of-tree target. Ferroscript no longer ships a copy.
 
 A target turns a program into a standalone Wasm module with imports and
 exports of its own: no WASI, the target's host calls, its own entry points.
@@ -48,7 +49,7 @@ let artifact = target::on_compiler_thread("my-target", |compiler| {
 | `Translation::install_host_boundary(console_module)` | No WASI: `fd_write` comes from `console_module`, the other WASI imports trap and the WASI command exports go; plus the linear-memory string helpers (`$br_encode`, `$br_decode`, `$br_check`, `$br_memory`, `$br_root`, `$fs_http_log_value`). Page support uses the same boundary. Its doc comment states each helper's contract. |
 | `Translation::embed_script_sources(sources)` | `Function.prototype.toString` from the module's own data instead of the host's process-wide registry (`script_source`). |
 | `Translation::module()`, `target::wat` | The module syntax tree, to add imports, exports, globals, types and functions. `add_wat_function` and `wat_body` take WAT text and lay it out for the shared passes. `insert_string` places a deduplicated UTF-16 string for `$new_static_string`. |
-| `Translation::finish()` | The shared passes and encoding, as for any whole program. `finish_with_text(edit)` lets the target edit the final WAT text first; it prints and parses the whole module, so only use it for code that is easier to write as text (the native UI subset does). |
+| `Translation::finish()` | The shared passes and encoding, as for any whole program. `finish_with_text(edit)` lets the target edit the final WAT text first; it prints and parses the whole module, so only use it for code that is easier to write as text (Bowser's native UI subset does). |
 
 Phase timings use `ferroscript::timings` (`capture`, `time`, `record`), which
 also records the compiler's own phases.
@@ -58,7 +59,7 @@ also records the compiler's own phases.
 The API keeps the compiler's internals private, but target code is WAT that
 calls into the runtime, and the `wat` syntax tree and checker types are the
 compiler's own. They change with Ferroscript, with no compatibility promise:
-a target is built against one revision, as Bowser vendors one snapshot. The
+a target is built against one revision, as Bowser's lock file pins one. Bowser's
 app target's WAT uses these runtime names; a new target would likely use the
 same:
 
@@ -78,19 +79,20 @@ same:
 
 ## Checking that a target uses only the public API
 
-`examples/app_target.rs` includes the app target's files as an example crate,
-which sees only Ferroscript's public items:
+A target outside Ferroscript depends on it as a crate and can name only its
+public items, so it fails to build if it needs anything else. Bowser's
+`bowser-app-target` crate is that check for the API as a whole, and Bowser
+builds and tests it with every Ferroscript update.
 
-```sh
-scripts/agent-cargo.sh build --example app_target
-target/test262/examples/app_target counter.ts counter.wasm
-```
-
-In the library, the same files name the crate `ferroscript::` (the crate root
-declares `extern crate self as ferroscript`), and the unit test
-`browser::tests::app_target_uses_only_the_public_api` rejects any `crate::`
-path, private dependency or non-public `ferroscript::` path in them, so the
-ordinary test run catches a regression without building the example.
+In tree, `embedding::tests::link_runs_target_artifacts_with_the_cli_math`
+builds the smallest target with `target` items only (`on_compiler_thread`,
+`translate`, `install_runtime`, `install_host_boundary`, `add_wat_function`, an
+export of the module's own, `finish`), links the artifact with nothing but
+`embedding::link` and a console, and requires the program's Math, clock and
+randomness output to equal the CLI's, bit for bit. It also checks that the
+artifact imports nothing outside `ferroscript:*` and its console, and that the
+WASI command exports are gone. It is the in-tree proof that the public API can
+produce a standalone artifact a host runs; change it with the API.
 
 ## Linking a target's artifacts
 
@@ -100,22 +102,26 @@ randomness, `ferroscript:weak`, Temporal, Intl, and a `script_source` that
 finds no text), generic over the embedder's store data through
 `embedding::Host`. The host defines the target's own imports, its console
 among them. `docs/host-contract.md`, "Standalone artifacts", has the details
-and the Bowser app target's imports and exports.
+and Bowser's app target's imports and exports.
 
-## The Bowser app target and its move
+## Bowser's app target
 
-`browser::compile_app` compiles JavaScript, checked TypeScript (with type
-hints) or the native UI subset into a module with `bowser_app_v1` imports,
-`bowser_console_v1` console output and the `app_*` lifecycle exports. Rewriting
-it on this API changed none of its output: for the Bowser playground's
-examples and the sources of its playground tests (twelve programs over the
-three modes), the Wasm, the WAT and the recorded phase names were
-byte-for-byte the same before and after, and so were an eager and a lazy page
-(runtime and unit), whose boundary is now shared through the same function.
-The out-of-tree example produces the same bytes too.
+Bowser's app target compiles JavaScript, checked TypeScript (with type hints)
+or the native UI subset into a module with `bowser_app_v1` imports,
+`bowser_console_v1` console output and the `app_*` lifecycle exports. It was
+written in Ferroscript (`src/browser/app.rs`, `native.rs`, `native_runtime.rs`,
+`ui.js`, `host.d.ts`, with `browser::{compile_app, checked_typescript, compile,
+Mode, Compilation}`), rewritten on this API without changing its output, and
+then moved into Bowser's `crates/app-target`. Before Ferroscript removed its
+copy, Bowser's `crates/app-target/tests/ferroscript_parity.rs` compiled the
+playground's examples and its playground tests' sources in all three modes with
+both copies and required identical Wasm, WAT and phase names; that test goes
+when Bowser's lock moves past the removal.
 
-The plan is for a Bowser crate to own `app.rs`, `native.rs`,
-`native_runtime.rs`, `ui.js` and `host.d.ts` and call `ferroscript::target`;
-Ferroscript then removes them, `browser::{compile_app, checked_typescript,
-compile, Mode, Compilation}`, the example and the guard test, and keeps page
-support (`browser::page`, Trusted Types), the host boundary and this API.
+Ferroscript keeps what is not specific to the app: page support
+(`browser::page`, Trusted Types), the host boundary
+(`Translation::install_host_boundary`), `embedding` and this API. Removing the
+app target changed no other output: whole modules (JavaScript, `--mode js` and
+native TypeScript), linked units (JavaScript and `--mode js`) and eager and lazy
+pages (runtime, unit and deferred descriptors) compiled byte for byte the same
+before and after.
