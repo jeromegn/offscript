@@ -4958,9 +4958,40 @@ pub fn generate_module() -> WatModule {
             return ToString(first_argument_or_null(arguments));
         }
 
+        // The decimal digits of an integer above i32's minimum: one exact
+        // ASCII allocation (single digits come from the character pool).
+        fn fs_integer_string(value: i32) -> String {
+            let negative: i32 = 0;
+            let magnitude: i32 = value;
+            if value < 0 { negative = 1; magnitude = 0 - value; }
+            if negative == 0 && magnitude < 10 { return fs_char_string(48 + magnitude); }
+            let length: i32 = negative + 1;
+            if magnitude >= 10 { length += 1; }
+            if magnitude >= 100 { length += 1; }
+            if magnitude >= 1000 { length += 1; }
+            if magnitude >= 10000 { length += 1; }
+            if magnitude >= 100000 { length += 1; }
+            if magnitude >= 1000000 { length += 1; }
+            if magnitude >= 10000000 { length += 1; }
+            if magnitude >= 100000000 { length += 1; }
+            if magnitude >= 1000000000 { length += 1; }
+            let bytes: StringBytes = [0; length];
+            if negative == 1 { bytes[0] = 45; }
+            let at: i32 = length - 1;
+            while magnitude >= 10 {
+                bytes[at] = 48 + magnitude % 10;
+                magnitude = magnitude / 10;
+                at -= 1;
+            }
+            bytes[at] = 48 + magnitude;
+            return fs_string_wrap(bytes, length, 1);
+        }
+
         fn ToString(target: anyref) -> String {
             if ref_test!(target, String) {
                 return target as String;
+            } else if ref_test!(target, Number) {
+                return NumberToString(target as Number, 10);
             } else if ref_test!(target, StaticString) {
                 return convert_static_string_to_string(target as StaticString);
             } else if ref_test!(target, null) {
@@ -4999,6 +5030,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn NumberToString(number: Number, radix: i32) -> String {
+            let value: f64 = number.value;
+            // Integers of i32 range (-0 is "0") without linear memory.
+            if radix == 10 && value > -2147483648.0 && value < 2147483648.0 {
+                let integer: i32 = value as i32;
+                if (integer as f64) == value { return fs_integer_string(integer); }
+            }
             let written_length: i32 = number_to_string_memory(number.value, radix, free_memory_offset);
             return memory_to_string(free_memory_offset, written_length);
         }
@@ -33859,6 +33896,16 @@ pub fn generate_module() -> WatModule {
                 return new_number((arg1 as Number).value + (arg2 as Number).value);
             }
             let result: f64;
+            // A string with a string or a Number: ToPrimitive of either is
+            // the value itself, so concatenate at once.
+            if ref_test!(arg1, String) || ref_test!(arg1, StaticString) {
+                if ref_test!(arg2, String) || ref_test!(arg2, StaticString) { return fs_concat_string_values(arg1, arg2); }
+                if ref_test!(arg2, Number) { return fs_concat_string_values(arg1, NumberToString(arg2 as Number, 10)); }
+            } else if ref_test!(arg1, Number) {
+                if ref_test!(arg2, String) || ref_test!(arg2, StaticString) {
+                    return fs_concat_string_values(NumberToString(arg1 as Number, 10), arg2);
+                }
+            }
 
             arg1 = ToPrimitive(arg1, 0);
             arg2 = ToPrimitive(arg2, 0);
