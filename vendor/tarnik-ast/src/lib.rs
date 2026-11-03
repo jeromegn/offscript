@@ -308,7 +308,7 @@ pub enum WatInstruction {
     Nop,
     Local {
         name: String,
-        ty: WasmType,
+        ty: Box<WasmType>,
     },
     GlobalGet(String),
     GlobalSet(String),
@@ -506,7 +506,10 @@ pub enum WatInstruction {
     ReturnCall(String),
     Block {
         label: String,
-        signature: Signature,
+        // A signature is much larger than the ordinary instruction payloads.
+        // Boxing it (and the rarely emitted Local's type) keeps every slot in
+        // the instruction vectors small, including constants and local reads.
+        signature: Box<Signature>,
         instructions: InstructionsListWrapped,
     },
     Loop {
@@ -593,7 +596,7 @@ impl WatInstruction {
     pub fn local(name: impl Into<String>, ty: WasmType) -> Self {
         Self::Local {
             name: name.into(),
-            ty,
+            ty: Box::new(ty),
         }
     }
 
@@ -708,7 +711,7 @@ impl WatInstruction {
     ) -> Self {
         Self::Block {
             label: label.into(),
-            signature,
+            signature: Box::new(signature),
             instructions: Rc::new(RefCell::new(instructions)),
         }
     }

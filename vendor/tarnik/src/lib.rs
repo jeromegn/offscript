@@ -3572,7 +3572,7 @@ impl ToTokens for OurWatInstruction {
             } => {
                 let borrowed = instructions.borrow();
                 let instructions = borrowed.iter().map(|i| OurWatInstruction(i.clone()));
-                let signature = OurSignature(signature.clone());
+                let signature = OurSignature((**signature).clone());
                 quote! {
                     #w::block(#label, #signature, vec![#(#instructions),*])
                 }

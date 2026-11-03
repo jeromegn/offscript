@@ -167,7 +167,7 @@ fn rewrite(
                 labels.push(label.clone());
                 let inner = rewrite(&instructions.borrow(), kind, value, done, labels, branches);
                 labels.pop();
-                result.push(W::block(label, signature.clone(), inner));
+                result.push(W::block(label, signature.as_ref().clone(), inner));
             }
             W::Loop {
                 label,

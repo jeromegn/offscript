@@ -89,6 +89,8 @@ pub(crate) struct PadStats {
 /// What one body does with the protocol's globals.
 #[derive(Default)]
 struct Facts {
+    /// Reuse the call-graph scan when selecting bodies for direct-call rewrites.
+    scalar_calls: bool,
     /// Reads one, or calls code this analysis cannot follow.
     observes: bool,
     /// Writes one: one of the protocol's own functions.
@@ -100,6 +102,7 @@ struct Facts {
 /// The module's direct call graph and each function's own facts, from one
 /// scan of every body; names map to indices without per-edge allocations.
 struct Graph {
+    scalar_functions: Vec<String>,
     index: HashMap<String, usize>,
     facts: Vec<Facts>,
     /// Whether each function can observe the protocol's state for its caller.
@@ -163,7 +166,9 @@ impl Graph {
                 }
             }
         }
-        Graph { index, facts, observer, called: direct }
+        let scalar_functions = functions.iter().zip(&facts)
+            .filter(|(_, facts)| facts.scalar_calls).map(|(function, _)| function.name.clone()).collect();
+        Graph { index, facts, observer, called: direct, scalar_functions }
     }
 
     /// Whether running `body` (a function name without `$`) can observe the
@@ -187,6 +192,7 @@ fn scan(list: &[W], index: &HashMap<String, usize>, imported: &BTreeSet<String>,
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
+                facts.scalar_calls |= matches!(w, W::Call(_)) && name == "$fs_call_scalar";
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
                 } else if imported.contains(name) {
@@ -437,7 +443,7 @@ pub(crate) fn mark(
         let body = module.get_function_mut(&name).unwrap().body.clone();
         stats.sites += patch(&mut body.borrow_mut(), &marks, &builtins);
     }
-    stats.direct = direct_calls(module, &entries, base, &marks, unit_helpers, program);
+    stats.direct = direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions);
     Ok(stats)
 }
 
@@ -528,6 +534,7 @@ fn direct_calls(
     marks: &BTreeMap<i32, i32>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
+    scalar_functions: &[String],
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
     if module.get_function("fs_call_scalar").is_none()
@@ -539,19 +546,18 @@ fn direct_calls(
     if targets.is_empty() {
         return 0;
     }
-    let names: Vec<String> = module
-        .all_functions()
+    let names: Vec<String> = scalar_functions
         .iter()
-        .filter(|function| !module.is_frozen(&function.name) && calls_scalar(&function.body.borrow()))
+        .filter(|name| !module.is_frozen(name))
         // In a whole program, only its own functions (and their scalar
         // bodies): see `mark`'s `program`.
-        .filter(|function| {
+        .filter(|name| {
             program.is_none_or(|program| {
-                let name = function.name.trim_start_matches("fs_scalar_body_");
+                let name = name.trim_start_matches("fs_scalar_body_");
                 program.contains(name)
             })
         })
-        .map(|function| function.name.clone())
+        .cloned()
         .collect();
     let mut total = 0;
     for name in names {
@@ -572,18 +578,18 @@ fn direct_calls(
                         _ => None,
                     };
                     match id {
-                        Some(id) => callees.insert(local.clone(), id),
-                        None => callees.remove(local),
+                        Some(id) if targets.contains_key(&id) => callees.insert(local.clone(), id),
+                        _ => callees.remove(local),
                     };
                 }
-                W::Call(call) if call == "$fs_call_scalar" => {
-                    let arguments = rewriter.arguments(&instruction);
+                W::Call(call) if call == "$fs_call_scalar" && !callees.is_empty() => {
+                    let arguments = rewriter.argument_slices(&instruction);
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
-                            if this.as_slice() == [W::ref_null_any()]
+                            if *this == [W::ref_null_any()]
                                 && rest.iter().all(|a| duplicable(a)) =>
                         {
-                            match func.as_slice() {
+                            match *func {
                                 [W::LocalGet(local)] => callees.get(local).and_then(|id| targets.get(id)),
                                 _ => None,
                             }
@@ -591,8 +597,7 @@ fn direct_calls(
                         _ => None,
                     };
                     if let Some((code, scalar)) = target {
-                        let arguments = arguments.concat();
-                        let mut generic = arguments.clone();
+                        let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                         let mut direct = vec![
                             W::local_get(DIRECT_CALLEE),
@@ -600,10 +605,9 @@ fn direct_calls(
                             W::ref_null_any(),
                         ];
                         // The operands after the callee and the receiver.
-                        let operands = rewriter.arguments(&instruction);
-                        direct.extend(operands[2..].concat());
+                        direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
                         direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
-                        let mut code_list = operands[0].clone();
+                        let mut code_list = arguments[0].to_vec();
                         code_list.extend([
                             if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
                             W::call("$fs_direct_target"),
@@ -640,16 +644,6 @@ fn duplicable(operand: &[W]) -> bool {
         [W::LocalGet(_), W::Call(name)] => name == "$fs_box_number",
         _ => false,
     }
-}
-
-fn calls_scalar(list: &[W]) -> bool {
-    list.iter().any(|w| {
-        matches!(w, W::Call(name) if name == "$fs_call_scalar") || {
-            let mut found = false;
-            children(w, |block| found |= calls_scalar(&block.borrow()));
-            found
-        }
-    })
 }
 
 /// Whether a marked body can count its own call: it is entered only through

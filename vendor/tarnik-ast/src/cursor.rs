@@ -1018,6 +1018,47 @@ pub fn arguments_before(
     result
 }
 
+/// Inspect operands without cloning instructions or their string payloads.
+/// Slices follow the same boundaries as `arguments_before`, including
+/// zero-result instructions and structured blocks.
+pub fn argument_slices_before<'a>(
+    module: &WatModule,
+    instructions: &'a [WatInstruction],
+    count: usize,
+) -> Vec<&'a [WatInstruction]> {
+    let mut result = Vec::new();
+    let mut stack_size = 0isize;
+    let mut pos = instructions.len();
+    let mut argument_end = pos;
+    let mut current_argument_stack_size = 0isize;
+    while stack_size < count as isize && pos > 0 {
+        pos -= 1;
+        let instruction = &instructions[pos];
+        let (takes, produces) = stack_effect(module, instruction);
+
+        stack_size += produces;
+        stack_size -= takes as isize;
+
+        current_argument_stack_size += produces;
+        current_argument_stack_size -= takes as isize;
+
+        let can_finish = pos == 0 || stack_effect(module, &instructions[pos - 1]).1 != 0;
+
+        if current_argument_stack_size == 1 && can_finish {
+            result.push(&instructions[pos..argument_end]);
+            current_argument_stack_size = 0;
+            argument_end = pos;
+        }
+    }
+
+    if pos < argument_end {
+        result.push(&instructions[pos..argument_end]);
+    }
+
+    result.reverse();
+    result
+}
+
 /// Where the arguments of a call taking `params` values begin, when the call
 /// follows `instructions`: as `InstructionsCursor::replace_current_call_with_arguments`
 /// finds the instructions it removes.
