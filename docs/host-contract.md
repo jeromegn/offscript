@@ -32,7 +32,7 @@ needs first.
 | Error stacks (`Error.prototype.stack`, `Error.captureStackTrace`, `Error.stackTraceLimit`) | **Not implemented.** A working prototype is shelved on `agent/error-stack` (head `bb7b4895`, not merged, not fully gated); it adds two mandatory imports, described under "Pending branches" | `docs/error-stack.md` on that branch |
 | Engines loaded on first use (`ferroscript:engines`), merged after the first version of this document | T | `docs/lazy-engines.md` |
 | Intl (`ferroscript:intl`, engine number 3 of `ferroscript:engines`) | P `agent/intl` (`f408b17e`, 16 commits ahead of trunk) | `docs/intl.md` on the branch |
-| Browser UI target (`bowser_app_v1`), `crates/runtime-host` | not on any branch: uncommitted in the main checkout | `README.md` there |
+| Standalone artifacts of custom targets (the Bowser app target's `bowser_app_v1`), linked with `embedding::link`; the public `ferroscript::target` API | T, the API on `agent/target-api` | "Standalone artifacts" below, `docs/custom-targets.md` |
 
 `agent/async-perf-2` adds nothing to the host contract: eight of its ten
 commits are already on trunk, one is the same change as a trunk commit, and the
@@ -819,6 +819,63 @@ files, 68 of 70 variants failing on trunk and all passing on the prototype). A p
 parses frame lines (a logger that reads the caller's file, an error reporter)
 gets nothing from the stand-in.
 
+## Standalone artifacts
+
+A custom target (`docs/custom-targets.md`) compiles a whole module without
+WASI. `Translation::install_host_boundary(console_module)` imports `fd_write`
+from the target's `console_module` instead, with the WASI signature and
+contents described under "WASI" above; every other WASI import becomes a
+function that traps, and the WASI command exports (`_start`, `main_loop`,
+`wasi:cli/run@0.2.1#run`) are gone. The target exports its own entry points.
+Such an artifact has no timers of its own (the WASI timer imports trap) and
+no dynamic code.
+
+`ferroscript::embedding::link` defines every runtime import a standalone
+artifact can declare, through the same host functions the CLI links
+(`javascript::link_host`, the musl port of `docs/math-musl.md`):
+
+| Imports | When |
+| --- | --- |
+| `ferroscript:js` `now`, `random`, the 19 unary Math functions, `atan2`, `pow`, `hypot` | always |
+| `ferroscript:weak` `sentinel`, `pop_slot`, `pop_cell`, `collect` | always; kept on `embedding::State`, whose weak-record quota bounds them |
+| `ferroscript:js` `script_source` | when the target does not embed its own sources (`Translation::embed_script_sources`): returns -1, so `toString` shows native code and never another program's text |
+| `ferroscript:temporal` (8) and `ferroscript:intl` (4) | when the program uses Temporal or Intl |
+
+It is generic over the embedder's store data through `embedding::Host`: the
+`State` above and `runtime_charge(bytes)`, which the imports that compute
+call first (Math, clock, randomness, `sentinel`, `collect`, Temporal's, and
+Intl's for the bytes of each string they read), so the host can charge fuel or
+account work and stop the guest with an error. The host links the target's own imports beside it, its console
+among them. `embedding::tests::link_runs_app_artifacts_with_the_cli_math`
+instantiates an app artifact from `browser::compile_app` with only `link`, a
+console that collects the output and trapping stubs for `bowser_app_v1`; the
+program prints the bits of `Math.exp`, `pow`, `hypot` and others at their
+special and extreme inputs, and the output equals the CLI host's. A
+JavaScript app using Temporal and Intl, a TypeScript one and a native UI
+subset one were also instantiated with `link` alone plus stubs for the
+`bowser_*` imports.
+
+Retired imports are not defined: modules compiled before `996156ce` import
+`ferroscript:http` `parse_decimal` and `format_decimal` (and older ones
+`ferroscript:js` `format`), which only a host that still wants to load such
+binaries defines (Bowser's own `ferroscript-runtime-host` crate does, for
+saved app binaries).
+
+### The Bowser app target
+
+`browser::compile_app` (JavaScript, checked TypeScript or the native UI
+subset) is built on the public `ferroscript::target` API only and is to move
+into a Bowser crate; Ferroscript keeps page support and the API. Its modules:
+
+| Import or export | Signature | Meaning |
+| --- | --- | --- |
+| `bowser_console_v1` `fd_write` | as WASI's | Console output. Bowser accepts fd 1 and 2, at most 64 iovecs and 64 KiB a call, and keeps 64 KiB. |
+| `bowser_app_v1` `create_element`, `create_text_node`, `append_child`, `insert_before`, `remove_child`, `set_text_content`, `set_attribute`, `remove_attribute`, `set_style_property`, `remove_style_property`, `set_control_text`, `set_control_checked`, `retain_handle`, `release_handle`, `destroy_detached_subtree`, `focus`, `scroll_to`, `capture_pointer`, `release_pointer`, `request_animation_frame`, `get_bounds`, `event_info`, `event_read`, `event_code`, `last_error` | handles are `i64`, strings UTF-8 `(ptr, len)` in the app's staging area; statuses `i32` | The UI host; a module imports those its SDK or program uses. |
+| export `app_init` | `(root i64)` | Install the globals, run the program; the root handle is the mount point. |
+| export `app_handle_event` | `(target i64, kind i32) -> i32` | Deliver an event; 1 when a handler prevented its default, else 0. |
+| export `app_on_animation_frame` | `(time f64)` | Run the frame callbacks. |
+| export `app_on_terminate` | `()` | Before the host drops the instance. |
+
 ## What the runtime does not provide
 
 Anything not listed above is not a host dependency, and equally not
@@ -834,8 +891,9 @@ something the runtime can do:
   extension points are `src/javascript.rs` (imports), `src/ecmascript/` and the
   preludes (`__es` is the private namespace for host glue), and
   `docs/runtime-split.md`'s "Hosts" (a runtime variant per host). The
-  `src/browser/` target in the main checkout (uncommitted) is a separate,
-  UI-only compile target with its own `bowser_app_v1` imports and no WASI.
+  Bowser app target (`src/browser/app.rs`, "Standalone artifacts" above) is
+  a separate, UI-only compile target with its own `bowser_app_v1` imports and
+  no WASI.
 - No per-script timing, memory limit or cancellation; use fuel, epochs and
   `Store` limits.
 - No ABI version for the host imports. Imports are identified by module and
