@@ -10,7 +10,7 @@
     if (!new.target) throw new TypeError('AsyncDisposableStack requires new');
     es.async_stack_init(this);
   }
-  var invoke = Function.prototype.call.bind(Function.prototype.call);
+  var invoke = __es.invoke;
 
   var prototype = AsyncDisposableStack.prototype;
   Object.defineProperty(AsyncDisposableStack, 'prototype', {writable: false});

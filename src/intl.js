@@ -29,7 +29,7 @@
   var iteratorSymbol = SymbolCtor.iterator;
   var toPrimitiveSymbol = SymbolCtor.toPrimitive;
   var floor = MathObject.floor;
-  var invoke = FunctionPrototype.call.bind(FunctionPrototype.call);
+  var invoke = __es.invoke;
   var charCodeAt = StringPrototype.charCodeAt;
   var stringSlice = StringPrototype.slice;
   var stringIndexOf = StringPrototype.indexOf;

@@ -10,7 +10,7 @@
   var stringSlice = String.prototype.slice;
   var stringIndexOf = String.prototype.indexOf;
   var join = Array.prototype.join;
-  var callFunction = Function.prototype.call.bind(Function.prototype.call);
+  var callFunction = __es.invoke;
   var defineArrayDataProperty = __es.define_array_data_property;
   var hex = '0123456789ABCDEF';
 

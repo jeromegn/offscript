@@ -289,6 +289,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 call $fs_json_stringify",
         ),
         (
+            "json_stringify_at",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s call $fs_json_stringify_at",
+        ),
+        (
             "json_is_boxed_string",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $String) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $StaticString) i32.or else i32.const 0 end call $new_boolean",
@@ -518,6 +523,25 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             W::call("$set_property"),
         ]);
     }
+    // `__es.invoke(f, receiver, ...args)`: a built-in, so that its calls take
+    // the scalar entry (src/call_arguments.rs, fs_scalar_invoke).
+    let (invoke_key, _) = m.add_data("invoke".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    setup.add_instructions(vec![
+        W::local_get("$object"),
+        W::i32_const(invoke_key as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(scope.clone()),
+        W::ref_func("$Function_invoke"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(invoke_key as i32),
+        W::i32_const(2),
+        W::call("$fs_named_builtin"),
+        W::i32_const(5),
+        W::i32_const(0),
+        W::struct_new("$Property"),
+        W::call("$set_property"),
+    ]);
     // Compiler-only Wasm helpers call operations captured by the private __es
     // runtime object. They are not guest-visible properties and have direct
     // signatures for lowering.

@@ -3128,27 +3128,72 @@ pub fn generate_module() -> WatModule {
             return ref_test!(value, null) || ref_test!(value, Number);
         }
 
+        // Array_push's case of one value onto an Array of plain storage: the
+        // new length, or -1 (before any change) when the general algorithm
+        // must run. Also the push intrinsic's (src/intrinsics.rs).
+        fn fs_array_push_one(array: Array, value: anyref) -> i32 {
+            let length: i32 = array.length;
+            if length == 2147483647 || !fs_array_plain_storage(array) { return -1; }
+            let numbers: Nullable<F64Array> = array.numbers;
+            if !ref_test!(numbers, null) {
+                if ref_test!(value, Number) {
+                    let pushed: f64 = (value as Number).value;
+                    if length < len!(numbers) {
+                        array.length = length + 1;
+                    } else {
+                        fs_numbers_set_length(array, length + 1);
+                        numbers = array.numbers;
+                    }
+                    if pushed != pushed { pushed = fs_number_cell(pushed); }
+                    numbers[length] = pushed;
+                    return length + 1;
+                }
+                fs_array_box_numbers(array);
+            }
+            let elements: AnyrefArray = array.array;
+            // Cells past the length are always holes, so appending within
+            // the capacity only raises the length.
+            if length < len!(elements) {
+                array.length = length + 1;
+            } else {
+                array_set_length(array, length + 1);
+                elements = array.array;
+            }
+            elements[length] = value;
+            return length + 1;
+        }
+
+        // Array_pop's case of an Array whose length is writable: its last
+        // element, or fs_inherited_miss (before any change) when the general
+        // algorithm must run. Also the pop intrinsic's (src/intrinsics.rs).
+        fn fs_array_pop_plain(array: Array) -> anyref {
+            let length: i32 = array.length;
+            if (array.length_writable & 7) == 1 {
+                if length == 0 { return null; }
+                let value: anyref = fs_array_cell(array, length - 1);
+                // A populated last cell is an own configurable data element.
+                if !is_empty(value) || fs_array_plain_hole_safe(array) {
+                    if is_empty(value) { value = null; }
+                    array_set_length(array, length - 1);
+                    return value;
+                }
+            }
+            return fs_inherited_miss;
+        }
+
         fn Array_push(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, Array) {
                 let array: Array = this as Array;
                 let length: i32 = array.length;
                 let count: i32 = len!(arguments);
+                if count == 1 {
+                    let pushed: i32 = fs_array_push_one(array, arguments[0]);
+                    if pushed >= 0 { return new_number(pushed as f64); }
+                }
                 if count <= 2147483647 - length && fs_array_plain_storage(array) {
                     let numbers: Nullable<F64Array> = array.numbers;
                     if !ref_test!(numbers, null) {
-                        if count == 1 && ref_test!(arguments[0], Number) {
-                            let pushed: f64 = (arguments[0] as Number).value;
-                            if length < len!(numbers) {
-                                array.length = length + 1;
-                            } else {
-                                fs_numbers_set_length(array, length + 1);
-                                numbers = array.numbers;
-                            }
-                            if pushed != pushed { pushed = fs_number_cell(pushed); }
-                            numbers[length] = pushed;
-                            return new_number((length + 1) as f64);
-                        }
                         if fs_numbers_append(array, arguments) { return new_number((length + count) as f64); }
                         fs_array_box_numbers(array);
                     }
@@ -3213,18 +3258,9 @@ pub fn generate_module() -> WatModule {
         fn Array_pop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, Array) {
-                let array: Array = this as Array;
-                let length: i32 = array.length;
-                if (array.length_writable & 7) == 1 {
-                    if length == 0 { return null; }
-                    let value: anyref = fs_array_cell(array, length - 1);
-                    // A populated last cell is an own configurable data element.
-                    if !is_empty(value) || fs_array_plain_hole_safe(array) {
-                        if is_empty(value) { value = null; }
-                        array_set_length(array, length - 1);
-                        return value;
-                    }
-                }
+                let value: anyref = fs_array_pop_plain(this as Array);
+                if !ref_test!(value, Number) { return value; }
+                if !((value as Number) == fs_inherited_miss) { return value; }
             }
             return fs_array_generic(scope, this, arguments);
         }
@@ -4974,9 +5010,40 @@ pub fn generate_module() -> WatModule {
             return ToString(first_argument_or_null(arguments));
         }
 
+        // The decimal digits of an integer above i32's minimum: one exact
+        // ASCII allocation (single digits come from the character pool).
+        fn fs_integer_string(value: i32) -> String {
+            let negative: i32 = 0;
+            let magnitude: i32 = value;
+            if value < 0 { negative = 1; magnitude = 0 - value; }
+            if negative == 0 && magnitude < 10 { return fs_char_string(48 + magnitude); }
+            let length: i32 = negative + 1;
+            if magnitude >= 10 { length += 1; }
+            if magnitude >= 100 { length += 1; }
+            if magnitude >= 1000 { length += 1; }
+            if magnitude >= 10000 { length += 1; }
+            if magnitude >= 100000 { length += 1; }
+            if magnitude >= 1000000 { length += 1; }
+            if magnitude >= 10000000 { length += 1; }
+            if magnitude >= 100000000 { length += 1; }
+            if magnitude >= 1000000000 { length += 1; }
+            let bytes: StringBytes = [0; length];
+            if negative == 1 { bytes[0] = 45; }
+            let at: i32 = length - 1;
+            while magnitude >= 10 {
+                bytes[at] = 48 + magnitude % 10;
+                magnitude = magnitude / 10;
+                at -= 1;
+            }
+            bytes[at] = 48 + magnitude;
+            return fs_string_wrap(bytes, length, 1);
+        }
+
         fn ToString(target: anyref) -> String {
             if ref_test!(target, String) {
                 return target as String;
+            } else if ref_test!(target, Number) {
+                return NumberToString(target as Number, 10);
             } else if ref_test!(target, StaticString) {
                 return convert_static_string_to_string(target as StaticString);
             } else if ref_test!(target, null) {
@@ -5015,6 +5082,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn NumberToString(number: Number, radix: i32) -> String {
+            let value: f64 = number.value;
+            // Integers of i32 range (-0 is "0") without linear memory.
+            if radix == 10 && value > -2147483648.0 && value < 2147483648.0 {
+                let integer: i32 = value as i32;
+                if (integer as f64) == value { return fs_integer_string(integer); }
+            }
             let written_length: i32 = number_to_string_memory(number.value, radix, free_memory_offset);
             return memory_to_string(free_memory_offset, written_length);
         }
@@ -10362,6 +10435,12 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            return fs_typedarray_get_f64_fast(view, index);
+        }
+        // fs_typedarray_get_f64_slow's fixed-length cases without its type
+        // tests in the wasm! language: src/linear_buffers.rs replaces this
+        // body with one that falls back to it.
+        fn fs_typedarray_get_f64_fast(view: Uint8ArrayRecord, index: f64) -> f64 {
             return fs_typedarray_get_f64_slow(view, index);
         }
         fn fs_typedarray_get_f64_slow(view: Uint8ArrayRecord, index: f64) -> f64 {
@@ -10488,6 +10567,10 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            fs_typedarray_set_f64_fast(view, index, value);
+        }
+        // As fs_typedarray_get_f64_fast, for stores.
+        fn fs_typedarray_set_f64_fast(view: Uint8ArrayRecord, index: f64, value: f64) {
             fs_typedarray_set_f64_slow(view, index, value);
         }
         fn fs_typedarray_set_f64_slow(view: Uint8ArrayRecord, index: f64, value: f64) {
@@ -16612,6 +16695,30 @@ pub fn generate_module() -> WatModule {
             // Nullable<FunctionMetadata>) -> anyref {
             // TODO: tail call
             return fs_call_explicit(this as Function, new_this, rest, null);
+        }
+
+        // The preludes' `invoke(f, receiver, ...args)` (`__es.invoke`):
+        // `Function.prototype.call.call(f, receiver, ...args)` as one call.
+        // Its scalar entry is src/call_arguments.rs's fs_scalar_invoke.
+        fn Function_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let args_length: i32 = len!(arguments);
+            let target: anyref = null;
+            if args_length > 0 { target = arguments[0]; }
+            if !ref_test!(target, Function) {
+                fs_call_target_not_callable();
+            }
+            let new_this: anyref = null;
+            if args_length > 1 { new_this = arguments[1]; }
+            let rest: JSArgs = [null; 0];
+            if args_length > 2 {
+                rest = [null; args_length - 2];
+                let i: i32 = 2;
+                while i < args_length {
+                    rest[i - 2] = arguments[i];
+                    i += 1;
+                }
+            }
+            return fs_call_explicit(target as Function, new_this, rest, null);
         }
 
         fn BoundFunction_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -23450,6 +23557,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_json_gap_length: i32 = 0;
         // Objects being serialized, for the cycle check.
         static mut fs_json_stack: AnyrefArray = [];
+        // The nesting depth a write starts at (fs_json_stringify_at).
+        static mut fs_json_base: i32 = 0;
         // Bit 0: Object.prototype has no toJSON; bit 1: Array.prototype and
         // its chain have none; bit 2: Function.prototype and its chain.
         static mut fs_json_protos: i32 = 0;
@@ -23849,7 +23958,8 @@ pub fn generate_module() -> WatModule {
             }
             let stack: AnyrefArray = fs_json_stack;
             let is_array: i32 = ref_test!(object, Array);
-            let i: i32 = 0;
+            // Levels below the base are json.js's (fs_json_stringify_at).
+            let i: i32 = fs_json_base;
             while i < depth {
                 let entry: anyref = stack[i];
                 if is_array {
@@ -24094,6 +24204,17 @@ pub fn generate_module() -> WatModule {
         // result (a String, or undefined), or null when json.js must run
         // the general algorithm.
         fn fs_json_stringify(value: anyref, gap: anyref) -> anyref {
+            return fs_json_stringify_at(value, gap, 0);
+        }
+
+        // fs_json_stringify for a value json.js's general algorithm reaches
+        // `depth` levels down, with the indentation and nesting limit of that
+        // depth: a container below a toJSON or replacer result whose own
+        // subtree is plain data is written here. A cycle through json.js's
+        // levels returns to the value within this subtree, which takes the
+        // general path (null) as every other cycle does.
+        fn fs_json_stringify_at(value: anyref, gap: anyref, depth: i32) -> anyref {
+            fs_json_base = depth;
             let protos: i32 = 0;
             if !ref_test!(global_object_prototype, null) {
                 let object_prototype: Object = global_object_prototype as Object;
@@ -24119,7 +24240,8 @@ pub fn generate_module() -> WatModule {
             fs_json_track = 0;
             fs_json_top = 0;
             fs_json_high = 0;
-            let status: i32 = fs_json_write(value, 0);
+            let status: i32 = fs_json_write(value, depth);
+            fs_json_base = 0;
             if status != 1 {
                 fs_json_stringify_release();
                 if status == 0 { return null; }
@@ -30993,6 +31115,20 @@ pub fn generate_module() -> WatModule {
         // The compiler proves the key is a JS Number before selecting these
         // entry points. Dense accesses avoid allocating a temporary key box;
         // all other cases retain the generic runtime's behavior below.
+        // The code unit of a String or StaticString at `index` when that is
+        // an integral Number in [0, length) (-0 is 0), else -1.
+        fn fs_string_element_code(target: anyref, index: f64) -> i32 {
+            if !(index >= 0.0) || index != floor!(index) { return -1; }
+            if ref_test!(target, String) {
+                let text: String = target as String;
+                if index >= (text.length as f64) { return -1; }
+                return fs_string_code(text, index as i32);
+            }
+            let literal: StaticString = target as StaticString;
+            if index >= (literal.length as f64) { return -1; }
+            return memory::<u16>[literal.offset + (index as i32) * 2];
+        }
+
         fn fs_get_numeric_index(target: anyref, index: f64) -> anyref {
             if ref_test!(target, ArgumentsObject) {
                 let args: ArgumentsObject = target as ArgumentsObject;
@@ -31036,6 +31172,12 @@ pub fn generate_module() -> WatModule {
                     }
                     if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, index); }
                 }
+            }
+            // A string's own element: its unit at an integral index in
+            // range (other keys and indices read through the prototype).
+            if ref_test!(target, String) || ref_test!(target, StaticString) {
+                let unit: i32 = fs_string_element_code(target, index);
+                if unit >= 0 { return fs_char_string(unit); }
             }
             return get_property_or_array_value(target, new_number(index));
         }
@@ -31152,6 +31294,14 @@ pub fn generate_module() -> WatModule {
                 let dense_limit: f64 = 2147483647.0;
                 if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
                     return get_array_element(target, fast_index as i32);
+                }
+            }
+            // `s[i]`: a string's unit at an integral Number index in range
+            // is its own element, a one-unit string.
+            if ref_test!(prop_name, Number) {
+                if ref_test!(target, String) || ref_test!(target, StaticString) {
+                    let element: i32 = fs_string_element_code(target, (prop_name as Number).value);
+                    if element >= 0 { return fs_char_string(element); }
                 }
             }
             // A Number key's property key is ToString(key), whose canonical
@@ -34247,6 +34397,16 @@ pub fn generate_module() -> WatModule {
                 return new_number((arg1 as Number).value + (arg2 as Number).value);
             }
             let result: f64;
+            // A string with a string or a Number: ToPrimitive of either is
+            // the value itself, so concatenate at once.
+            if ref_test!(arg1, String) || ref_test!(arg1, StaticString) {
+                if ref_test!(arg2, String) || ref_test!(arg2, StaticString) { return fs_concat_string_values(arg1, arg2); }
+                if ref_test!(arg2, Number) { return fs_concat_string_values(arg1, NumberToString(arg2 as Number, 10)); }
+            } else if ref_test!(arg1, Number) {
+                if ref_test!(arg2, String) || ref_test!(arg2, StaticString) {
+                    return fs_concat_string_values(NumberToString(arg1 as Number, 10), arg2);
+                }
+            }
 
             arg1 = ToPrimitive(arg1, 0);
             arg2 = ToPrimitive(arg2, 0);
