@@ -33764,7 +33764,43 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Whether GetMethod(function, @@hasInstance) finds the running realm's
+        // %Function.prototype%[@@hasInstance], without calling anything: the
+        // prototype chain is plain Functions up to %Function.prototype%, whose
+        // property is non-writable and non-configurable, and none of them on
+        // the way has a symbol key. A function's string keys cannot be the
+        // symbol, so no other property is read.
+        fn fs_inherits_function_has_instance(function: Function) -> i32 {
+            if ref_test!(global_function_prototype, null) { return 0; }
+            let intrinsic: Function = global_function_prototype as Function;
+            let current: Function = function;
+            let depth: i32 = 0;
+            while depth < 64 {
+                if current == intrinsic { return 1; }
+                if ref_test!(current.home_object, ProxyRecord) { return 0; }
+                let properties: anyref = current.properties;
+                if ref_test!(properties, PropertyMap) {
+                    let cold: Nullable<Interner> = (properties as PropertyMap).interner;
+                    if !ref_test!(cold, null) {
+                        if (cold as Interner).sym_size != 0 { return 0; }
+                    }
+                }
+                let next: anyref = current.own_prototype;
+                if !ref_test!(next, Function) { return 0; }
+                current = next as Function;
+                depth += 1;
+            }
+            return 0;
+        }
+
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
+            // Ordinary functions, classes and bound functions inherit the
+            // intrinsic @@hasInstance, which is OrdinaryHasInstance.
+            if ref_test!(constructor, Function) {
+                if fs_inherits_function_has_instance(constructor as Function) {
+                    return fs_ordinary_has_instance(instance, constructor);
+                }
+            }
             if !is_object(constructor) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Right-hand side of 'instanceof' is not an object")));
             }
@@ -33811,7 +33847,22 @@ pub fn generate_module() -> WatModule {
 
             if !is_object(instance) { return 0 as i31ref; }
 
-            let target_prototype_anyref: anyref = fs_constructor_prototype(constructor as Function);
+            // Get(C, "prototype"): an own data property of a plain function's
+            // map is its value (fs_get_property_value_walk reads the same map).
+            let target_prototype_anyref: anyref = null;
+            let read: i32 = 0;
+            let own: anyref = function.properties;
+            if fs_realm_count == 0 && ref_test!(own, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) {
+                let held: Nullable<Property> = propertymap_peek(own as PropertyMap, data!("prototype"));
+                if !ref_test!(held, null) {
+                    let record: Property = held as Property;
+                    if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                        target_prototype_anyref = record.value;
+                        read = 1;
+                    }
+                }
+            }
+            if !read { target_prototype_anyref = fs_constructor_prototype(function); }
             // is it possible to define a local of ref type and not assign anything right away?
             let mut target_prototype: anyref = null;
             let mut prototype: anyref = null;
@@ -33823,6 +33874,26 @@ pub fn generate_module() -> WatModule {
                 target_prototype = target_prototype_anyref;
             } else {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function has non-object prototype in instanceof check")));
+            }
+
+            // An ordinary prototype object, compared by identity along a
+            // chain whose plain Objects need no [[GetPrototypeOf]] dispatch.
+            if ref_test!(target_prototype, Object) {
+                let wanted: Object = target_prototype as Object;
+                let current: anyref = instance;
+                while 1 {
+                    if ref_test!(current, Object) {
+                        let object: Object = current as Object;
+                        if ref_test!(object.value, ProxyRecord) { current = get_own_prototype(current); }
+                        else { current = object.own_prototype; }
+                    } else {
+                        current = get_own_prototype(current);
+                    }
+                    if ref_test!(current, null) { return 0 as i31ref; }
+                    if ref_test!(current, Object) {
+                        if (current as Object) == wanted { return 1 as i31ref; }
+                    }
+                }
             }
 
             prototype = get_own_prototype(instance);
