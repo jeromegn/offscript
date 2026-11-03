@@ -17249,23 +17249,27 @@ pub fn generate_module() -> WatModule {
                 if length != 0 { fs_regex_copy_memory(pointer, (text as StaticString).offset, length * 2); }
                 return;
             }
-            // One store per unit: Wasm cannot copy a GC array to memory.
+            // Wasm cannot copy a GC array to memory: one 32-bit store per
+            // two units, then the odd one.
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & FS_STRING_START;
+            let pairs: i32 = length & -2;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                while i < length {
-                    fs_regex_memory::<u16>[pointer + i * 2] = bytes[from + i];
-                    i += 1;
+                while i < pairs {
+                    fs_regex_memory::<i32>[pointer + i * 2] = bytes[from + i] | (bytes[from + i + 1] << 16);
+                    i += 2;
                 }
+                if i < length { fs_regex_memory::<u16>[pointer + i * 2] = bytes[from + i]; }
                 return;
             }
             let chars: StringChars = data as StringChars;
-            while i < length {
-                fs_regex_memory::<u16>[pointer + i * 2] = chars[from + i];
-                i += 1;
+            while i < pairs {
+                fs_regex_memory::<i32>[pointer + i * 2] = chars[from + i] | (chars[from + i + 1] << 16);
+                i += 2;
             }
+            if i < length { fs_regex_memory::<u16>[pointer + i * 2] = chars[from + i]; }
         }
 
         // Copy `length` code units of engine memory into a new string.
@@ -17898,10 +17902,9 @@ pub fn generate_module() -> WatModule {
                 index += 1;
             }
             let properties: PropertyMap = fs_array_properties(result);
-            propertymap_set(properties, data!("index"), create_property(new_number(fs_regex_capture(0) as f64)));
-            propertymap_set(properties, data!("input"), create_property(text));
-            let group_object: anyref = fs_regex_groups_object(record, elements);
-            propertymap_set(properties, data!("groups"), create_property(group_object));
+            fs_regex_define(properties, data!("index"), new_number(fs_regex_capture(0) as f64));
+            fs_regex_define(properties, data!("input"), text);
+            fs_regex_define(properties, data!("groups"), fs_regex_groups_object(record, elements));
             if (record.bits & 1) != 0 {
                 let indices: Array = create_array(groups + 1);
                 let pairs: AnyrefArray = fs_array_cells(indices);
@@ -17924,6 +17927,13 @@ pub fn generate_module() -> WatModule {
                 propertymap_set(properties, data!("indices"), create_property(indices));
             }
             return result;
+        }
+
+        // CreateDataProperty on a fresh array's named properties: a compact
+        // slot when the map has one, without allocating a Property record.
+        fn fs_regex_define(map: PropertyMap, key: i32, value: anyref) {
+            if fs_compact_store(map, key, value) { return; }
+            propertymap_set(map, key, create_property(value));
         }
 
         // A null-prototype groups object, or undefined without named groups.
@@ -17953,17 +17963,65 @@ pub fn generate_module() -> WatModule {
         }
 
 
-        // Set(R, "lastIndex", value, true). lastIndex is a nonconfigurable
-        // own data property of every RegExp, so only writability can fail.
-        fn fs_regexp_set_last_index(regexp: anyref, value: f64) {
-            let object: Object = regexp as Object;
-            let property: Nullable<Property> = propertymap_get(object.properties, data!("lastIndex"));
-            if !ref_test!(property, null) {
-                if ((property as Property).flags & PROPERTY_WRITABLE) == 0 {
-                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'lastIndex'")));
+        // The own lastIndex property of a RegExp (an Object with a record):
+        // a nonconfigurable data property, so never deleted or made an
+        // accessor. RegExpAlloc defines it first, so it is normally the
+        // first entry of the object's dictionary map; otherwise it is
+        // looked up.
+        fn fs_regexp_last_index_cell(regexp: anyref) -> Nullable<Property> {
+            let map: PropertyMap = (regexp as Object).properties;
+            if ref_test!(map.shape, null) && map.size > 0 {
+                let entries: PropertyEntriesArray = map.entries;
+                let first: Nullable<Property> = entries[0];
+                if !ref_test!(first, null) {
+                    if (first as Property).key == data!("lastIndex") { return first; }
                 }
             }
-            set_property_value(regexp, data!("lastIndex"), new_number(value));
+            return propertymap_get(map, data!("lastIndex"));
+        }
+
+        // ToLength(value) as an f64; a Number converts without allocating.
+        fn fs_regex_to_length(value: anyref) -> f64 {
+            if ref_test!(value, Number) {
+                let number: f64 = (value as Number).value;
+                // NaN fails both comparisons; -0 and negatives become 0.
+                if number > 0.0 {
+                    if number >= SAFE_INTEGER { return SAFE_INTEGER; }
+                    return trunc!(number);
+                }
+                return 0.0;
+            }
+            return ToLength(value).value;
+        }
+
+        // Get(R, "lastIndex") of a RegExp.
+        fn fs_regexp_last_index(regexp: anyref) -> anyref {
+            let cell: Nullable<Property> = fs_regexp_last_index_cell(regexp);
+            if ref_test!(cell, null) { return get_property_value(regexp, data!("lastIndex")); }
+            return (cell as Property).value;
+        }
+
+        // Set(R, "lastIndex", value, true). lastIndex is a nonconfigurable
+        // own data property of every RegExp, so only writability can fail.
+        // Storing +0 over +0 is skipped: it is unobservable.
+        fn fs_regexp_set_last_index(regexp: anyref, value: f64) {
+            let cell: Nullable<Property> = fs_regexp_last_index_cell(regexp);
+            if ref_test!(cell, null) {
+                set_property_value(regexp, data!("lastIndex"), new_number(value));
+                return;
+            }
+            let property: Property = cell as Property;
+            if (property.flags & PROPERTY_WRITABLE) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'lastIndex'")));
+            }
+            if value == 0.0 {
+                let current: anyref = property.value;
+                if ref_test!(current, Number) {
+                    let held: f64 = (current as Number).value;
+                    if held == 0.0 && 1.0 / held > 0.0 { return; }
+                }
+            }
+            property.value = new_number(value);
         }
 
         // RegExpBuiltinExec(R, S), or with `test` set only whether it matched
@@ -17980,7 +18038,7 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_builtin_run(regexp: anyref, text: anyref) -> i32 {
             let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
             let length: i32 = fs_regex_string_length(text);
-            let last_index: f64 = ToLength(get_property_value(regexp, data!("lastIndex"))).value;
+            let last_index: f64 = fs_regex_to_length(fs_regexp_last_index(regexp));
             let updates: i32 = (record.bits & 130) != 0;
             let sticky: i32 = (record.bits & 128) != 0;
             if updates == 0 { last_index = 0.0; }
@@ -18098,14 +18156,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_regexp_set_last_index_value(regexp: anyref, value: anyref) {
-            let object: Object = regexp as Object;
-            let property: Nullable<Property> = propertymap_get(object.properties, data!("lastIndex"));
-            if !ref_test!(property, null) {
-                if ((property as Property).flags & PROPERTY_WRITABLE) == 0 {
-                    fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
-                }
+            let cell: Nullable<Property> = fs_regexp_last_index_cell(regexp);
+            if ref_test!(cell, null) {
+                set_property_value(regexp, data!("lastIndex"), value);
+                return;
             }
-            set_property_value(regexp, data!("lastIndex"), value);
+            let property: Property = cell as Property;
+            if (property.flags & PROPERTY_WRITABLE) == 0 {
+                fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
+            }
+            property.value = value;
         }
 
         fn fs_regex_advance_index(text: anyref, index: f64, unicode: i32) -> f64 {
