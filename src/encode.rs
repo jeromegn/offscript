@@ -623,10 +623,22 @@ pub(crate) fn encode(
     data: &[Segment<'_>],
     release: bool,
 ) -> Result<Vec<u8>> {
+    encode_mode(declarations, functions, data, release, false)
+}
+
+/// The unit owner will discard its compiler trees after a successful encode.
+/// Failed streaming attempts still restore every body for the text fallback.
+pub(crate) fn encode_consuming_stream(
+    declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], release: bool,
+) -> Result<Vec<u8>> {
+    encode_mode(declarations, functions, data, release, true)
+}
+
+fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], release: bool, consume_stream: bool) -> Result<Vec<u8>> {
     if functions.len() >= 16_384 && !check() && !crate::wasm_names::keep_all()
         && std::env::var_os("FERROSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
     {
-        return streaming(declarations, functions, data);
+        return streaming(declarations, functions, data, consume_stream);
     }
     let mut texts = Vec::new();
     for function in functions {
@@ -691,10 +703,11 @@ pub(crate) fn encode(
 
 /// Freeze the module interface once, then convert, resolve and encode each
 /// function independently. Only the original owned IR and a bounded number of
-/// temporary function ASTs coexist. Successful and failed attempts restore the
-/// input trees, so callers retain their checked text fallback.
-fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>]) -> Result<Vec<u8>> {
-    use tarnik_ast::owned::OwnedInstructions;
+/// temporary function ASTs coexist. Failed attempts always restore their input
+/// trees. A unit owner may discard them after success instead of rebuilding
+/// compiler data that would immediately be dropped.
+fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], consume: bool) -> Result<Vec<u8>> {
+    use tarnik_ast::owned::CompactInstructions as OwnedInstructions;
     let header_names = Names::default();
     let buffer = wast::parser::ParseBuffer::new(declarations)?;
     let wast::Wat::Module(mut module) = wast::parser::parse::<wast::Wat>(&buffer)? else { bail!("expected module") };
@@ -737,7 +750,7 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
     }).collect();
     let results = crate::parallel::map(jobs, |(index, name, params, results, locals, body)| {
         let mut item = WatFunction::new(name);
-        item.params = params; item.results = results; item.locals = locals; item.body = body.into_wrapped();
+        item.params = params; item.results = results; item.locals = locals; item.body = body.clone().into_wrapped();
         let encoded = (|| -> Result<(Vec<u8>,bool)> {
             let names = Names::default();
             let mut texts = Vec::new(); raw_text(&item.body.borrow(), &mut texts);
@@ -758,12 +771,13 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
             };
             Ok((function.encode_resolved_body()?,needs_data_count))
         })();
-        (OwnedInstructions::take(item.body), encoded)
+        (body, encoded)
     })?;
+    let failed = results.iter().any(|(_, encoded)| encoded.is_err());
     let mut code = wasm_encoder::CodeSection::new();
     let mut error = None; let mut needs_data_count = false;
     for (((body, encoded), function), detached) in results.into_iter().zip(functions).zip(detached) {
-        if detached { *function.body.borrow_mut() = body.into_list(); }
+        if detached && (!consume || failed) { *function.body.borrow_mut() = body.into_list(); }
         match encoded { Ok((body,needs_count)) => { code.raw(&body); needs_data_count |= needs_count; }, Err(e) if error.is_none() => error = Some(e), _ => {} }
     }
     if let Some(error) = error { return Err(error); }
@@ -877,26 +891,31 @@ mod tests {
         let before = first.to_string();
         let reference = super::encode(declarations, &functions, &data, false).unwrap();
         for threads in [1,4] {
-            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &data)).unwrap();
+            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &data, false)).unwrap();
             super::compare(&encoded,&reference).unwrap();
             wasmtime::Module::validate(crate::units::testing::engine(), &encoded).unwrap();
             assert_eq!(first.to_string(), before);
         }
         first.set_body(vec![W::call("$does_not_exist")]);
         let before = first.to_string();
-        assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[])).is_err());
+        assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[],false)).is_err());
         assert_eq!(first.to_string(),before,"failed streaming preserves text fallback");
         first.set_body(vec![W::Identifier("i32.const 3 block (param i32) (result i32) end drop".into())]);
         let before=first.to_string();
-        assert!(super::streaming(declarations,&[&first,&second],&[]).is_err());
+        assert!(super::streaming(declarations,&[&first,&second],&[],false).is_err());
         assert_eq!(first.to_string(),before,"unsupported implicit multi-value types retain their fallback");
         super::encode(declarations,&[&first,&second],&[],false).unwrap();
+        assert!(super::streaming(declarations,&[&first,&second],&[],true).is_err());
+        assert_eq!(first.to_string(),before,"consuming failures also restore the text fallback");
+        first.set_body(vec![W::Nop]);
+        super::streaming(declarations,&[&first,&second],&[],true).unwrap();
+        assert!(first.body.borrow().is_empty(),"finished units need no rehydrated compiler body");
 
     }
 
     #[test]
     fn detached_instructions_use_dense_scoped_symbols_and_round_trip() {
-        use tarnik_ast::owned::OwnedInstructions;
+        use tarnik_ast::owned::CompactInstructions as OwnedInstructions;
         let mut original=Vec::new();
         for _ in 0..1024 { original.extend([W::local_get("$value"),W::local_set("$value"),W::call("$same"),W::struct_get("$Object","$value")]); }
         let before=original.clone();

@@ -3,33 +3,58 @@
 use super::{InstructionsList, InstructionsListWrapped, WatInstruction as W, WasmType, Signature};
 use std::{rc::Rc, cell::RefCell};
 
-/// Dense symbols are local to this detached function tree. No global interner
-/// retains names after a compiler job completes, and no lock is used by workers.
-#[derive(Debug)]
-pub struct OwnedInstructions { body: OwnedBody, names: Vec<(String, u32)> }
-#[derive(Debug)]
-struct OwnedBody(Vec<OwnedInstruction>);
+/// Move-only trees keep strings as they are. Encoding trees can instead use
+/// dense function-scoped symbols; neither format contains Rc or RefCell.
+pub type OwnedInstructions = InstructionTree<String>;
+pub type CompactInstructions = InstructionTree<Symbol>;
+#[derive(Clone, Debug)]
+pub struct InstructionTree<N: Operand> { body: OwnedBody<N>, names: N::Table }
+#[derive(Clone, Debug)]
+struct OwnedBody<N: Operand>(Vec<OwnedInstruction<N>>);
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
-struct Symbol(u32);
-#[derive(Default)]
-struct Symbols(std::collections::HashMap<String, (u32, u32), foldhash::fast::RandomState>);
-impl Symbols {
-    fn intern(&mut self, name: String) -> Symbol {
-        let next = u32::try_from(self.0.len()).expect("too many instruction symbols");
-        let entry = self.0.entry(name).or_insert((next, 0));
-        entry.1 = entry.1.checked_add(1).expect("too many references to instruction symbol");
-        Symbol(entry.0)
-    }
-    fn finish(self) -> Vec<(String, u32)> {
-        let mut names: Vec<_> = (0..self.0.len()).map(|_|(String::new(), 0)).collect();
-        for (name, (id, count)) in self.0 { names[id as usize] = (name, count); }
-        names
-    }
+pub struct Symbol(u32);
+#[doc(hidden)]
+#[derive(Default, Clone, Debug)]
+pub struct Symbols {
+    index: std::collections::HashMap<String, (u32, u32), foldhash::fast::RandomState>,
+    names: Vec<(String, u32)>,
 }
-fn restore(symbol: Symbol, names: &mut [(String, u32)]) -> String {
-    let (name, remaining) = &mut names[symbol.0 as usize];
-    *remaining -= 1;
-    if *remaining == 0 { std::mem::take(name) } else { name.clone() }
+/// Operand storage for detached worker jobs. The table belongs to one tree.
+pub trait Operand: Clone + std::fmt::Debug {
+    type Table: Default + Clone + std::fmt::Debug;
+    fn intern(name: String, table: &mut Self::Table) -> Self;
+    fn finish(table: &mut Self::Table);
+    fn restore(self, table: &mut Self::Table) -> String;
+    fn symbol_count(table: &Self::Table) -> usize;
+}
+impl Operand for String {
+    type Table = ();
+    fn intern(name: String, _: &mut ()) -> Self { name }
+    fn finish(_: &mut ()) {}
+    fn restore(self, _: &mut ()) -> String { self }
+    fn symbol_count(_: &()) -> usize { 0 }
+}
+impl Operand for Symbol {
+    type Table = Symbols;
+    fn intern(name: String, table: &mut Symbols) -> Self {
+        let next = u32::try_from(table.index.len()).expect("too many instruction symbols");
+        let entry = table.index.entry(name).or_insert((next, 0));
+        entry.1 = entry.1.checked_add(1).expect("too many references to instruction symbol");
+        Self(entry.0)
+    }
+    fn finish(table: &mut Symbols) {
+        table.names = (0..table.index.len()).map(|_|(String::new(), 0)).collect();
+        for (name, (id, count)) in table.index.drain() { table.names[id as usize] = (name, count); }
+        // Drop the hashing allocation before the tree enters the worker queue.
+        table.index = Default::default();
+    }
+    fn restore(self, table: &mut Symbols) -> String {
+        let (name, remaining) = &mut table.names[self.0 as usize];
+        *remaining -= 1;
+        if *remaining == 0 { std::mem::take(name) } else { name.clone() }
+    }
+    fn symbol_count(table: &Symbols) -> usize { table.names.len() }
 }
 fn unwrap(list: InstructionsListWrapped) -> InstructionsList {
     match Rc::try_unwrap(list) {
@@ -37,35 +62,36 @@ fn unwrap(list: InstructionsListWrapped) -> InstructionsList {
         Err(shared) => super::deep_clone_instructions(&shared.borrow()),
     }
 }
-impl OwnedInstructions {
+impl<N: Operand> InstructionTree<N> {
     pub fn take(list: InstructionsListWrapped) -> Self { Self::from_list(unwrap(list)) }
     pub fn from_list(list: InstructionsList) -> Self {
-        let mut names = Symbols::default();
+        let mut names = N::Table::default();
         let body = OwnedBody::from_list(list, &mut names);
-        Self { body, names: names.finish() }
+        N::finish(&mut names);
+        Self { body, names }
     }
     /// Number of distinct symbolic operands retained by this tree.
-    pub fn symbol_count(&self) -> usize { self.names.len() }
+    pub fn symbol_count(&self) -> usize { N::symbol_count(&self.names) }
     pub fn into_list(mut self) -> InstructionsList { self.body.into_list(&mut self.names) }
     pub fn into_wrapped(self) -> InstructionsListWrapped { Rc::new(RefCell::new(self.into_list())) }
 }
-impl OwnedBody {
-    fn take_box(list: InstructionsListWrapped, names: &mut Symbols) -> Box<Self> { Box::new(Self::from_list(unwrap(list), names)) }
-    fn unwrap_box(list: Box<Self>, names: &mut [(String, u32)]) -> InstructionsListWrapped { Rc::new(RefCell::new(list.into_list(names))) }
-    fn from_list(list: InstructionsList, names: &mut Symbols) -> Self { Self(list.into_iter().map(|w|OwnedInstruction::from_instruction(w, names)).collect()) }
-    fn into_list(self, names: &mut [(String, u32)]) -> InstructionsList { self.0.into_iter().map(|w|w.into_instruction(names)).collect() }
+impl<N: Operand> OwnedBody<N> {
+    fn take_box(list: InstructionsListWrapped, names: &mut N::Table) -> Box<Self> { Box::new(Self::from_list(unwrap(list), names)) }
+    fn unwrap_box(list: Box<Self>, names: &mut N::Table) -> InstructionsListWrapped { Rc::new(RefCell::new(list.into_list(names))) }
+    fn from_list(list: InstructionsList, names: &mut N::Table) -> Self { Self(list.into_iter().map(|w|OwnedInstruction::from_instruction(w, names)).collect()) }
+    fn into_list(self, names: &mut N::Table) -> InstructionsList { self.0.into_iter().map(|w|w.into_instruction(names)).collect() }
 }
-#[derive(Debug)]
-enum OwnedInstruction {
+#[derive(Clone, Debug)]
+enum OwnedInstruction<N: Operand> {
     Nop,
-    Local { name: Symbol, ty: Box<WasmType> },
-    GlobalGet(Symbol),
-    GlobalSet(Symbol),
-    LocalGet(Symbol),
-    LocalSet(Symbol),
-    Call(Symbol),
-    CallRef(Symbol),
-    CallIndirect { table: Symbol, signature: Symbol },
+    Local { name: N, ty: Box<WasmType> },
+    GlobalGet(N),
+    GlobalSet(N),
+    LocalGet(N),
+    LocalSet(N),
+    Call(N),
+    CallRef(N),
+    CallIndirect { table: N, signature: N },
     I32Const(i32),
     I64Const(i64),
     F32Const(f32),
@@ -175,77 +201,77 @@ enum OwnedInstruction {
     F64ReinterpretI64,
     I31GetS,
     I31GetU,
-    I32Store(Option<Symbol>),
-    I64Store(Option<Symbol>),
-    F32Store(Option<Symbol>),
-    F64Store(Option<Symbol>),
-    I32Store8(Option<Symbol>),
-    I32Store16(Option<Symbol>),
-    I64Store8(Option<Symbol>),
-    I64Store16(Option<Symbol>),
-    I64Store32(Option<Symbol>),
-    I32Load(Option<Symbol>),
-    I64Load(Option<Symbol>),
-    F32Load(Option<Symbol>),
-    F64Load(Option<Symbol>),
-    I32Load8S(Option<Symbol>),
-    I32Load8U(Option<Symbol>),
-    I32Load16S(Option<Symbol>),
-    I32Load16U(Option<Symbol>),
-    I64Load8S(Option<Symbol>),
-    I64Load8U(Option<Symbol>),
-    I64Load16S(Option<Symbol>),
-    I64Load16U(Option<Symbol>),
-    I64Load32S(Option<Symbol>),
-    I64Load32U(Option<Symbol>),
-    StructNew(Symbol),
-    StructGet(Symbol, Symbol),
-    StructSet(Symbol, Symbol),
-    ArrayNew(Symbol),
-    ArrayNewFixed(Symbol, u16),
+    I32Store(Option<N>),
+    I64Store(Option<N>),
+    F32Store(Option<N>),
+    F64Store(Option<N>),
+    I32Store8(Option<N>),
+    I32Store16(Option<N>),
+    I64Store8(Option<N>),
+    I64Store16(Option<N>),
+    I64Store32(Option<N>),
+    I32Load(Option<N>),
+    I64Load(Option<N>),
+    F32Load(Option<N>),
+    F64Load(Option<N>),
+    I32Load8S(Option<N>),
+    I32Load8U(Option<N>),
+    I32Load16S(Option<N>),
+    I32Load16U(Option<N>),
+    I64Load8S(Option<N>),
+    I64Load8U(Option<N>),
+    I64Load16S(Option<N>),
+    I64Load16U(Option<N>),
+    I64Load32S(Option<N>),
+    I64Load32U(Option<N>),
+    StructNew(N),
+    StructGet(N, N),
+    StructSet(N, N),
+    ArrayNew(N),
+    ArrayNewFixed(N, u16),
     ArrayLen,
-    ArrayGet(Symbol),
-    ArrayGetU(Symbol),
-    ArraySet(Symbol),
-    ArrayCopy(Symbol, Symbol),
-    ArrayFill(Symbol),
+    ArrayGet(N),
+    ArrayGetU(N),
+    ArraySet(N),
+    ArrayCopy(N, N),
+    ArrayFill(N),
     RefNull(WasmType),
     RefCast(WasmType),
     RefTest(WasmType),
     RefAsNonNull,
-    Ref(Symbol),
-    RefFunc(Symbol),
-    Type(Symbol),
+    Ref(N),
+    RefFunc(N),
+    Type(N),
     Return,
-    ReturnCall(Symbol),
-    Block { label: Symbol, signature: Box<Signature>, instructions: Box<OwnedBody> },
-    Loop { label: Symbol, instructions: Box<OwnedBody> },
-    If { then: Box<OwnedBody>, r#else: Option<Box<OwnedBody>> },
-    BrIf(Symbol),
-    Br(Symbol),
+    ReturnCall(N),
+    Block { label: N, signature: Box<Signature>, instructions: Box<OwnedBody<N>> },
+    Loop { label: N, instructions: Box<OwnedBody<N>> },
+    If { then: Box<OwnedBody<N>>, r#else: Option<Box<OwnedBody<N>>> },
+    BrIf(N),
+    Br(N),
     Empty,
     Log,
     Identifier(Box<str>),
     Drop,
-    LocalTee(Symbol),
+    LocalTee(N),
     RefI31,
-    Throw(Symbol),
-    Try { try_block: Box<OwnedBody>, catches: Vec<(Symbol, Box<OwnedBody>)>, catch_all: Option<Box<OwnedBody>> },
+    Throw(N),
+    Try { try_block: Box<OwnedBody<N>>, catches: Vec<(N, Box<OwnedBody<N>>)>, catch_all: Option<Box<OwnedBody<N>>> },
     RefEq,
 }
 
-impl OwnedInstruction {
-    fn from_instruction(instruction: W, names: &mut Symbols) -> Self {
+impl<N: Operand> OwnedInstruction<N> {
+    fn from_instruction(instruction: W, names: &mut N::Table) -> Self {
         match instruction {
             W::Nop => Self::Nop,
-            W::Local { name, ty } => Self::Local { name: names.intern(name), ty: ty },
-            W::GlobalGet(v0) => Self::GlobalGet(names.intern(v0)),
-            W::GlobalSet(v0) => Self::GlobalSet(names.intern(v0)),
-            W::LocalGet(v0) => Self::LocalGet(names.intern(v0)),
-            W::LocalSet(v0) => Self::LocalSet(names.intern(v0)),
-            W::Call(v0) => Self::Call(names.intern(v0)),
-            W::CallRef(v0) => Self::CallRef(names.intern(v0)),
-            W::CallIndirect { table, signature } => Self::CallIndirect { table: names.intern(table), signature: names.intern(signature) },
+            W::Local { name, ty } => Self::Local { name: N::intern(name, names), ty: ty },
+            W::GlobalGet(v0) => Self::GlobalGet(N::intern(v0, names)),
+            W::GlobalSet(v0) => Self::GlobalSet(N::intern(v0, names)),
+            W::LocalGet(v0) => Self::LocalGet(N::intern(v0, names)),
+            W::LocalSet(v0) => Self::LocalSet(N::intern(v0, names)),
+            W::Call(v0) => Self::Call(N::intern(v0, names)),
+            W::CallRef(v0) => Self::CallRef(N::intern(v0, names)),
+            W::CallIndirect { table, signature } => Self::CallIndirect { table: N::intern(table, names), signature: N::intern(signature, names) },
             W::I32Const(v0) => Self::I32Const(v0),
             W::I64Const(v0) => Self::I64Const(v0),
             W::F32Const(v0) => Self::F32Const(v0),
@@ -355,76 +381,76 @@ impl OwnedInstruction {
             W::F64ReinterpretI64 => Self::F64ReinterpretI64,
             W::I31GetS => Self::I31GetS,
             W::I31GetU => Self::I31GetU,
-            W::I32Store(v0) => Self::I32Store(v0.map(|name| names.intern(name))),
-            W::I64Store(v0) => Self::I64Store(v0.map(|name| names.intern(name))),
-            W::F32Store(v0) => Self::F32Store(v0.map(|name| names.intern(name))),
-            W::F64Store(v0) => Self::F64Store(v0.map(|name| names.intern(name))),
-            W::I32Store8(v0) => Self::I32Store8(v0.map(|name| names.intern(name))),
-            W::I32Store16(v0) => Self::I32Store16(v0.map(|name| names.intern(name))),
-            W::I64Store8(v0) => Self::I64Store8(v0.map(|name| names.intern(name))),
-            W::I64Store16(v0) => Self::I64Store16(v0.map(|name| names.intern(name))),
-            W::I64Store32(v0) => Self::I64Store32(v0.map(|name| names.intern(name))),
-            W::I32Load(v0) => Self::I32Load(v0.map(|name| names.intern(name))),
-            W::I64Load(v0) => Self::I64Load(v0.map(|name| names.intern(name))),
-            W::F32Load(v0) => Self::F32Load(v0.map(|name| names.intern(name))),
-            W::F64Load(v0) => Self::F64Load(v0.map(|name| names.intern(name))),
-            W::I32Load8S(v0) => Self::I32Load8S(v0.map(|name| names.intern(name))),
-            W::I32Load8U(v0) => Self::I32Load8U(v0.map(|name| names.intern(name))),
-            W::I32Load16S(v0) => Self::I32Load16S(v0.map(|name| names.intern(name))),
-            W::I32Load16U(v0) => Self::I32Load16U(v0.map(|name| names.intern(name))),
-            W::I64Load8S(v0) => Self::I64Load8S(v0.map(|name| names.intern(name))),
-            W::I64Load8U(v0) => Self::I64Load8U(v0.map(|name| names.intern(name))),
-            W::I64Load16S(v0) => Self::I64Load16S(v0.map(|name| names.intern(name))),
-            W::I64Load16U(v0) => Self::I64Load16U(v0.map(|name| names.intern(name))),
-            W::I64Load32S(v0) => Self::I64Load32S(v0.map(|name| names.intern(name))),
-            W::I64Load32U(v0) => Self::I64Load32U(v0.map(|name| names.intern(name))),
-            W::StructNew(v0) => Self::StructNew(names.intern(v0)),
-            W::StructGet(v0, v1) => Self::StructGet(names.intern(v0), names.intern(v1)),
-            W::StructSet(v0, v1) => Self::StructSet(names.intern(v0), names.intern(v1)),
-            W::ArrayNew(v0) => Self::ArrayNew(names.intern(v0)),
-            W::ArrayNewFixed(v0, v1) => Self::ArrayNewFixed(names.intern(v0), v1),
+            W::I32Store(v0) => Self::I32Store(v0.map(|name| N::intern(name, names))),
+            W::I64Store(v0) => Self::I64Store(v0.map(|name| N::intern(name, names))),
+            W::F32Store(v0) => Self::F32Store(v0.map(|name| N::intern(name, names))),
+            W::F64Store(v0) => Self::F64Store(v0.map(|name| N::intern(name, names))),
+            W::I32Store8(v0) => Self::I32Store8(v0.map(|name| N::intern(name, names))),
+            W::I32Store16(v0) => Self::I32Store16(v0.map(|name| N::intern(name, names))),
+            W::I64Store8(v0) => Self::I64Store8(v0.map(|name| N::intern(name, names))),
+            W::I64Store16(v0) => Self::I64Store16(v0.map(|name| N::intern(name, names))),
+            W::I64Store32(v0) => Self::I64Store32(v0.map(|name| N::intern(name, names))),
+            W::I32Load(v0) => Self::I32Load(v0.map(|name| N::intern(name, names))),
+            W::I64Load(v0) => Self::I64Load(v0.map(|name| N::intern(name, names))),
+            W::F32Load(v0) => Self::F32Load(v0.map(|name| N::intern(name, names))),
+            W::F64Load(v0) => Self::F64Load(v0.map(|name| N::intern(name, names))),
+            W::I32Load8S(v0) => Self::I32Load8S(v0.map(|name| N::intern(name, names))),
+            W::I32Load8U(v0) => Self::I32Load8U(v0.map(|name| N::intern(name, names))),
+            W::I32Load16S(v0) => Self::I32Load16S(v0.map(|name| N::intern(name, names))),
+            W::I32Load16U(v0) => Self::I32Load16U(v0.map(|name| N::intern(name, names))),
+            W::I64Load8S(v0) => Self::I64Load8S(v0.map(|name| N::intern(name, names))),
+            W::I64Load8U(v0) => Self::I64Load8U(v0.map(|name| N::intern(name, names))),
+            W::I64Load16S(v0) => Self::I64Load16S(v0.map(|name| N::intern(name, names))),
+            W::I64Load16U(v0) => Self::I64Load16U(v0.map(|name| N::intern(name, names))),
+            W::I64Load32S(v0) => Self::I64Load32S(v0.map(|name| N::intern(name, names))),
+            W::I64Load32U(v0) => Self::I64Load32U(v0.map(|name| N::intern(name, names))),
+            W::StructNew(v0) => Self::StructNew(N::intern(v0, names)),
+            W::StructGet(v0, v1) => Self::StructGet(N::intern(v0, names), N::intern(v1, names)),
+            W::StructSet(v0, v1) => Self::StructSet(N::intern(v0, names), N::intern(v1, names)),
+            W::ArrayNew(v0) => Self::ArrayNew(N::intern(v0, names)),
+            W::ArrayNewFixed(v0, v1) => Self::ArrayNewFixed(N::intern(v0, names), v1),
             W::ArrayLen => Self::ArrayLen,
-            W::ArrayGet(v0) => Self::ArrayGet(names.intern(v0)),
-            W::ArrayGetU(v0) => Self::ArrayGetU(names.intern(v0)),
-            W::ArraySet(v0) => Self::ArraySet(names.intern(v0)),
-            W::ArrayCopy(v0, v1) => Self::ArrayCopy(names.intern(v0), names.intern(v1)),
-            W::ArrayFill(v0) => Self::ArrayFill(names.intern(v0)),
+            W::ArrayGet(v0) => Self::ArrayGet(N::intern(v0, names)),
+            W::ArrayGetU(v0) => Self::ArrayGetU(N::intern(v0, names)),
+            W::ArraySet(v0) => Self::ArraySet(N::intern(v0, names)),
+            W::ArrayCopy(v0, v1) => Self::ArrayCopy(N::intern(v0, names), N::intern(v1, names)),
+            W::ArrayFill(v0) => Self::ArrayFill(N::intern(v0, names)),
             W::RefNull(v0) => Self::RefNull(v0),
             W::RefCast(v0) => Self::RefCast(v0),
             W::RefTest(v0) => Self::RefTest(v0),
             W::RefAsNonNull => Self::RefAsNonNull,
-            W::Ref(v0) => Self::Ref(names.intern(v0)),
-            W::RefFunc(v0) => Self::RefFunc(names.intern(v0)),
-            W::Type(v0) => Self::Type(names.intern(v0)),
+            W::Ref(v0) => Self::Ref(N::intern(v0, names)),
+            W::RefFunc(v0) => Self::RefFunc(N::intern(v0, names)),
+            W::Type(v0) => Self::Type(N::intern(v0, names)),
             W::Return => Self::Return,
-            W::ReturnCall(v0) => Self::ReturnCall(names.intern(v0)),
-            W::Block { label, signature, instructions } => Self::Block { label: names.intern(label), signature: signature, instructions: OwnedBody::take_box(instructions, names) },
-            W::Loop { label, instructions } => Self::Loop { label: names.intern(label), instructions: OwnedBody::take_box(instructions, names) },
+            W::ReturnCall(v0) => Self::ReturnCall(N::intern(v0, names)),
+            W::Block { label, signature, instructions } => Self::Block { label: N::intern(label, names), signature: signature, instructions: OwnedBody::take_box(instructions, names) },
+            W::Loop { label, instructions } => Self::Loop { label: N::intern(label, names), instructions: OwnedBody::take_box(instructions, names) },
             W::If { then, r#else } => Self::If { then: OwnedBody::take_box(then, names), r#else: r#else.map(|body| OwnedBody::take_box(body, names)) },
-            W::BrIf(v0) => Self::BrIf(names.intern(v0)),
-            W::Br(v0) => Self::Br(names.intern(v0)),
+            W::BrIf(v0) => Self::BrIf(N::intern(v0, names)),
+            W::Br(v0) => Self::Br(N::intern(v0, names)),
             W::Empty => Self::Empty,
             W::Log => Self::Log,
             W::Identifier(v0) => Self::Identifier(v0.into_boxed_str()),
             W::Drop => Self::Drop,
-            W::LocalTee(v0) => Self::LocalTee(names.intern(v0)),
+            W::LocalTee(v0) => Self::LocalTee(N::intern(v0, names)),
             W::RefI31 => Self::RefI31,
-            W::Throw(v0) => Self::Throw(names.intern(v0)),
-            W::Try { try_block, catches, catch_all } => Self::Try { try_block: OwnedBody::take_box(try_block, names), catches: catches.into_iter().map(|(tag, list)| (names.intern(tag), OwnedBody::take_box(list, names))).collect(), catch_all: catch_all.map(|body| OwnedBody::take_box(body, names)) },
+            W::Throw(v0) => Self::Throw(N::intern(v0, names)),
+            W::Try { try_block, catches, catch_all } => Self::Try { try_block: OwnedBody::take_box(try_block, names), catches: catches.into_iter().map(|(tag, list)| (N::intern(tag, names), OwnedBody::take_box(list, names))).collect(), catch_all: catch_all.map(|body| OwnedBody::take_box(body, names)) },
             W::RefEq => Self::RefEq,
         }
     }
-    fn into_instruction(self, names: &mut [(String, u32)]) -> W {
+    fn into_instruction(self, names: &mut N::Table) -> W {
         match self {
             Self::Nop => W::Nop,
-            Self::Local { name, ty } => W::Local { name: restore(name, names), ty: ty },
-            Self::GlobalGet(v0) => W::GlobalGet(restore(v0, names)),
-            Self::GlobalSet(v0) => W::GlobalSet(restore(v0, names)),
-            Self::LocalGet(v0) => W::LocalGet(restore(v0, names)),
-            Self::LocalSet(v0) => W::LocalSet(restore(v0, names)),
-            Self::Call(v0) => W::Call(restore(v0, names)),
-            Self::CallRef(v0) => W::CallRef(restore(v0, names)),
-            Self::CallIndirect { table, signature } => W::CallIndirect { table: restore(table, names), signature: restore(signature, names) },
+            Self::Local { name, ty } => W::Local { name: N::restore(name, names), ty: ty },
+            Self::GlobalGet(v0) => W::GlobalGet(N::restore(v0, names)),
+            Self::GlobalSet(v0) => W::GlobalSet(N::restore(v0, names)),
+            Self::LocalGet(v0) => W::LocalGet(N::restore(v0, names)),
+            Self::LocalSet(v0) => W::LocalSet(N::restore(v0, names)),
+            Self::Call(v0) => W::Call(N::restore(v0, names)),
+            Self::CallRef(v0) => W::CallRef(N::restore(v0, names)),
+            Self::CallIndirect { table, signature } => W::CallIndirect { table: N::restore(table, names), signature: N::restore(signature, names) },
             Self::I32Const(v0) => W::I32Const(v0),
             Self::I64Const(v0) => W::I64Const(v0),
             Self::F32Const(v0) => W::F32Const(v0),
@@ -534,65 +560,66 @@ impl OwnedInstruction {
             Self::F64ReinterpretI64 => W::F64ReinterpretI64,
             Self::I31GetS => W::I31GetS,
             Self::I31GetU => W::I31GetU,
-            Self::I32Store(v0) => W::I32Store(v0.map(|name| restore(name, names))),
-            Self::I64Store(v0) => W::I64Store(v0.map(|name| restore(name, names))),
-            Self::F32Store(v0) => W::F32Store(v0.map(|name| restore(name, names))),
-            Self::F64Store(v0) => W::F64Store(v0.map(|name| restore(name, names))),
-            Self::I32Store8(v0) => W::I32Store8(v0.map(|name| restore(name, names))),
-            Self::I32Store16(v0) => W::I32Store16(v0.map(|name| restore(name, names))),
-            Self::I64Store8(v0) => W::I64Store8(v0.map(|name| restore(name, names))),
-            Self::I64Store16(v0) => W::I64Store16(v0.map(|name| restore(name, names))),
-            Self::I64Store32(v0) => W::I64Store32(v0.map(|name| restore(name, names))),
-            Self::I32Load(v0) => W::I32Load(v0.map(|name| restore(name, names))),
-            Self::I64Load(v0) => W::I64Load(v0.map(|name| restore(name, names))),
-            Self::F32Load(v0) => W::F32Load(v0.map(|name| restore(name, names))),
-            Self::F64Load(v0) => W::F64Load(v0.map(|name| restore(name, names))),
-            Self::I32Load8S(v0) => W::I32Load8S(v0.map(|name| restore(name, names))),
-            Self::I32Load8U(v0) => W::I32Load8U(v0.map(|name| restore(name, names))),
-            Self::I32Load16S(v0) => W::I32Load16S(v0.map(|name| restore(name, names))),
-            Self::I32Load16U(v0) => W::I32Load16U(v0.map(|name| restore(name, names))),
-            Self::I64Load8S(v0) => W::I64Load8S(v0.map(|name| restore(name, names))),
-            Self::I64Load8U(v0) => W::I64Load8U(v0.map(|name| restore(name, names))),
-            Self::I64Load16S(v0) => W::I64Load16S(v0.map(|name| restore(name, names))),
-            Self::I64Load16U(v0) => W::I64Load16U(v0.map(|name| restore(name, names))),
-            Self::I64Load32S(v0) => W::I64Load32S(v0.map(|name| restore(name, names))),
-            Self::I64Load32U(v0) => W::I64Load32U(v0.map(|name| restore(name, names))),
-            Self::StructNew(v0) => W::StructNew(restore(v0, names)),
-            Self::StructGet(v0, v1) => W::StructGet(restore(v0, names), restore(v1, names)),
-            Self::StructSet(v0, v1) => W::StructSet(restore(v0, names), restore(v1, names)),
-            Self::ArrayNew(v0) => W::ArrayNew(restore(v0, names)),
-            Self::ArrayNewFixed(v0, v1) => W::ArrayNewFixed(restore(v0, names), v1),
+            Self::I32Store(v0) => W::I32Store(v0.map(|name| N::restore(name, names))),
+            Self::I64Store(v0) => W::I64Store(v0.map(|name| N::restore(name, names))),
+            Self::F32Store(v0) => W::F32Store(v0.map(|name| N::restore(name, names))),
+            Self::F64Store(v0) => W::F64Store(v0.map(|name| N::restore(name, names))),
+            Self::I32Store8(v0) => W::I32Store8(v0.map(|name| N::restore(name, names))),
+            Self::I32Store16(v0) => W::I32Store16(v0.map(|name| N::restore(name, names))),
+            Self::I64Store8(v0) => W::I64Store8(v0.map(|name| N::restore(name, names))),
+            Self::I64Store16(v0) => W::I64Store16(v0.map(|name| N::restore(name, names))),
+            Self::I64Store32(v0) => W::I64Store32(v0.map(|name| N::restore(name, names))),
+            Self::I32Load(v0) => W::I32Load(v0.map(|name| N::restore(name, names))),
+            Self::I64Load(v0) => W::I64Load(v0.map(|name| N::restore(name, names))),
+            Self::F32Load(v0) => W::F32Load(v0.map(|name| N::restore(name, names))),
+            Self::F64Load(v0) => W::F64Load(v0.map(|name| N::restore(name, names))),
+            Self::I32Load8S(v0) => W::I32Load8S(v0.map(|name| N::restore(name, names))),
+            Self::I32Load8U(v0) => W::I32Load8U(v0.map(|name| N::restore(name, names))),
+            Self::I32Load16S(v0) => W::I32Load16S(v0.map(|name| N::restore(name, names))),
+            Self::I32Load16U(v0) => W::I32Load16U(v0.map(|name| N::restore(name, names))),
+            Self::I64Load8S(v0) => W::I64Load8S(v0.map(|name| N::restore(name, names))),
+            Self::I64Load8U(v0) => W::I64Load8U(v0.map(|name| N::restore(name, names))),
+            Self::I64Load16S(v0) => W::I64Load16S(v0.map(|name| N::restore(name, names))),
+            Self::I64Load16U(v0) => W::I64Load16U(v0.map(|name| N::restore(name, names))),
+            Self::I64Load32S(v0) => W::I64Load32S(v0.map(|name| N::restore(name, names))),
+            Self::I64Load32U(v0) => W::I64Load32U(v0.map(|name| N::restore(name, names))),
+            Self::StructNew(v0) => W::StructNew(N::restore(v0, names)),
+            Self::StructGet(v0, v1) => W::StructGet(N::restore(v0, names), N::restore(v1, names)),
+            Self::StructSet(v0, v1) => W::StructSet(N::restore(v0, names), N::restore(v1, names)),
+            Self::ArrayNew(v0) => W::ArrayNew(N::restore(v0, names)),
+            Self::ArrayNewFixed(v0, v1) => W::ArrayNewFixed(N::restore(v0, names), v1),
             Self::ArrayLen => W::ArrayLen,
-            Self::ArrayGet(v0) => W::ArrayGet(restore(v0, names)),
-            Self::ArrayGetU(v0) => W::ArrayGetU(restore(v0, names)),
-            Self::ArraySet(v0) => W::ArraySet(restore(v0, names)),
-            Self::ArrayCopy(v0, v1) => W::ArrayCopy(restore(v0, names), restore(v1, names)),
-            Self::ArrayFill(v0) => W::ArrayFill(restore(v0, names)),
+            Self::ArrayGet(v0) => W::ArrayGet(N::restore(v0, names)),
+            Self::ArrayGetU(v0) => W::ArrayGetU(N::restore(v0, names)),
+            Self::ArraySet(v0) => W::ArraySet(N::restore(v0, names)),
+            Self::ArrayCopy(v0, v1) => W::ArrayCopy(N::restore(v0, names), N::restore(v1, names)),
+            Self::ArrayFill(v0) => W::ArrayFill(N::restore(v0, names)),
             Self::RefNull(v0) => W::RefNull(v0),
             Self::RefCast(v0) => W::RefCast(v0),
             Self::RefTest(v0) => W::RefTest(v0),
             Self::RefAsNonNull => W::RefAsNonNull,
-            Self::Ref(v0) => W::Ref(restore(v0, names)),
-            Self::RefFunc(v0) => W::RefFunc(restore(v0, names)),
-            Self::Type(v0) => W::Type(restore(v0, names)),
+            Self::Ref(v0) => W::Ref(N::restore(v0, names)),
+            Self::RefFunc(v0) => W::RefFunc(N::restore(v0, names)),
+            Self::Type(v0) => W::Type(N::restore(v0, names)),
             Self::Return => W::Return,
-            Self::ReturnCall(v0) => W::ReturnCall(restore(v0, names)),
-            Self::Block { label, signature, instructions } => W::Block { label: restore(label, names), signature: signature, instructions: OwnedBody::unwrap_box(instructions, names) },
-            Self::Loop { label, instructions } => W::Loop { label: restore(label, names), instructions: OwnedBody::unwrap_box(instructions, names) },
+            Self::ReturnCall(v0) => W::ReturnCall(N::restore(v0, names)),
+            Self::Block { label, signature, instructions } => W::Block { label: N::restore(label, names), signature: signature, instructions: OwnedBody::unwrap_box(instructions, names) },
+            Self::Loop { label, instructions } => W::Loop { label: N::restore(label, names), instructions: OwnedBody::unwrap_box(instructions, names) },
             Self::If { then, r#else } => W::If { then: OwnedBody::unwrap_box(then, names), r#else: r#else.map(|body| OwnedBody::unwrap_box(body, names)) },
-            Self::BrIf(v0) => W::BrIf(restore(v0, names)),
-            Self::Br(v0) => W::Br(restore(v0, names)),
+            Self::BrIf(v0) => W::BrIf(N::restore(v0, names)),
+            Self::Br(v0) => W::Br(N::restore(v0, names)),
             Self::Empty => W::Empty,
             Self::Log => W::Log,
             Self::Identifier(v0) => W::Identifier(v0.into_string()),
             Self::Drop => W::Drop,
-            Self::LocalTee(v0) => W::LocalTee(restore(v0, names)),
+            Self::LocalTee(v0) => W::LocalTee(N::restore(v0, names)),
             Self::RefI31 => W::RefI31,
-            Self::Throw(v0) => W::Throw(restore(v0, names)),
-            Self::Try { try_block, catches, catch_all } => W::Try { try_block: OwnedBody::unwrap_box(try_block, names), catches: catches.into_iter().map(|(tag, list)| (restore(tag, names), OwnedBody::unwrap_box(list, names))).collect(), catch_all: catch_all.map(|body| OwnedBody::unwrap_box(body, names)) },
+            Self::Throw(v0) => W::Throw(N::restore(v0, names)),
+            Self::Try { try_block, catches, catch_all } => W::Try { try_block: OwnedBody::unwrap_box(try_block, names), catches: catches.into_iter().map(|(tag, list)| (N::restore(tag, names), OwnedBody::unwrap_box(list, names))).collect(), catch_all: catch_all.map(|body| OwnedBody::unwrap_box(body, names)) },
             Self::RefEq => W::RefEq,
         }
     }
 }
 
-const _: () = assert!(std::mem::size_of::<OwnedInstruction>() <= 48);
+const _: () = assert!(std::mem::size_of::<OwnedInstruction<String>>() <= 56);
+const _: () = assert!(std::mem::size_of::<OwnedInstruction<Symbol>>() <= 48);

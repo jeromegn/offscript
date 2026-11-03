@@ -102,8 +102,8 @@ struct Facts {
     callees: Vec<usize>,
 }
 
-/// Locations survive until patching: marking changes constants and prologues,
-/// never the instruction lists that contain closure creation sites.
+/// Exact locations captured by the graph scan. Patch them before receiver
+/// prologues or other transforms can shift those instruction positions.
 struct CreationSite {
     list: tarnik_ast::InstructionsListWrapped,
     at: usize,
@@ -307,13 +307,13 @@ pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
 /// The function that runs for a code-table entry: `call_arguments` turns an
 /// eligible function into an adapter that dispatches to `fs_scalar_body_*`,
 /// which holds the original body.
-fn executed(module: &WatModule, name: &str) -> Option<String> {
+fn executed(graph: &Graph, name: &str) -> Option<String> {
     let bare = name.trim_start_matches('$');
     let scalar = format!("fs_scalar_body_{bare}");
-    if module.get_function(&scalar).is_some() {
+    if graph.index.contains_key(&format!("${scalar}")) {
         Some(scalar)
     } else {
-        module.get_function(bare).map(|_| bare.to_owned())
+        graph.index.contains_key(&format!("${bare}")).then(||bare.to_owned())
     }
 }
 
@@ -364,8 +364,7 @@ pub(crate) fn mark(
     // built-ins created by a runtime's install code: one walk.
     let mut sites: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
-    // The functions holding sites: only they are changed (a module's
-    // functions may be shared with another until one changes).
+    // The graph also keeps exact creation locations and receiver/return facts.
     let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, base != 0));
     for own in &graph.facts {
         for site in &own.sites {
@@ -391,7 +390,7 @@ pub(crate) fn mark(
             .and_then(|index| entries.get(index));
         // One strictness per body: the receiver conversion depends on it.
         let Some(body) = name
-            .and_then(|name| executed(module, name))
+            .and_then(|name| executed(&graph, name))
             .filter(|_| constants.len() == 1)
         else {
             stats.protocol += 1;
@@ -416,7 +415,7 @@ pub(crate) fn mark(
         let body = usize::try_from(*code)
             .ok()
             .and_then(|index| entries.get(index))
-            .and_then(|name| executed(module, name));
+            .and_then(|name| executed(&graph, name));
         *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
         if *plain {
             counted.insert(body.unwrap());
@@ -499,6 +498,10 @@ fn direct_targets(
     base: usize,
     marks: &BTreeMap<i32, i32>,
 ) -> HashMap<i32, (i32, String)> {
+    // A failed WatModule lookup scans every function to accommodate legacy
+    // in-place renames. This pass has just captured the actual names; do not
+    // pay that fallback once for every non-scalar table entry.
+    let defined: std::collections::HashSet<_> = module.all_functions().into_iter().map(|f|f.name.as_str()).collect();
     let mut by_name: HashMap<String, Vec<(i32, String)>> = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
         let Ok(code) = i32::try_from(index + base) else { continue };
@@ -508,7 +511,7 @@ fn direct_targets(
         let bare = entry.trim_start_matches('$');
         let body = format!("fs_scalar_body_{bare}");
         let Some((name, number)) = bare.rsplit_once('-') else { continue };
-        if number.parse::<u32>().is_err() || module.get_function(&body).is_none() {
+        if number.parse::<u32>().is_err() || !defined.contains(body.as_str()) {
             continue;
         }
         by_name.entry(name.to_owned()).or_default().push((code, body));

@@ -2232,7 +2232,8 @@ fn emit_unit(
                 .sum::<usize>()
                 >= RELEASE_INSTRUCTIONS;
         match crate::timings::time("encode", || {
-            crate::encode::encode(&printed.declarations, &printed.functions, &segments, release)
+            if text { crate::encode::encode(&printed.declarations, &printed.functions, &segments, release) }
+            else { crate::encode::encode_consuming_stream(&printed.declarations, &printed.functions, &segments, release) }
         }) {
             Ok(bytes) => wasm = Some(bytes),
             // Bodies freed in encoding cannot be printed.
