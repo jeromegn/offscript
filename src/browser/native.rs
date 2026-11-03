@@ -1,11 +1,9 @@
 //! Checked native UI lowering. Scalars and host tokens never pass through JS boxes.
 //! Only captured bindings get typed GC cells; closures retain their actual free cells.
 use anyhow::{Context, Result, bail, ensure};
-use jawsm::WasmTranslator;
+use ferroscript::target::typescript::{Checker, Kind, Node, NodeFlags, P, SourceFile, TypeFlags};
+use ferroscript::target::{self, JavascriptOptions, Translation};
 use std::collections::{BTreeMap, BTreeSet};
-use tsrs_ast::{Kind, Node, NodeFlags, SourceFile};
-use tsrs_checker::{Checker, TypeFlags};
-use tsrs_core::P;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Ty {
@@ -202,7 +200,7 @@ struct Value {
 }
 struct Compiler<'a> {
     checker: &'a mut Checker,
-    translator: &'a mut WasmTranslator,
+    translator: &'a mut Translation,
     analysis: Analysis,
     aliases: BTreeMap<String, P<Node>>,
     resolving: BTreeSet<String>,
@@ -480,7 +478,7 @@ impl Compiler<'_> {
         let id = if let Some((id, _, _)) = self.literals.get(s) {
             *id
         } else {
-            let (offset, length) = self.translator.insert_data_string(s);
+            let (offset, length) = self.translator.insert_string(s);
             self.literals.insert(s.into(), (next, offset, length));
             next
         };
@@ -1905,8 +1903,8 @@ fn event_delivery(c: &Compiler<'_>) -> String {
     }
     code
 }
-fn imports(translator: &mut WasmTranslator) {
-    use tarnik_ast::WasmType as T;
+fn imports(translator: &mut Translation) {
+    use ferroscript::target::wat::WasmType as T;
     for (name, args, result) in [
         ("create_element", vec![T::I32, T::I32], T::I64),
         ("create_text_node", vec![T::I32, T::I32], T::I64),
@@ -1945,18 +1943,19 @@ fn imports(translator: &mut WasmTranslator) {
         ("last_error", vec![], T::I32),
         ("request_animation_frame", vec![], T::I32),
     ] {
-        super::import(&mut translator.module, name, args, Some(result));
+        super::import(translator.module(), name, args, Some(result));
     }
 }
-pub(crate) fn compile_checked(
-    checked: &crate::frontend::Checked,
+pub(super) fn compile_checked(
+    compiler: &target::Compiler,
+    file: P<SourceFile>,
     checker: &mut Checker,
-) -> Result<crate::Artifact> {
-    let mut translator = crate::backend::start("")?;
+) -> Result<ferroscript::Artifact> {
+    let mut translator = compiler.translate_without_scripts(JavascriptOptions::default())?;
     let at = std::time::Instant::now();
-    super::install_boundary(&mut translator)?;
+    translator.install_host_boundary(super::CONSOLE)?;
     imports(&mut translator);
-    let analysis = analyze(checked.file, checker);
+    let analysis = analyze(file, checker);
     for decl in analysis.decls.values() {
         ensure!(
             !["ui", "console", "Math", "String"].contains(&decl.name.text()),
@@ -1964,7 +1963,7 @@ pub(crate) fn compile_checked(
         );
     }
     let mut aliases = BTreeMap::new();
-    for &node in checked.file.get().statements().get().nodes() {
+    for &node in file.get().statements().get().nodes() {
         if node.kind() == Kind::TypeAliasDeclaration {
             let a = node.as_type_alias_declaration();
             ensure!(
@@ -1994,8 +1993,8 @@ pub(crate) fn compile_checked(
     assert_eq!(c.sig(vec![Ty::Event], Ty::Void), 0);
     assert_eq!(c.sig(vec![Ty::Number], Ty::Void), 1);
     assert_eq!(c.sig(vec![], Ty::Void), 2);
-    let mut emitter = Emitter::new(&mut c, checked.file.to_bits(), 2, BTreeMap::new())?;
-    let body = emitter.block(checked.file.get().statements().get().nodes())?;
+    let mut emitter = Emitter::new(&mut c, file.to_bits(), 2, BTreeMap::new())?;
+    let body = emitter.block(file.get().statements().get().nodes())?;
     let main = emitter.finish("nui_main", &body);
     c.functions.push(main);
     let mut helpers = native_helpers(&mut c);
@@ -2065,15 +2064,10 @@ pub(crate) fn compile_checked(
     let fragment = fragment.replace("NUI_LITERAL_INITIALIZERS", &literal_init);
     drop(c);
     super::phase("Native UI lowering + bindings", at);
-    let artifact = crate::backend::finish_with_wat(
-        translator,
-        crate::JavascriptOptions::default(),
-        |_| Ok(()),
-        |wat| {
-            let end = wat.rfind(')').context("module terminator missing")?;
-            wat.insert_str(end, &fragment);
-            Ok(())
-        },
-    )?;
+    let artifact = translator.finish_with_text(|wat| {
+        let end = wat.rfind(')').context("module terminator missing")?;
+        wat.insert_str(end, &fragment);
+        Ok(())
+    })?;
     Ok(artifact)
 }

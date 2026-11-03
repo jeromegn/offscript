@@ -94,7 +94,7 @@ mod transport_tests {
 }
 
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
-    super::install_boundary(translator)?;
+    super::install_boundary(translator, "bowser_console_v1")?;
     let m = &mut translator.module;
     // Reused 64 KiB request/reply slots; inbound buffers grow only on demand.
     // Codecs allocate guest strings, never a host pointer into a GC object.
