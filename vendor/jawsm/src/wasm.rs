@@ -17198,6 +17198,18 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_pinned_values: anyref = null;
         static mut fs_regexp_pinned_getters: anyref = null;
         static mut fs_regexp_pinned_indices: anyref = null;
+        // The symbol-keyed cells it pins (fs_regexp_protect_symbols) and
+        // %RegExp.prototype%.constructor, for the String methods' dispatch
+        // and SpeciesConstructor.
+        static mut fs_regexp_symbol_protector: i32 = 0;
+        static mut fs_regexp_symbol_maps: anyref = null;
+        static mut fs_regexp_symbol_entries: anyref = null;
+        static mut fs_regexp_symbol_cells: anyref = null;
+        static mut fs_regexp_symbol_values: anyref = null;
+        static mut fs_regexp_symbol_getters: anyref = null;
+        static mut fs_regexp_symbol_indices: anyref = null;
+        static mut fs_regexp_constructor_cell: anyref = null;
+        static mut fs_regexp_constructor_index: i32 = 0;
         // What the engine's four subject buffers hold, created on first use:
         // per buffer, the String copied into it (null for a literal) and its
         // flat units (null for a literal) in fs_regex_held_refs[2b], [2b + 1],
@@ -17817,9 +17829,7 @@ pub fn generate_module() -> WatModule {
         // code can observe: a fresh %RegExp% whose exec is the builtin. One
         // leftmost search from q replaces the sticky attempts at q, q + 1,
         // ..., which fail until the position the search finds.
-        fn fs_regexp_split(splitter: anyref, text: anyref, limit_value: anyref) -> Array {
-            let record: RegExpRecord = fs_regexp_record_of(splitter) as RegExpRecord;
-            let limit: f64 = (limit_value as Number).value;
+        fn fs_regexp_split(record: RegExpRecord, text: anyref, limit: f64) -> Array {
             let size: i32 = fs_regex_string_length(text);
             let unicode: i32 = (record.bits & 96) != 0;
             let result: Array = create_array(0);
@@ -18422,8 +18432,13 @@ pub fn generate_module() -> WatModule {
 
         fn RegExp_match(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_regexp_match_method(this, first_argument_or_null(arguments));
+        }
+
+        // RegExp.prototype[@@match] with R = `this`.
+        fn fs_regexp_match_method(this: anyref, string: anyref) -> anyref {
             fs_regexp_require_object(this);
-            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let text: anyref = fs_regex_to_string(string);
             let bits: i32 = fs_regexp_fast_bits(this);
             let unicode: i32 = 0;
             if bits >= 0 {
@@ -18462,8 +18477,28 @@ pub fn generate_module() -> WatModule {
 
         fn RegExp_search(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_regexp_search_method(this, first_argument_or_null(arguments));
+        }
+
+        // RegExp.prototype[@@search] with R = `this`.
+        fn fs_regexp_search_method(this: anyref, string: anyref) -> anyref {
             fs_regexp_require_object(this);
-            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let text: anyref = fs_regex_to_string(string);
+            let bits: i32 = fs_regexp_fast_bits(this);
+            if bits >= 0 {
+                // For a plain RegExp with a writable lastIndex, every Set
+                // below succeeds and the last restores the previous value,
+                // and the builtin exec starts at 0: one run from 0, without
+                // a match array or lastIndex writes.
+                let cell: Nullable<Property> = fs_regexp_last_index_cell(this);
+                if !ref_test!(cell, null) {
+                    if ((cell as Property).flags & PROPERTY_WRITABLE) != 0 {
+                        let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                        if fs_regex_run(record, text, 0, (bits & 128) != 0) == 0 { return new_number(-1 as f64); }
+                        return new_number(fs_regex_capture(0) as f64);
+                    }
+                }
+            }
             let previous: anyref = get_property_value(this, data!("lastIndex"));
             let zero: Number = new_number(0.0);
             if fs_same_value(previous, zero) == 0 { fs_regex_put(this, data!("lastIndex"), zero); }
@@ -18476,31 +18511,68 @@ pub fn generate_module() -> WatModule {
 
         fn RegExp_split(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_regexp_split_method(this, first_argument_or_null(arguments), second_argument_or_null(arguments));
+        }
+
+        // RegExp.prototype[@@split] with R = `this`.
+        fn fs_regexp_split_method(this: anyref, string: anyref, limit_arg: anyref) -> anyref {
             fs_regexp_require_object(this);
-            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
-            let limit_arg: anyref = second_argument_or_null(arguments);
-            let constructor: anyref = fs_regex_species_constructor(this);
-            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
-            let unicode: i32 = fs_regex_full_unicode(flags);
-            let new_flags: anyref = flags;
-            if fs_regex_has_code(flags, 121) == 0 { new_flags = add_strings(ToString(flags), create_string_from_array("y")); }
-            let splitter: anyref = fs_regex_construct(constructor, this, new_flags);
+            let text: anyref = fs_regex_to_string(string);
+            let constructor: anyref = fs_regexp_constructor;
+            let splitter: anyref = null;
+            let unicode: i32 = 0;
+            // For a plain RegExp, SpeciesConstructor, Get(R, "flags") and the
+            // Construct run no guest code: the splitter would be a fresh
+            // %RegExp% with R's source and flags plus y, matching with R's
+            // program. Its creation is deferred, and the native loop below
+            // needs none.
+            let record: anyref = null;
+            let bits: i32 = fs_regexp_fast_bits(this);
+            // The DSL's && does not short-circuit, and only a RegExp has fast bits.
+            let plain: i32 = 0;
+            if bits >= 0 { plain = fs_regexp_species_unobservable(this); }
+            if plain != 0 {
+                record = fs_regexp_record_of(this);
+                unicode = (bits & 96) != 0;
+            } else {
+                constructor = fs_regex_species_constructor(this);
+                let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+                unicode = fs_regex_full_unicode(flags);
+                let new_flags: anyref = flags;
+                if fs_regex_has_code(flags, 121) == 0 { new_flags = add_strings(ToString(flags), create_string_from_array("y")); }
+                splitter = fs_regex_construct(constructor, this, new_flags);
+            }
             let result: Array = create_array(0);
             let limit: f64 = 4294967295.0;
             if !ref_test!(limit_arg, null) {
                 let modulus: i64 = (1 as i64) << (32 as i64);
-                let bits: i64 = (ToInt32(limit_arg) as i64) & (modulus - (1 as i64));
-                limit = bits as f64;
+                let limit_bits: i64 = (ToInt32(limit_arg) as i64) & (modulus - (1 as i64));
+                limit = limit_bits as f64;
             }
             if limit == 0.0 { return result; }
             let size: i32 = fs_regex_string_length(text);
+            if !ref_test!(record, null) {
+                // The limit's conversion may have run guest code: the fresh
+                // splitter's exec is the builtin only while the prototype's is.
+                if fs_regexp_prototype_intact() != 0 {
+                    let program: RegExpRecord = record as RegExpRecord;
+                    if size == 0 {
+                        if fs_regex_run(program, text, 0, 1) != 0 { return result; }
+                        fs_create_array_data_property(result, 0, text);
+                        return result;
+                    }
+                    return fs_regexp_split(program, text, limit);
+                }
+                let source: anyref = (record as RegExpRecord).source;
+                splitter = fs_regexp_from_record(fs_regexp_record(source, fs_regexp_flags_string(bits | 128)));
+            }
             if size == 0 {
                 if !fs_regex_is_js_null(fs_regexp_exec_generic(splitter, text)) { return result; }
                 fs_create_array_data_property(result, 0, text);
                 return result;
             }
             if fs_regex_is_same(constructor, fs_regexp_constructor) != 0 && fs_regexp_exec_is_builtin(splitter) != 0 {
-                return fs_regexp_split(splitter, text, new_number(limit));
+                return fs_regexp_split(fs_regexp_record_of(splitter) as RegExpRecord, text, limit);
             }
             let count: i32 = 0;
             let p: i32 = 0;
@@ -18617,10 +18689,15 @@ pub fn generate_module() -> WatModule {
 
         fn RegExp_replace(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_regexp_replace_method(this, first_argument_or_null(arguments), second_argument_or_null(arguments));
+        }
+
+        // RegExp.prototype[@@replace] with R = `this`.
+        fn fs_regexp_replace_method(this: anyref, string: anyref, replace_argument: anyref) -> anyref {
             fs_regexp_require_object(this);
-            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let text: anyref = fs_regex_to_string(string);
             let size: i32 = fs_regex_string_length(text);
-            let replace_value: anyref = second_argument_or_null(arguments);
+            let replace_value: anyref = replace_argument;
             let functional: i32 = ref_test!(replace_value, Function);
             if functional == 0 { replace_value = fs_regex_to_string(replace_value); }
             let bits: i32 = fs_regexp_fast_bits(this);
@@ -18729,17 +18806,38 @@ pub fn generate_module() -> WatModule {
 
         fn RegExp_matchAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            return fs_regexp_match_all_method(this, first_argument_or_null(arguments));
+        }
+
+        // RegExp.prototype[@@matchAll] with R = `this`.
+        fn fs_regexp_match_all_method(this: anyref, string: anyref) -> anyref {
             fs_regexp_require_object(this);
-            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
-            let constructor: anyref = fs_regex_species_constructor(this);
-            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
-            let matcher: anyref = fs_regex_construct(constructor, this, flags);
+            let text: anyref = fs_regex_to_string(string);
+            let matcher: anyref = null;
+            // Bit 0: global, bit 1: full Unicode, bit 2: done.
+            let state: i64 = 0 as i64;
+            let bits: i32 = fs_regexp_fast_bits(this);
+            // The DSL's && does not short-circuit, and only a RegExp has fast bits.
+            let plain: i32 = 0;
+            if bits >= 0 { plain = fs_regexp_species_unobservable(this); }
+            if plain != 0 {
+                // The species lookup, Get(R, "flags") and the Construct run
+                // no guest code: the matcher is a fresh %RegExp% with R's
+                // source and flags, which can share R's record (its program
+                // and group names; compile() replaces a RegExp's record
+                // rather than changing it).
+                matcher = fs_regexp_from_record(fs_regexp_record_of(this));
+                state = (((bits & 2) != 0) | (((bits & 96) != 0) << 1)) as i64;
+            } else {
+                let constructor: anyref = fs_regex_species_constructor(this);
+                let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+                matcher = fs_regex_construct(constructor, this, flags);
+                state = (fs_regex_has_code(flags, 103) | (fs_regex_full_unicode(flags) << 1)) as i64;
+            }
             let last_index: Number = ToLength(get_property_value(this, data!("lastIndex")));
             fs_regex_put(matcher, data!("lastIndex"), last_index);
             let iterator: Object = create_object();
             iterator.own_prototype = fs_regexp_string_iterator_prototype;
-            // Bit 0: global, bit 1: full Unicode, bit 2: done.
-            let state: i64 = (fs_regex_has_code(flags, 103) | (fs_regex_full_unicode(flags) << 1)) as i64;
             iterator.value = RegExpStringIteratorRecord { regexp: matcher, string: text, state: state };
             return iterator;
         }
@@ -18843,6 +18941,13 @@ pub fn generate_module() -> WatModule {
             }
             let regexp: anyref = first_argument_or_null(arguments);
             if is_object(regexp) {
+                if fs_regexp_dispatches(regexp, 0) && fs_regexp_dispatches(regexp, 1) {
+                    let fast: i32 = fs_regexp_fast_bits(regexp);
+                    if fast >= 0 {
+                        if (fast & 2) == 0 { fs_regex_type_error(create_string_from_array("String.prototype.matchAll requires a global RegExp")); }
+                        return fs_regexp_match_all_method(regexp, this);
+                    }
+                }
                 if fs_search_is_regexp(regexp) != 0 {
                     let flags: anyref = get_property_value(regexp, data!("flags"));
                     if is_null_or_undefined(flags) { fs_regex_type_error(create_string_from_array("RegExp flags must be coercible to string")); }
@@ -18858,6 +18963,7 @@ pub fn generate_module() -> WatModule {
             }
             let text: anyref = fs_regex_to_string(this);
             let rx: Object = fs_regexp_create(regexp, new_static_string(data!("g"), 1));
+            if fs_regexp_symbol_intact(1) { return fs_regexp_match_all_method(rx, text); }
             let method: anyref = get_property_value_sym(rx, symbol_match_all as Symbol);
             if !ref_test!(method, Function) { fs_regex_type_error(create_string_from_array("Symbol.matchAll method is not callable")); }
             return call_function(method, rx, create_arguments_1(text), null);
@@ -18926,6 +19032,7 @@ pub fn generate_module() -> WatModule {
             fs_regexp_exec = exec;
             fs_regexp_string_iterator_prototype = iterator_prototype;
             fs_regexp_protect(prototype);
+            fs_regexp_protect_symbols(prototype, constructor);
             declare_variable(global_scope as Scope, data!("RegExp"), constructor, VARIABLE_CONST);
         }
 
@@ -19040,6 +19147,191 @@ pub fn generate_module() -> WatModule {
             if !((object.own_prototype as Object) == (fs_regexp_prototype as Object)) { return -1; }
             if fs_regexp_prototype_intact() == 0 { return -1; }
             return (record as RegExpRecord).bits;
+        }
+
+        // The symbol-keyed cells the RegExp protector pins, by index:
+        // %RegExp.prototype%'s @@match, @@matchAll, @@replace, @@search and
+        // @@split methods (0-4) and %RegExp%'s @@species getter (5).
+        fn fs_regexp_symbol_key(index: i32) -> Symbol {
+            if index == 0 { return symbol_match as Symbol; }
+            if index == 1 { return symbol_match_all as Symbol; }
+            if index == 2 { return symbol_replace as Symbol; }
+            if index == 3 { return symbol_search as Symbol; }
+            if index == 4 { return symbol_split as Symbol; }
+            return symbol_species as Symbol;
+        }
+
+        // The index of %RegExp.prototype%'s constructor entry, or -1.
+        fn fs_regexp_constructor_position(prototype: Object) -> i32 {
+            let own: PropertyMap = prototype.properties;
+            if !ref_test!(own.shape, null) { return -1; }
+            let own_entries: PropertyEntriesArray = own.entries;
+            let index: i32 = 0;
+            while index < own.size {
+                let entry: Nullable<Property> = own_entries[index];
+                if !ref_test!(entry, null) {
+                    if (entry as Property).key == data!("constructor") { return index; }
+                }
+                index += 1;
+            }
+            return -1;
+        }
+
+        // Pin the symbol cells and %RegExp.prototype%.constructor once
+        // %RegExp% is installed. Any unexpected layout leaves them unpinned.
+        fn fs_regexp_protect_symbols(prototype: Object, constructor: Function) {
+            fs_regexp_symbol_protector = 0;
+            let maps: AnyrefArray = [null; 6];
+            let entries: AnyrefArray = [null; 6];
+            let cells: AnyrefArray = [null; 6];
+            let values: AnyrefArray = [null; 6];
+            let getters: AnyrefArray = [null; 6];
+            let indices: I32Array = [0; 6];
+            let k: i32 = 0;
+            while k < 6 {
+                let map: PropertyMap = prototype.properties;
+                if k == 5 { map = fs_function_properties(constructor); }
+                if ref_test!(map.interner, null) { return; }
+                let cold: Interner = map.interner as Interner;
+                let list: SymPropertyEntriesArray = cold.sym_entries;
+                let key: Symbol = fs_regexp_symbol_key(k);
+                let i: i32 = 0;
+                while i < cold.sym_size {
+                    let found: Nullable<SymPropertyMapEntry> = list[i];
+                    if !ref_test!(found, null) {
+                        let entry: SymPropertyMapEntry = found as SymPropertyMapEntry;
+                        if entry.key == key {
+                            let property: Property = entry.value;
+                            let value: anyref = property.value;
+                            maps[k] = map;
+                            entries[k] = entry;
+                            cells[k] = property;
+                            values[k] = value;
+                            indices[k] = i;
+                            if ref_test!(value, AccessorMethod) {
+                                getters[k] = (value as AccessorMethod).get;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                if ref_test!(cells[k], null) { return; }
+                if k < 5 {
+                    if !ref_test!(values[k], Function) { return; }
+                } else {
+                    if !ref_test!(getters[k], Function) { return; }
+                }
+                k += 1;
+            }
+            let index: i32 = fs_regexp_constructor_position(prototype);
+            if index < 0 { return; }
+            let own_entries: PropertyEntriesArray = prototype.properties.entries;
+            let cell: anyref = own_entries[index];
+            fs_regexp_constructor_cell = cell;
+            fs_regexp_constructor_index = index;
+            fs_regexp_symbol_maps = maps;
+            fs_regexp_symbol_entries = entries;
+            fs_regexp_symbol_cells = cells;
+            fs_regexp_symbol_values = values;
+            fs_regexp_symbol_getters = getters;
+            fs_regexp_symbol_indices = indices;
+            fs_regexp_symbol_protector = 1;
+        }
+
+        // Whether pinned symbol cell `index` is still at its position in its
+        // map with its original method (or, for @@species, getter).
+        fn fs_regexp_symbol_intact(index: i32) -> i32 {
+            if fs_regexp_symbol_protector == 0 { return 0; }
+            let maps: AnyrefArray = fs_regexp_symbol_maps as AnyrefArray;
+            let map: PropertyMap = maps[index] as PropertyMap;
+            let interner: Nullable<Interner> = map.interner;
+            if ref_test!(interner, null) { return 0; }
+            let cold: Interner = interner as Interner;
+            let indices: I32Array = fs_regexp_symbol_indices as I32Array;
+            let position: i32 = indices[index];
+            if position >= cold.sym_size { return 0; }
+            let list: SymPropertyEntriesArray = cold.sym_entries;
+            let found: Nullable<SymPropertyMapEntry> = list[position];
+            if ref_test!(found, null) { return 0; }
+            let entries: AnyrefArray = fs_regexp_symbol_entries as AnyrefArray;
+            let entry: SymPropertyMapEntry = found as SymPropertyMapEntry;
+            if !(entry == (entries[index] as SymPropertyMapEntry)) { return 0; }
+            let cells: AnyrefArray = fs_regexp_symbol_cells as AnyrefArray;
+            let cell: Property = entry.value;
+            if !(cell == (cells[index] as Property)) { return 0; }
+            let values: AnyrefArray = fs_regexp_symbol_values as AnyrefArray;
+            let value: anyref = cell.value;
+            if index < 5 {
+                if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                if !ref_test!(value, Function) { return 0; }
+                return (value as Function) == (values[index] as Function);
+            }
+            if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
+            if !ref_test!(value, AccessorMethod) { return 0; }
+            let accessor: AccessorMethod = value as AccessorMethod;
+            if !(accessor == (values[index] as AccessorMethod)) { return 0; }
+            let getter: Nullable<Function> = accessor.get;
+            if ref_test!(getter, null) { return 0; }
+            let getters: AnyrefArray = fs_regexp_symbol_getters as AnyrefArray;
+            return (getter as Function) == (getters[index] as Function);
+        }
+
+        // Whether `value` has symbol-keyed own properties.
+        fn fs_regexp_own_symbols(value: Object) -> i32 {
+            let map: PropertyMap = value.properties;
+            let interner: Nullable<Interner> = map.interner;
+            if ref_test!(interner, null) { return 0; }
+            return (interner as Interner).sym_size != 0;
+        }
+
+        // Whether Get(value, @@method) of the String methods' dispatch
+        // would return %RegExp.prototype%'s original method without running
+        // guest code: a RegExp without symbol-keyed own properties whose
+        // prototype is %RegExp.prototype% with the pinned method cell
+        // `index` (fs_regexp_symbol_key) intact.
+        fn fs_regexp_dispatches(value: anyref, index: i32) -> i32 {
+            if ref_test!(fs_regexp_record_of(value), null) { return 0; }
+            let object: Object = value as Object;
+            if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return 0; }
+            if !((object.own_prototype as Object) == (fs_regexp_prototype as Object)) { return 0; }
+            if fs_regexp_own_symbols(object) { return 0; }
+            return fs_regexp_symbol_intact(index);
+        }
+
+        // For a RegExp with fast bits (fs_regexp_fast_bits): whether
+        // SpeciesConstructor(R, %RegExp%) and Construct(C, « R, flags »)
+        // would run no guest code and construct a plain %RegExp%. Get(R,
+        // "constructor") finds %RegExp.prototype%'s original data property,
+        // Get(%RegExp%, @@species) its original getter, and IsRegExp(R) in
+        // the constructor reads @@match, which must not be an accessor.
+        fn fs_regexp_species_unobservable(regexp: anyref) -> i32 {
+            if fs_regexp_own_symbols(regexp as Object) { return 0; }
+            if fs_regexp_symbol_intact(5) == 0 || fs_regexp_symbol_intact(0) == 0 { return 0; }
+            let map: PropertyMap = (fs_regexp_prototype as Object).properties;
+            if !ref_test!(map.shape, null) { return 0; }
+            let index: i32 = fs_regexp_constructor_index;
+            if index >= map.size { return 0; }
+            let entries: PropertyEntriesArray = map.entries;
+            let entry: Nullable<Property> = entries[index];
+            if ref_test!(entry, null) { return 0; }
+            let cell: Property = entry as Property;
+            if !(cell == (fs_regexp_constructor_cell as Property)) { return 0; }
+            if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+            return fs_regex_is_same(cell.value, fs_regexp_constructor);
+        }
+
+        // The flags string of a record's bits, in the flags getter's order.
+        fn fs_regexp_flags_string(bits: i32) -> String {
+            let builder: RegexBuilder = fs_regex_builder(8);
+            if (bits & 1) != 0 { fs_regex_builder_push(builder, 100); }
+            if (bits & 2) != 0 { fs_regex_builder_push(builder, 103); }
+            if (bits & 4) != 0 { fs_regex_builder_push(builder, 105); }
+            if (bits & 8) != 0 { fs_regex_builder_push(builder, 109); }
+            if (bits & 16) != 0 { fs_regex_builder_push(builder, 115); }
+            if (bits & 32) != 0 { fs_regex_builder_push(builder, 117); }
+            if (bits & 64) != 0 { fs_regex_builder_push(builder, 118); }
+            if (bits & 128) != 0 { fs_regex_builder_push(builder, 121); }
+            return fs_regex_builder_string(builder);
         }
 
         fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {
@@ -19297,6 +19589,10 @@ pub fn generate_module() -> WatModule {
             // primitive values the algorithm proceeds directly to string
             // conversion, even if their boxed prototypes define the symbol.
             if is_object(search_value) {
+                // A plain RegExp's @@replace is the builtin: call it directly.
+                if fs_regexp_dispatches(search_value, 2) {
+                    return fs_regexp_replace_method(search_value, this, second_argument_or_null(arguments));
+                }
                 let replace_method: anyref = get_property_value_sym(search_value, symbol_replace as Symbol);
                 if !is_null_or_undefined(replace_method) {
                     if !ref_test!(replace_method, Function) {
@@ -19351,6 +19647,15 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(this) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver"))); }
             let search_value: anyref = first_argument_or_null(arguments);
             if is_object(search_value) {
+                // IsRegExp, Get(flags) and the @@replace lookup of a plain
+                // RegExp run no guest code.
+                if fs_regexp_dispatches(search_value, 0) && fs_regexp_dispatches(search_value, 2) {
+                    let fast: i32 = fs_regexp_fast_bits(search_value);
+                    if fast >= 0 {
+                        if (fast & 2) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.replaceAll requires a global RegExp"))); }
+                        return fs_regexp_replace_method(search_value, this, second_argument_or_null(arguments));
+                    }
+                }
                 if fs_search_is_regexp(search_value) {
                     let flags_value: anyref = get_property_value(search_value, data!("flags"));
                     if is_null_or_undefined(flags_value) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp flags must be coercible to string"))); }
@@ -19570,7 +19875,14 @@ pub fn generate_module() -> WatModule {
             }
             // ES dispatches the well-known method only for an object argument;
             // primitives proceed to RegExp creation without prototype lookup.
+            // The pinned cell of the method: @@match or @@search.
+            let cell: i32 = 3;
+            if match_result != 0 { cell = 0; }
             if is_object(pattern_arg) {
+                if fs_regexp_dispatches(pattern_arg, cell) {
+                    if match_result != 0 { return fs_regexp_match_method(pattern_arg, this); }
+                    return fs_regexp_search_method(pattern_arg, this);
+                }
                 let method: anyref = get_property_value_sym(pattern_arg, symbol);
                 if !is_null_or_undefined(method) {
                     if !ref_test!(method, Function) {
@@ -19584,6 +19896,10 @@ pub fn generate_module() -> WatModule {
             let text: anyref = this;
             if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
             let regexp: Object = fs_regexp_create(pattern_arg, new_static_string(data!(""), 0));
+            if fs_regexp_symbol_intact(cell) {
+                if match_result != 0 { return fs_regexp_match_method(regexp, text); }
+                return fs_regexp_search_method(regexp, text);
+            }
             let method: anyref = get_property_value_sym(regexp, symbol);
             if !ref_test!(method, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Regex protocol method is not callable")));
@@ -19609,6 +19925,9 @@ pub fn generate_module() -> WatModule {
             let separator_arg: anyref = first_argument_or_null(arguments);
             let limit_arg: anyref = second_argument_or_null(arguments);
             if is_object(separator_arg) {
+                if fs_regexp_dispatches(separator_arg, 4) {
+                    return fs_regexp_split_method(separator_arg, this, limit_arg);
+                }
                 let splitter: anyref = get_property_value_sym(separator_arg, symbol_split as Symbol);
                 if !is_null_or_undefined(splitter) {
                     if !ref_test!(splitter, Function) {
