@@ -237,8 +237,10 @@ run.
      linked against the runtime; see Run-time names below).
    - A hash index for the entries of maps that stay dictionaries (more
      than 64 keys, or a full table): `propertymap_get` and
-     `propertymap_set` scan entries linearly today, which docs/json.md
-     notes for large parsed objects.
+     `propertymap_set` scanned entries linearly, which docs/json.md
+     notes for large parsed objects (implemented, with deleted entries
+     instead of shifts and bounded compaction; see
+     docs/property-access.md).
    - **Attributes in shapes**, which would make prototypes and frozen
      objects compact.
 2. **Elide `FunctionMetadata`.** Allocate it only when the callee can

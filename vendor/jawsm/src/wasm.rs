@@ -882,6 +882,10 @@ pub fn generate_module() -> WatModule {
         static fs_empty_string_array: StringArray = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
+        // The `values` of a dictionary map that is never indexed.
+        static fs_unindexed_property_values: PropertyValuesArray = [null; 1];
+        // What fs_live_entry reads in a deleted entry: its key matches no name.
+        static fs_deleted_property: Property = Property { value: null, flags: 0, key: (-2147483647 - 1) };
         static fs_empty_private_brands: PrivateBrandArray = [];
         static fs_empty_weak_slots: WeakSlots = [];
         // Promise resolving callbacks often remain lazy; share the immutable
@@ -945,6 +949,9 @@ pub fn generate_module() -> WatModule {
         static FS_SHAPE_LIMIT: i32 = 16384;
         static FS_SHAPE_WORDS: i32 = 262144;
         static FS_SHAPE_KEYS: i32 = 64;
+        // A dictionary map of at least this many entries gets a hash index
+        // (fs_dictionary_slot); smaller ones are scanned.
+        static FS_DICTIONARY_INDEX_MIN: i32 = 16;
         // PropertyMap.identity: bit 31 is non-extensibility, bit 30 marks a
         // watched map, bits 0-29 hold its identity number (0 until assigned).
         static FS_MAP_WATCHED: i32 = 1073741824;
@@ -1237,25 +1244,19 @@ pub fn generate_module() -> WatModule {
             let map: PropertyMap = fs_function_properties(constructor);
             if !ref_test!(map.shape, null) { return; }
             let entries: PropertyEntriesArray = map.entries;
-            let key: i32 = data!("prototype");
-            let i: i32 = 0;
-            while i < map.size {
-                let candidate: Property = entries[i] as Property;
-                if candidate.key == key {
-                    let value: anyref = candidate.value;
-                    if ref_test!(value, AccessorMethod) { return; }
-                    if candidate.flags & (PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE) == 0 && is_object(value) {
-                        site.prototype = value;
-                        site.fast = constructor;
-                        return;
-                    }
-                    site.map = map;
-                    site.record = candidate;
-                    site.slot = i;
-                    return;
-                }
-                i += 1;
+            let i: i32 = fs_dictionary_slot(map, data!("prototype"));
+            if i < 0 { return; }
+            let candidate: Property = entries[i] as Property;
+            let value: anyref = candidate.value;
+            if ref_test!(value, AccessorMethod) { return; }
+            if candidate.flags & (PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE) == 0 && is_object(value) {
+                site.prototype = value;
+                site.fast = constructor;
+                return;
             }
+            site.map = map;
+            site.record = candidate;
+            site.slot = i;
         }
 
         // OrdinaryCreateFromConstructor for an ordinary `new` site that missed
@@ -1669,8 +1670,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_global_this() -> GlobalThis {
+            // A dictionary from the start, which no index or deleted entry
+            // ever reorders (fs_dictionary_slot).
+            let properties: PropertyMap = create_propertymap();
+            fs_materialize_propertymap(properties);
+            properties.values = fs_unindexed_property_values;
             return GlobalThis {
-                properties: create_propertymap(),
+                properties: properties,
                 own_prototype: global_object_prototype as Object
             };
         }
@@ -2372,8 +2378,10 @@ pub fn generate_module() -> WatModule {
                 let entries: PropertyEntriesArray = map.entries;
                 let k: i32 = 0;
                 while k < map.size {
-                    if frozen { entries[k] = fs_freeze_descriptor(entries[k] as Property); }
-                    else { entries[k] = fs_seal_descriptor(entries[k] as Property); }
+                    if !ref_test!(entries[k], null) {
+                        if frozen { entries[k] = fs_freeze_descriptor(entries[k] as Property); }
+                        else { entries[k] = fs_seal_descriptor(entries[k] as Property); }
+                    }
                     k += 1;
                 }
                 // The global object's records were replaced: the global read
@@ -2427,7 +2435,9 @@ pub fn generate_module() -> WatModule {
                 let entries: PropertyEntriesArray = map.entries;
                 let i: i32 = 0;
                 while i < map.size {
-                    if (entries[i] as Property).flags & PROPERTY_CONFIGURABLE != 0 { return new_boolean(0); }
+                    if !ref_test!(entries[i], null) {
+                        if (entries[i] as Property).flags & PROPERTY_CONFIGURABLE != 0 { return new_boolean(0); }
+                    }
                     i += 1;
                 }
             }
@@ -2487,9 +2497,11 @@ pub fn generate_module() -> WatModule {
                 let entries: PropertyEntriesArray = map.entries;
                 let i: i32 = 0;
                 while i < map.size {
-                    let property: Property = entries[i] as Property;
-                    if property.key == data!("length") { saw_array_proto_length = 1; }
-                    if !fs_is_frozen_descriptor(property) { return new_boolean(0); }
+                    if !ref_test!(entries[i], null) {
+                        let property: Property = entries[i] as Property;
+                        if property.key == data!("length") { saw_array_proto_length = 1; }
+                        if !fs_is_frozen_descriptor(property) { return new_boolean(0); }
+                    }
                     i += 1;
                 }
             }
@@ -6733,15 +6745,20 @@ pub fn generate_module() -> WatModule {
 
             let property_map: PropertyMap = property_map_maybe as PropertyMap;
             fs_materialize_propertymap(property_map);
-            let size: i32 = property_map.size;
+            let slots: i32 = property_map.size;
             let mut i: i32 = 0;
             let entries: PropertyEntriesArray = property_map.entries;
             // A descriptor getter may grow, delete from, or redefine the
             // source map. Retain the initial keys, then check each current own
             // descriptor before Get. Do not keep stale slots across callbacks.
-            let keys: I32Array = [0; size];
-            while i < size {
-                keys[i] = entries[i].key;
+            let keys: I32Array = [0; slots];
+            let size: i32 = 0;
+            while i < slots {
+                let held: Nullable<Property> = entries[i];
+                if !ref_test!(held, null) {
+                    keys[size] = (held as Property).key;
+                    size += 1;
+                }
                 i += 1;
             }
             let entry: Nullable<Property>;
@@ -8358,31 +8375,47 @@ pub fn generate_module() -> WatModule {
             let i: i32 = 0;
             while i < map.size {
                 let entries: PropertyEntriesArray = map.entries;
-                let property: Property = entries[i] as Property;
-                let text: Nullable<String> = null;
-                if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
-                else { text = offset_to_string(property.key); }
-                if !ref_test!(text, null) {
-                    let index: i64 = fs_array_index_key(text as String);
-                    if index >= (requested as i64) && index < (old_length as i64) && property.flags & PROPERTY_CONFIGURABLE == 0 {
-                        if index >= (limit as i64) { limit = (index as i32) + 1; }
-                        blocked = 1;
+                let held: Nullable<Property> = entries[i];
+                if !ref_test!(held, null) {
+                    let property: Property = held as Property;
+                    let text: Nullable<String> = null;
+                    if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
+                    else { text = offset_to_string(property.key); }
+                    if !ref_test!(text, null) {
+                        let index: i64 = fs_array_index_key(text as String);
+                        if index >= (requested as i64) && index < (old_length as i64) && property.flags & PROPERTY_CONFIGURABLE == 0 {
+                            if index >= (limit as i64) { limit = (index as i32) + 1; }
+                            blocked = 1;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            // The keys to delete first: deleting moves or clears entries.
+            let doomed: I32Array = [0; map.size];
+            let doomed_count: i32 = 0;
+            i = 0;
+            while i < map.size {
+                let entries: PropertyEntriesArray = map.entries;
+                let held: Nullable<Property> = entries[i];
+                if !ref_test!(held, null) {
+                    let property: Property = held as Property;
+                    let text: Nullable<String> = null;
+                    if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
+                    else { text = offset_to_string(property.key); }
+                    let index: i64 = -1 as i64;
+                    if !ref_test!(text, null) { index = fs_array_index_key(text as String); }
+                    if index >= (limit as i64) && index < (old_length as i64) {
+                        doomed[doomed_count] = property.key;
+                        doomed_count += 1;
                     }
                 }
                 i += 1;
             }
             i = 0;
-            while i < map.size {
-                let entries: PropertyEntriesArray = map.entries;
-                let property: Property = entries[i] as Property;
-                let text: Nullable<String> = null;
-                if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
-                else { text = offset_to_string(property.key); }
-                let index: i64 = -1 as i64;
-                if !ref_test!(text, null) { index = fs_array_index_key(text as String); }
-                if index >= (limit as i64) && index < (old_length as i64) {
-                    propertymap_delete(map, property.key);
-                } else { i += 1; }
+            while i < doomed_count {
+                propertymap_delete(map, doomed[i]);
+                i += 1;
             }
             array_set_length(array, limit);
             return !blocked;
@@ -22382,6 +22415,8 @@ pub fn generate_module() -> WatModule {
             }
             map.size = size;
             map.key_filter = filter;
+            // Appended without the index: a lookup builds it.
+            map.values = fs_empty_property_values;
         }
 
         fn fs_json_object(depth: i32, start: i32) -> Object {
@@ -22517,6 +22552,9 @@ pub fn generate_module() -> WatModule {
                     }
                     map.size = count;
                     map.key_filter = filter;
+                    // A map-local key's propertymap_set may have indexed the
+                    // entries before those written directly here.
+                    map.values = fs_empty_property_values;
                 } else {
                     while i < count {
                         let key: i32 = memory::<i32>[fs_data_literal_at];
@@ -28457,7 +28495,7 @@ pub fn generate_module() -> WatModule {
                                             let held_shape: Nullable<PropertyShape> = held.shape;
                                             if ref_test!(held_shape, null) {
                                                 let entries: PropertyEntriesArray = held.entries;
-                                                let property: Property = entries[hint] as Property;
+                                                let property: Property = fs_live_entry(entries[hint]);
                                                 if property.key == name && (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
                                                     return property.value;
                                                 }
@@ -28520,12 +28558,20 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
-                    if !ref_test!(inner, null) {
+                    // A Map, Set, Date, RegExp, Error or wrapper object has
+                    // ordinary named properties, as a plain Object does: its
+                    // map and its prototype's (fs_plain_object_value). The
+                    // site's hit paths take plain Objects only, so these
+                    // reads of their methods are served here.
+                    let ordinary: i32 = ref_test!(inner, null);
+                    if !ordinary {
                         if name == data!("length") && ref_test!(inner, Uint8ArrayRecord) {
                             let typed_length: i32 = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord);
                             if typed_length >= 0 { return new_number(typed_length as f64); }
                         }
-                    } else {
+                        ordinary = fs_plain_object_value(inner);
+                    }
+                    if ordinary {
                         let map: PropertyMap = object.properties;
                         if !ref_test!(map.shape, null) {
                             let shape: PropertyShape = map.shape as PropertyShape;
@@ -28550,7 +28596,7 @@ pub fn generate_module() -> WatModule {
                                                     }
                                                 } else {
                                                     let entries: PropertyEntriesArray = held.entries;
-                                                    let property: Property = entries[hint] as Property;
+                                                    let property: Property = fs_live_entry(entries[hint]);
                                                     if property.key == name {
                                                         if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { return property.value; }
                                                     }
@@ -28611,18 +28657,10 @@ pub fn generate_module() -> WatModule {
             }
             if (map.key_filter & fs_property_key_bit(key)) == (0 as i64) { return -1; }
             if fs_is_global_property_map(map) { return fs_global_own_property_index(map, key); }
-            i = 0;
-            while i < size {
-                let entry: Nullable<Property> = entries[i];
-                if !ref_test!(entry, null) {
-                    if (entry as Property).key == key {
-                        memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i;
-                        return i;
-                    }
-                }
-                i += 1;
-            }
-            return -1;
+            i = fs_dictionary_slot(map, key);
+            let index: PropertyValuesArray = map.values;
+            if i >= 0 && len!(index) <= 1 { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
+            return i;
         }
 
         // A new epoch for watched chains: a watched map gained or lost a key,
@@ -28814,7 +28852,7 @@ pub fn generate_module() -> WatModule {
                                 let index: i32 = fs_dictionary_index(holder_map, name);
                                 if index >= 0 {
                                     let holder_entries: PropertyEntriesArray = holder_map.entries;
-                                    let property: Property = holder_entries[index] as Property;
+                                    let property: Property = fs_live_entry(holder_entries[index]);
                                     if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
                                         memory::<i32>[site + 4] = index;
                                         memory::<i32>[site + 8] = -5;
@@ -28877,7 +28915,7 @@ pub fn generate_module() -> WatModule {
                 return values[hint];
             }
             let entries: PropertyEntriesArray = held.entries;
-            let property: Property = entries[hint] as Property;
+            let property: Property = fs_live_entry(entries[hint]);
             if property.key != name { return fs_inherited_miss; }
             if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
             return property.value;
@@ -28922,7 +28960,7 @@ pub fn generate_module() -> WatModule {
                             let entries: PropertyEntriesArray = held.entries;
                             let index: i32 = 0;
                             while index < held.size {
-                                let property: Property = entries[index] as Property;
+                                let property: Property = fs_live_entry(entries[index]);
                                 if property.key == name {
                                     if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { slot = index; }
                                     break;
@@ -28987,7 +29025,7 @@ pub fn generate_module() -> WatModule {
                 return values[hint];
             }
             let entries: PropertyEntriesArray = held.entries;
-            let property: Property = entries[hint] as Property;
+            let property: Property = fs_live_entry(entries[hint]);
             if property.key != name { return fs_inherited_miss; }
             if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return get_value_of_property(property, object); }
             return property.value;
@@ -29044,7 +29082,7 @@ pub fn generate_module() -> WatModule {
                     slot = fs_dictionary_index(held, name);
                     if slot >= 0 {
                         let entries: PropertyEntriesArray = held.entries;
-                        let property: Property = entries[slot] as Property;
+                        let property: Property = fs_live_entry(entries[slot]);
                         memory::<i32>[site + 4] = slot;
                         fs_record_holder(object, level, compact_path, name, site);
                         return get_value_of_property(property, object);
@@ -29092,7 +29130,7 @@ pub fn generate_module() -> WatModule {
                 let slot: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
                 if slot < map.size {
                     let entries: PropertyEntriesArray = map.entries;
-                    let property: Property = entries[slot] as Property;
+                    let property: Property = fs_live_entry(entries[slot]);
                     if property.key == name {
                         if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
                             return property.value;
@@ -29111,6 +29149,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_value(target: anyref, offset: i32) -> anyref {
+            // An own property of a plain compact Object, such as an iterator
+            // result's `done` and `value`: its slot, without the walk.
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object.properties;
+                    let slot: i32 = fs_compact_slot(map, offset);
+                    if slot >= 0 {
+                        let values: PropertyValuesArray = map.values;
+                        return values[slot];
+                    }
+                }
+            }
             if !ref_test!(fs_proxy_record(target), null) {
                 return fs_proxy_get(target, fs_name_text(offset), target);
             }
@@ -30172,7 +30223,22 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
                     if ref_test!((target as Object).value, null) {
                         let key_offset: i32 = fs_string_key_offset(prop_name);
-                        if key_offset > 0 { return fs_get_property_value_walk(target, key_offset); }
+                        if key_offset > 0 {
+                            // An own property without the walk: a compact
+                            // slot, or a dictionary's (`table[key]`) entry.
+                            let keyed_map: PropertyMap = (target as Object).properties;
+                            if ref_test!(keyed_map.shape, null) {
+                                let keyed_own: Nullable<Property> = propertymap_get(keyed_map, key_offset);
+                                if !ref_test!(keyed_own, null) { return get_value_of_property(keyed_own, target); }
+                            } else {
+                                let keyed_slot: i32 = fs_compact_slot(keyed_map, key_offset);
+                                if keyed_slot >= 0 {
+                                    let keyed_values: PropertyValuesArray = keyed_map.values;
+                                    return keyed_values[keyed_slot];
+                                }
+                            }
+                            return fs_get_property_value_walk(target, key_offset);
+                        }
                     }
                 }
             }
@@ -31645,6 +31711,159 @@ pub fn generate_module() -> WatModule {
             cold.sym_size = size + 1;
         }
 
+        // An entry of a dictionary's entries, or for a deleted one a record
+        // whose key is no name, so that a hint's key test fails.
+        fn fs_live_entry(entry: Nullable<Property>) -> Property {
+            if ref_test!(entry, null) { return fs_deleted_property; }
+            return entry as Property;
+        }
+
+        // A dictionary map (shape null) has no use for `values`, which holds
+        // a compact map's values: it is the shared empty array until a
+        // lookup that would scan at least FS_DICTIONARY_INDEX_MIN entries
+        // makes it the map's hash index (fs_dictionary_index_build). Its
+        // first len - 1 elements, a power of two, are an open-addressing
+        // table of entry slot + 1 as i31 (null is empty), built at most two
+        // thirds and kept at most three quarters full; the last counts the
+        // entries deleted since it was built. Deleting from an indexed map
+        // leaves null in its slot of `entries` (so `size` counts slots, not
+        // keys) and the table's element, which probes step over and an
+        // insertion reuses; when deleted entries are at least 8 and half the
+        // slots, the entries are compacted in order and the index is
+        // dropped, to be built again by the next lookup
+        // (fs_dictionary_compact). Every reader of a dictionary's entries
+        // skips null. Index elements, the shared slot cache and site hints
+        // hold slots that the key there validates, so moving entries needs
+        // no other invalidation. A global object's map, whose slots the
+        // running realm's global index (fs_global_own_property_index) and
+        // read cache keep, is never indexed: its `values` is
+        // fs_unindexed_property_values, of length 1.
+        fn fs_dictionary_hash(key: i32, mask: i32) -> i32 {
+            let mixed: i32 = key * -1640531535;
+            return (mixed ^ (mixed >> 15)) & mask;
+        }
+
+        fn fs_dictionary_index_build(map: PropertyMap) {
+            let size: i32 = map.size;
+            let capacity: i32 = 16;
+            while capacity * 2 < size * 3 { capacity = capacity * 2; }
+            let index: PropertyValuesArray = [null; capacity + 1];
+            let mask: i32 = capacity - 1;
+            let entries: PropertyEntriesArray = map.entries;
+            let deleted: i32 = 0;
+            let i: i32 = 0;
+            while i < size {
+                let entry: Nullable<Property> = entries[i];
+                if ref_test!(entry, null) {
+                    deleted += 1;
+                } else {
+                    let at: i32 = fs_dictionary_hash((entry as Property).key, mask);
+                    while !ref_test!(index[at], null) { at = (at + 1) & mask; }
+                    index[at] = (i + 1) as i31ref;
+                }
+                i += 1;
+            }
+            index[capacity] = deleted as i31ref;
+            map.values = index;
+        }
+
+        // The slot of `key`'s entry in dictionary `map`, or -1.
+        fn fs_dictionary_slot(map: PropertyMap, key: i32) -> i32 {
+            let entries: PropertyEntriesArray = map.entries;
+            let index: PropertyValuesArray = map.values;
+            let length: i32 = len!(index);
+            if length <= 1 {
+                let size: i32 = map.size;
+                if length == 1 || size < FS_DICTIONARY_INDEX_MIN {
+                    let i: i32 = 0;
+                    while i < size {
+                        let entry: Nullable<Property> = entries[i];
+                        if !ref_test!(entry, null) {
+                            if (entry as Property).key == key { return i; }
+                        }
+                        i += 1;
+                    }
+                    return -1;
+                }
+                fs_dictionary_index_build(map);
+                index = map.values;
+                length = len!(index);
+            }
+            let mask: i32 = length - 2;
+            let at: i32 = fs_dictionary_hash(key, mask);
+            while 1 {
+                let held: anyref = index[at];
+                if ref_test!(held, null) { return -1; }
+                let slot: i32 = ((held as i31ref) as i32) - 1;
+                let entry: Nullable<Property> = entries[slot];
+                if !ref_test!(entry, null) {
+                    if (entry as Property).key == key { return slot; }
+                }
+                at = (at + 1) & mask;
+            }
+            return -1;
+        }
+
+        // Record the entry just appended at `slot` in `map`'s index, if it
+        // has one, building it again, twice as large, when it would be more
+        // than three quarters full.
+        fn fs_dictionary_index_add(map: PropertyMap, key: i32, slot: i32) {
+            let index: PropertyValuesArray = map.values;
+            let length: i32 = len!(index);
+            if length <= 1 { return; }
+            if (slot + 1) * 4 > (length - 1) * 3 {
+                fs_dictionary_index_build(map);
+                return;
+            }
+            // The key is absent, so the first element that refers to a
+            // deleted entry can take it: a key deleted and added again does
+            // not lengthen its probe sequence.
+            let entries: PropertyEntriesArray = map.entries;
+            let mask: i32 = length - 2;
+            let at: i32 = fs_dictionary_hash(key, mask);
+            while 1 {
+                let held: anyref = index[at];
+                if ref_test!(held, null) { break; }
+                if ref_test!(entries[((held as i31ref) as i32) - 1], null) { break; }
+                at = (at + 1) & mask;
+            }
+            index[at] = (slot + 1) as i31ref;
+        }
+
+        // Remove the deleted (null) entries of `map`, keeping the others'
+        // order, and drop its index. A mostly empty entries array is
+        // replaced, so that a map that once held many keys does not keep
+        // their capacity.
+        fn fs_dictionary_compact(map: PropertyMap) {
+            let entries: PropertyEntriesArray = map.entries;
+            let size: i32 = map.size;
+            let live: i32 = 0;
+            let i: i32 = 0;
+            while i < size {
+                let entry: Nullable<Property> = entries[i];
+                if !ref_test!(entry, null) {
+                    entries[live] = entry;
+                    live += 1;
+                }
+                i += 1;
+            }
+            i = live;
+            while i < size {
+                entries[i] = null;
+                i += 1;
+            }
+            if len!(entries) > live * 4 + 16 {
+                let kept: PropertyEntriesArray = fs_empty_property_entries;
+                if live != 0 {
+                    kept = [null; live * 2];
+                    array_copy(PropertyEntriesArray, PropertyEntriesArray, kept, 0, entries, 0, live);
+                }
+                map.entries = kept;
+            }
+            map.size = live;
+            map.values = fs_empty_property_values;
+        }
+
         fn propertymap_set(map: PropertyMap, key_param: i32, value: Property) -> i32 {
             // A string that is not a name becomes one when the runtime can
             // register it (fs_runtime_name), so the map can stay compact and
@@ -31668,13 +31887,10 @@ pub fn generate_module() -> WatModule {
             let slot: i32 = 0;
             if key > 0 && fs_is_global_property_map(map) {
                 slot = fs_global_own_property_index(map, key);
-                if slot < 0 { slot = size; }
             } else {
-                while slot < size {
-                    if (entries[slot] as Property).key == key { break; }
-                    slot += 1;
-                }
+                slot = fs_dictionary_slot(map, key);
             }
+            if slot < 0 { slot = size; }
 
             // An accessor update can pass the descriptor already in this map.
             if slot < size {
@@ -31697,20 +31913,31 @@ pub fn generate_module() -> WatModule {
 
             let capacity: i32 = len!(entries);
             if size >= capacity {
+                // A full indexed map of which a quarter or more are deleted
+                // entries is compacted instead (its index, whose slots move,
+                // is built again); otherwise growing keeps every slot.
+                let index: PropertyValuesArray = map.values;
+                let deleted: i32 = 0;
+                if len!(index) > 1 { deleted = (index[len!(index) - 1] as i31ref) as i32; }
+                if deleted != 0 && deleted * 4 >= size {
+                    fs_dictionary_compact(map);
+                    entries = map.entries;
+                    size = map.size;
+                    capacity = len!(entries);
+                }
+            }
+            if size >= capacity {
                 let new_size: i32 = capacity * 2;
                 if new_size == 0 { new_size = 4; }
                 let new_entries: PropertyEntriesArray = [null; new_size];
-                let i: i32 = 0;
-                while i < size {
-                    new_entries[i] = entries[i];
-                    i += 1;
-                }
+                array_copy(PropertyEntriesArray, PropertyEntriesArray, new_entries, 0, entries, 0, size);
                 map.entries = new_entries;
                 entries = new_entries;
             }
             entries[size] = stored;
             map.size = size + 1;
             map.key_filter = map.key_filter | fs_property_key_bit(key);
+            fs_dictionary_index_add(map, key, size);
             if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             return key;
         }
@@ -31803,7 +32030,6 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = map.entries;
             let mut i: i32 = 0;
             let mut cache_slot: i32 = 0;
-            let candidate: Property;
 
             if key == 0 {
                 // if key is 0, it means that we haven't found it in interned strings in memory.
@@ -31821,12 +32047,11 @@ pub fn generate_module() -> WatModule {
                 cache_slot = (key ^ (key >> 9)) & 511;
                 i = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
                 if i < map.size {
-                    candidate = entries[i] as Property;
-                    if candidate.key == key {
-                        return candidate;
+                    let cached: Nullable<Property> = entries[i];
+                    if !ref_test!(cached, null) {
+                        if (cached as Property).key == key { return cached; }
                     }
                 }
-                i = 0;
             }
 
             // A missing bit proves absence. Collisions and stale bits from
@@ -31847,15 +32072,13 @@ pub fn generate_module() -> WatModule {
                 return entries[global_slot];
             }
 
-            while i < map.size {
-                if entries[i].key == key {
-                    if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
-                    return entries[i];
-                }
-                i += 1;
-            }
-
-            return null as Nullable<Property>;
+            i = fs_dictionary_slot(map, key);
+            if i < 0 { return null; }
+            // The shared slot cache serves small maps, which are scanned; an
+            // indexed one would only evict their slots.
+            let index: PropertyValuesArray = map.values;
+            if fs_lookup_cache_enabled && len!(index) <= 1 { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
+            return entries[i];
         }
 
         // Whether `map` is the running realm's global object's property map
@@ -31918,47 +32141,47 @@ pub fn generate_module() -> WatModule {
             }
             fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
-            let mut i: i32 = 0;
-
-            while i < map.size {
-                if entries[i].key == key {
-                    entries[i] = null;
-                    // shift all the elements and reduce size
-                    i += 1;
-                    while i < map.size {
-                        entries[i - 1] = entries[i];
-                        i += 1;
-                    }
-                    map.size = map.size - 1;
-                    entries[map.size] = null;
-                    // Dynamic names belong to this map, not to its history.
-                    // Retaining deleted names makes a long-lived request table
-                    // grow and every later insertion scan all completed IDs.
-                    if key < 0 && !ref_test!(map.interner, null) {
-                        let interner: Interner = map.interner as Interner;
-                        let names: InternedStringArray = interner.entries;
-                        let j: i32 = 0;
+            let i: i32 = fs_dictionary_slot(map, key);
+            if i < 0 { return; }
+            let index: PropertyValuesArray = map.values;
+            let length: i32 = len!(index);
+            if length > 1 {
+                // Indexed: leave a deleted entry (fs_dictionary_slot).
+                entries[i] = null;
+                let deleted: i32 = ((index[length - 1] as i31ref) as i32) + 1;
+                index[length - 1] = deleted as i31ref;
+                if deleted >= 8 && deleted * 2 >= map.size { fs_dictionary_compact(map); }
+            } else {
+                // Shift the later entries down.
+                let size: i32 = map.size;
+                array_copy(PropertyEntriesArray, PropertyEntriesArray, entries, i, entries, i + 1, size - i - 1);
+                map.size = size - 1;
+                entries[size - 1] = null;
+            }
+            // Dynamic names belong to this map, not to its history.
+            // Retaining deleted names makes a long-lived request table
+            // grow and every later insertion scan all completed IDs.
+            if key < 0 && !ref_test!(map.interner, null) {
+                let interner: Interner = map.interner as Interner;
+                let names: InternedStringArray = interner.entries;
+                let j: i32 = 0;
+                while j < interner.length {
+                    if (names[j] as InternedString).offset == key {
+                        j += 1;
                         while j < interner.length {
-                            if (names[j] as InternedString).offset == key {
-                                j += 1;
-                                while j < interner.length {
-                                    names[j - 1] = names[j];
-                                    j += 1;
-                                }
-                                interner.length = interner.length - 1;
-                                names[interner.length] = null;
-                                interner.index = fs_empty_i32_array;
-                                // No live map-local keys remain. Reusing the
-                                // negative key space is now safe.
-                                if interner.length == 0 { interner.current_offset = 0; }
-                                break;
-                            }
+                            names[j - 1] = names[j];
                             j += 1;
                         }
+                        interner.length = interner.length - 1;
+                        names[interner.length] = null;
+                        interner.index = fs_empty_i32_array;
+                        // No live map-local keys remain. Reusing the
+                        // negative key space is now safe.
+                        if interner.length == 0 { interner.current_offset = 0; }
+                        break;
                     }
-                    return;
+                    j += 1;
                 }
-                i += 1;
             }
         }
 
@@ -33764,7 +33987,43 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Whether GetMethod(function, @@hasInstance) finds the running realm's
+        // %Function.prototype%[@@hasInstance], without calling anything: the
+        // prototype chain is plain Functions up to %Function.prototype%, whose
+        // property is non-writable and non-configurable, and none of them on
+        // the way has a symbol key. A function's string keys cannot be the
+        // symbol, so no other property is read.
+        fn fs_inherits_function_has_instance(function: Function) -> i32 {
+            if ref_test!(global_function_prototype, null) { return 0; }
+            let intrinsic: Function = global_function_prototype as Function;
+            let current: Function = function;
+            let depth: i32 = 0;
+            while depth < 64 {
+                if current == intrinsic { return 1; }
+                if ref_test!(current.home_object, ProxyRecord) { return 0; }
+                let properties: anyref = current.properties;
+                if ref_test!(properties, PropertyMap) {
+                    let cold: Nullable<Interner> = (properties as PropertyMap).interner;
+                    if !ref_test!(cold, null) {
+                        if (cold as Interner).sym_size != 0 { return 0; }
+                    }
+                }
+                let next: anyref = current.own_prototype;
+                if !ref_test!(next, Function) { return 0; }
+                current = next as Function;
+                depth += 1;
+            }
+            return 0;
+        }
+
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
+            // Ordinary functions, classes and bound functions inherit the
+            // intrinsic @@hasInstance, which is OrdinaryHasInstance.
+            if ref_test!(constructor, Function) {
+                if fs_inherits_function_has_instance(constructor as Function) {
+                    return fs_ordinary_has_instance(instance, constructor);
+                }
+            }
             if !is_object(constructor) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Right-hand side of 'instanceof' is not an object")));
             }
@@ -33811,7 +34070,22 @@ pub fn generate_module() -> WatModule {
 
             if !is_object(instance) { return 0 as i31ref; }
 
-            let target_prototype_anyref: anyref = fs_constructor_prototype(constructor as Function);
+            // Get(C, "prototype"): an own data property of a plain function's
+            // map is its value (fs_get_property_value_walk reads the same map).
+            let target_prototype_anyref: anyref = null;
+            let read: i32 = 0;
+            let own: anyref = function.properties;
+            if fs_realm_count == 0 && ref_test!(own, PropertyMap) && !ref_test!(function.home_object, ProxyRecord) {
+                let held: Nullable<Property> = propertymap_peek(own as PropertyMap, data!("prototype"));
+                if !ref_test!(held, null) {
+                    let record: Property = held as Property;
+                    if (record.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                        target_prototype_anyref = record.value;
+                        read = 1;
+                    }
+                }
+            }
+            if !read { target_prototype_anyref = fs_constructor_prototype(function); }
             // is it possible to define a local of ref type and not assign anything right away?
             let mut target_prototype: anyref = null;
             let mut prototype: anyref = null;
@@ -33823,6 +34097,26 @@ pub fn generate_module() -> WatModule {
                 target_prototype = target_prototype_anyref;
             } else {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function has non-object prototype in instanceof check")));
+            }
+
+            // An ordinary prototype object, compared by identity along a
+            // chain whose plain Objects need no [[GetPrototypeOf]] dispatch.
+            if ref_test!(target_prototype, Object) {
+                let wanted: Object = target_prototype as Object;
+                let current: anyref = instance;
+                while 1 {
+                    if ref_test!(current, Object) {
+                        let object: Object = current as Object;
+                        if ref_test!(object.value, ProxyRecord) { current = get_own_prototype(current); }
+                        else { current = object.own_prototype; }
+                    } else {
+                        current = get_own_prototype(current);
+                    }
+                    if ref_test!(current, null) { return 0 as i31ref; }
+                    if ref_test!(current, Object) {
+                        if (current as Object) == wanted { return 1 as i31ref; }
+                    }
+                }
             }
 
             prototype = get_own_prototype(instance);
@@ -34810,7 +35104,7 @@ pub fn generate_module() -> WatModule {
                 let shape: Nullable<PropertyShape> = map.shape;
                 if ref_test!(shape, null) {
                     let entries: PropertyEntriesArray = map.entries;
-                    let hinted: Property = entries[index] as Property;
+                    let hinted: Property = fs_live_entry(entries[index]);
                     if hinted.key == data!("log") { return fs_is_console_log(hinted.value); }
                 } else {
                     let keys: I32Array = (shape as PropertyShape).keys;
@@ -34834,7 +35128,7 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = map.entries;
             let index: i32 = 0;
             while index < map.size {
-                let entry: Property = entries[index] as Property;
+                let entry: Property = fs_live_entry(entries[index]);
                 if entry.key == data!("log") {
                     fs_console_log_index = index;
                     return fs_is_console_log(entry.value);
