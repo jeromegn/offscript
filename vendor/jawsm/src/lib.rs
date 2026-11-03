@@ -5031,6 +5031,13 @@ impl WasmTranslator {
         use boa_ast::declaration::Binding;
 
         let mut instructions = Vec::new();
+        // Minifiers put thousands of initializers in one `var` statement.
+        // Retain their stack-neutral boundaries just like statement boundaries
+        // in a large body; otherwise that one statement defeats outlining.
+        let splittable = matches!(var_type, VarType::Var)
+            && variable_list.as_ref().len() > 1
+            && self.can_split_expression_sequence();
+        let mut initializer_ends = Vec::new();
         for var in variable_list.as_ref() {
             // Class evaluation can lower to nested blocks (static fields and
             // blocks). Keep that instruction tree out of the declaration
@@ -5132,8 +5139,55 @@ impl WasmTranslator {
                 ),
             };
             instructions.append(&mut instr);
+            if splittable { initializer_ends.push(instructions.len()); }
         }
 
+        if splittable && tarnik_ast::instruction_count(&instructions) >= SPLIT_BODY_INSTRUCTIONS {
+            let mut code = instructions.into_iter();
+            let mut start = 0;
+            return initializer_ends.into_iter().map(|end| {
+                let body = code.by_ref().take(end - start).collect();
+                start = end;
+                W::block(SPLIT_BLOCK_LABEL, Signature::default(), body)
+            }).collect();
+        }
+        instructions
+    }
+
+    fn can_split_expression_sequence(&self) -> bool {
+        self.derived_constructor_frames.last() != Some(&true)
+            && !self.suspendable_function_scopes.last().copied().unwrap_or(false)
+            && self.resource_stack_locals.is_empty()
+    }
+
+    fn translate_comma(&mut self, binary: &Binary) -> InstructionsList {
+        // Flatten the operator tree without repeatedly copying its growing
+        // left-hand instruction list. Every operand except the last discards
+        // its result, so each is a safe, stack-neutral outlining boundary.
+        // Parenthesized subexpressions still take their ordinary lowering path.
+        let mut pending = vec![binary.rhs(), binary.lhs()];
+        let mut operands = Vec::new();
+        while let Some(expression) = pending.pop() {
+            match expression {
+                Expression::Binary(comma) if comma.op() == BinaryOp::Comma => {
+                    pending.push(comma.rhs());
+                    pending.push(comma.lhs());
+                }
+                _ => operands.push(expression),
+            }
+        }
+        let last = operands.pop().expect("comma has two operands");
+        let parts: Vec<_> = operands.into_iter()
+            .map(|operand| self.translate_expression(operand, false)).collect();
+        let split = parts.len() > 1 && self.can_split_expression_sequence()
+            && parts.iter().map(|code| tarnik_ast::instruction_count(code)).sum::<usize>() >= SPLIT_BODY_INSTRUCTIONS;
+        let mut instructions = Vec::new();
+        for code in parts {
+            if split && !code.is_empty() {
+                instructions.push(W::block(SPLIT_BLOCK_LABEL, Signature::default(), code));
+            } else { instructions.extend(code); }
+        }
+        instructions.extend(self.translate_expression(last, true));
         instructions
     }
 
@@ -5276,12 +5330,7 @@ impl WasmTranslator {
                     W::local_get(&lhs),
                 ]
             }
-            BinaryOp::Comma => {
-                vec![
-                    ..self.translate_expression(binary.lhs(), false),
-                    ..self.translate_expression(binary.rhs(), true),
-                ]
-            }
+            BinaryOp::Comma => self.translate_comma(binary),
         }
     }
 
