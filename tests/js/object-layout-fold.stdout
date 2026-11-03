@@ -1,0 +1,22 @@
+map: ab2
+set: 2 true
+weak: 7 false
+non-extensible: false undefined a 7
+frozen: 1 true {"value":2,"writable":false,"enumerable":true,"configurable":false}
+sealed: 5 true
+order: 1,2,a,c,b,g
+own keys: 1,2,a,c,b,g,Symbol(k)
+values: got s {"1":"one","2":"two","a":2,"c":3,"b":4,"g":"got"}
+for-in with deletion: 1,2,a,b,g
+exotic: 86400000 aaa 4 3 b 6
+proxy: trapped true
+arguments: 2 2 3 0,1,extra
+typed array: 3 0,1,2
+typed array own: 3 1
+typed subclass: 4 true
+copies: {"x":1,"y":{"z":2},"w":3} {"x":1,"y":{"z":2}} true
+null prototype: null 1 false
+inherited: base false
+shadow: own 1
+filters: 620 580
+wide: 69 false 70

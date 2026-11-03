@@ -192,17 +192,14 @@ fn install_helpers(module: &mut WatModule) {
         &[
             ("$object", WasmType::ref_null("$Object")),
             ("$map", WasmType::ref_null("$PropertyMap")),
-            ("$keys", WasmType::ref_null("$I32Array")),
             ("$count", WasmType::I32),
-            ("$i", WasmType::I32),
-            ("$filter", WasmType::I64),
         ],
         "local.get $this ref.test (ref $Object) i32.eqz
         if i32.const 0 return end
         local.get $this ref.cast (ref $Object) local.tee $object
         struct.get $Object $value ref.is_null i32.eqz
         if i32.const 0 return end
-        local.get $object struct.get $Object $properties local.tee $map
+        local.get $object local.tee $map
         struct.get $PropertyMap $shape global.get $fs_empty_property_shape ref.eq i32.eqz
         if i32.const 0 return end
         local.get $map struct.get $PropertyMap $identity i32.const 0 i32.lt_s
@@ -211,17 +208,7 @@ fn install_helpers(module: &mut WatModule) {
         if i32.const 0 return end
         local.get $cached ref.is_null
         if i32.const 2 return end
-        local.get $cached ref.as_non_null struct.get $PropertyShape $keys local.set $keys
         local.get $cached ref.as_non_null struct.get $PropertyShape $count local.set $count
-        block $done loop $bits
-            local.get $i local.get $count i32.ge_u br_if $done
-            local.get $filter
-            local.get $keys local.get $i array.get $I32Array call $fs_property_key_bit
-            i64.or local.set $filter
-            local.get $i i32.const 1 i32.add local.set $i
-            br $bits
-        end end
-        local.get $map local.get $filter struct.set $PropertyMap $key_filter
         local.get $map ref.null any local.get $count array.new $PropertyValuesArray
         struct.set $PropertyMap $values
         local.get $map local.get $count struct.set $PropertyMap $size
@@ -237,7 +224,7 @@ fn install_helpers(module: &mut WatModule) {
         &[("$map", WasmType::ref_null("$PropertyMap"))],
         "local.get $this ref.test (ref $Object)
         if
-            local.get $this ref.cast (ref $Object) struct.get $Object $properties local.tee $map
+            local.get $this ref.cast (ref $Object) local.tee $map
             struct.get $PropertyMap $size local.get $count i32.eq
             if local.get $map struct.get $PropertyMap $shape return end
         end
@@ -253,7 +240,7 @@ fn install_helpers(module: &mut WatModule) {
         ],
         None,
         &[],
-        "local.get $this ref.cast (ref $Object) struct.get $Object $properties
+        "local.get $this ref.cast (ref $Object)
         struct.get $PropertyMap $values local.get $slot local.get $value
         array.set $PropertyValuesArray",
     ));

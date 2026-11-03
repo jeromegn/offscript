@@ -47,8 +47,9 @@ fn common_maps_are_48_bytes_and_cold_state_stays_lazy() {
 }
 
 /// Deletion, descriptor reads, wide layouts and a program with thousands of
-/// shapes leave objects compact: Object, PropertyMap and a values array
-/// (docs/object-model.md), not a dictionary of 32-byte Property records.
+/// shapes leave objects compact: an Object (its own property map, 48 bytes)
+/// and a values array (docs/object-layout.md), not a dictionary of Property
+/// records.
 #[test]
 fn compact_forms_survive_deletion_reflection_and_many_shapes() {
     let live = |source: &str| {
@@ -79,16 +80,16 @@ fn compact_forms_survive_deletion_reflection_and_many_shapes() {
     for (label, make) in cases {
         let bytes = per_object(make);
         eprintln!("{label}: {bytes:.1} bytes");
-        // Compact: 112 (Object 32, PropertyMap 48, values 32); a dictionary
-        // would be 176 or more.
-        assert!(bytes <= 116.0, "{label}: {bytes} bytes per object");
+        // Compact: 72 or 80 (Object 48, values of 2 or 3 slots 24 or 32); a
+        // dictionary would be 144 or more.
+        assert!(bytes <= 84.0, "{label}: {bytes} bytes per object");
     }
     let stores: Vec<String> = (0..40).map(|i| format!("o.n{i} = V;")).collect();
     let wide = per_object(&format!("(function () {{ var o = {{}}; {} return o; }})()", stores.join(" ")));
     eprintln!("40 keys: {wide:.1} bytes");
-    // Compact: 80 + a values array of 48 (20 + 4 * 48 -> 224) = 304; a
-    // dictionary would hold 40 Property records of 32 bytes.
-    assert!(wide <= 320.0, "40 keys: {wide} bytes per object");
+    // Compact: 48 + a values array of 48 (16 + 4 * 48 = 208) = 256; a
+    // dictionary would hold 40 Property records of 24 bytes.
+    assert!(wide <= 272.0, "40 keys: {wide} bytes per object");
 }
 
 /// Live GC heap bytes of a program, measured after a full collection: with
@@ -565,6 +566,17 @@ mod object_layout {
         for (label, make) in &cases {
             let bytes = heap(&program(make), true);
             println!("{label:<40} {:>10.1}", (bytes as f64 - base as f64) / n as f64);
+        }
+        // A dictionary (entries form from its first, non-enumerable key),
+        // given n keys `d['k' + i] = V` and read once so that an index
+        // exists: live bytes per key.
+        for n in [8usize, 16, 100, 1_000, 10_000] {
+            let program = |count: usize| {
+                format!("var V = {{}}, d = {{}}; Object.defineProperty(d, 'z', {{ value: V }});\n\
+                    for (var i = 0; i < {count}; i++) d['k' + i] = V; var t = d['k' + ({count} >> 1)];")
+            };
+            let bytes = heap(&program(n), true) as f64 - heap(&program(0), true) as f64;
+            println!("{:<40} {:>10.1}", format!("dictionary, {n} keys, per key"), bytes / n as f64);
         }
         // Allocation per construction, garbage included: few enough objects
         // that no collection runs.
