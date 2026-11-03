@@ -30555,6 +30555,20 @@ pub fn generate_module() -> WatModule {
         // The compiler proves the key is a JS Number before selecting these
         // entry points. Dense accesses avoid allocating a temporary key box;
         // all other cases retain the generic runtime's behavior below.
+        // The code unit of a String or StaticString at `index` when that is
+        // an integral Number in [0, length) (-0 is 0), else -1.
+        fn fs_string_element_code(target: anyref, index: f64) -> i32 {
+            if !(index >= 0.0) || index != floor!(index) { return -1; }
+            if ref_test!(target, String) {
+                let text: String = target as String;
+                if index >= (text.length as f64) { return -1; }
+                return fs_string_code(text, index as i32);
+            }
+            let literal: StaticString = target as StaticString;
+            if index >= (literal.length as f64) { return -1; }
+            return memory::<u16>[literal.offset + (index as i32) * 2];
+        }
+
         fn fs_get_numeric_index(target: anyref, index: f64) -> anyref {
             if ref_test!(target, ArgumentsObject) {
                 let args: ArgumentsObject = target as ArgumentsObject;
@@ -30598,6 +30612,12 @@ pub fn generate_module() -> WatModule {
                     }
                     if view.length_tracking & 8 == 0 { return fs_uint8array_get_index(view, index); }
                 }
+            }
+            // A string's own element: its unit at an integral index in
+            // range (other keys and indices read through the prototype).
+            if ref_test!(target, String) || ref_test!(target, StaticString) {
+                let unit: i32 = fs_string_element_code(target, index);
+                if unit >= 0 { return fs_char_string(unit); }
             }
             return get_property_or_array_value(target, new_number(index));
         }
@@ -30714,6 +30734,14 @@ pub fn generate_module() -> WatModule {
                 let dense_limit: f64 = 2147483647.0;
                 if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
                     return get_array_element(target, fast_index as i32);
+                }
+            }
+            // `s[i]`: a string's unit at an integral Number index in range
+            // is its own element, a one-unit string.
+            if ref_test!(prop_name, Number) {
+                if ref_test!(target, String) || ref_test!(target, StaticString) {
+                    let element: i32 = fs_string_element_code(target, (prop_name as Number).value);
+                    if element >= 0 { return fs_char_string(element); }
                 }
             }
             // A Number key's property key is ToString(key), whose canonical
