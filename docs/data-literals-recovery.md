@@ -124,6 +124,121 @@ This repeat check does not itself prove which individual cache entries hit.
 The CLI builds, and branch/path and whitespace checks pass. Broad Test262 and
 the normal merge/performance gates remain required before integration.
 
+## Integration onto trunk `0a558233` (2026-11-03)
+
+The branch was rebased from `683fee2d` (original head `56b8727c`, pinned
+at `refs/backup/agent-recovery-data-literals-56b8727c`) onto trunk, under
+which lazy compilation (deferred batches, their native cache, canonical
+names established before user code), position-independent script units
+and the Bowser page integration had landed. Conflicts:
+
+- `vendor/jawsm/src/lib.rs`: trunk emits data addresses through
+  `WatModule::data_address`, which keeps them symbolic in
+  position-independent units; the encoding's address does too.
+- `src/lookups.rs`: trunk's `lazy_string_index` (spare index capacity for
+  lazy top units) took a slice; it and `string_index` now take the
+  borrowed, filtered iterator and count the names once.
+- `src/dynamic.rs`: trunk links dynamic units, lazy batches and native
+  batch hits through `link_unit_with_hashed_names`, which decides map-local
+  omissions itself; tagging moved there, into the store's copy of the data,
+  from the unit's key relocations. `link_script_unit` tags as before.
+- `src/units.rs`: dynamic units and lazy batches share the relocation
+  section's emission. `tests/repl.rs` keeps trunk's and the branch's tests.
+
+Paths trunk added since the branch was written:
+
+- Lazy batches registered every data segment past their start as a name,
+  an encoding included; they now leave raw data out and carry the key
+  relocations. Their keys are names the initial unit made canonical
+  (`lazy::script_static_names` collects literal property names), so a
+  deferred literal's key is an existing name, recorded as a dependency of
+  a native batch. A native record cannot tag (it keeps no relocations), so
+  its value offsets leave out names used only as encoded keys: such a name
+  hitting the interned filter refuses the record, as a bare key does.
+- Position-independent units: the linker resolves each unit name to an
+  existing canonical address or the unit's own copy, so an encoded key
+  cannot hold an address. Keys among the unit's names hold their index
+  (bit 1); the linker writes one word per unit name after the unit's data,
+  with bit 0 for a new name left map-local, and `$fs_data_literal_keyed`
+  reads keys through it. See
+  [position-independent-script-cache.md](position-independent-script-cache.md).
+- Program and page units (eager prefixes, Browser variant) keep absolute
+  keys. `call_protocol::direct_targets` skips raw segments. A key at an
+  unaligned offset (none is placed so) leaves the literal ordinary, since
+  the runtime reads its low two bits as tags.
+
+New tests: an independent unit linked into two realms (an existing name at
+a realm-specific address, a new name, a runtime name, a map-local key with
+an inherited setter; disabling the table's tag makes it fail); deferred
+literals against eager compilation in both configurations at 1-byte and
+64-KiB batches, then restored from the native cache in another store
+(2 hits, 0 translations); a page unit's deferred handler after an eager
+prefix, and the same page's Browser-variant compilation.
+
+### Gates
+
+Release builds of the branch and trunk, CPUs 12 and 13, idle apart from
+other agents. `scripts/perf-gate.py --repetitions 1` against trunk
+`0a558233`: every row passes; Zoo instructions within ±0.003%, compile
+instructions -0.07% to -0.12%, outputs +225 bytes (the keyed entry and
+table read), scores -2.8% to +6.2% (one repetition).
+
+`scripts/bench.py page` (cached YouTube visit, one core, median of five):
+
+| | trunk `0a558233` | branch |
+| --- | ---: | ---: |
+| full page, instructions | 550.7 M | 513.5 M (-6.8%) |
+| external scripts only | 279.5 M | 276.1 M |
+| inline scripts (difference) | 271.2 M | 237.4 M (-12.5%) |
+| anonymous MiB after the scripts | 45.6 | 42.5 |
+| full page, wall (median) | 86 ms | 81 ms |
+| first visit, instructions / wall / peak RSS | 227.65 G / 21.7 s / 941 MiB | 227.48 G / 21.6 s / 936 MiB |
+
+File-backed RSS differed between the two series by about 30 MiB even for
+variants without inline scripts, so peak RSS is not compared there.
+
+Literal-heavy scripts (`perf stat -e instructions:u`, five warm runs,
+generated: a 3,000-key configuration object, a 5,000-row table of
+six-key objects, a 300-member object built 20,000 times):
+
+| | trunk | branch | unit data (inline) | peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| config, linked unit | 85.7 M | 58.9 M | | 29.6 to 26.4 |
+| config, inline | 209.9 M | 188.7 M | 234,328 to 196,116 B | 70.0 to 68.3 |
+| table, linked unit | 112.6 M | 81.2 M | | 31.2 to 30.0 |
+| table, inline | 479.9 M | 439.8 M | 987,044 to 660,064 B | 83.4 to 81.1 |
+| repeat, linked unit | 12,818 M | 1,344 M | | 29.1 to 28.4 |
+| repeat, inline | 12,905 M | 1,433 M | 8,980 to 9,128 B | 66.9 to 66.9 |
+| shim + YouTube inline scripts | 315.1 M | 263.9 M | 1,570,792 to 1,540,640 B | 78.6 to 75.4 |
+
+Memory: an inline unit's data, which the store keeps, is smaller except
+for small keys used once (`repeat`: +1.6%, eight bytes of key and length
+per member against the key's quoted text). A linked unit's Wasm grows when
+many distinct keys are used once: `lit-config` 241,543 to 275,310 bytes
+(+14%), `inline0.js` 1,262,056 to 1,282,946 (+1.7%), because each key is a
+unit name with its table and index entries (24 bytes) where the JSON text
+held it once; JSON.parse registered the same keys as run-time names when
+the literal ran, so resident memory is lower in every row above. Repeated
+keys shrink it (`lit-table` 993,283 to 666,254).
+
+Correctness, at `1ac12aa9` (test262 profile, four or fewer test threads):
+`scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline
+--test retained --test buffers --test modules --test cli --test benchmark`
+with `FERROSCRIPT_JS_VARIANTS=default,unoptimized` passed: 244 library
+tests plus 16 run alone (14 ignored), 512 JavaScript cases, and 9, 6, 5,
+20, 12 and 4 in the other binaries. Test262 in the shipping configuration
+(`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`), every one of the 91,698 variants:
+91,595 pass, 87 runtime failures, 8 crashes, 8 unsupported, each status
+the same as trunk's ledger (`trunk-status.json` at `0a558233`); the same
+run at the `a72f8830` base matched too. With `FERROSCRIPT_LAZY=1
+FERROSCRIPT_LAZY_STATS=1` over `language`, `built-ins/JSON` and
+`built-ins/RegExp/property-escapes` (whose generated tests build large
+literal arrays), 45,148 variants: 45,091 pass and every status matches the
+ledger; 1,291 of 1,297 batch processes deferred functions and 51,756
+batches compiled at run time, none failed, no stderr was truncated.
+
+The REPL limitation below is unchanged.
+
 ## Inherited REPL limitation
 
 The saved `c1215076` reference CLI, pre-encoding CLI `/tmp/ct/bin/l4-base`, and
