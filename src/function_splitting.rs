@@ -420,15 +420,16 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
             // FERROSCRIPT_SPLIT_DEBUG=1 reports why.
             if std::env::var_os("FERROSCRIPT_SPLIT_DEBUG").is_some() {
                 eprintln!(
-                    "split: {} keeps {} statements inline: outlinable {outlinable}, shared {}, uninitialized {:?}, returns {returns}",
+                    "split: {} keeps {} statements inline: outlinable {outlinable}, shared {}, uninitialized {:?}, exception-visible writes {:?}, returns {returns}",
                     function.name,
                     run.len(),
                     shared.len(),
                     shared
                         .iter()
-                        .filter(|&&id| (id as usize) >= params && !defaultable(&types[id as usize].1) && first_set[id as usize] >= start)
+                        .filter(|&&id| (id as usize) >= params && !defaultable(&types[id as usize].1) && !context.initialized.contains(&types[id as usize].0) && first_set[id as usize] >= start)
                         .map(|&id| &types[id as usize].0)
                         .collect::<Vec<_>>(),
+                    written.iter().filter(|&&id| context.forbidden.contains(&types[id as usize].0)).map(|&id| &types[id as usize].0).collect::<Vec<_>>(),
                 );
             }
             for (instruction, _) in run {
