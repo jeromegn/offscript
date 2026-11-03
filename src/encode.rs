@@ -762,6 +762,36 @@ pub(crate) fn module(module: &tarnik_ast::WatModule) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn instruction_slots_keep_uncommon_payloads_out_of_line() {
+        let slot = std::mem::size_of::<W>();
+        let inline = std::mem::size_of::<String>() + std::mem::size_of::<tarnik_ast::Signature>()
+            + std::mem::size_of::<tarnik_ast::InstructionsListWrapped>();
+        eprintln!("instruction slot {slot} bytes; previous block payload {inline} bytes before enum tag");
+        assert!(slot <= 56, "uncommon payload inflated every instruction slot: {slot}");
+        assert!(slot < inline);
+    }
+
+    #[test]
+    fn borrowed_operands_preserve_boundaries_without_cloning_instruction_trees() {
+        use tarnik_ast::{WatModule, Signature};
+        let mut module = WatModule::new();
+        let mut f = WatFunction::new("operand_target");
+        for i in 0..3 { f.add_param(format!("$p{i}"), &T::I32); }
+        f.add_result(T::I32); module.add_function(f);
+        let code = vec![W::i32_const(1), W::i32_const(2), W::I32Add,
+            W::local_get("$v"), W::local_tee("$copy"),
+            W::block("$value", Signature { params: vec![], result: Some(T::I32) }, vec![W::i32_const(3)])];
+        let borrowed = tarnik_ast::cursor::argument_slices_before(&module, &code, 3);
+        let owned = tarnik_ast::cursor::arguments_before(&module, &code, 3);
+        assert_eq!(borrowed, owned.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        assert_eq!(borrowed[0].as_ptr(), code.as_ptr());
+        assert_eq!(borrowed[1].as_ptr(), code[3..].as_ptr());
+        assert_eq!(borrowed[2].as_ptr(), code[5..].as_ptr());
+    }
+
     /// A whole module (the runtime with a program) encodes to the bytes its
     /// printed text parses to: both paths run in every library compile that
     /// keeps the text, and this compares them.
