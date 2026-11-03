@@ -10384,6 +10384,12 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            return fs_typedarray_get_f64_fast(view, index);
+        }
+        // fs_typedarray_get_f64_slow's fixed-length cases without its type
+        // tests in the wasm! language: src/linear_buffers.rs replaces this
+        // body with one that falls back to it.
+        fn fs_typedarray_get_f64_fast(view: Uint8ArrayRecord, index: f64) -> f64 {
             return fs_typedarray_get_f64_slow(view, index);
         }
         fn fs_typedarray_get_f64_slow(view: Uint8ArrayRecord, index: f64) -> f64 {
@@ -10510,6 +10516,10 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            fs_typedarray_set_f64_fast(view, index, value);
+        }
+        // As fs_typedarray_get_f64_fast, for stores.
+        fn fs_typedarray_set_f64_fast(view: Uint8ArrayRecord, index: f64, value: f64) {
             fs_typedarray_set_f64_slow(view, index, value);
         }
         fn fs_typedarray_set_f64_slow(view: Uint8ArrayRecord, index: f64, value: f64) {

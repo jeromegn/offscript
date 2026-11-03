@@ -22,10 +22,178 @@ fn replace(module: &mut WatModule, name: &str, params: &[(&str, T)], result: Opt
     Ok(())
 }
 
+/// A view's element as an f64 from the i32 in `$word` (4-byte kinds).
+const WORD_NUMBER: &str = "local.get $flags i32.const 64 i32.and
+     if local.get $word f32.reinterpret_i32 f64.promote_f32 return end
+     local.get $flags i32.const 2 i32.and
+     if local.get $word f64.convert_i32_s return end
+     local.get $word f64.convert_i32_u return";
+
+/// The fixed-length element paths of `fs_typedarray_get_f64_slow` and
+/// `fs_typedarray_set_f64_slow` (non-BigInt kinds; callers rule BigInt out),
+/// each storage tested once: linear storage of every element size but
+/// binary16, one-byte views of byte storage and 4-byte views of 4-byte
+/// storage. Anything else, including shared, detached, length-tracking and
+/// out-of-range accesses, takes the general function, which they call
+/// unchanged.
+fn element_paths(module: &mut WatModule) -> Result<()> {
+    let view = T::r#ref("$Uint8ArrayRecord");
+    let locals = [
+        ("$flags", T::I32),
+        ("$i", T::I32),
+        ("$offset", T::I32),
+        ("$length", T::I32),
+        ("$base", T::I32),
+        ("$word", T::I32),
+        ("$storage", T::Anyref),
+        ("$bytes", T::ref_null("$ArrayBufferBytes")),
+    ];
+    // Shared prefix: flags, a valid integer index below 2^31, an
+    // ArrayBufferRecord's storage, and the view's offset and length.
+    let prefix = "local.get $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
+        local.get $flags i32.const 1 i32.and br_if $fs_slow
+        local.get $index i32.trunc_sat_f64_u local.tee $i f64.convert_i32_u local.get $index f64.ne br_if $fs_slow
+        local.get $i i32.const 0 i32.lt_s br_if $fs_slow
+        (block $fs_record (result (ref $ArrayBufferRecord))
+          local.get $view struct.get $Uint8ArrayRecord $buffer struct.get $Object $value
+          br_on_cast $fs_record anyref (ref $ArrayBufferRecord)
+          drop br $fs_slow)
+        struct.get $ArrayBufferRecord $storage local.set $storage
+        local.get $view struct.get $Uint8ArrayRecord $byte_offset local.set $offset
+        local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $length";
+    let get = format!(
+        "block $fs_slow
+        {prefix}
+        (block $fs_other
+          (block $fs_linear (result (ref $LinearBytes))
+            local.get $storage br_on_cast $fs_linear anyref (ref $LinearBytes)
+            drop br $fs_other)
+          struct.get $LinearBytes $address local.get $offset i32.add local.set $base
+          local.get $flags i32.const 2032 i32.and i32.eqz
+          if
+            local.get $i local.get $length i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.add local.set $base
+            local.get $flags i32.const 2 i32.and
+            if local.get $base i32.load8_s f64.convert_i32_s return end
+            local.get $base i32.load8_u f64.convert_i32_u return
+          end
+          local.get $flags i32.const 96 i32.and
+          if
+            local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 2 i32.shl i32.add i32.load local.set $word
+            {WORD_NUMBER}
+          end
+          local.get $flags i32.const 128 i32.and
+          if
+            local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 3 i32.shl i32.add f64.load return
+          end
+          local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $fs_slow
+          local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $base local.get $i i32.const 1 i32.shl i32.add local.set $base
+          local.get $flags i32.const 2 i32.and
+          if local.get $base i32.load16_s f64.convert_i32_s return end
+          local.get $base i32.load16_u f64.convert_i32_u return)
+        (block $fs_bytes_other
+          (block $fs_quads (result (ref $I32Array))
+            local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
+            drop br $fs_bytes_other)
+          local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_slow
+          local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset i32.const 2 i32.shr_u local.get $i i32.add array.get $I32Array local.set $word
+          {WORD_NUMBER})
+        local.get $flags i32.const 2032 i32.and br_if $fs_slow
+        (block $fs_bytes (result (ref $ArrayBufferBytes))
+          local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
+          drop br $fs_slow)
+        local.tee $bytes array.len local.set $base
+        local.get $offset local.get $base i32.gt_u br_if $fs_slow
+        local.get $length local.get $base local.get $offset i32.sub i32.gt_u br_if $fs_slow
+        local.get $i local.get $length i32.ge_u br_if $fs_slow
+        local.get $offset local.get $i i32.add local.set $base
+        local.get $flags i32.const 2 i32.and
+        if
+          local.get $bytes local.get $base array.get_s $ArrayBufferBytes f64.convert_i32_s return
+        end
+        local.get $bytes local.get $base array.get_u $ArrayBufferBytes f64.convert_i32_u return
+        end
+        local.get $view local.get $index call $fs_typedarray_get_f64_slow"
+    );
+    // Stores convert with the kind's conversion, as the general path does.
+    let bits = "local.get $value local.get $flags call $fs_typedarray_number_bits i32.wrap_i64";
+    let set = format!(
+        "block $fs_slow
+        {prefix}
+        (block $fs_other
+          (block $fs_linear (result (ref $LinearBytes))
+            local.get $storage br_on_cast $fs_linear anyref (ref $LinearBytes)
+            drop br $fs_other)
+          struct.get $LinearBytes $address local.get $offset i32.add local.set $base
+          local.get $flags i32.const 2032 i32.and i32.eqz
+          if
+            local.get $i local.get $length i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.add {bits} i32.store8 return
+          end
+          local.get $flags i32.const 96 i32.and
+          if
+            local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 2 i32.shl i32.add {bits} i32.store return
+          end
+          local.get $flags i32.const 128 i32.and
+          if
+            local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
+            local.get $base local.get $i i32.const 3 i32.shl i32.add local.get $value f64.store return
+          end
+          local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $fs_slow
+          local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $base local.get $i i32.const 1 i32.shl i32.add {bits} i32.store16 return)
+        (block $fs_bytes_other
+          (block $fs_quads (result (ref $I32Array))
+            local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
+            drop br $fs_bytes_other)
+          local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_slow
+          local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
+          local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {bits} array.set $I32Array return)
+        local.get $flags i32.const 2032 i32.and br_if $fs_slow
+        (block $fs_bytes (result (ref $ArrayBufferBytes))
+          local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
+          drop br $fs_slow)
+        local.tee $bytes array.len local.set $base
+        local.get $offset local.get $base i32.gt_u br_if $fs_slow
+        local.get $length local.get $base local.get $offset i32.sub i32.gt_u br_if $fs_slow
+        local.get $i local.get $length i32.ge_u br_if $fs_slow
+        local.get $bytes local.get $offset local.get $i i32.add
+        {bits} array.set $ArrayBufferBytes return
+        end
+        local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_slow"
+    );
+    for (name, store, body) in [("fs_typedarray_get_f64_fast", false, get), ("fs_typedarray_set_f64_fast", true, set)] {
+        let mut function = tarnik_ast::WatFunction::new(name);
+        function.add_param("$view", &view);
+        function.add_param("$index", &T::F64);
+        if store {
+            function.add_param("$value", &T::F64);
+        } else {
+            function.add_result(T::F64);
+        }
+        for (local, ty) in &locals {
+            function.add_local_exact(*local, ty.clone());
+        }
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+        let stub = module
+            .get_function_mut(name)
+            .with_context(|| format!("missing typed-array stub {name}"))?;
+        anyhow::ensure!(stub.params.len() == function.params.len(), "typed-array stub {name} changed");
+        stub.replace(function);
+    }
+    Ok(())
+}
+
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.get_function("fs_linear_load").is_none() {
         return Ok(());
     }
+    element_paths(module)?;
     replace(module, "fs_linear_grow", &[("$pages", T::I32)], Some(T::I32), "local.get $pages memory.grow")?;
     replace(
         module,
