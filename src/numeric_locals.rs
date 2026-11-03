@@ -121,7 +121,7 @@ fn pair_companion(name: &str) -> String {
 /// `$`), computed once and shared by the units compiled against it
 /// (`optimize`).
 #[derive(Default)]
-pub(crate) struct RuntimeArities(HashMap<String, (usize, usize)>);
+pub(crate) struct RuntimeArities(HashMap<String, (usize, usize), foldhash::fast::RandomState>);
 
 impl RuntimeArities {
     pub(crate) fn new(module: &WatModule) -> Self {
@@ -139,7 +139,7 @@ impl RuntimeArities {
 /// started, by `$name`: the shared runtime's, when the module still has
 /// every one of them with the same counts, and the others.
 struct Calls<'a> {
-    shared: Option<&'a HashMap<String, (usize, usize)>>,
+    shared: Option<&'a HashMap<String, (usize, usize), foldhash::fast::RandomState>>,
     own: HashMap<String, (usize, usize), foldhash::fast::RandomState>,
 }
 
