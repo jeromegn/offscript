@@ -383,14 +383,43 @@ instructions, so its three inline scripts were over half of a cached visit.
 
 Whole modules and units are byte-identical to trunk (458).
 
+### String literals and interning (lane load-compile-4)
+
+Measured on top of the encoded data literals (docs/large-scripts.md), whose
+compile and evaluation took most of the inline scripts' remaining cost:
+release builds, `perf stat -e instructions:u`, CPU 13, median of five,
+alternating the two CLIs.
+
+- Boa read an escape sequence one character at a time, about 450
+  instructions for each of `inline0.js`'s 26,824 `\uHHHH` escapes;
+  `UTF8Input` now takes the common ones from its buffer in one step
+  (`vendor/boa-parser/FERROSCRIPT.md`).
+- The interner keeps every new string in UTF-8 as well; for ASCII it now
+  narrows the units instead of decoding them (`vendor/boa-interner`, a
+  vendored copy of `boa_interner` 0.20.0 with that one change).
+
+| | before | after |
+| --- | ---: | ---: |
+| `compile --link runtime inline0.js` | 173.7 M | 156.9 M (-9.7%) |
+| `compile --link runtime inline1.js` | 59.9 M | 57.8 M (-3.5%) |
+| `compile --link runtime inline2.js` | 54.0 M | 53.0 M (-1.9%) |
+| run shim and the three inline scripts | 264.0 M | 244.0 M (-7.6%) |
+| run shim only | 36.2 M | 36.2 M |
+| cached visit (`bench.py page`), inline scripts | 237.4 M | 217.5 M (-8.4%) |
+
+Outputs are byte-identical (the Zoo gate's Wasm sizes); its compile
+instructions move by -0.0 to -0.1%. A script without escapes pays the
+check for one at each literal's end: the 561 KB `lit-table` test script
+compiled inline took 0.3% more instructions.
+
 ## What is left
 
 In expected order of benefit for load-time compiles:
 
-1. Inline scripts: the runtime's `JSON.parse` of large literals' text and
-   the objects it builds (most of what the inline scripts still cost), then
-   Boa's lexing (`StringLiteral`, interning, which converts every new
-   literal to UTF-8) and JSON-literal text generation.
+1. Inline scripts: large literals now evaluate from a compile-time
+   encoding (docs/large-scripts.md) and their escapes lex in one step (above);
+   what remains is the rest of their compile (names, passes, Wasmtime) and
+   building the literals' objects.
 2. The runtime view on first use per process (about 31 M instructions):
    regenerating the declarations (`generate_module`, about 9.5 M and 20 MiB
    resident with code pages), installing the prelude (5.7 M), the manifest

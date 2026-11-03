@@ -6,8 +6,8 @@ use tarnik_ast::{Global, WasmType, WatInstruction as W, WatModule, cursor::Instr
 /// Reuse the existing offset/length table for reverse lookup. Sorting is stable:
 /// zero-length data can share an offset with the following segment, so preserve
 /// the old linear search's first match rather than inventing a new tie breaker.
-pub(crate) fn ordered_names(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
-    let mut names: Vec<_> = data.iter().collect();
+pub(crate) fn ordered_names<'a>(data: impl IntoIterator<Item = &'a (usize, Vec<u8>)>) -> Result<Vec<u8>> {
+    let mut names: Vec<_> = data.into_iter().collect();
     names.sort_by_key(|(offset, _)| *offset);
     let mut table = i32::try_from(names.len())?.to_le_bytes().to_vec();
     for (offset, value) in names {
@@ -166,8 +166,14 @@ pub(crate) fn index_slot(hash: u32, capacity: usize) -> usize {
 /// the load factor is 1/2, unsuccessful linear probes always terminate at an
 /// empty slot, and each added name adds 16 bytes rather than sometimes
 /// doubling the table.
-pub(crate) fn string_index(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
-    string_index_with_room(data, 0)
+pub(crate) fn string_index<'a, I>(data: I) -> Result<Vec<u8>>
+where
+    I: IntoIterator<Item = &'a (usize, Vec<u8>)>,
+    I::IntoIter: Clone,
+{
+    let data = data.into_iter();
+    let count = data.clone().count();
+    string_index_with_room(data, count, 0)
 }
 
 pub(crate) const LAZY_INDEX_MIN_NAMES: usize = 256;
@@ -177,14 +183,25 @@ pub(crate) const LAZY_INDEX_MIN_NAMES: usize = 256;
 /// Reserve
 /// at most 4,096 additional names (64 KiB of slots), and at most double the
 /// ordinary index. Eager/runtime/dynamic-unit data keeps its compact layout.
-pub(crate) fn lazy_string_index(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
-    let room = if data.len() >= LAZY_INDEX_MIN_NAMES { data.len().min(4096) } else { 0 };
-    string_index_with_room(data, room)
+pub(crate) fn lazy_string_index<'a, I>(data: I) -> Result<Vec<u8>>
+where
+    I: IntoIterator<Item = &'a (usize, Vec<u8>)>,
+    I::IntoIter: Clone,
+{
+    let data = data.into_iter();
+    let count = data.clone().count();
+    let room = if count >= LAZY_INDEX_MIN_NAMES { count.min(4096) } else { 0 };
+    string_index_with_room(data, count, room)
 }
 
-fn string_index_with_room(data: &[(usize, Vec<u8>)], room: usize) -> Result<Vec<u8>> {
-    let capacity = data
-        .len()
+/// `count` is the number of names in `data`, which a filtered iterator
+/// (raw data left out) only knows by counting.
+fn string_index_with_room<'a>(
+    data: impl Iterator<Item = &'a (usize, Vec<u8>)>,
+    count: usize,
+    room: usize,
+) -> Result<Vec<u8>> {
+    let capacity = count
         .checked_add(room)
         .context("string index capacity overflow")?
         .max(1)
@@ -709,7 +726,7 @@ mod tests {
             assert_eq!(lazy.chunks_exact(8).filter(|entry| entry[..4] != [0; 4]).count(), count);
         }
         assert!(super::lazy_string_index(&[(4, vec![0])]).is_err());
-        assert!(super::string_index_with_room(&[], usize::MAX).is_err());
+        assert!(super::string_index_with_room([].iter(), 0, usize::MAX).is_err());
     }
 
     /// The names a script binds below its top level, sorted, or None for a

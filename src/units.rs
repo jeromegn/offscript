@@ -1158,10 +1158,11 @@ fn finish_unit(
     drop(passes);
     let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
+    // Raw data (a large literal's encoding) is not a name.
     let names: Vec<_> = module
         .data
         .iter()
-        .filter(|(offset, _)| *offset >= data_start)
+        .filter(|(offset, _)| *offset >= data_start && module.is_name(*offset))
         .cloned()
         .collect();
     let table = if options.optimize_lookups {
@@ -2008,7 +2009,7 @@ fn print_unit<'m>(
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     let mut code = String::new();
     for global in globals {
-        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_")) {continue;}
+        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
@@ -2081,7 +2082,7 @@ fn print_unit<'m>(
     );
     let mut declared = Vec::new();
     for name in &referenced {
-        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base") {
+        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             writeln!(imports,"(import \"ferroscript:unit\" \"{}\" (global {name} i32))",&name[1..])?;
         }
         if let Some(function) = manifest.functions.get(name) {
@@ -2398,21 +2399,48 @@ pub struct DynamicUnit {
     pub names: Vec<(u32, Vec<u8>)>,
 }
 
+const DATA_LITERAL_KEYS: &str = "ferroscript.data-literal-keys.v1";
+
+/// Relocations of encoded member keys: (byte position in unit data, name
+/// offset). A linker can leave a map-local name unregistered and tag just
+/// its encoded uses for the runtime's string-key fallback.
+pub(crate) fn data_literal_keys(wasm: &[u8]) -> Result<Vec<(u32, u32)>> {
+    let mut keys = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::CustomSection(section) = payload? {
+            if section.name() == DATA_LITERAL_KEYS {
+                ensure!(section.data().len() % 8 == 0, "invalid encoded key relocations");
+                for entry in section.data().chunks_exact(8) {
+                    keys.push((u32::from_le_bytes(entry[..4].try_into()?), u32::from_le_bytes(entry[4..].try_into()?)));
+                }
+            }
+        }
+    }
+    Ok(keys)
+}
+
 /// The offsets among `names` that a unit's code, its encoded `wasm`, uses
 /// only to make string values: every `i32.const OFFSET` is followed by
 /// `i32.const LENGTH` and `struct.new $StaticString` or a call of the
 /// imported `new_static_string`, in a function or a global's initializer.
 /// A property key or binding name is a bare `i32.const OFFSET` argument,
-/// and a unit's data holds nothing but its names, so the code is their only
-/// reference. A string value used as a key at run time is looked up by its
+/// while encoded literal member keys carry relocations in a custom section:
+/// the linker can leave those map-local and use the string-key fallback.
+/// A string value used as a key at run time is looked up by its
 /// text (`get_data_offset_static_str`), so it need not be a canonical name.
-/// Offsets the code never mentions are no evidence and are left out, and so
-/// is everything when the module names no `StaticString` type.
+/// Offsets mentioned by neither code nor key relocations are no evidence
+/// and are left out.
 pub(crate) fn value_names(wasm: &[u8], names: &[u32]) -> Vec<u32> {
-    value_uses(wasm, names).unwrap_or_default()
+    value_uses(wasm, names, true).unwrap_or_default()
 }
 
-fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
+/// `value_names` for a linker that cannot tag encoded literal keys (a
+/// native cache record keeps no relocations): those names are not values.
+pub(crate) fn value_names_without_keys(wasm: &[u8], names: &[u32]) -> Vec<u32> {
+    value_uses(wasm, names, false).unwrap_or_default()
+}
+
+fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u32>> {
     use wasmparser::{KnownCustom, Name, Operator, OperatorsReader, Payload, TypeRef};
     #[derive(Clone, Copy, PartialEq)]
     enum Op {
@@ -2423,6 +2451,7 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
     }
     let wanted: HashSet<u32> = names.iter().copied().collect();
     let mut readers: Vec<OperatorsReader<'_>> = Vec::new();
+    let mut encoded_keys = Vec::new();
     let (mut imported, mut new_static, mut static_type) = (0_u32, None, None);
     let mut globals=Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
@@ -2446,6 +2475,12 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
             }
             Payload::CodeSectionEntry(body) => readers.push(body.get_operators_reader()?),
             Payload::CustomSection(section) => {
+                if section.name() == DATA_LITERAL_KEYS {
+                    ensure!(section.data().len() % 8 == 0, "invalid encoded key relocations");
+                    for entry in section.data().chunks_exact(8) {
+                        encoded_keys.push(u32::from_le_bytes(entry[4..].try_into()?));
+                    }
+                }
                 if let KnownCustom::Name(subsections) = section.as_known() {
                     for subsection in subsections {
                         if let Name::Type(map) = subsection? {
@@ -2462,7 +2497,6 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
             _ => {}
         }
     }
-    let Some(static_type) = static_type else { return Ok(Vec::new()) };
     // 1: seen, always as a value; 2: some other use.
     let mut uses: HashMap<u32, u8> = HashMap::with_capacity(names.len());
     let mut note = |offset: u32, value: bool| {
@@ -2471,6 +2505,9 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
             *state = 2;
         }
     };
+    for offset in encoded_keys {
+        if wanted.contains(&offset) { note(offset, keys_are_values); }
+    }
     for mut reader in readers {
         // The two operators before the current one.
         let mut window = [Op::Other, Op::Other];
@@ -2485,7 +2522,8 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
             if let Op::Const(offset) = window[0] {
                 if wanted.contains(&offset) {
                     let makes_string = matches!(window[1], Op::Const(_))
-                        && (op == Op::StructNew(static_type) || Some(op) == new_static.map(Op::Call));
+                        && (matches!(op, Op::StructNew(index) if Some(index) == static_type)
+                            || Some(op) == new_static.map(Op::Call));
                     note(offset, makes_string);
                 }
             }
@@ -2825,17 +2863,20 @@ fn compile_dynamic_unit(
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     let data_start = request.data_start as usize;
-    let names: Vec<(u32, Vec<u8>)> = module
-        .data
-        .iter()
-        .filter(|(offset, _)| *offset >= data_start)
-        .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, bytes.clone())))
-        .collect::<Result<_>>()?;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
-    for (offset, bytes) in &names {
-        let at = *offset as usize - data_start;
+    let mut names: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (offset, bytes) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
+        let at = offset - data_start;
         data[at..at + bytes.len()].copy_from_slice(bytes);
+        // Raw data (a large literal's encoding) is not a name.
+        if module.is_name(*offset) {
+            names.push((u32::try_from(*offset)?, bytes.clone()));
+        }
+    }
+    let relocations = data_literal_relocations(&module, &data, data_start)?;
+    if relocatable {
+        index_data_literal_keys(&module, &mut data, data_start, &names)?;
     }
     let bases = module
         .function_tables
@@ -2915,7 +2956,8 @@ fn compile_dynamic_unit(
     ))));
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
-    let wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
+    let mut wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
+    append_data_literal_keys(&mut wasm, &relocations);
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
@@ -3144,18 +3186,18 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     let data_start = request.data_start as usize;
-    let names: Vec<(u32, Vec<u8>)> = module
-        .data
-        .iter()
-        .filter(|(offset, _)| *offset >= data_start)
-        .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, bytes.clone())))
-        .collect::<Result<_>>()?;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
-    for (offset, bytes) in &names {
-        let at = *offset as usize - data_start;
+    let mut names: Vec<(u32, Vec<u8>)> = Vec::new();
+    for (offset, bytes) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
+        let at = offset - data_start;
         data[at..at + bytes.len()].copy_from_slice(bytes);
+        // Raw data (a large literal's encoding) is not a name.
+        if module.is_name(*offset) {
+            names.push((u32::try_from(*offset)?, bytes.clone()));
+        }
     }
+    let relocations = data_literal_relocations(&module, &data, data_start)?;
     let bases = module.function_tables.keys().map(|name| (name.clone(), request.table_length)).collect();
     let link = table_link(&module, &bases)?;
     module.globals.insert(
@@ -3172,7 +3214,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic))?;
-    let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
+    let mut wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
+    append_data_literal_keys(&mut wasm, &relocations);
     if let Some(((names, sites), stats)) = record_census {
         match crate::global_records::reader_wasm_stats(&wasm) {
             Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
@@ -3199,6 +3242,58 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         }).collect()
     } else { Vec::new() };
     Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names }, dependencies })
+}
+
+/// The relocations of the encoded literal member keys in a unit's `data`
+/// (placed at `data_start`): (byte position in data, name offset) pairs,
+/// for the custom section `DATA_LITERAL_KEYS`. Read before
+/// `index_data_literal_keys` rewrites the words.
+fn data_literal_relocations(module: &WatModule, data: &[u8], data_start: usize) -> Result<Vec<u8>> {
+    let mut relocations = Vec::new();
+    for &position in &module.data_literal_keys {
+        let Some(at) = position.checked_sub(data_start) else { continue };
+        relocations.extend(u32::try_from(at)?.to_le_bytes());
+        relocations.extend_from_slice(data.get(at..at + 4).context("encoded key outside unit data")?);
+    }
+    Ok(relocations)
+}
+
+fn append_data_literal_keys(wasm: &mut Vec<u8>, relocations: &[u8]) {
+    if relocations.is_empty() {
+        return;
+    }
+    use wasm_encoder::Encode;
+    wasm.push(0); // custom section id
+    wasm_encoder::CustomSection {
+        name: std::borrow::Cow::Borrowed(DATA_LITERAL_KEYS),
+        data: std::borrow::Cow::Borrowed(relocations),
+    }.encode(wasm);
+}
+
+/// In a position-independent unit, replace each encoded key that is one of
+/// the unit's `names` (ordered by offset) by its index there, tagged with
+/// bit 1: the linker resolves the unit's names to the realm's addresses, and
+/// writes them to the unit's key table in that order (dynamic.rs,
+/// `link_independent_script`). Keys of the runtime's names keep their
+/// addresses, which every realm shares.
+fn index_data_literal_keys(module: &WatModule, data: &mut [u8], data_start: usize, names: &[(u32, Vec<u8>)]) -> Result<()> {
+    if module.data_literal_keys.is_empty() {
+        return Ok(());
+    }
+    ensure!(names.windows(2).all(|pair| pair[0].0 < pair[1].0), "unit names out of order");
+    for &position in &module.data_literal_keys {
+        let Some(at) = position.checked_sub(data_start) else { continue };
+        let word = data.get_mut(at..at + 4).context("encoded key outside unit data")?;
+        let key = u32::from_le_bytes((&*word).try_into()?);
+        if (key as usize) < data_start {
+            continue;
+        }
+        let index = names.binary_search_by_key(&key, |(offset, _)| *offset)
+            .map_err(|_| anyhow::anyhow!("encoded key {key} is not a name of the unit"))?;
+        let index = u32::try_from(index).ok().filter(|index| *index < 1 << 29).context("too many unit names")?;
+        word.copy_from_slice(&(index << 2 | 2).to_le_bytes());
+    }
+    Ok(())
 }
 
 /// Write a runtime's or unit's WAT to `$FERROSCRIPT_UNITS_DUMP`, for debugging.
@@ -4990,6 +5085,119 @@ print(eval("var local = read(10); local * 2"));"#;
         );
     }
 
+    /// Escapes and large literals of data in dynamic code: their keys are
+    /// the unit's names, their encoding is not. Values remain valid after
+    /// linking another unit, and every evaluation owns its mutable values.
+    #[test]
+    fn dynamic_escapes_and_data_literals() {
+        let script = r#"
+            var text = eval('"\\u0041\\x42\\n\\t\\"\\\'\\\\\\/\\0x\\b\\v\\f\\r\\q\\u00e9\\uD83D\\uDE00\\101\\u{1F600}\\\n."');
+            var codes = []; for (var i = 0; i < text.length; i++) codes.push(text.charCodeAt(i));
+            print(codes.join());
+            try { eval('"\\08"'); print("legacy"); } catch (e) { print(e.name); }
+            try { eval('"use strict"; "\\08"'); print("accepted"); } catch (e) { print(e.name); }
+            var items = []; for (var i = 0; i < 300; i++) items.push(i % 3 ? '"s' + i + '\\u00e9"' : String(i - 150));
+            var source = '({ a: 1, list: [' + items.join() + '], b: { k: "v", k2: -0, k: 2 }, a: 3 })';
+            // Disqualify the nested array too, so the twin's contents use
+            // ordinary lowering instead of another encoded data literal.
+            var twinItems = items.slice(); twinItems[0] = '(-150 + 0)';
+            var twin = '({ a: 1, list: [' + twinItems.join() + '], b: { k: "v", k2: -0, k: 2 }, a: 3, ["c"]: 4 })';
+            var data = eval(source), other = eval(twin);
+            delete other.c;
+            print([JSON.stringify(data) === JSON.stringify(other), Object.keys(data).join("+"), Object.is(data.b.k2, -0)].join(" "));
+            var key = data.list[1]; var map = {}; map[key] = key.length;
+            print([key, map.s1é, eval(source) !== data, data.list.length].join(" "));
+            var again = eval(source); again.list[1] = 'changed';
+            print([data.list[1], again.list[1], data.b !== again.b].join(" "));
+            eval('print([data.list[1], map[data.list[1]], Object.keys(data).join("+")].join(" "));');
+        "#;
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[script, "print(1);"]);
+            assert_eq!(
+                outputs[0],
+                "65,66,10,9,34,39,92,47,0,120,8,11,12,13,113,233,55357,56832,65,55357,56832,46\n\
+                 legacy\nSyntaxError\ntrue a+list+b true\ns1é 3 true 300\ns1é changed true\ns1é 3 a+list+b\n"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_data_literals_resolve_map_local_keys() {
+        let script = r#"
+            var key = 'q'.repeat(80) + 'MapLocal';
+            var old = {}; old[key] = 11;
+            var setterCalls = 0;
+            Object.defineProperty(Object.prototype, key, { set: function () { setterCalls++; }, configurable: true });
+            var items = []; for (var i = 0; i < 300; i++) items.push(String(i));
+            var source = 'var valueOnly = "' + key + '"; ({ "' + key + '": 1, "' + key + '": 7, list: [' + items.join() + '], nested: { "' + key + '": 12 } })';
+            var fresh = eval(source);
+            print([fresh[key], old[key], Object.keys(fresh)[0] === key, valueOnly === key].join(' '));
+            var again = eval(source);
+            print([again !== fresh, again[key], again.list !== fresh.list].join(' '));
+            if (fresh.nested[key] !== 12 || again.nested === fresh.nested) throw new Error('nested fallback');
+            var plain = eval('({ "' + key + '": 8, list: [' + items.join() + '] })');
+            print([plain[key], Object.keys(plain)[0] === key].join(' '));
+            // Exercise tagged keys before, between and after direct entries.
+            for (var position of [0, 35, 70]) {
+                var members = [];
+                for (var p = 0; p <= 70; p++) {
+                    if (p === position) members.push('"' + key + '": 9');
+                    if (p < 70) members.push('member' + p + ': ' + p);
+                }
+                members.push('list: [' + items.join() + ']');
+                var large = eval('({' + members.join() + '})');
+                if (large[key] !== 9 || large.member0 !== 0 || large.member34 !== 34 || large.member69 !== 69) throw new Error('large values');
+                if (Object.keys(large).length !== 72 || Object.keys(large)[position] !== key) throw new Error('large keys');
+                var descriptor = Object.getOwnPropertyDescriptor(large, key);
+                if (!descriptor.writable || !descriptor.enumerable || !descriptor.configurable) throw new Error('large attributes');
+                large[key] = 10; delete large[key];
+                if (Object.prototype.hasOwnProperty.call(large, key) || Object.keys(large).length !== 71) throw new Error('large mutation');
+            }
+            if (setterCalls !== 0) throw new Error('inherited setter');
+            delete Object.prototype[key];
+            print('large fallback');
+        "#;
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[script, "print(1);"]);
+            assert_eq!(outputs[0], "7 11 true true\ntrue 7 true\n8 true\nlarge fallback\n");
+        }
+    }
+
+    #[test]
+    fn linked_data_literals_resolve_map_local_keys_without_mutating_cached_data() {
+        let setup = "var key = 'q'.repeat(80) + 'MapLocal'; var old = {}; old[key] = 11;";
+        let key = format!("{}MapLocal", "q".repeat(80));
+        let values = (0..300).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+        let source = format!(r#"var valueOnly = "{key}"; var fresh = {{ "{key}": 7, list: [{values}] }};
+            print([fresh[key], old[key], Object.keys(fresh)[0] === key, valueOnly === key].join(' '));"#);
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let setup = testing::units(Variant::Script, options, &[setup]).remove(0);
+            let (mut store, _, result) = testing::start(options, &setup, true);
+            assert_eq!(result.unwrap(), 0);
+            let unit = crate::dynamic::compile_script_unit(&mut store, &source).unwrap();
+            let encoded = crate::dynamic::encode_script_unit(&unit);
+            let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
+            let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+            let mut result = [wasmtime::Val::AnyRef(None)];
+            entry.call(&mut store, &[], &mut result).unwrap();
+            assert_eq!(store.data().stdout, b"7 11 true true\n");
+            assert_eq!(crate::dynamic::encode_script_unit(&unit), encoded, "linking preserves cached bytes");
+
+            let record = crate::dynamic::decode_script_unit(&encoded).unwrap();
+            let (mut store, _, result) = testing::start(options, &setup, true);
+            assert_eq!(result.unwrap(), 0);
+            // Cached records lack Wasm's ownership evidence. As linked_script
+            // does, refuse this record before mutation and compile it again.
+            assert!(crate::dynamic::link_script_unit(&mut store, &record, &module).is_err());
+            let fresh = crate::dynamic::compile_script_unit(&mut store, &source).unwrap();
+            let module = wasmtime::Module::new(testing::engine(), &fresh.wasm).unwrap();
+            let entry = crate::dynamic::link_script_unit(&mut store, &fresh, &module).unwrap();
+            let mut result = [wasmtime::Val::AnyRef(None)];
+            entry.call(&mut store, &[], &mut result).unwrap();
+            assert_eq!(store.data().stdout, b"7 11 true true\n");
+        }
+    }
+
     #[test]
     fn units_link_names_errors_async_code_and_fresh_state() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
@@ -5196,7 +5404,7 @@ print(eval("var local = read(10); local * 2"));"#;
 
     #[test]
     fn value_names_are_offsets_only_made_into_string_values() {
-        let wasm = wat::parse_str(
+        let mut wasm = wat::parse_str(
             r#"(module
                  (type $StaticString (struct (field i32) (field i32)))
                  (type $Other (struct (field i32) (field i32)))
@@ -5214,6 +5422,16 @@ print(eval("var local = read(10); local * 2"));"#;
         // 200 is also a binding name, 400 never appears, 500 builds another
         // struct and 600 is only dropped.
         assert_eq!(value_names(&wasm, &[100, 200, 300, 400, 500, 600]), vec![100, 300]);
+        // Relocated raw keys have a safe string-key fallback. That does not
+        // make an offset safe if ordinary Wasm also uses it as a bare key.
+        use wasm_encoder::Encode;
+        let relocations: Vec<u8> = [0_u32, 200, 8, 400].into_iter().flat_map(u32::to_le_bytes).collect();
+        wasm.push(0);
+        wasm_encoder::CustomSection {
+            name: std::borrow::Cow::Borrowed(DATA_LITERAL_KEYS),
+            data: std::borrow::Cow::Borrowed(&relocations),
+        }.encode(&mut wasm);
+        assert_eq!(value_names(&wasm, &[100, 200, 300, 400, 500, 600]), vec![100, 300, 400]);
     }
 
     fn check_units(options: crate::JavascriptOptions) {

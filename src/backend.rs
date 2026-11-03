@@ -809,16 +809,20 @@ fn finish_partition(
         .then(|| crate::lookups::small_index_names(&mut module))
         .transpose()?;
     if let Partition::Runtime(state) = &mut partition {
-        state.names = module.data.clone();
+        state.names = module.data.iter().filter(|(offset, _)| module.is_name(*offset)).cloned().collect();
     }
+    // Raw data (a large literal's encoding) is not a name.
+    // Borrow the segments: filtering must not copy every remaining name's
+    // UTF-16 bytes whenever a program has an encoded literal.
+    let names = module.data.iter().filter(|(offset, _)| module.is_name(*offset));
     let data = if options.optimize_lookups {
-        crate::lookups::ordered_names(&module.data)?
+        crate::lookups::ordered_names(names.clone())?
     } else {
-        jawsm::generate_data_string(&module.data)
+        jawsm::generate_data_string(names.clone())
     };
     let name_index = options
         .optimize_lookups
-        .then(|| crate::lookups::string_index(&module.data))
+        .then(|| crate::lookups::string_index(names))
         .transpose()?;
     let (offset, _) = module.add_data(data);
     module.globals.insert(

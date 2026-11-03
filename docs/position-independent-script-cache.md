@@ -28,6 +28,17 @@ async entry and a numeric literal equal to a virtual data address. On the initia
 implementation, the full library suite passed 203 tests (14 ignored). Browser
 cold/warm measurements are recorded by the embedding project after integration.
 
+Large literals of data (docs/large-scripts.md) are encoded in the unit's
+data, where a member key cannot hold the address of a name the linker
+resolves. Keys among the unit's names hold their index in the unit's names
+(tagged with bit 1). A unit with such a key imports `fs_unit_key_table`;
+its linker writes one word per unit name after the unit's data, the
+resolved address, with bit 0 set for a new name left map-local by the
+interned-name filter (the runtime then defines that member by its text).
+Linking needs neither relocation positions nor the unit's Wasm bytes; the
+table costs 4 bytes per unit name in units that import it, and evaluation
+one load per such member. Keys of runtime names keep their addresses.
+
 Costs are explicit: live address operands require immutable global imports and
 link-time global allocation; initialization metadata remains per instance.
 Unused symbolic globals are not emitted. Compiler snapshots omit realm names,

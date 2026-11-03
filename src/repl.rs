@@ -5,7 +5,7 @@ use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::WasmTranslator;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 use wasmtime::{Engine, Extern, Instance, Module, Store, Val};
 
@@ -14,6 +14,7 @@ pub struct Repl {
     store: Store<crate::host::Host>,
     shared: HashMap<String, Extern>,
     literals: Vec<(usize, Vec<u8>)>,
+    raw_data: BTreeSet<usize>,
     next_data: usize,
     cells: usize,
 }
@@ -57,6 +58,7 @@ impl Repl {
             store,
             shared: HashMap::new(),
             literals: vec![],
+            raw_data: BTreeSet::new(),
             next_data: 0,
             cells: 0,
         };
@@ -83,11 +85,13 @@ impl Repl {
     fn evaluate_inner(&mut self, source: &str) -> Result<()> {
         let first = self.shared.is_empty();
         let literals = self.literals.clone();
+        let raw_data = self.raw_data.clone();
         let next_data = self.next_data;
         let cell_number = self.cells;
         let Cell {
             artifact,
             strings,
+            raw_data: next_raw_data,
             minimum,
             scratch,
             index,
@@ -98,7 +102,7 @@ impl Repl {
                 .name("repl-compiler".into())
                 .stack_size(16 * 1024 * 1024)
                 .spawn_scoped(scope, move || {
-                    compile_cell(source, first, literals, next_data, cell_number)
+                    compile_cell(source, first, literals, raw_data, next_data, cell_number)
                 })?
                 .join()
                 .map_err(|panic| {
@@ -231,6 +235,7 @@ impl Repl {
                 .map_err(wasm_error)?;
         }
         self.literals = strings;
+        self.raw_data = next_raw_data;
         self.next_data = minimum as usize * 65536;
         self.cells += 1;
         let run = instance
@@ -260,6 +265,7 @@ fn wasm_error(error: wasmtime::Error) -> anyhow::Error {
 struct Cell {
     artifact: crate::Artifact,
     strings: Vec<(usize, Vec<u8>)>,
+    raw_data: BTreeSet<usize>,
     minimum: i32,
     scratch: i32,
     index: i32,
@@ -271,6 +277,7 @@ fn compile_cell(
     source: &str,
     first: bool,
     literals: Vec<(usize, Vec<u8>)>,
+    raw_data: BTreeSet<usize>,
     next_data: usize,
     cell_number: usize,
 ) -> Result<Cell> {
@@ -281,9 +288,11 @@ fn compile_cell(
             "REPL runtime literal layout changed"
         );
         module.data = literals;
+        module.raw_data = raw_data;
         module.data_offsets = module
             .data
             .iter()
+            .filter(|(offset, _)| module.is_name(*offset))
             .map(|(offset, data)| (data.clone(), *offset))
             .collect();
         module.data_offset = next_data;
@@ -350,6 +359,7 @@ fn compile_cell(
         );
     }
     let mut translator = WasmTranslator::new(interner, module);
+    translator.data_literal_text_keys = true;
     translator.tagged_template_namespace = format!("repl_{cell_number}");
     for (script, source) in scripts.iter().zip(&sources) {
         crate::syntax_support::check(script, &translator.interner)?;
@@ -387,6 +397,7 @@ fn compile_cell(
     // Keep literal addresses canonical, excluding the metadata/scratch storage
     // appended during finalization. Future cells start after this one's memory.
     let strings = translator.module.data.clone();
+    let raw_data = translator.module.raw_data.clone();
     let mut minimum = 0;
     let mut scratch = 0;
     let mut index = 0;
@@ -468,10 +479,55 @@ fn compile_cell(
     Ok(Cell {
         artifact,
         strings,
+        raw_data,
         minimum,
         scratch,
         index,
         global_types,
         tags,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A later cell keeps old data segments to preserve their addresses, but
+    /// only UTF-16 strings belong in its reverse-lookup name table.
+    #[test]
+    fn encoded_literals_remain_raw_across_cells() {
+        fn check_names(cell: &Cell) {
+            let index = cell.index as usize;
+            for payload in wasmparser::Parser::new(0).parse_all(&cell.artifact.wasm) {
+                let wasmparser::Payload::DataSection(section) = payload.unwrap() else { continue };
+                for segment in section {
+                    let segment = segment.unwrap();
+                    let wasmparser::DataKind::Active { offset_expr, .. } = segment.kind else { continue };
+                    let wasmparser::Operator::I32Const { value } = offset_expr.get_operators_reader().read().unwrap() else { continue };
+                    let start = value as usize;
+                    if index < start || index >= start + segment.data.len() { continue; }
+                    let table = &segment.data[index - start..];
+                    let count = u32::from_le_bytes(table[..4].try_into().unwrap()) as usize;
+                    for entry in table[4..4 + count * 8].chunks_exact(8) {
+                        let offset = u32::from_le_bytes(entry[..4].try_into().unwrap()) as usize;
+                        assert!(!cell.raw_data.contains(&offset), "raw encoding registered as a name");
+                    }
+                    return;
+                }
+            }
+            panic!("missing REPL name table");
+        }
+
+        let values = (0..300).map(|value| value.to_string()).collect::<Vec<_>>().join(",");
+        let source = format!("var encoded = {{ text: 'retained-é', list: [{values}] }};");
+        let mut cell = compile_cell(&source, true, vec![], BTreeSet::new(), 0, 0).unwrap();
+        assert!(!cell.raw_data.is_empty());
+        check_names(&cell);
+        let first_raw = cell.raw_data.clone();
+        for (number, source) in [(1, "console.log(encoded.text, encoded.list[299]);"), (2, source.as_str())] {
+            cell = compile_cell(source, false, cell.strings, cell.raw_data, cell.minimum as usize * 65536, number).unwrap();
+            assert!(first_raw.is_subset(&cell.raw_data));
+            check_names(&cell);
+        }
+    }
 }

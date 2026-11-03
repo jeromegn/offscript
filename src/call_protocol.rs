@@ -529,7 +529,8 @@ fn direct_targets(
         .collect();
     let longest = by_bytes.keys().map(Vec::len).max().unwrap_or(0);
     for (offset, bytes) in &module.data {
-        if bytes.len() > longest {
+        // Raw data (a large literal's encoding) is not a name.
+        if bytes.len() > longest || !module.is_name(*offset) {
             continue;
         }
         if let Some([target]) = by_bytes.get(bytes.as_slice()).map(|targets| targets.as_slice())

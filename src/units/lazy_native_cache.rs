@@ -88,7 +88,9 @@ impl Cache {
         if native.len() as u64 > NATIVE_LIMIT { return; }
         let hash: [u8; 32] = Sha256::digest(&native).into();
         let offsets: Vec<u32> = unit.names.iter().map(|(offset, _)| *offset).collect();
-        let values = if offsets.is_empty() { Vec::new() } else { super::value_names(&unit.wasm, &offsets) };
+        // A native hit links without the Wasm's key relocations, so it cannot
+        // tag an encoded literal's key left map-local: such a name refuses.
+        let values = if offsets.is_empty() { Vec::new() } else { super::value_names_without_keys(&unit.wasm, &offsets) };
         let Some(record) = encode(unit, &values, self.data_start, hash, dependencies) else { return; };
         if record.len() as u64 > RECORD_LIMIT { return; }
         // The atomic link record names immutable content, so concurrent

@@ -1,5 +1,5 @@
-// Large literals of JSON values evaluate as the intrinsic JSON.parse of
-// their text (docs/large-scripts.md). Each one here has a twin with the
+// Large literals of JSON values evaluate from their values encoded at
+// compile time (docs/large-scripts.md). Each one here has a twin with the
 // same contents plus one computed key, which compiles as an ordinary
 // literal; every observable detail must match.
 function check(c, m) { if (!c) throw new Error('json-literals: ' + m); }

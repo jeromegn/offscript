@@ -73,6 +73,15 @@ impl<R: Read> ReadChar for UTF8Input<R> {
         }
     }
 
+    fn take_simple_escape(&mut self) -> io::Result<Option<(u16, usize)>> {
+        let rest = &self.buffer[self.position..self.filled];
+        let escape = simple_escape(rest);
+        if let Some((_, length)) = escape {
+            self.position += length;
+        }
+        Ok(escape)
+    }
+
     /// Retrieves the next unchecked char in u32 code point.
     fn next_char(&mut self) -> io::Result<Option<u32>> {
         // Decode UTF-8
@@ -129,6 +138,35 @@ fn plain_ascii_run(block: &[u8], stop: u8) -> usize {
         .iter()
         .position(|&byte| byte >= 0x80 || byte == stop || byte == b'\\' || byte == b'\n' || byte == b'\r')
         .unwrap_or(block.len() - at)
+}
+
+/// FerroScript: the code unit of the escape sequence at the start of
+/// `bytes` and its length, for the escapes `take_simple_escape` takes.
+fn simple_escape(bytes: &[u8]) -> Option<(u16, usize)> {
+    let hex = |digits: &[u8]| {
+        digits.iter().try_fold(0_u16, |value, &digit| {
+            Some(value << 4 | char::from(digit).to_digit(16)? as u16)
+        })
+    };
+    let [b'\\', kind, ..] = *bytes else {
+        return None;
+    };
+    Some(match kind {
+        b'u' => (hex(bytes.get(2..6)?)?, 6),
+        b'x' => (hex(bytes.get(2..4)?)?, 4),
+        b'b' => (0x08, 2),
+        b't' => (0x09, 2),
+        b'n' => (0x0A, 2),
+        b'v' => (0x0B, 2),
+        b'f' => (0x0C, 2),
+        b'r' => (0x0D, 2),
+        // \0 is NUL unless a digit follows (a legacy octal escape).
+        b'0' if !bytes.get(2)?.is_ascii_digit() => (0, 2),
+        // Octal and non-octal decimal escapes, line continuations and
+        // non-ASCII characters take the general path.
+        b'0'..=b'9' | b'\n' | b'\r' | 0x80.. => return None,
+        _ => (u16::from(kind), 2),
+    })
 }
 
 /// Mask of the value bits of a continuation byte.

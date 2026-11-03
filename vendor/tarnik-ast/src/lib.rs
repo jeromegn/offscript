@@ -1371,6 +1371,13 @@ pub struct WatModule {
     pub exports: Vec<(String, String, String)>,
     pub globals: HashMap<String, Global>,
     pub data: Vec<(usize, Vec<u8>)>,
+    /// Offsets of the segments in `data` that hold bytes other than a
+    /// string (`add_raw_data`): they are not names, so name tables and
+    /// indexes leave them out, and no string is placed at their offset.
+    pub raw_data: std::collections::BTreeSet<usize>,
+    /// Addresses of key-offset words inside encoded literals. Dynamic
+    /// linking may tag a key whose text must stay map-local.
+    pub data_literal_keys: Vec<usize>,
     pub data_offset: usize,
     pub data_offsets: DataOffsets,
     /// Offsets of data other modules placed (a runtime's names, a store's),
@@ -1402,6 +1409,8 @@ impl WatModule {
             exports: Vec::new(),
             globals: HashMap::new(),
             data: Vec::new(),
+            raw_data: Default::default(),
+            data_literal_keys: Vec::new(),
             data_offset: 100,
             data_offsets: DataOffsets::default(),
             shared_data_offsets: Vec::new(),
@@ -1588,6 +1597,16 @@ impl WatModule {
             self.unit_constant("data", value, value)
         } else { WatInstruction::I32Const(value) }
     }
+    /// The address of a position-independent unit's key table: one word per
+    /// unit name, which its linker fills with the name's address in the
+    /// realm (`$fs_data_literal_keyed`). Only units with `unit_data_base`.
+    pub fn unit_key_table(&mut self) -> WatInstruction {
+        let name = "$fs_unit_key_table";
+        self.globals.entry(name.into()).or_insert_with(|| Global {
+            name: name.into(), ty: WasmType::I32, mutable: false, init: vec![WatInstruction::I32Const(0)],
+        });
+        WatInstruction::GlobalGet(name.into())
+    }
     pub fn code_address(&mut self, value:i32)->WatInstruction {
         if self.unit_table_base.is_some_and(|base|value>=0 && value as usize>=base) {
             self.unit_constant("code",value,value)
@@ -1634,6 +1653,22 @@ impl WatModule {
         let lookups = Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
         self.data_lookups = Some(lookups.clone());
         lookups
+    }
+
+    /// Place bytes that are not a string (see `raw_data`), never shared with
+    /// other data; returns their offset.
+    pub fn add_raw_data(&mut self, content: Vec<u8>) -> usize {
+        let offset = self.data_offset;
+        let len = content.len();
+        self.data.push((offset, content));
+        self.raw_data.insert(offset);
+        self.data_offset += len.max(1).next_multiple_of(4);
+        offset
+    }
+
+    /// Whether the segment at `offset` is a string (not `raw_data`).
+    pub fn is_name(&self, offset: usize) -> bool {
+        !self.raw_data.contains(&offset)
     }
 
     pub fn _add_data_raw(&mut self, offset: usize, content: Vec<u8>) -> (usize, usize) {

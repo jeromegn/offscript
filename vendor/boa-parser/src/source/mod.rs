@@ -156,6 +156,21 @@ pub trait ReadChar {
         let _ = (stop, out);
         Ok(0)
     }
+
+    /// FerroScript: consumes an escape sequence of a string literal that
+    /// follows, a backslash and ASCII characters only, when it is a
+    /// `SingleEscapeCharacter`, an identity escape, `\0` (not before a
+    /// digit), `\xHH` or `\uHHHH`, and returns the code unit it stands for
+    /// and how many characters it took. Anything else (other escapes, an
+    /// input without a fast path, an escape split by the input's buffer) is
+    /// left for the caller to read character by character.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the input cannot be read.
+    fn take_simple_escape(&mut self) -> io::Result<Option<(u16, usize)>> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

@@ -312,43 +312,69 @@ on every visit; YouTube's are mostly data: `inline0.js` (761 KB,
 `ytcfg.set({...})` with a 614 KB literal, and `setMessage({...})`) and
 `inline1.js` (117 KB, `var ytInitialData = {...}`).
 
-An object or array literal with at least `jawsm::JSON_LITERAL_VALUES`
-(256) values that are all JSON values compiles to a call of
-`$fs_json_literal` on its JSON text, a static string. Allowed: string
-literals, finite numbers (numeric literals, also negated, so `-0` stays
-`-0`), `true`, `false`, `null`, and such objects and arrays nested at most
-64 deep (JSON.parse allows 128). Keys must be identifier names or string
-literals other than `__proto__`, which sets the prototype in a literal but
-is an ordinary own property for JSON.parse; computed keys (numeric keys
-parse as computed), shorthands, methods, accessors, spreads and holes keep
-the literal compiled. The text writes numbers with Rust's shortest
-round-trip digits (positional up to 21 characters, otherwise exponent
-form), strings with only quotes, backslashes and control characters
-escaped (lone surrogates as they are), and no whitespace.
+An object or array literal with at least `jawsm::DATA_LITERAL_VALUES`
+(256) values that are all data compiles to a call of `$fs_data_literal` on
+those values, encoded at compile time. Allowed: string literals, numeric
+literals (also negated, so `-0` stays `-0`), `true`, `false`, `null`, and
+such objects and arrays nested at most 64 deep. Keys must be identifier
+names or string literals other than `__proto__`, which sets the prototype
+in a literal; computed keys (numeric keys parse as computed), shorthands,
+methods, accessors, spreads and holes keep the literal compiled.
 
-Evaluating such a literal and JSON.parse of its text create the same
-values (ECMA-262 13.2.5.5 PropertyDefinitionEvaluation and 25.5.1
-JSON.parse): ordinary objects and arrays with the running realm's
-prototypes, data properties (writable, enumerable, configurable) created in
-source order with CreateDataPropertyOrThrow, so a duplicate key keeps its
-first position and its last value in both; integer-like keys are then
-ordered by OrdinaryOwnPropertyKeys in both; each evaluation creates new
-objects. `$fs_json_literal` runs the runtime's JSON parser
-(docs/json.md), never the global `JSON.parse`, so replacing it changes
-nothing. `tests/js/json-literals.js` compares each such literal
-with a twin holding the same contents plus one computed key (which stays
-compiled): keys and their order, attributes, prototypes, `-0`, lone
+The encoding (`jawsm::write_data_literal`) is 32-bit little-endian words:
+each value starts with one whose low 3 bits are its kind (null, false,
+true, a 29-bit integer, a double in the next two words, a string of that
+many UTF-16 units padded to a word, an array of that many values, an object
+of that many members) and whose upper bits are the integer, count or
+length. An object's member is its key's data offset and UTF-16 length,
+followed by its value. The key is normally an ordinary data string, which
+the unit registers as a name. A tagged offset uses the text-key fallback
+for names that must stay map-local (see [data-literals-recovery.md](data-literals-recovery.md)). A duplicate
+key is resolved when encoding, keeping its first position and last value.
+The encoding is raw data (`WatModule::add_raw_data`): not a name, so the
+name tables and indexes of modules and units leave it out. Lazy batches
+encode the literals of deferred bodies in their own data; their keys are
+names the initial unit made canonical. A position-independent script unit
+cannot hold its names' addresses, which its linker resolves per realm: a
+key among the unit's names is its index in the unit's names, tagged with
+bit 1, and `$fs_data_literal_keyed` reads it from the key table the linker
+writes after the unit's data (one word per name; see
+[position-independent-script-cache.md](position-independent-script-cache.md)).
+
+Evaluating such a literal creates the same values as compiling it (ECMA-262
+13.2.5.5 PropertyDefinitionEvaluation): new ordinary objects and arrays of
+the running realm, data properties (writable, enumerable, configurable)
+created in source order, so a duplicate key keeps its first position and
+its last value; integer-like keys are then ordered by
+OrdinaryOwnPropertyKeys. `$fs_data_literal` reads the encoding in one pass
+and runs no user code: objects of more members than a shape holds get their
+entries appended directly (the keys are distinct), smaller ones go through
+`fs_define_literal_named` as compiled literals do, and strings stay
+`StaticString` views of the encoding, as compiled literals' stay views of
+their data. `tests/js/json-literals.js` and `tests/js/data-literals.js`
+compare such literals with twins holding the same contents plus one
+computed key (which stay compiled): keys and their order, attributes,
+prototypes, `-0`, infinities, integers at the encoding's limits, lone
 surrogates, control characters, duplicates, integer-like keys, fresh
 objects, a replaced `JSON.parse`, and `__proto__` and holes staying
-compiled.
+compiled; a unit test covers them in dynamic code.
+
+The measurements in this section precede the map-local key fallback described
+in [data-literals-recovery.md](data-literals-recovery.md); that fallback adds
+four bytes per member to the encoding and a guarded branch to construction.
 
 The JavaScript JSON.parse took 28 ms for inline0's 614 KB literal
-(compiled construction: 1 ms), so `$fs_json_literal` first had a builder of
-its own for the compiler's text, falling back to the captured JavaScript
-JSON.parse for escapes. Both are replaced by the native JSON parser
-(docs/json.md) reading the text in linear memory: strings without an escape
-stay slices of the text (static strings, no copy), keys go through its name
-cache, numbers through its exact conversion, escapes through its decoder.
+(compiled construction: 1 ms), so these literals first compiled to the JSON
+text of their values, parsed by a builder of their own and then by the
+runtime's JSON parser reading the text in linear memory (docs/json.md). The
+encoding replaced that: the parse scanned every unit of every string and
+looked every key up by its text, and the text, a 1.25 MB data string, was a
+name the unit registered, which the runtime's name index hashed again each
+time it grew (16 M instructions while inline0's keys became run-time
+names). On the three YouTube inline scripts (shim included, release,
+`perf stat`): 323 to 269 M instructions; building their three literals
+takes 1.1 M instructions in the runtime instead of 39 M (callgrind), and
+inline0's encoding (1.22 MB) is slightly smaller than its text (1.25 MB).
 
 A unit's data was printed into the WAT as three characters per byte and
 lexed back, most of what was left of the compile; data of at least 4 KB
@@ -365,10 +391,10 @@ each compile, once per process):
 | Wall | 0.25-0.34 s | 0.11-0.12 s | 0.11-0.12 s | 0.07 s |
 | Peak RSS | 101 MiB | 101 MiB | 95 MiB | 91 MiB |
 
-Evaluating inline0's top level takes 4 ms (1 ms compiled, 28 ms through the
-JavaScript JSON.parse). A literal evaluated many times, in a loop or a hot
-function, pays that difference on each evaluation, which is why only large
-literals take this path.
+Evaluating inline0's top level took 4 ms (1 ms compiled, 28 ms through the
+JavaScript JSON.parse). Small literals stay compiled: their code is short,
+and a literal evaluated many times, in a loop or a hot function, would pay
+the encoding's dispatch on each evaluation.
 
 ## Wasmtime configuration
 
