@@ -1602,7 +1602,7 @@ def parse_load_timings(stderr):
 
 def classify_page_symbol(dso, symbol):
     """Which part of a cached page visit a sampled function belongs to."""
-    if dso.startswith(('runtime-v8-script', 'unit-v8')):
+    if re.match(r'(runtime-v\d+-script|unit-v\d+)', dso):
         return 'Wasm: top-level execution'
     if dso.startswith('runtime-engine'):
         return 'Wasm: regex engine'
@@ -1736,7 +1736,7 @@ def cmd_page(args):
 FAMILIES = [
     ('GC: Wasmtime copying collector', None),
     ('name-keyed variable and global lookup', r'^(variablemap_get|get_variable|get_variable_slow|assign_variable|fs_global_|fs_scope_|fs_resolve_binding|fs_declare_binding|fs_binding_present|fs_identifier|fs_with_)'),
-    ('property access: hash lookups, prototype walk, stores', r'^(propertymap_|get_propertymap|fs_get_property_value|fs_read_named_property|fs_set_named|get_value_of_property|get_own_property|get_own_prototype|set_property_|fs_property_transition|fs_compact_store|fs_try_compact_assignment|get_property_or_array_value|set_property_or_array_value|fs_get_numeric_index|fs_set_numeric_index|fs_invalidate|fs_for_in|operator_in|fs_string_exotic|fs_array_index_key|fs_proxy_record|fs_get_private)'),
+    ('property access: hash lookups, prototype walk, stores', r'^(propertymap_|get_propertymap|fs_get_property_value|fs_read_|fs_set_named|get_property_sym|fs_function_properties|fs_compact_append|fs_ordinary_property_names|get_value_of_property|get_own_property|get_own_prototype|set_property_|fs_property_transition|fs_compact_store|fs_try_compact_assignment|get_property_or_array_value|set_property_or_array_value|fs_get_numeric_index|fs_set_numeric_index|fs_invalidate|fs_for_in|operator_in|fs_string_exotic|fs_array_index_key|fs_proxy_record|fs_get_private)'),
     ('call dispatch', r'^(fs_call_|fs_scalar_fallback|fs_get_call_property|fs_new_|fs_construct)'),
     ('numbers: boxing, conversion, operators', r'^(fs_box_number|fs_number_to_int32|mod_op|ToNumber|ToNumeric|ToPrimitive|add$|IsLessThan|loose_|strict_equal|cast_ref_to_i32_bool|fs_unboxed|fs_pair_|fs_bit_|is_primitive|type_of|sub$|mul$|div$)'),
     ('strings', r'^(fs_string_|String_|NumberToString|writeF64AsAscii|ToString|offset_to_string|fs_find_static_string|fs_template_concat|fs_text_kind|fs_memory_utf16|fs_json_string)'),
@@ -1981,7 +1981,7 @@ def profile_report(data, env, limit):
         match = re.match(r'\s*([\d.]+)%\s+(.+?)\s+\[[.k]\]\s+(.*?)\s*$', line)
         if match:
             dso, symbol = match.group(2).strip(), short_symbol(match.group(3))
-            if dso.startswith(('runtime-v8', 'unit-v8', 'runtime-engine')):
+            if re.match(r'(runtime|unit)-v\d+|runtime-engine', dso):
                 # native code mapped from the CLI's cache: Wasm functions named wasm[0]::function[N]::name
                 dso = '[JIT] mapped'
                 symbol = re.sub(r'^wasm\[0\]::function\[\d+\]::', '', symbol)
