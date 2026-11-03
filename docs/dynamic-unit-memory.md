@@ -100,3 +100,22 @@ goes, a module, a script unit), so text is never removed while a function
 can still print it. Eviction is unchanged: past 64 MiB the least recently
 used text goes, and `toString` then reports a NativeFunction string as
 before.
+
+## No 32 MiB ceiling
+
+A closure used to find its source descriptor through a 23-bit word address
+packed into `Function.builtin`, so every unit's data had to lie below 32 MiB
+of linear memory. Units' data is never freed and linear memory also holds
+large ArrayBuffers, so the ceiling was reachable: after 64 MiB of
+ArrayBuffers, `new Function('a', 'b', 'return a + b')` threw "Dynamic
+compilation of this source is not supported", and CodeLoad's 31 KB of kept
+data per iteration would have reached it after about 1,000 iterations.
+
+The address is now a field of its own, `Function.source`, which costs no
+memory: a `Function` was 44 bytes of header and fields in a 48-byte object
+(the copying collector aligns objects to 8 bytes) and is 48 now. Closure
+creation stores the address instead of or-ing it into the flag word; the
+readers (`toString`, the `length` property and the lazy trampoline, which
+reads the batch id after the descriptor) load it directly instead of
+shifting and masking. Descriptor addresses are `i32` constants in the code,
+so the limit is now 2 GiB.

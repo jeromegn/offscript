@@ -1857,7 +1857,8 @@ fn compile<T: crate::embedding::Host>(
 
 /// The runtime's `Function` struct type, if its code field holds a code
 /// index (`function_tables`): scope, code index, receiver, home object,
-/// properties, prototype, flags and strictness; and its `NewSite` type, the
+/// properties, prototype, flags, strictness and source descriptor; and its
+/// `NewSite` type, the
 /// cache a `new` site keeps in a global of its unit. Anything else disables
 /// releasing units.
 fn census_types<T: crate::embedding::Host>(
@@ -1879,11 +1880,11 @@ fn census_types<T: crate::embedding::Host>(
     let fields: Vec<_> = function.fields().map(|field| field.element_type().clone()).collect();
     let i32 = |field: &StorageType| matches!(field, StorageType::ValType(ValType::I32));
     let reference = |field: &StorageType| matches!(field, StorageType::ValType(ValType::Ref(_)));
-    let shaped = fields.len() == 8
+    let shaped = fields.len() == 9
         && reference(&fields[0])
         && i32(&fields[FUNCTION_CODE_FIELD])
         && fields[2..6].iter().all(reference)
-        && fields[6..8].iter().all(i32);
+        && fields[6..9].iter().all(i32);
     shaped.then_some((function, new_site))
 }
 
@@ -2618,10 +2619,8 @@ fn link_independent_script<T:crate::embedding::Host>(
             let value=if name=="fs_unit_table_base" {table_length}
             else if name=="fs_unit_key_table" {data_end}
             else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}
-            else if let Some(offset)=name.strip_prefix("fs_unit_source_") {
-                let value=address(offset.parse()?)?;
-                ensure!(value%4==0 && value/4<(1<<23),"function source descriptor exceeds runtime address space");value/4
-            }else if let Some(index)=name.strip_prefix("fs_unit_code_") {
+            else if let Some(offset)=name.strip_prefix("fs_unit_source_") {address(offset.parse()?)?}
+            else if let Some(index)=name.strip_prefix("fs_unit_code_") {
                 table_length.checked_add(index.parse::<u32>()?.checked_sub(unit.table_length).context("code relocation precedes unit")?).context("function table overflow")?
             }else {bail!("unknown unit relocation import");};
             let global=Global::new(&mut *store,GlobalType::new(ValType::I32,Mutability::Const),Val::I32(value as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
@@ -3455,6 +3454,21 @@ mod tests {
         assert_eq!(stdout, "ok
 ");
         assert!(released > 100, "released only {released} units");
+    }
+
+    /// A function compiled after memory has grown past 32 MiB keeps its
+    /// source text and arity: its descriptor's address is a field of its
+    /// own, not 23 bits of word address.
+    #[test]
+    fn functions_compiled_beyond_32_mib_keep_their_source() {
+        let output = crate::units::testing::run(r#"
+            var buffers = [];
+            for (var i = 0; i < 3; i++) buffers.push(new ArrayBuffer(16 * 1024 * 1024));
+            var f = new Function('a', 'b', 'return a + b');
+            var g = (0, eval)('(function named(x) { return x * 2; })');
+            print([f(1, 2), f.length, String(f), g(4), g.length, String(g)].join('|'));
+        "#);
+        assert_eq!(output, "3|2|function anonymous(a,b\n) {\nreturn a + b\n}|8|1|function named(x) { return x * 2; }\n");
     }
 
     /// A pass that runs while eval code is on the stack leaves that code,

@@ -260,10 +260,11 @@ are byte-identical to before.
   rest unused for good. A source too large for the scratch area is staged in
   pages at the end of memory (`$fs_dynamic_staging`), which every later
   source that fits reuses: the host copies the source before it runs any
-  code. Units' data is never freed, and a closure addresses its source
-  descriptor with 23 bits of words (`jawsm::function_source`), so a unit
-  whose data lies beyond 32 MiB cannot be linked ("Dynamic compilation of
-  this source is not supported"). Octane's CodeLoad, which evaluates a new
+  code. Units' data is never freed. A closure used to address its source
+  descriptor with 23 bits of words, so a unit whose data lay beyond 32 MiB
+  could not be linked ("Dynamic compilation of this source is not
+  supported"); it now keeps the full address (`Function.source`,
+  docs/function-tostring.md). Octane's CodeLoad, which evaluates a new
   95 KB jQuery source and an 8 KB Closure source each iteration, grew memory
   by about 512 KiB per iteration (three staging pages and a fresh 5-page
   region) and failed at about the 62nd; it now grows by the 31 KB its units

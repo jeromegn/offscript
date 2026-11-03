@@ -1193,8 +1193,8 @@ fn finish_unit(
         crate::lazy::share_stubs(&mut module, &stubs)?;
     }
     if deferred_index {
-        // Keep spare capacity after source descriptors: it cannot push their
-        // 23-bit word addresses out of range. The ordered table stays immutable
+        // Keep spare capacity after source descriptors, so that it does not
+        // move their addresses. The ordered table stays immutable
         // (capacity zero) and moves on first append. This index may be updated
         // in place, so never alias it with equal literal/descriptor data.
         let bytes = crate::lookups::lazy_string_index(&names)?;

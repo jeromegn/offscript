@@ -454,6 +454,11 @@ pub fn generate_module() -> WatModule {
             own_prototype: mut anyref,
             builtin: mut i32,
             strict: mut i32,
+            // The byte address of a source-defined function's descriptor
+            // (fs_function_with_site, function_source.rs), when bit 4 of
+            // `strict` is set; 0 otherwise. The field fits in the object's
+            // 8-byte alignment: a Function stays 48 bytes.
+            source: mut i32,
         }
 
         // A `new` site's memory of the constructor it last saw: its metadata,
@@ -16658,12 +16663,12 @@ pub fn generate_module() -> WatModule {
 
         // [[SourceText]] of a source-defined function, or a NativeFunction
         // string. A function with source text has bit 4 of Function.strict set
-        // and the word address of its descriptor in bits 6..28 of builtin
+        // and the address of its descriptor in Function.source
         // (fs_function_with_site): the start and end of its text, the
         // distance back to its script's header (hash, length) and its arity.
         // Built-ins, bound functions and proxies have none.
         fn fs_function_source_string(function: Function) -> anyref {
-            let reference: i32 = ((function.builtin >> 6) & 8388607) << 2;
+            let reference: i32 = function.source;
             if function.strict & 16 != 0 {
                 let header: i32 = reference - memory[reference + 8];
                 let text: anyref = fs_host_source_text(memory[header], memory[header + 4], memory[header + 8], memory[reference], memory[reference + 4]);
@@ -24666,16 +24671,17 @@ pub fn generate_module() -> WatModule {
         }
 
         // A closure of a function that has source text. Its descriptor (see
-        // function_source.rs) holds the arity as well as the text's location,
-        // so bit 4 of the flag word says the 23 bits that otherwise hold the
-        // arity (bits 6..28 of builtin) are the descriptor's word address.
+        // function_source.rs), at the address `site`, holds the arity as well
+        // as the text's location: bit 4 of the flag word says Function.source
+        // addresses it, and the packed arity bits of builtin stay 0.
         fn fs_function_with_site(function: Function, strict: i32, site: i32) -> Function {
             if fs_realm_count != 0 {
                 function.strict = fs_realm_tag | strict | 16;
             } else {
                 function.strict = strict | 16;
             }
-            function.builtin = function.builtin | 32 | (site << 6);
+            function.builtin = function.builtin | 32;
+            function.source = site;
             return function;
         }
 
@@ -24723,6 +24729,7 @@ pub fn generate_module() -> WatModule {
                 builtin: 0,
                 // The running realm's tag (docs/realms.md); 0 in the first.
                 strict: fs_realm_tag,
+                source: 0,
             };
         }
 
@@ -24752,7 +24759,7 @@ pub fn generate_module() -> WatModule {
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 8388607;
                     // A closure with source text keeps its arity in the descriptor.
-                    if function.strict & 16 != 0 { length = memory[(length << 2) + 12]; }
+                    if function.strict & 16 != 0 { length = memory[function.source + 12]; }
                     propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 4 != 0 {
                     propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
@@ -30345,6 +30352,7 @@ pub fn generate_module() -> WatModule {
                     // Clones are new function identities and therefore must
                     // not inherit the intrinsic identity cache.
                     strict: function.strict & -13,
+                    source: function.source,
                 };
             } else if ref_test!(target, Promise) {
                 promise = target as Promise;
