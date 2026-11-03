@@ -62,14 +62,14 @@ pub trait Host: 'static {
 
 }
 /// Every runtime import of a standalone artifact (a custom target's, such as
-/// the Bowser app target, docs/custom-targets.md): `ferroscript:js` Math, clock
+/// Bowser's app target, docs/custom-targets.md): `ferroscript:js` Math, clock
 /// and randomness through the CLI's own functions, `ferroscript:weak`,
 /// Temporal, Intl, and a `script_source` that finds no text. The artifact's
 /// own imports, its console among them, are the host's
 /// (docs/host-contract.md, "Standalone artifacts").
 pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
-    // App artifacts provide an isolated guest implementation. Unknown sources
+    // Standalone artifacts embed their own sources or none. Unknown sources
     // must fall back to native-function text, never a process-global lookup.
     linker.func_wrap(
         "ferroscript:js",
@@ -93,13 +93,15 @@ mod tests {
         assert!(state.weak().reserve(state.weak_limit));
     }
 
-    /// `link` supplies every runtime import of a standalone app artifact
-    /// (`browser::compile_app`), with the CLI's results: the program prints
-    /// each value's bits, and the app's output equals the CLI host's. Only
-    /// the target's own imports are the host's: its console, and the
-    /// `bowser_app_v1` calls, which this program never makes.
+    /// `link` supplies every runtime import of a standalone artifact built
+    /// with the public `target` API alone, with the CLI's results: the program
+    /// prints each value's bits, and the artifact's output equals the CLI
+    /// host's. The target is the smallest one: the runtime preludes and the
+    /// program, the host boundary with its own console, and an export that
+    /// runs the scripts. Only that console is the host's.
     #[test]
-    fn link_runs_app_artifacts_with_the_cli_math() {
+    fn link_runs_target_artifacts_with_the_cli_math() {
+        use crate::target::{self, Scripts};
         use wasmtime::{Caller, Linker, Module, Store};
         let source = r#"
 const view = new DataView(new ArrayBuffer(8));
@@ -114,19 +116,25 @@ console.log([
 ].map(bits).join(' '), Date.now() > 0, (r => r >= 0 && r < 1)(Math.random()));
 "#;
         let cli = crate::units::testing::run(source);
-        let app = crate::browser::compile_app(
-            source,
-            crate::browser::Mode::Javascript,
-            &std::sync::atomic::AtomicBool::new(false),
-        )
-        .unwrap()
-        .artifact;
+        const CONSOLE: &str = "embedding_test_console";
+        let artifact = target::on_compiler_thread("embedding-test", |compiler| {
+            let [javascript, ecmascript, iterables, collections] = target::RUNTIME_PRELUDES;
+            let sources = [javascript, ecmascript, iterables, collections, source, target::DRAIN_JOBS];
+            let mut translation = compiler.translate(Scripts::new(&sources))?;
+            translation.install_runtime()?;
+            translation.install_host_boundary(CONSOLE)?;
+            let module = translation.module();
+            target::add_wat_function(module, "test_run", &[], None, &[], "call $install_globals call $init");
+            module.add_export("run", "func", "$test_run");
+            translation.finish()
+        })
+        .unwrap();
 
-        struct App {
+        struct Embedder {
             state: super::State,
             console: Vec<u8>,
         }
-        impl super::Host for App {
+        impl super::Host for Embedder {
             fn ferroscript(&self) -> &super::State {
                 &self.state
             }
@@ -138,48 +146,43 @@ console.log([
             }
         }
         let engine = crate::units::testing::engine();
-        let module = Module::new(engine, &app.wasm).unwrap();
+        let module = Module::new(engine, &artifact.wasm).unwrap();
         let mut linker = Linker::new(engine);
         super::link(&mut linker).unwrap();
         linker
             .func_wrap(
-                "bowser_console_v1",
+                CONSOLE,
                 "fd_write",
-                |mut caller: Caller<'_, App>, _fd: i32, iovs: i32, count: i32, _written: i32| -> wasmtime::Result<i32> {
+                |mut caller: Caller<'_, Embedder>, _fd: i32, iovs: i32, count: i32, _written: i32| -> wasmtime::Result<i32> {
                     let memory = caller.get_export("memory").and_then(|export| export.into_memory()).unwrap();
-                    let (data, app) = memory.data_and_store_mut(&mut caller);
+                    let (data, embedder) = memory.data_and_store_mut(&mut caller);
                     let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
                     for vector in 0..count as usize {
                         let at = iovs as usize + vector * 8;
-                        app.console.extend_from_slice(&data[word(at)..][..word(at + 4)]);
+                        embedder.console.extend_from_slice(&data[word(at)..][..word(at + 4)]);
                     }
                     Ok(0)
                 },
             )
             .unwrap();
-        let mut runtime = Vec::new();
-        for import in module.imports() {
-            match import.module() {
-                "bowser_app_v1" => {
-                    let ty = import.ty().unwrap_func().clone();
-                    linker
-                        .func_new("bowser_app_v1", import.name(), ty, |_, _, _| {
-                            wasmtime::bail!("the program makes no UI call")
-                        })
-                        .unwrap();
-                }
-                "bowser_console_v1" => {}
-                namespace => runtime.push(format!("{namespace} {}", import.name())),
-            }
-        }
+        // No WASI is left: every import but the console is a runtime import.
+        let runtime: Vec<_> = module
+            .imports()
+            .filter(|import| import.module() != CONSOLE)
+            .map(|import| format!("{} {}", import.module(), import.name()))
+            .collect();
+        assert!(runtime.iter().all(|import| import.starts_with("ferroscript:")), "{runtime:?}");
         for import in ["exp", "pow", "hypot", "now", "random"] {
             assert!(runtime.contains(&format!("ferroscript:js {import}")), "{runtime:?}");
         }
-        let mut store = Store::new(engine, App { state: super::State::default(), console: Vec::new() });
+        for wasi in ["_start", "main_loop", "wasi:cli/run@0.2.1#run"] {
+            assert!(module.get_export(wasi).is_none(), "{wasi}");
+        }
+        let mut store = Store::new(engine, Embedder { state: super::State::default(), console: Vec::new() });
         crate::configure_gc_heap(&mut store);
         let instance = linker.instantiate(&mut store, &module).unwrap();
-        let init = instance.get_typed_func::<i64, ()>(&mut store, "app_init").unwrap();
-        init.call(&mut store, 1).unwrap();
+        let run = instance.get_typed_func::<(), ()>(&mut store, "run").unwrap();
+        run.call(&mut store, ()).unwrap();
         let output = String::from_utf8(store.data().console.clone()).unwrap();
         assert_eq!(output, cli);
         assert!(output.ends_with(" true true\n"), "{output}");

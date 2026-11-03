@@ -1,7 +1,4 @@
 //! A deliberately small, checked TypeScript → Wasm experiment using JAWSM's runtime.
-// Code written against the public API (the app target, src/browser/app.rs)
-// names it `ferroscript::` here as it would out of tree.
-extern crate self as ferroscript;
 mod addition_pairs;
 mod allocator;
 #[cfg(test)]

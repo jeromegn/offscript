@@ -1,8 +1,9 @@
 # Browser Trusted Types boundary
 
 `Variant::Browser` installs native Trusted Types support in
-`src/browser/trusted_types.rs`. CLI, Test262 and standalone `browser::compile`
-apps do not install these hooks.
+`src/browser/trusted_types.rs`. CLI and Test262 programs and standalone
+artifacts of custom targets (`ferroscript::target`, such as Bowser's app target)
+do not install these hooks.
 
 The embedder's trusted bootstrap must capture the configurable `__ferroTT*`
 capabilities, install the eval/Function check callbacks once, then remove the

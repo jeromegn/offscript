@@ -1,19 +1,16 @@
 //! Browser embedding: page scripts (`page`, `trusted_types`) and the
-//! linear-memory host boundary they share with standalone targets. The Bowser
-//! app target (`app`) is built on the public `target` API and is to move into
-//! Bowser (docs/custom-targets.md).
+//! linear-memory host boundary they share with standalone targets
+//! (`target::Translation::install_host_boundary`, docs/custom-targets.md).
 use anyhow::Result;
 use jawsm::WasmTranslator;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W};
 mod guest {
     pub(crate) use crate::ecmascript::raw;
 }
-mod app;
 #[path = "../http/codecs.rs"]
 mod codecs;
 pub mod page;
 mod trusted_types;
-pub use app::{Compilation, Mode, checked_typescript, compile, compile_app};
 use guest::raw;
 
 fn data(m: &mut tarnik_ast::WatModule, s: &str) -> usize {
@@ -191,31 +188,4 @@ pub(crate) fn install_boundary(translator: &mut WasmTranslator, console_module: 
     "#,
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    /// The app target is to move into Bowser, so it uses only what an
-    /// out-of-tree crate can (examples/app_target.rs builds it as one).
-    #[test]
-    fn app_target_uses_only_the_public_api() {
-        const PUBLIC: &[&str] = &["target", "timings", "Artifact", "TypeHints", "{Artifact"];
-        for (file, text) in [
-            ("app.rs", include_str!("app.rs")),
-            ("native.rs", include_str!("native.rs")),
-            ("native_runtime.rs", include_str!("native_runtime.rs")),
-        ] {
-            for internal in ["crate::", "jawsm", "tarnik", "tsrs_"] {
-                assert!(!text.contains(internal), "{file} names {internal}");
-            }
-            for (at, _) in text.match_indices("ferroscript::") {
-                let path = &text[at + "ferroscript::".len()..];
-                assert!(
-                    PUBLIC.iter().any(|item| path.starts_with(item)),
-                    "{file} names ferroscript::{}",
-                    path.lines().next().unwrap_or_default()
-                );
-            }
-        }
-    }
 }
