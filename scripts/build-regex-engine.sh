@@ -3,9 +3,31 @@
 # src/regex_engine.rs links into every compiled program (docs/regexp-engine.md).
 # Requires the pinned toolchain's wasm32-unknown-unknown target:
 #   rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
+#
+#   scripts/build-regex-engine.sh           # the checked-in engine
+#   scripts/build-regex-engine.sh --names   # the same code with a name section,
+#                                           # for profiling; do not commit it
+#
+# The output does not depend on the checkout's path or the host's Cargo home:
+# panic locations embed source paths, whose lengths move the data and so the
+# code, so they are remapped (the checkout, Cargo's registry, rust-src), and
+# no RUSTC_WRAPPER (which may add remappings of its own) is used. A rebuild
+# of an unchanged tree is byte-identical.
 set -euo pipefail
 
+names=0
+case "${1:-}" in
+    --names) names=1 ;;
+    "") ;;
+    *) echo "usage: $0 [--names]" >&2; exit 2 ;;
+esac
+
 toplevel="$(git rev-parse --show-toplevel)"
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+rustc="$(rustup which --toolchain 1.99.0 rustc)"
+# rustc maps the standard library's /rustc/<commit> paths to an installed
+# rust-src component; map them back.
+std_source="$("$rustc" --print sysroot)/lib/rustlib/src/rust=/rustc/$("$rustc" -vV | sed -n 's/^commit-hash: //p')"
 target="$toplevel/target/regex-engine"
 # The parser and IR passes recurse at most MAX_NESTING_DEPTH (256) levels and
 # matching is iterative, so a 256 KiB shadow stack replaces Rust's 1 MiB
@@ -13,8 +35,16 @@ target="$toplevel/target/regex-engine"
 # The engine imports its memory (env.memory), so the same module links
 # statically into a whole program or loads into a runtime's store on first
 # use (docs/lazy-engines.md).
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=262144 -C link-arg=--import-memory"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=262144 -C link-arg=--import-memory --remap-path-prefix=$toplevel=/ferroscript --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$std_source"
+export RUSTC_WRAPPER=""
+if [ "$names" = 1 ]; then
+    # wasm-ld keeps the name section unless it strips symbols; the code is
+    # the same, so function indices in a profile match the stripped build.
+    export CARGO_PROFILE_RELEASE_STRIP=debuginfo
+    target="$target-names"
+fi
 "$toplevel/scripts/cargo.sh" build --offline --release --target wasm32-unknown-unknown \
     --manifest-path "$toplevel/crates/regex-engine/Cargo.toml" --target-dir "$target"
 cp "$target/wasm32-unknown-unknown/release/ferroscript_regex_engine.wasm" "$toplevel/src/regex_engine.wasm"
-printf 'build-regex-engine: wrote src/regex_engine.wasm (%s bytes)\n' "$(stat -c %s "$toplevel/src/regex_engine.wasm")"
+printf 'build-regex-engine: wrote src/regex_engine.wasm (%s bytes%s)\n' "$(stat -c %s "$toplevel/src/regex_engine.wasm")" \
+    "$([ "$names" = 1 ] && echo ', with names; rebuild without --names before committing')"

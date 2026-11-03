@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use crate::api;
 use crate::bytesearch::{AsciiBitmap, ByteArraySet, ByteBitmap};
-use crate::types::{BracketContents, CaptureGroupID, LoopID};
+use crate::types::{CaptureGroupID, LoopID};
 extern crate memchr;
 use memchr::memmem;
 
@@ -161,6 +161,12 @@ pub enum Insn {
     /// An instruction that always fails, which may be produced in weird cases
     /// like an inverted bracket which matches everything.
     JustFail,
+
+    /// Ferroscript: match a sequence of characters that are each one code
+    /// unit (UTF-16 builds: a run of literal characters, without surrogates
+    /// in Unicode mode). The units are in text order in either direction.
+    #[cfg(feature = "utf16")]
+    Units(Box<[u16]>),
 }
 
 /// The peeled prefix start predicate.
@@ -192,10 +198,15 @@ pub struct CompiledRegex {
     pub insns: Vec<Insn>,
 
     // The bracket contents, indexed by the value of the `Bracket` instruction.
-    pub brackets: Vec<BracketContents>,
+    pub brackets: Vec<crate::types::CompiledBracket>,
 
     // Predicate to rapidly find the first potential match.
     pub start_pred: StartPredicate,
+
+    // Ferroscript: what the first code units of a match must be, for the
+    // UTF-16 executor.
+    #[cfg(feature = "utf16")]
+    pub unit_pred: crate::unitpredicate::UnitPredicate,
 
     // Number of loops, used to populate loop data.
     pub loops: u32,

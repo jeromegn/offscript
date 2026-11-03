@@ -121,6 +121,8 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
     match &re.insns[s.ip] {
         Insn::Goal => StateMatch::Complete,
         Insn::JustFail => StateMatch::Fail,
+        #[cfg(feature = "utf16")]
+        Insn::Units(units) => nextinsn_or_fail!(input.match_units(dir, &mut s.pos, units)),
         &Insn::Char(c) => match cursor::next(input, dir, &mut s.pos) {
             Some(c2) => nextinsn_or_fail!(c == c2.as_u32()),
             _ => StateMatch::Fail,
@@ -359,7 +361,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             }
         }
         &Insn::Bracket(idx) => match cursor::next(input, dir, &mut s.pos) {
-            Some(c) => nextinsn_or_fail!(Input::CharProps::bracket(&re.brackets[idx], c)),
+            Some(c) => nextinsn_or_fail!(re.brackets[idx].matches(c.as_u32())),
             _ => StateMatch::Fail,
         },
 

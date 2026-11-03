@@ -25,3 +25,17 @@ program (docs/regexp-engine.md). Local changes:
   `src/packed.rs`, and RGI_Emoji is decoded as the union of the six emoji
   sequence properties it consists of (the script checks this). Rerun the
   script after regenerating the tables.
+- `Regex::exec_utf16_with` takes an `ExecScratch` that keeps the
+  backtracker's vectors between executions (a vector beyond 16 Ki entries is
+  freed), and lookarounds save their groups on a reusable stack and backstop
+  their backtracking with an `Exhausted` entry on the shared stack instead of
+  allocating both per evaluation.
+- With `utf16`, `CompiledRegex::unit_pred` (`src/unitpredicate.rs`) is a
+  start predicate over code units (literal prefix or first-unit set) that the
+  UTF-16 executor uses to skip positions; runs of one-unit literal characters
+  are emitted as one `Insn::Units`; brackets compile to `CompiledBracket`
+  with a bitmap of the code points below 256; the backtrack stack's push is
+  inlined.
+- The browser work budget (`find_with_limit`, `src/budget.rs`) is behind the
+  default feature `budget` rather than `std`, so the engine (default
+  features off) does not check it at every backtracker step.

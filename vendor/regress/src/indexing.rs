@@ -150,6 +150,23 @@ where
         pos: &mut Self::Position,
         bytes: &[u8; N],
     ) -> bool;
+
+    /// Ferroscript: return whether we match `units`, characters of one code
+    /// unit each, in text order. If so, update the position. If not, the
+    /// position is unspecified.
+    #[inline]
+    fn match_units<Dir: Direction>(&self, _dir: Dir, pos: &mut Self::Position, units: &[u16]) -> bool {
+        if Dir::FORWARD {
+            units
+                .iter()
+                .all(|&unit| self.next_right(pos).is_some_and(|c| c.as_u32() == u32::from(unit)))
+        } else {
+            units
+                .iter()
+                .rev()
+                .all(|&unit| self.next_left(pos).is_some_and(|c| c.as_u32() == u32::from(unit)))
+        }
+    }
 }
 
 /// \return the length of a UTF8 sequence starting with this byte.
@@ -865,6 +882,12 @@ impl<'a> Utf16Input<'a> {
         Self { input: s, unicode }
     }
 
+    /// Ferroscript: the code units, for start predicates.
+    #[inline(always)]
+    pub(crate) fn units(&self) -> &'a [u16] {
+        self.input
+    }
+
     #[inline(always)]
     fn debug_assert_valid_pos(&self, pos: <Self as InputIndexer>::Position) -> &Self {
         debug_assert!(self.left_end() <= pos && pos <= self.right_end());
@@ -1094,6 +1117,23 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         _search: &Search,
     ) -> Option<Self::Position> {
         panic!("Should never be finding bytes for utf16");
+    }
+
+    /// Units without surrogates in Unicode mode are each a character, so
+    /// comparing code units matches as reading characters would.
+    #[inline(always)]
+    fn match_units<Dir: Direction>(&self, _dir: Dir, pos: &mut Self::Position, units: &[u16]) -> bool {
+        let offset = self.pos_to_offset(*pos);
+        if Dir::FORWARD {
+            if self.input.get(offset..offset + units.len()) == Some(units) {
+                *pos += units.len();
+                return true;
+            }
+        } else if offset >= units.len() && self.input[offset - units.len()..offset] == *units {
+            *pos -= units.len();
+            return true;
+        }
+        false
     }
 
     fn subrange_eq<Dir: Direction>(

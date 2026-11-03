@@ -17095,23 +17095,36 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_constructor: anyref = null;
         static mut fs_regexp_exec: anyref = null;
         static mut fs_regexp_string_iterator_prototype: anyref = null;
-        // What the engine's two subject buffers hold: the String copied
-        // into each (null for a literal), its flat units (null for a
-        // literal), the index of its first unit there (a literal's byte
-        // offset) and its length (-1: nothing). A subject that one holds,
-        // as the same string or as a slice of the same units, is matched
-        // there without a copy: a global or sticky loop, replace and split
-        // over one string, a tokenizer that matches its source between
-        // matches against short strings (the other buffer), or one that
-        // consumes its input with slice() or substring().
-        static mut fs_regex_subject_text: anyref = null;
-        static mut fs_regex_subject_data: anyref = null;
-        static mut fs_regex_subject_start: i32 = 0;
-        static mut fs_regex_subject_units: i32 = -1;
-        static mut fs_regex_subject_text_1: anyref = null;
-        static mut fs_regex_subject_data_1: anyref = null;
-        static mut fs_regex_subject_start_1: i32 = 0;
-        static mut fs_regex_subject_units_1: i32 = -1;
+        // RegExp protector: the cells of %RegExp.prototype%'s exec, flags
+        // and flag getters (fs_regexp_protect), each at its index in the
+        // prototype's entries with its original value and getter. While they
+        // hold, Get(R, "flags") and RegExpExec of a plain RegExp (its only
+        // own property is lastIndex, its prototype the intrinsic) run no
+        // guest code, so the built-ins read the record's flag bits instead.
+        static mut fs_regexp_protector: i32 = 0;
+        static mut fs_regexp_pinned_cells: anyref = null;
+        static mut fs_regexp_pinned_values: anyref = null;
+        static mut fs_regexp_pinned_getters: anyref = null;
+        static mut fs_regexp_pinned_indices: anyref = null;
+        // What the engine's four subject buffers hold, created on first use:
+        // per buffer, the String copied into it (null for a literal) and its
+        // flat units (null for a literal) in fs_regex_held_refs[2b], [2b + 1],
+        // and the index of its first unit there (a literal's byte offset),
+        // its length (-1: nothing) and its replacement priority in
+        // fs_regex_held_ints[3b], [3b + 1], [3b + 2]. A subject that one
+        // holds, as the same string or as a slice of the same units, is
+        // matched there without a copy: a global or sticky loop, replace and
+        // split over one string, a tokenizer that matches its source between
+        // matches against short strings, or one that consumes its input with
+        // slice() or substring(). A subject none holds replaces the buffer
+        // of lowest priority (GreedyDual-Size: a buffer's priority is the
+        // clock when it was last used plus the cost of copying it again, its
+        // length, and the clock advances to each evicted priority), so a
+        // long source survives many short strings matched in between, as
+        // in marked's list tokenizer, yet ages out once unused.
+        static mut fs_regex_held_refs: anyref = null;
+        static mut fs_regex_held_ints: anyref = null;
+        static mut fs_regex_held_clock: i32 = 0;
         // The buffer of the subject loaded last, which the next run matches,
         // and the index of the subject's first unit in it.
         static mut fs_regex_subject_slot: i32 = 0;
@@ -17210,63 +17223,84 @@ pub fn generate_module() -> WatModule {
             return -1;
         }
 
+        // Make buffer `slot` the subject of the next run, at unit `base`.
+        fn fs_regex_use_subject(ints: I32Array, slot: i32, base: i32) {
+            ints[slot * 3 + 2] = fs_regex_held_clock + ints[slot * 3 + 1] + 64;
+            fs_regex_subject_slot = slot;
+            fs_regex_subject_base = base;
+        }
+
         // Make `text` the subject of the next run (fs_regex_subject_slot and
-        // _base); returns its length. A subject neither buffer holds is
-        // copied into the one not used last.
+        // _base); returns its length. A subject no buffer holds is copied into
+        // the buffer of lowest priority.
         fn fs_regex_load_subject(text: anyref) -> i32 {
             let length: i32 = fs_regex_string_length(text);
+            if ref_test!(fs_regex_held_refs, null) {
+                let fresh_refs: AnyrefArray = [null; 8];
+                fs_regex_held_refs = fresh_refs;
+                let fresh: I32Array = [0; 12];
+                let b: i32 = 0;
+                while b < 4 {
+                    fresh[b * 3 + 1] = -1;
+                    fresh[b * 3 + 2] = -1;
+                    b += 1;
+                }
+                fs_regex_held_ints = fresh;
+            }
+            let refs: AnyrefArray = fs_regex_held_refs as AnyrefArray;
+            let ints: I32Array = fs_regex_held_ints as I32Array;
             let data: anyref = null;
             let start: i32 = 0;
+            let slot: i32 = 0;
             if ref_test!(text, StaticString) {
                 start = (text as StaticString).offset;
             } else {
                 let string: String = text as String;
-                if ref_test!(fs_regex_subject_text, String) {
-                    if string == (fs_regex_subject_text as String) {
-                        fs_regex_subject_slot = 0;
-                        fs_regex_subject_base = 0;
-                        return length;
+                while slot < 4 {
+                    let held: anyref = refs[slot * 2];
+                    if ref_test!(held, String) {
+                        if string == (held as String) {
+                            fs_regex_use_subject(ints, slot, 0);
+                            return length;
+                        }
                     }
-                }
-                if ref_test!(fs_regex_subject_text_1, String) {
-                    if string == (fs_regex_subject_text_1 as String) {
-                        fs_regex_subject_slot = 1;
-                        fs_regex_subject_base = 0;
-                        return length;
-                    }
+                    slot += 1;
                 }
                 data = fs_string_flat(string);
                 start = string.info & FS_STRING_START;
             }
-            let base: i32 = fs_regex_subject_range(data, start, length, fs_regex_subject_data, fs_regex_subject_start, fs_regex_subject_units);
-            if base >= 0 {
-                fs_regex_subject_slot = 0;
-                fs_regex_subject_base = base;
-                return length;
+            slot = 0;
+            let victim: i32 = 0;
+            while slot < 4 {
+                let base: i32 = fs_regex_subject_range(data, start, length, refs[slot * 2 + 1], ints[slot * 3], ints[slot * 3 + 1]);
+                if base >= 0 {
+                    fs_regex_use_subject(ints, slot, base);
+                    return length;
+                }
+                if ints[slot * 3 + 2] < ints[victim * 3 + 2] { victim = slot; }
+                slot += 1;
             }
-            base = fs_regex_subject_range(data, start, length, fs_regex_subject_data_1, fs_regex_subject_start_1, fs_regex_subject_units_1);
-            if base >= 0 {
-                fs_regex_subject_slot = 1;
-                fs_regex_subject_base = base;
-                return length;
+            let evicted: i32 = ints[victim * 3 + 2];
+            if evicted > fs_regex_held_clock { fs_regex_held_clock = evicted; }
+            if fs_regex_held_clock > 1073741823 {
+                // Rebase the priorities before they overflow.
+                slot = 0;
+                while slot < 4 {
+                    let priority: i32 = ints[slot * 3 + 2] - fs_regex_held_clock;
+                    if priority < 0 { priority = 0; }
+                    ints[slot * 3 + 2] = priority;
+                    slot += 1;
+                }
+                fs_regex_held_clock = 0;
             }
             let held: anyref = null;
             if !ref_test!(data, null) { held = text; }
-            let slot: i32 = 1 - fs_regex_subject_slot;
-            if slot == 0 {
-                fs_regex_subject_text = held;
-                fs_regex_subject_data = data;
-                fs_regex_subject_start = start;
-                fs_regex_subject_units = length;
-            } else {
-                fs_regex_subject_text_1 = held;
-                fs_regex_subject_data_1 = data;
-                fs_regex_subject_start_1 = start;
-                fs_regex_subject_units_1 = length;
-            }
-            fs_regex_subject_slot = slot;
-            fs_regex_subject_base = 0;
-            fs_regex_write_units(text, fs_regex_engine_subject(slot, length), length);
+            refs[victim * 2] = held;
+            refs[victim * 2 + 1] = data;
+            ints[victim * 3] = start;
+            ints[victim * 3 + 1] = length;
+            fs_regex_use_subject(ints, victim, 0);
+            fs_regex_write_units(text, fs_regex_engine_subject(victim, length), length);
             return length;
         }
 
@@ -17363,6 +17397,7 @@ pub fn generate_module() -> WatModule {
         // running guest code: value is a RegExp without an own exec whose
         // prototype is %RegExp.prototype% with the original exec method.
         fn fs_regexp_exec_is_builtin(value: anyref) -> i32 {
+            if fs_regexp_fast_bits(value) >= 0 { return 1; }
             if ref_test!(fs_regexp_record_of(value), null) { return 0; }
             let object: Object = value as Object;
             if !ref_test!(propertymap_get(object.properties, data!("exec")), null) { return 0; }
@@ -17441,19 +17476,45 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_builder_append(builder: RegexBuilder, text: anyref, start: i32, end: i32) {
             let count: i32 = end - start;
             if count <= 0 { return; }
-            let kind: i32 = fs_text_kind(text);
-            if kind == 2 && ref_test!(builder.data, StringBytes) {
-                // A two-byte text can still have a one-byte range.
-                kind = 1;
-                let i: i32 = 0;
-                while i < count {
-                    if fs_regex_string_code(text, start + i) >= 256 { kind = 2; break; }
-                    i += 1;
-                }
-            }
+            let kind: i32 = 2;
+            if ref_test!(builder.data, StringBytes) { kind = fs_regex_range_kind(text, start, count); }
             let data: anyref = fs_regex_builder_reserve(builder, count, kind);
             fs_string_write(data, builder.length, text, start, count);
             builder.length = builder.length + count;
+        }
+
+        // The kind (0-2, as fs_text_kind) of `count` units of `text` from
+        // `start`, for appending to a one-byte builder: a two-byte string's
+        // range and a literal's range are read directly, so that appending
+        // pieces of a long two-byte subject does not scan the subject.
+        fn fs_regex_range_kind(text: anyref, start: i32, count: i32) -> i32 {
+            let i: i32 = 0;
+            if ref_test!(text, StaticString) {
+                let offset: i32 = (text as StaticString).offset + start * 2;
+                let bits: i32 = 0;
+                while i < count {
+                    bits = bits | memory::<u16>[offset + i * 2];
+                    i += 1;
+                }
+                if bits >= 256 { return 2; }
+                if bits >= 128 { return 1; }
+                return 0;
+            }
+            let string: String = text as String;
+            let data: anyref = fs_string_flat(string);
+            if ref_test!(data, StringBytes) {
+                if (string.info & FS_STRING_ASCII) != 0 { return 0; }
+                return 1;
+            }
+            let chars: StringChars = data as StringChars;
+            let from: i32 = (string.info & FS_STRING_START) + start;
+            let wide: i32 = 0;
+            while i < count {
+                wide = wide | chars[from + i];
+                i += 1;
+            }
+            if (wide & 65280) != 0 { return 2; }
+            return 1;
         }
 
         fn fs_regex_builder_push(builder: RegexBuilder, code: i32) {
@@ -17816,16 +17877,24 @@ pub fn generate_module() -> WatModule {
         // RegExpBuiltinExec(R, S), or with `test` set only whether it matched
         // (true, or JS null). The caller has checked R's [[RegExpMatcher]].
         fn fs_regexp_builtin_exec(regexp: anyref, text: anyref, test: i32) -> anyref {
+            let no_match: i31ref = 2 as i31ref;
+            if fs_regexp_builtin_run(regexp, text) == 0 { return no_match; }
+            if test != 0 { return new_boolean(1); }
+            return fs_regex_match_array(fs_regexp_record_of(regexp) as RegExpRecord, text);
+        }
+
+        // RegExpBuiltinExec(R, S) up to the match: its lastIndex read and
+        // writes, and the run. Returns 1 with the captures in the engine.
+        fn fs_regexp_builtin_run(regexp: anyref, text: anyref) -> i32 {
             let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
             let length: i32 = fs_regex_string_length(text);
             let last_index: f64 = ToLength(get_property_value(regexp, data!("lastIndex"))).value;
             let updates: i32 = (record.bits & 130) != 0;
             let sticky: i32 = (record.bits & 128) != 0;
             if updates == 0 { last_index = 0.0; }
-            let no_match: i31ref = 2 as i31ref;
             if last_index > (length as f64) {
                 if updates != 0 { fs_regexp_set_last_index(regexp, 0.0); }
-                return no_match;
+                return 0;
             }
             let start: i32 = last_index as i32;
             if (record.bits & 96) != 0 && start > 0 && start < length {
@@ -17835,12 +17904,53 @@ pub fn generate_module() -> WatModule {
             }
             if fs_regex_run(record, text, start, sticky) == 0 {
                 if updates != 0 { fs_regexp_set_last_index(regexp, 0.0); }
-                return no_match;
+                return 0;
             }
-            let result: anyref = new_boolean(1);
-            if test == 0 { result = fs_regex_match_array(record, text); }
             if updates != 0 { fs_regexp_set_last_index(regexp, fs_regex_capture(1) as f64); }
-            return result;
+            return 1;
+        }
+
+        // RegExp.prototype[@@replace] without the g flag when RegExpExec is
+        // the builtin: one RegExpBuiltinExec, then GetSubstitution or the
+        // replacement function from the engine's captures, without building
+        // the match array and reading it back.
+        fn fs_regexp_replace_once(regexp: anyref, text: anyref, replace_value: anyref, functional: i32) -> anyref {
+            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
+            if fs_regexp_builtin_run(regexp, text) == 0 { return text; }
+            let size: i32 = fs_regex_string_length(text);
+            let start: i32 = fs_regex_capture(0);
+            let end: i32 = fs_regex_capture(1);
+            let builder: RegexBuilder = fs_regex_builder(size + 16);
+            fs_regex_builder_append(builder, text, 0, start);
+            if functional == 0 {
+                fs_regex_substitute(builder, record, text, size, replace_value);
+            } else {
+                // Read every capture before the function runs: it may match
+                // other expressions.
+                let groups: i32 = record.groups;
+                let values: AnyrefArray = [null; groups + 1];
+                let index: i32 = 0;
+                while index <= groups {
+                    values[index] = fs_regex_capture_value(text, size, index);
+                    index += 1;
+                }
+                let named: anyref = fs_regex_groups_object(record, values);
+                let extra: i32 = 3;
+                if !ref_test!(named, null) { extra = 4; }
+                let call_arguments: JSArgs = [null; groups + extra];
+                index = 0;
+                while index <= groups {
+                    call_arguments[index] = values[index];
+                    index += 1;
+                }
+                call_arguments[groups + 1] = new_number(start as f64);
+                call_arguments[groups + 2] = text;
+                if !ref_test!(named, null) { call_arguments[groups + 3] = named; }
+                let replacement: anyref = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
+                fs_regex_builder_append(builder, replacement, 0, fs_regex_string_length(replacement));
+            }
+            fs_regex_builder_append(builder, text, end, size);
+            return fs_regex_builder_string(builder);
         }
 
         // ---- RegExp built-ins (ECMA-262 §22.2) ----
@@ -18162,11 +18272,18 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             fs_regexp_require_object(this);
             let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
-            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
-            if fs_regex_has_code(flags, 103) == 0 { return fs_regexp_exec_generic(this, text); }
-            let unicode: i32 = fs_regex_full_unicode(flags);
+            let bits: i32 = fs_regexp_fast_bits(this);
+            let unicode: i32 = 0;
+            if bits >= 0 {
+                if (bits & 2) == 0 { return fs_regexp_builtin_exec(this, text, 0); }
+                unicode = (bits & 96) != 0;
+            } else {
+                let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+                if fs_regex_has_code(flags, 103) == 0 { return fs_regexp_exec_generic(this, text); }
+                unicode = fs_regex_full_unicode(flags);
+            }
             fs_regex_put(this, data!("lastIndex"), new_number(0.0));
-            if fs_regexp_global_builtin(this) != 0 {
+            if bits >= 0 || fs_regexp_global_builtin(this) != 0 {
                 let matches: anyref = fs_regexp_match_global(this, text, unicode);
                 fs_regexp_set_last_index(this, 0.0);
                 return matches;
@@ -18354,16 +18471,26 @@ pub fn generate_module() -> WatModule {
             let replace_value: anyref = second_argument_or_null(arguments);
             let functional: i32 = ref_test!(replace_value, Function);
             if functional == 0 { replace_value = fs_regex_to_string(replace_value); }
-            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
-            let global: i32 = fs_regex_has_code(flags, 103);
+            let bits: i32 = fs_regexp_fast_bits(this);
+            let global: i32 = 0;
             let unicode: i32 = 0;
+            let flags: anyref = null;
+            if bits >= 0 {
+                global = (bits & 2) != 0;
+                if global == 0 { return fs_regexp_replace_once(this, text, replace_value, functional); }
+            } else {
+                flags = fs_regex_to_string(get_property_value(this, data!("flags")));
+                global = fs_regex_has_code(flags, 103);
+            }
             let results: Array = create_array(0);
             let count: i32 = 0;
             let collected: i32 = 0;
             if global != 0 {
-                unicode = fs_regex_full_unicode(flags);
+                if bits >= 0 { unicode = (bits & 96) != 0; } else { unicode = fs_regex_full_unicode(flags); }
                 fs_regex_put(this, data!("lastIndex"), new_number(0.0));
-                if fs_regexp_global_builtin(this) != 0 {
+                // Setting the own lastIndex runs no guest code, so fast bits
+                // still mean the builtin exec and the internal g flag.
+                if bits >= 0 || fs_regexp_global_builtin(this) != 0 {
                     if functional == 0 {
                         let replaced: String = fs_regexp_replace_global(this, text, replace_value, unicode);
                         fs_regexp_set_last_index(this, 0.0);
@@ -18646,7 +18773,121 @@ pub fn generate_module() -> WatModule {
             fs_regexp_prototype = prototype;
             fs_regexp_exec = exec;
             fs_regexp_string_iterator_prototype = iterator_prototype;
+            fs_regexp_protect(prototype);
             declare_variable(global_scope as Scope, data!("RegExp"), constructor, VARIABLE_CONST);
+        }
+
+        // The keys the RegExp protector pins, in fs_regexp_pinned_* order:
+        // exec, then the getters that Get(R, "flags") reaches.
+        fn fs_regexp_pinned_key(index: i32) -> i32 {
+            if index == 0 { return data!("exec"); }
+            if index == 1 { return data!("flags"); }
+            if index == 2 { return data!("hasIndices"); }
+            if index == 3 { return data!("global"); }
+            if index == 4 { return data!("ignoreCase"); }
+            if index == 5 { return data!("multiline"); }
+            if index == 6 { return data!("dotAll"); }
+            if index == 7 { return data!("unicode"); }
+            if index == 8 { return data!("unicodeSets"); }
+            return data!("sticky");
+        }
+
+        // Pin the protector's cells once %RegExp.prototype% is installed.
+        // Any unexpected layout leaves the protector off.
+        fn fs_regexp_protect(prototype: Object) {
+            fs_regexp_protector = 0;
+            let map: PropertyMap = prototype.properties;
+            if !ref_test!(map.shape, null) { return; }
+            let entries: PropertyEntriesArray = map.entries;
+            let cells: AnyrefArray = [null; 10];
+            let values: AnyrefArray = [null; 10];
+            let getters: AnyrefArray = [null; 10];
+            let indices: I32Array = [0; 10];
+            let k: i32 = 0;
+            while k < 10 {
+                let key: i32 = fs_regexp_pinned_key(k);
+                let i: i32 = 0;
+                while i < map.size {
+                    let entry: Nullable<Property> = entries[i];
+                    if !ref_test!(entry, null) {
+                        let property: Property = entry as Property;
+                        if property.key == key {
+                            cells[k] = property;
+                            values[k] = property.value;
+                            indices[k] = i;
+                            if ref_test!(property.value, AccessorMethod) {
+                                getters[k] = (property.value as AccessorMethod).get;
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                if ref_test!(cells[k], null) { return; }
+                if k == 0 {
+                    if !ref_test!(values[k], Function) { return; }
+                } else {
+                    if !ref_test!(getters[k], Function) { return; }
+                }
+                k += 1;
+            }
+            fs_regexp_pinned_cells = cells;
+            fs_regexp_pinned_values = values;
+            fs_regexp_pinned_getters = getters;
+            fs_regexp_pinned_indices = indices;
+            fs_regexp_protector = 1;
+        }
+
+        // Whether every pinned cell is still at its index in
+        // %RegExp.prototype% with its original value, flags and getter.
+        fn fs_regexp_prototype_intact() -> i32 {
+            if fs_regexp_protector == 0 { return 0; }
+            let map: PropertyMap = (fs_regexp_prototype as Object).properties;
+            if !ref_test!(map.shape, null) { return 0; }
+            let entries: PropertyEntriesArray = map.entries;
+            let cells: AnyrefArray = fs_regexp_pinned_cells as AnyrefArray;
+            let values: AnyrefArray = fs_regexp_pinned_values as AnyrefArray;
+            let getters: AnyrefArray = fs_regexp_pinned_getters as AnyrefArray;
+            let indices: I32Array = fs_regexp_pinned_indices as I32Array;
+            let k: i32 = 0;
+            while k < 10 {
+                let index: i32 = indices[k];
+                if index >= map.size { return 0; }
+                let entry: Nullable<Property> = entries[index];
+                if ref_test!(entry, null) { return 0; }
+                let cell: Property = cells[k] as Property;
+                if !((entry as Property) == cell) { return 0; }
+                let value: anyref = cell.value;
+                if k == 0 {
+                    if (cell.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                    if !ref_test!(value, Function) { return 0; }
+                    if !((value as Function) == (values[0] as Function)) { return 0; }
+                } else {
+                    if (cell.flags & PROPERTY_IS_GETTER) == 0 { return 0; }
+                    if !ref_test!(value, AccessorMethod) { return 0; }
+                    let accessor: AccessorMethod = value as AccessorMethod;
+                    if !(accessor == (values[k] as AccessorMethod)) { return 0; }
+                    let getter: Nullable<Function> = accessor.get;
+                    if ref_test!(getter, null) { return 0; }
+                    if !((getter as Function) == (getters[k] as Function)) { return 0; }
+                }
+                k += 1;
+            }
+            return 1;
+        }
+
+        // The record's flag bits when Get(value, "flags") and RegExpExec(value,
+        // S) are unobservable: a RegExp whose only own property is lastIndex
+        // and whose prototype is the intact %RegExp.prototype%; otherwise -1.
+        fn fs_regexp_fast_bits(value: anyref) -> i32 {
+            let record: anyref = fs_regexp_record_of(value);
+            if ref_test!(record, null) { return -1; }
+            let object: Object = value as Object;
+            let map: PropertyMap = object.properties;
+            if map.size != 1 || !ref_test!(map.shape, null) { return -1; }
+            if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return -1; }
+            if !((object.own_prototype as Object) == (fs_regexp_prototype as Object)) { return -1; }
+            if fs_regexp_prototype_intact() == 0 { return -1; }
+            return (record as RegExpRecord).bits;
         }
 
         fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {

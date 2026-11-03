@@ -10,9 +10,14 @@ edition = "2024"
 readme = "README.md"
 
 [features]
-default = ["backend-pikevm", "std"]
+default = ["backend-pikevm", "std", "budget"]
 
 std = ["memchr/std"]
+
+# Ferroscript: a per-thread work budget for find_with_limit (Bowser's untrusted
+# HTML patterns). It checks the budget at every backtracker step, so the
+# embedded RegExp engine (crates/regex-engine) builds without it.
+budget = ["std"]
 
 # Enables dependencies needed for `no_std` + `alloc` builds.
 alloc = ["dep:hashbrown", "memchr/alloc"]

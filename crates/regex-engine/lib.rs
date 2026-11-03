@@ -8,15 +8,23 @@
 //!
 //! The module is single-threaded, so the state lives in one `static`.
 
-use regress::{Flags, Regex};
+use regress::{ExecScratch, Flags, Regex};
 use std::cell::UnsafeCell;
 
-/// Compiled programs that stay cached. A handle whose program was evicted is
-/// reported as such, and the caller recompiles from the retained source.
-const CACHE_SLOTS: u64 = 64;
+/// Compiled programs that stay cached, at most CACHE_SLOTS of them and at
+/// most CACHE_BYTES of program and pattern. A handle whose program was
+/// evicted is reported as such, and the caller recompiles from the retained
+/// source. Real programs cycle through more than 64 patterns (Octane's
+/// RegExp benchmark, marked's lexer rules), which recompiled them on every
+/// pass.
+const CACHE_SLOTS: u64 = 1024;
+const CACHE_BYTES: usize = 2 << 20;
 /// Buffers larger than this shrink again once a much smaller input follows,
 /// so one long subject does not stay resident for the program's lifetime.
 const RETAINED_UNITS: usize = 1 << 16;
+
+/// Subject buffers; `buffer` arguments are taken modulo this.
+const SUBJECT_BUFFERS: usize = 4;
 
 const FLAG_IGNORE_CASE: u32 = 1;
 const FLAG_MULTILINE: u32 = 2;
@@ -26,21 +34,28 @@ const FLAG_UNICODE_SETS: u32 = 16;
 
 struct Entry {
     id: u64,
+    hash: u32,
     flags: u32,
     pattern: Box<[u16]>,
     regex: Regex,
     used: u64,
+    /// Bytes counted against CACHE_BYTES.
+    size: usize,
 }
 
 struct State {
     input: Vec<u16>,
-    /// Two subject buffers, so that matches can alternate between a long
-    /// subject (a tokenizer's source text) and short ones without copying
-    /// the long one again.
-    subjects: [Vec<u16>; 2],
+    /// Four subject buffers, so that matches can alternate between long
+    /// subjects (a tokenizer's source text) and short ones without copying
+    /// the long ones again; the runtime chooses which to replace.
+    subjects: [Vec<u16>; SUBJECT_BUFFERS],
     output: Vec<u16>,
     captures: Vec<i32>,
+    /// The backtracker's vectors, reused by every match.
+    scratch: ExecScratch,
     slots: Vec<Option<Entry>>,
+    /// The sum of the cached entries' sizes.
+    bytes: usize,
     serial: u64,
     clock: u64,
 }
@@ -55,10 +70,12 @@ fn state() -> &'static mut State {
     let state = unsafe { &mut *STATE.0.get() };
     state.get_or_insert_with(|| State {
         input: Vec::new(),
-        subjects: [Vec::new(), Vec::new()],
+        subjects: [const { Vec::new() }; SUBJECT_BUFFERS],
         output: Vec::new(),
         captures: Vec::new(),
+        scratch: ExecScratch::default(),
         slots: (0..CACHE_SLOTS).map(|_| None).collect(),
+        bytes: 0,
         serial: 0,
         clock: 0,
     })
@@ -104,13 +121,13 @@ pub extern "C" fn fs_regex_input(units: u32) -> *mut u16 {
     prepare(&mut state.input, units as usize)
 }
 
-/// Subject buffer `buffer` (0 or 1), sized for a subject string of `units`
+/// Subject buffer `buffer` (0 to 3), sized for a subject string of `units`
 /// code units. It keeps its contents until the next call for the same
 /// buffer, so repeated matches against one subject need not copy it again.
 #[unsafe(no_mangle)]
 pub extern "C" fn fs_regex_subject(buffer: u32, units: u32) -> *mut u16 {
     let state = state();
-    prepare(&mut state.subjects[(buffer & 1) as usize], units as usize)
+    prepare(&mut state.subjects[buffer as usize % SUBJECT_BUFFERS], units as usize)
 }
 
 /// The text produced by the last call that reports one.
@@ -131,16 +148,39 @@ pub extern "C" fn fs_regex_captures() -> *const i32 {
     state().captures.as_ptr()
 }
 
+/// FNV-1a of a pattern and its flags, compared before the patterns.
+fn pattern_hash(pattern: &[u16], flags: u32) -> u32 {
+    let mut hash = 0x811c_9dc5u32 ^ flags;
+    for &unit in pattern {
+        hash = (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// The least recently used entry's slot, if any.
+fn oldest(slots: &[Option<Entry>]) -> Option<usize> {
+    let mut found: Option<(usize, u64)> = None;
+    for (index, entry) in slots.iter().enumerate() {
+        if let Some(entry) = entry {
+            if found.is_none_or(|(_, used)| entry.used < used) {
+                found = Some((index, entry.used));
+            }
+        }
+    }
+    found.map(|(index, _)| index)
+}
+
 /// Compile the pattern in the input buffer. Returns a positive handle, or 0
 /// with the SyntaxError message in the output buffer.
 #[unsafe(no_mangle)]
 pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
     let state = state();
     let pattern = &state.input[..units as usize];
+    let hash = pattern_hash(pattern, flags);
     state.clock += 1;
     let clock = state.clock;
     for entry in state.slots.iter_mut().flatten() {
-        if entry.flags == flags && *entry.pattern == *pattern {
+        if entry.hash == hash && entry.flags == flags && *entry.pattern == *pattern {
             entry.used = clock;
             return entry.id as i64;
         }
@@ -172,22 +212,26 @@ pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
             return 0;
         }
     };
+    let size = regex.program_size() + 2 * pattern.len() + core::mem::size_of::<Entry>();
+    // Evict least recently used programs while the new one would exceed the
+    // byte budget; one program alone may exceed it.
+    while state.bytes + size > CACHE_BYTES {
+        let Some(slot) = oldest(&state.slots) else { break };
+        state.bytes -= state.slots[slot].take().unwrap().size;
+    }
     let slot = match state.slots.iter().position(Option::is_none) {
         Some(slot) => slot,
         None => {
-            let mut oldest = 0;
-            for (index, entry) in state.slots.iter().enumerate() {
-                if entry.as_ref().unwrap().used < state.slots[oldest].as_ref().unwrap().used {
-                    oldest = index;
-                }
-            }
-            oldest
+            let slot = oldest(&state.slots).unwrap();
+            state.bytes -= state.slots[slot].take().unwrap().size;
+            slot
         }
     };
     state.serial += 1;
     let id = state.serial * CACHE_SLOTS + slot as u64 + 1;
     let pattern = pattern.into();
-    state.slots[slot] = Some(Entry { id, flags, pattern, regex, used: clock });
+    state.bytes += size;
+    state.slots[slot] = Some(Entry { id, hash, flags, pattern, regex, used: clock, size });
     id as i64
 }
 
@@ -225,7 +269,7 @@ pub extern "C" fn fs_regex_group_names(id: i64) -> i32 {
     1
 }
 
-/// Match the `units` code units of subject buffer `buffer` (0 or 1) that
+/// Match the `units` code units of subject buffer `buffer` (0 to 3) that
 /// begin at unit `base`, from `start`: a subject that is a slice of the one
 /// copied. Returns 1 with the offsets (relative to `base`) in the capture
 /// buffer, 0 for no match, and -1 when the handle was evicted.
@@ -241,6 +285,6 @@ pub extern "C" fn fs_regex_exec(id: i64, buffer: u32, base: u32, units: u32, sta
     if captures.len() < count {
         captures.resize(count, -1);
     }
-    let subject = &state.subjects[(buffer & 1) as usize][base as usize..(base + units) as usize];
-    i32::from(entry.regex.exec_utf16(subject, start as usize, sticky != 0, &mut captures[..count]))
+    let subject = &state.subjects[buffer as usize % SUBJECT_BUFFERS][base as usize..(base + units) as usize];
+    i32::from(entry.regex.exec_utf16_with(&mut state.scratch, subject, start as usize, sticky != 0, &mut captures[..count]))
 }
