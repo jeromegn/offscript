@@ -718,6 +718,13 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
     }).collect::<Result<_>>()?;
     ensure!(indices.len() == functions.len(), "interface function order changed");
     let template = module.encode()?;
+    let mut sections = Vec::new();
+    let mut data_count = 0; let mut has_data_count = false;
+    for payload in wasmparser::Parser::new(0).parse_all(&template) {
+        let payload = payload?;
+        if let wasmparser::Payload::DataSection(ref data) = payload { data_count = data.count(); }
+        if let Some((id, range)) = payload.as_section() { has_data_count |= id == 12; sections.push((id,range)); }
+    }
     let mut detached = Vec::with_capacity(functions.len());
     let jobs = functions.iter().zip(indices).map(|(function, index)| {
         let unique = std::rc::Rc::strong_count(&function.body) == 1;
@@ -730,7 +737,7 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
     let results = crate::parallel::map(jobs, |(index, name, params, results, locals, body)| {
         let mut item = WatFunction::new(name);
         item.params = params; item.results = results; item.locals = locals; item.body = body.into_wrapped();
-        let encoded = (|| -> Result<Vec<u8>> {
+        let encoded = (|| -> Result<(Vec<u8>,bool)> {
             let names = Names::default();
             let mut texts = Vec::new(); raw_text(&item.body.borrow(), &mut texts);
             let buffers = texts.iter().map(|text| wast::parser::ParseBuffer::new(text)).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -744,23 +751,27 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
             ensure!(raw.next().is_none(), "raw text out of order");
             function.ty.index = Some(Index::Num(index, span()));
             let function = interface.resolve_function(function)?;
-            Ok(function.encode_resolved_body()?)
+            let needs_data_count = data_count != 0 && match &function.kind {
+                ast::FuncKind::Inline {expression,..} => expression.instrs.iter().any(|instruction| matches!(instruction,I::memory_init(_) | I::data_drop(_))),
+                _ => false,
+            };
+            Ok((function.encode_resolved_body()?,needs_data_count))
         })();
         (OwnedInstructions::take(item.body), encoded)
     })?;
     let mut code = wasm_encoder::CodeSection::new();
-    let mut error = None;
+    let mut error = None; let mut needs_data_count = false;
     for (((body, encoded), function), detached) in results.into_iter().zip(functions).zip(detached) {
         if detached { *function.body.borrow_mut() = body.into_list(); }
-        match encoded { Ok(body) => { code.raw(&body); }, Err(e) if error.is_none() => error = Some(e), _ => {} }
+        match encoded { Ok((body,needs_count)) => { code.raw(&body); needs_data_count |= needs_count; }, Err(e) if error.is_none() => error = Some(e), _ => {} }
     }
     if let Some(error) = error { return Err(error); }
     let mut output = wasm_encoder::Module::new();
-    for payload in wasmparser::Parser::new(0).parse_all(&template) {
-        if let Some((id, range)) = payload?.as_section() {
-            if id == 10 { output.section(&code); }
-            else { output.section(&wasm_encoder::RawSection { id, data: &template[range.start as usize..range.end as usize] }); }
-        }
+    for (id,range) in sections {
+        if id == 10 {
+            if needs_data_count && !has_data_count { output.section(&wasm_encoder::DataCountSection { count: data_count }); }
+            output.section(&code);
+        } else { output.section(&wasm_encoder::RawSection { id, data: &template[range.start as usize..range.end as usize] }); }
     }
     Ok(output.finish())
 }
@@ -852,7 +863,7 @@ mod tests {
     #[test]
     fn streaming_functions_match_legacy_encoding_and_restore_input() {
         use tarnik_ast::{Signature, WatFunction};
-        let declarations = "(module (type $S (struct (field $x i32))) (type $exc (func (param anyref))) (tag $JSException (type $exc)) (global $g (mut i32) (i32.const 0)) (elem declare func $first $second))";
+        let declarations = "(module (type $S (struct (field $x i32))) (type $exc (func (param anyref))) (tag $JSException (type $exc)) (memory 1) (global $g (mut i32) (i32.const 0)) (elem declare func $first $second))";
         let mut first = WatFunction::new("first"); first.add_local_exact("$x", T::I32);
         first.set_body(vec![W::Identifier("i32.const 3 local.set $x".into()),
             W::block("$exit", Signature::default(), vec![W::r#try(vec![W::local_get("$x"), W::Drop], vec![("$JSException".into(),vec![W::Drop])],None)]),
@@ -860,10 +871,12 @@ mod tests {
             W::RefFunc("$second".into()), W::Drop, W::call("$second")]);
         let mut second = WatFunction::new("second"); second.set_body(vec![W::Nop]);
         let functions = [&first, &second];
+        first.body.borrow_mut().push(W::Identifier("i32.const 0 i32.const 0 i32.const 1 memory.init $payload data.drop $payload".into()));
+        let data = [super::Segment::Passive {name: "payload", bytes: b"x"}];
         let before = first.to_string();
-        let reference = super::encode(declarations, &functions, &[], false).unwrap();
+        let reference = super::encode(declarations, &functions, &data, false).unwrap();
         for threads in [1,4] {
-            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &[])).unwrap();
+            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &data)).unwrap();
             super::compare(&encoded,&reference).unwrap();
             wasmtime::Module::validate(crate::units::testing::engine(), &encoded).unwrap();
             assert_eq!(first.to_string(), before);
@@ -872,6 +885,12 @@ mod tests {
         let before = first.to_string();
         assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[])).is_err());
         assert_eq!(first.to_string(),before,"failed streaming preserves text fallback");
+        first.set_body(vec![W::Identifier("i32.const 3 block (param i32) (result i32) end drop".into())]);
+        let before=first.to_string();
+        assert!(super::streaming(declarations,&[&first,&second],&[]).is_err());
+        assert_eq!(first.to_string(),before,"unsupported implicit multi-value types retain their fallback");
+        super::encode(declarations,&[&first,&second],&[],false).unwrap();
+
     }
 
     #[test]

@@ -3059,6 +3059,27 @@ fn compiler(
 mod tests {
     use crate::embedding::Host as _;
     #[test]
+    fn independent_link_names_preserve_indexed_and_unindexed_aliases() {
+        use crate::units::{Variant,testing};
+        let options=crate::JavascriptOptions::default();
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var independentAliasSeed=40;"],|_,_|{})).unwrap();
+        let snapshot=super::ScriptSnapshot::independent(Variant::Script,options,"independentAliasSeed+=2;print(independentAliasSeed);".into());
+        let unit=super::compile_script_snapshot(&snapshot).unwrap();
+        let native=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+        for indexed in [true,false] {
+            let (mut store,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+            for _ in 0..2 {
+                let runtime=store.data().ferroscript().dynamic.as_ref().unwrap().runtime;
+                if !indexed {super::set_global_i32(&mut store,runtime,"fs_unit_index_count",0).unwrap();}
+                let entry=super::link_script_unit(&mut store,&unit,&native).unwrap();
+                if indexed {assert!(store.data().ferroscript().dynamic.as_ref().unwrap().names.is_none(),"indexed linking should not materialize a host name table");}
+                entry.call(&mut store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            }
+            assert_eq!(store.data().stdout,b"42\n44\n");
+        }
+    }
+
+    #[test]
     fn parallel_numeric_and_streaming_are_deterministic_for_large_units() {
         let source = (0..4100).map(|i| format!("function numericParallel{i}(x){{let n={i};for(let j=0;j<4;j++)n=n*2+j;return x+n;}}\n")).collect::<String>();
         let compile = |threads| {
