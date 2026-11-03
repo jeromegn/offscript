@@ -558,14 +558,15 @@ fn direct_calls(
         let body = module.get_function(&name).unwrap().body.clone();
         let mut callees: HashMap<String, i32> = HashMap::new();
         let mut sites = 0;
+        let relocatable=module.unit_table_base.is_some();
         tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
             match &instruction {
                 W::LocalSet(local) | W::LocalTee(local) => {
                     let id = match rewriter.output() {
-                        [.., W::I32Const(id), W::Call(read)]
+                        [.., id, W::Call(read)]
                             if matches!(read.as_str(), "$get_variable" | "$fs_global_get") =>
                         {
-                            Some(*id)
+                            id.i32_identity()
                         }
                         [.., W::LocalGet(binding)] => binding_name(binding),
                         _ => None,
@@ -604,7 +605,7 @@ fn direct_calls(
                         direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
                         let mut code_list = operands[0].clone();
                         code_list.extend([
-                            W::i32_const(*code),
+                            if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
                             W::call("$fs_direct_target"),
                             W::local_tee(DIRECT_CALLEE),
                             W::ref_test(tarnik_ast::WasmType::NullRef),
@@ -973,15 +974,15 @@ fn reads_local(list: &[W], name: &str) -> bool {
 /// at position 3.
 fn creation(window: &[W]) -> Option<(i32, i32)> {
     match window {
-        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(strict), rest @ ..]
-            if new == "$new_function" =>
+        [code, W::RefNull(_), W::Call(new), W::I32Const(strict), rest @ ..]
+            if new == "$new_function" && code.i32_identity().is_some() =>
         {
             match rest {
                 [W::I32Const(_), W::Call(with), ..] if with == "$fs_function_with_site" => {
-                    Some((*code, *strict))
+                    Some((code.i32_identity()?, *strict))
                 }
                 [W::Call(with), ..] if with == "$fs_function_with_strict" => {
-                    Some((*code, *strict))
+                    Some((code.i32_identity()?, *strict))
                 }
                 _ => None,
             }

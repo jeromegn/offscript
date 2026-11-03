@@ -56,6 +56,7 @@ impl RuntimeEntries {
 /// the runtime's entries.
 struct Eligible<'a> {
     own: BTreeSet<String>,
+    relocatable: bool,
     runtime: Option<&'a HashMap<String, i32>>,
 }
 
@@ -92,7 +93,7 @@ fn visit(
             W::RefFunc(name) if eligible.contains(name) => {
                 if let Some(indices) = indices {
                     let index = indices.get(name).context("JS code reference without an index")?;
-                    cursor.replace_current(vec![W::I32Const(index)]);
+                    cursor.replace_current(vec![if eligible.own.contains(name) && eligible.relocatable { W::global_get(format!("$fs_unit_code_{index}")) }else {W::I32Const(index)}]);
                     stats.references += 1;
                 } else {
                     referenced.insert(name.clone());
@@ -229,7 +230,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     }
     ensure!(field_count == 1, "missing Function code field");
 
-    let eligible = Eligible {
+    let eligible = Eligible {relocatable:module.unit_table_base.is_some(),
         own: module
             .functions()
             .iter()
@@ -334,6 +335,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
         indices.own.insert(name.clone(), i32::try_from(base + index)?);
         table.push(name.clone());
     }
+    if module.unit_table_base.is_some() {for value in indices.own.values() {let _=module.code_address(*value);}}
     stats.functions = table.len();
     module.function_tables.insert(
         TABLE.into(),

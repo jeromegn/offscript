@@ -338,6 +338,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         change_params(&mut scalar);
         // Move the sole implementation to the scalar entry. The generic entry
         // now reads the first four elements (missing => undefined) and length.
+        let relocatable=module.unit_table_base.is_some();
         let original = module.get_function_mut(&name).unwrap();
         let mut adapter = vec![
             W::local_get(original.params[0].0.as_ref().unwrap()),
@@ -359,7 +360,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
             W::ArrayLen,
             W::local_get(original.params[3].0.as_ref().unwrap()),
             // Its own entry is never the fallback, which alone reads CODE.
-            W::i32_const(index as i32),
+            if relocatable {W::global_get(format!("$fs_unit_code_{index}"))}else{W::i32_const(index as i32)},
             // Keep one machine-code implementation too: a direct adapter call
             // lets Wasmtime inline the whole scalar body into the legacy entry.
             W::CallIndirect {

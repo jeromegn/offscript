@@ -1898,7 +1898,7 @@ impl WasmTranslator {
                     let offset = self.add_identifier(name);
                     code.extend(caller_scope(&environment.scope));
                     code.extend(caller_scope(&environment.var_scope));
-                    code.extend([W::i32_const(offset), W::call(check)]);
+                    code.extend([self.module.data_address(offset), W::call(check)]);
                 }
                 code.extend(caller_scope(&environment.var_scope));
                 code.push(W::local_set("$scope"));
@@ -1912,20 +1912,20 @@ impl WasmTranslator {
                         let offset = self.add_identifier(name);
                         validation.extend(caller_scope(&environment.scope));
                         validation.extend(caller_scope(&environment.var_scope));
-                        validation.extend([W::i32_const(offset), W::call("$fs_eval_check_var")]);
+                        validation.extend([self.module.data_address(offset), W::call("$fs_eval_check_var")]);
                     }
                 }
                 for name in var_names {
                     let offset = self.add_identifier(&name);
                     validation.extend([
-                        W::local_get("$scope"), W::i32_const(offset), W::call("$fs_validate_global_var"),
+                        W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_validate_global_var"),
                     ]);
                 }
                 function_names.sort_by_key(|name| name.to_interned_string(&self.interner));
                 function_names.dedup();
                 for name in function_names {
                     let offset = self.add_identifier(&name);
-                    validation.extend([W::i32_const(offset), W::call("$fs_validate_global_function")]);
+                    validation.extend([self.module.data_address(offset), W::call("$fs_validate_global_function")]);
                 }
                 self.current_function().add_instructions(validation);
             }
@@ -1948,23 +1948,25 @@ impl WasmTranslator {
                 self.current_function().add_instructions(code);
             }
             for (name, var_type) in &lexical_names {
-                self.current_function().add_instructions(vec![
-                    W::local_get("$scope"), W::i32_const(*name), W::i32_const(*var_type),
+                let unit_declarations = vec![
+                    W::local_get("$scope"), self.module.data_address(*name), W::i32_const(*var_type),
                     W::call("$fs_predeclare_lexical"),
-                ]);
+                ];
+                self.current_function().add_instructions(unit_declarations);
             }
         } else if !lexical_names.is_empty() || !var_names.is_empty() {
             // Validate all names before changing the global environment.
             for (name, _) in &lexical_names {
-                self.current_function().add_instructions(vec![
-                    W::local_get("$scope"), W::i32_const(*name), W::call("$fs_validate_global_lexical"),
-                ]);
+                let unit_declarations = vec![
+                    W::local_get("$scope"), self.module.data_address(*name), W::call("$fs_validate_global_lexical"),
+                ];
+                self.current_function().add_instructions(unit_declarations);
             }
             let mut var_validation = vec![];
             for name in var_names {
                 let offset = self.add_identifier(&name);
                 var_validation.extend([
-                    W::local_get("$scope"), W::i32_const(offset), W::call("$fs_validate_global_var"),
+                    W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_validate_global_var"),
                 ]);
             }
             if !var_validation.is_empty() {
@@ -1977,16 +1979,18 @@ impl WasmTranslator {
             function_names.dedup();
             for name in function_names {
                 let offset = self.add_identifier(&name);
-                self.current_function().add_instructions(vec![
-                    W::i32_const(offset), W::call("$fs_validate_global_function"),
-                ]);
+                let unit_declarations = vec![
+                    self.module.data_address(offset), W::call("$fs_validate_global_function"),
+                ];
+                self.current_function().add_instructions(unit_declarations);
             }
             for (name, var_type) in &lexical_names {
                 self.global_lexical_names.insert(*name);
-                self.current_function().add_instructions(vec![
-                    W::local_get("$scope"), W::i32_const(*name), W::i32_const(*var_type),
+                let unit_declarations = vec![
+                    W::local_get("$scope"), self.module.data_address(*name), W::i32_const(*var_type),
                     W::call("$fs_predeclare_global_lexical"),
-                ]);
+                ];
+                self.current_function().add_instructions(unit_declarations);
             }
             self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
         }
@@ -2848,7 +2852,7 @@ impl WasmTranslator {
                 let offset = self.add_identifier(identifier);
                 result.append(&mut vec![
                     W::local_get("$scope"),
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     ..selected,
                     W::i32_const(var_type.unwrap().to_i32()),
                     W::call("$declare_variable"),
@@ -2947,7 +2951,7 @@ impl WasmTranslator {
                         let offset = self.add_symbol(*sym);
                         vec![
                             ..target, W::local_set(&base), ..assign, W::local_set(&value),
-                            W::local_get(&base), W::i32_const(offset), W::local_get(&value),
+                            W::local_get(&base), self.module.data_address(offset), W::local_get(&value),
                             W::call("$set_property_value"),
                             W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
                         ]
@@ -3007,7 +3011,7 @@ impl WasmTranslator {
                     instructions.extend([
                         W::local_set(&value),
                         W::local_get(&base),
-                        W::i32_const(offset),
+                        self.module.data_address(offset),
                     ]);
                     if self.uses_derived_lexical_this_cell() {
                         instructions.push(W::local_get(&receiver));
@@ -3049,7 +3053,7 @@ impl WasmTranslator {
             for name in boa_ast::operations::bound_names(pattern) {
                 let offset = self.add_identifier(&name);
                 result.extend([
-                    W::local_get("$scope"), W::i32_const(offset), W::ref_null_any(),
+                    W::local_get("$scope"), self.module.data_address(offset), W::ref_null_any(),
                     W::i32_const(VAR_WITHOUT_INITIALIZER), W::call("$declare_variable"),
                 ]);
             }
@@ -3152,7 +3156,7 @@ impl WasmTranslator {
                             let key_expr = match name {
                                 PropertyName::Literal(sym) => {
                                     let offset = compiler.add_symbol(sym.to_owned());
-                                    vec![W::i32_const(offset), W::call("$offset_to_string")]
+                                    vec![compiler.module.data_address(offset), W::call("$offset_to_string")]
                                 }
                                 PropertyName::Computed(expression) => {
                                     let mut instructions = compiler.translate_expression(expression, true);
@@ -3187,7 +3191,7 @@ impl WasmTranslator {
                                 let key_expr = match name {
                                     PropertyName::Literal(sym) => {
                                         let offset = self.add_symbol(sym.to_owned());
-                                        vec![W::i32_const(offset), W::call("$offset_to_string")]
+                                        vec![self.module.data_address(offset), W::call("$offset_to_string")]
                                     }
                                     PropertyName::Computed(expression) => {
                                         let mut instructions = self.translate_expression(expression, true);
@@ -3273,7 +3277,7 @@ impl WasmTranslator {
                             let key_expr = match name {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
-                                    vec![W::i32_const(offset), W::call("$offset_to_string")]
+                                    vec![self.module.data_address(offset), W::call("$offset_to_string")]
                                 }
                                 PropertyName::Computed(expression) => {
                                     let mut instructions = self.translate_expression(expression, true);
@@ -3351,7 +3355,7 @@ impl WasmTranslator {
                             let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                             let reference = if var_type.is_none() {
                                 let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
-                                bindings.extend([W::local_get("$scope"), W::i32_const(offset),
+                                bindings.extend([W::local_get("$scope"), self.module.data_address(offset),
                                     W::call("$fs_resolve_binding"), W::local_set(&reference)]);
                                 binding_references.push(reference.clone());
                                 Some(reference)
@@ -3423,7 +3427,7 @@ impl WasmTranslator {
                                     let offset = self.add_identifier(ident);
                                     let reference = if var_type.is_none() {
                                         let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
-                                        bindings.extend([W::local_get("$scope"), W::i32_const(offset),
+                                        bindings.extend([W::local_get("$scope"), self.module.data_address(offset),
                                             W::call("$fs_resolve_binding"), W::local_set(&reference)]);
                                         binding_references.push(reference.clone());
                                         Some(reference)
@@ -3785,9 +3789,10 @@ impl WasmTranslator {
         if has_parameter_environment {
             for name in boa_ast::operations::bound_names(params) {
                 let offset = self.add_identifier(&name);
-                self.current_function().add_instructions(vec![
-                    W::local_get("$scope"), W::i32_const(offset), W::call("$fs_predeclare_parameter"),
-                ]);
+                let unit_declarations = vec![
+                    W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_predeclare_parameter"),
+                ];
+                self.current_function().add_instructions(unit_declarations);
             }
         }
 
@@ -3853,10 +3858,11 @@ impl WasmTranslator {
                 if let Binding::Identifier(identifier) = parameter.variable().binding() {
                     if mapped_names.insert(identifier.sym()) {
                         let name = self.add_identifier(identifier);
-                        self.current_function().add_instructions(vec![
+                        let unit_declarations = vec![
                             W::local_get("$scope"), W::i32_const(index as i32),
-                            W::i32_const(name), W::call("$fs_map_argument"),
-                        ]);
+                            self.module.data_address(name), W::call("$fs_map_argument"),
+                        ];
+                self.current_function().add_instructions(unit_declarations);
                     }
                 }
             }
@@ -3907,10 +3913,11 @@ impl WasmTranslator {
         let local_body_names: Vec<Identifier> = local_body_lexicals.iter().map(|(name, _)| *name).collect();
         let local_body_offsets = self.push_lexical_renames(&local_body_names);
         for ((_, kind), offset) in local_body_lexicals.iter().zip(local_body_offsets) {
-            self.current_function().add_instructions(vec![
-                W::local_get("$scope"), W::i32_const(offset),
+            let unit_declarations = vec![
+                W::local_get("$scope"), self.module.data_address(offset),
                 W::i32_const(kind.to_i32()), W::call("$fs_predeclare_local_lexical"),
-            ]);
+            ];
+                self.current_function().add_instructions(unit_declarations);
         }
         for statement in body.statements() {
             let declaration = match statement {
@@ -3930,10 +3937,11 @@ impl WasmTranslator {
                     continue;
                 }
                 let offset = self.add_identifier(&name);
-                self.current_function().add_instructions(vec![
-                    W::local_get("$scope"), W::i32_const(offset),
+                let unit_declarations = vec![
+                    W::local_get("$scope"), self.module.data_address(offset),
                     W::i32_const(var_type.to_i32()), W::call("$fs_predeclare_lexical"),
-                ]);
+                ];
+                self.current_function().add_instructions(unit_declarations);
             }
         }
 
@@ -4130,17 +4138,17 @@ impl WasmTranslator {
             W::call("$new_scope"),
             W::local_set("$scope"),
             W::local_get("$scope"),
-            W::i32_const(binding),
+            self.module.data_address(binding),
             W::i32_const(FUNCTION_NAME_VARIABLE_FLAGS),
             W::call("$fs_predeclare_lexical"),
             ..creation,
-            W::i32_const(name_data),
+            self.module.data_address(name_data),
             W::i32_const(name_length),
             W::call("$new_static_string"),
             W::call("$fs_set_function_name"),
             W::local_set(&function_value),
             W::local_get("$scope"),
-            W::i32_const(binding),
+            self.module.data_address(binding),
             W::local_get(&function_value),
             W::i32_const(FUNCTION_NAME_VARIABLE_FLAGS),
             W::call("$declare_variable"),
@@ -4229,7 +4237,7 @@ impl WasmTranslator {
                 instructions.extend([
                     W::local_set(&value_local),
                     W::local_get("$scope"),
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     W::local_get(&value_local),
                     W::i32_const(VarType::Const.to_i32()),
                     W::call("$declare_variable"),
@@ -4237,7 +4245,7 @@ impl WasmTranslator {
             } else {
                 instructions.extend([
                     W::local_get("$scope"),
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     W::local_get(&resources),
                 ]);
                 instructions.extend(self.translate_named_evaluation(initializer, &name));
@@ -4272,7 +4280,7 @@ impl WasmTranslator {
             instructions.extend([
                 W::local_set(&value_local),
                 W::local_get("$scope"),
-                W::i32_const(offset),
+                self.module.data_address(offset),
                 W::local_get(&value_local),
                 W::i32_const(VarType::Const.to_i32()),
                 W::call("$declare_variable"),
@@ -4654,7 +4662,7 @@ impl WasmTranslator {
                     let mut direct = self.translate_call_arguments_array(call);
                     direct.extend([W::call("$log"), W::ref_null_any(), W::local_set(&value)]);
                     let mut general = vec![
-                        W::local_get(&receiver), W::i32_const(log_name), W::call("$fs_get_call_property"),
+                        W::local_get(&receiver), self.module.data_address(log_name), W::call("$fs_get_call_property"),
                         W::local_set(&function),
                     ];
                     let arguments = self.translate_call_arguments_array(call);
@@ -4782,7 +4790,7 @@ impl WasmTranslator {
                             PropertyAccessField::Const(symbol) => {
                                 let name = self.interner.resolve_expect(*symbol).to_string();
                                 let (offset, _) = self.insert_data_string(&name);
-                                instructions.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                                instructions.extend([self.module.data_address(offset), W::call("$fs_get_call_property")]);
                             }
                             PropertyAccessField::Expr(key) => {
                                 instructions.extend(self.translate_expression(key, true));
@@ -5085,7 +5093,7 @@ impl WasmTranslator {
                         vec![
                             ..init_instructions,
                             W::local_get("$scope"),
-                            W::i32_const(offset),
+                            self.module.data_address(offset),
                             W::local_get(class_value),
                             W::i32_const(declaration_type),
                             W::call("$declare_variable"),
@@ -5099,7 +5107,7 @@ impl WasmTranslator {
                         vec![
                             ..init_instructions,
                             W::local_get("$scope"),
-                            W::i32_const(offset),
+                            self.module.data_address(offset),
                             W::local_get(spread_value),
                             W::i32_const(declaration_type),
                             W::call("$declare_variable"),
@@ -5109,7 +5117,7 @@ impl WasmTranslator {
                     } else {
                         vec![
                             W::local_get("$scope"),
-                            W::i32_const(offset),
+                            self.module.data_address(offset),
                             ..init_instructions,
                             W::i32_const(declaration_type),
                             W::call("$declare_variable"),
@@ -5219,7 +5227,7 @@ impl WasmTranslator {
                 let (offset, _) = self.insert_data_string(&name);
                 vec![
                     ..self.translate_expression(binary.rhs(), true),
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     W::call("$fs_operator_in_named"),
                 ]
             }
@@ -5291,12 +5299,12 @@ impl WasmTranslator {
         }
         if self.resolves_globally(identifier) {
             let offset = self.add_identifier(identifier);
-            return vec![W::i32_const(offset), W::call("$fs_global_get")];
+            return vec![self.module.data_address(offset), W::call("$fs_global_get")];
         }
         let offset = self.add_identifier(identifier);
         vec![
             W::local_get("$scope"),
-            W::i32_const(offset),
+            self.module.data_address(offset),
             W::call("$get_variable".to_string()),
         ]
     }
@@ -5338,14 +5346,14 @@ impl WasmTranslator {
                             result.push(W::local_set(&temp));
                             result.append(&mut target);
                             result.append(&mut vec![
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 W::local_get(&temp),
                                 W::call("$set_property_value"),
                             ]);
                             result
                         } else {
                             target.append(&mut vec![
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 W::call("$fs_read_named_property"),
                             ]);
                             target
@@ -5427,14 +5435,14 @@ impl WasmTranslator {
                                 ..self.derived_this_value(),
                                 W::local_set(&receiver),
                                 W::call("$get_super"),
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 W::local_get(&receiver),
                                 W::call("$fs_get_named_property_with_receiver"),
                             ]
                         }
                     } else {
                         let mut instructions = self.derived_this_access_guard();
-                        instructions.extend([W::call("$get_super"), W::i32_const(offset)]);
+                        instructions.extend([W::call("$get_super"), self.module.data_address(offset)]);
                         instructions.push(W::local_get("$this"));
                         if let Some(assign_instructions) = assign {
                             instructions.extend(assign_instructions);
@@ -5582,7 +5590,7 @@ impl WasmTranslator {
                 // JSON.parse of its text (docs/large-scripts.md).
                 let (offset, length) = self.insert_data(&text);
                 return vec![
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     W::i32_const(length),
                     W::call("$new_static_string"),
                     W::call("$fs_json_literal"),
@@ -5792,7 +5800,7 @@ impl WasmTranslator {
                 match access.field() {
                     PropertyAccessField::Const(symbol) => {
                         let offset = self.add_symbol(*symbol);
-                        instructions.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                        instructions.extend([self.module.data_address(offset), W::call("$fs_get_call_property")]);
                     }
                     PropertyAccessField::Expr(key) => {
                         instructions.extend(self.translate_expression(key, true));
@@ -5830,7 +5838,7 @@ impl WasmTranslator {
                             PropertyAccessField::Const(symbol) => {
                                 let name = self.interner.resolve_expect(*symbol).to_string();
                                 let (offset, length) = self.insert_data_string(&name);
-                                step.extend([W::i32_const(offset), W::i32_const(length), W::call("$new_static_string")]);
+                                step.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
                             }
                             PropertyAccessField::Expr(key) => step.extend(self.translate_expression(key, true)),
                         }
@@ -5839,7 +5847,7 @@ impl WasmTranslator {
                         match field {
                             PropertyAccessField::Const(symbol) => {
                                 let offset = self.add_symbol(*symbol);
-                                step.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                                step.extend([self.module.data_address(offset), W::call("$fs_get_call_property")]);
                             }
                             PropertyAccessField::Expr(key) => {
                                 step.extend(self.translate_expression(key, true));
@@ -6267,7 +6275,7 @@ impl WasmTranslator {
             let (offset, length) = self.insert_data_string(&class_function_name);
             constructor_instructions.extend([
                 W::local_get(&constructor_local),
-                W::i32_const(offset),
+                self.module.data_address(offset),
                 W::i32_const(length),
                 W::call("$new_static_string"),
                 W::call("$fs_set_function_name"),
@@ -6345,21 +6353,21 @@ impl WasmTranslator {
                                 match class_method_definition.kind() {
                                     boa_ast::property::MethodDefinitionKind::Get => vec![
                                         target_instruction.clone(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..function_instructions,
                                         W::i32_const(0),
                                         W::call("$fs_define_class_accessor_named"),
                                     ],
                                     boa_ast::property::MethodDefinitionKind::Set => vec![
                                         target_instruction.clone(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..function_instructions,
                                         W::i32_const(1),
                                         W::call("$fs_define_class_accessor_named"),
                                     ],
                                     _ => vec![
                                     target_instruction,
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                     ..function_instructions,
                                         W::call("$fs_define_class_method_named"),
                                     ],
@@ -6400,7 +6408,7 @@ impl WasmTranslator {
                             private_method.push(W::i32_const(slot));
                             private_method.extend(function_instructions);
                             private_method.extend([
-                                W::i32_const(call_kind), W::i32_const(name_offset),
+                                W::i32_const(call_kind), self.module.data_address(name_offset),
                                 W::call("$fs_define_private_callable"),
                             ]);
                             private_method
@@ -6433,7 +6441,7 @@ impl WasmTranslator {
                             // the instance, so an inherited setter does not run.
                             let mut instructions = vec![
                                 W::local_get("$this"),
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 ..assign,
                                 W::call("$fs_define_field"),
                             ];
@@ -6454,7 +6462,7 @@ impl WasmTranslator {
                             // per-class scope captured by the constructor.
                             constructor_instructions.extend(vec![
                                 W::local_get(scope),
-                                W::i32_const(name_offset),
+                                self.module.data_address(name_offset),
                                 ..self.translate_expression(expr, true),
                                 W::call("$ToPropertyKey"),
                                 W::i32_const(VarType::Const.to_i32()),
@@ -6464,7 +6472,7 @@ impl WasmTranslator {
                             let mut instructions = vec![
                                 W::local_get("$this"),
                                 W::local_get("$parentScope"),
-                                W::i32_const(name_offset),
+                                self.module.data_address(name_offset),
                                 W::call("$get_variable"),
                                 ..assign,
                                 W::call("$fs_define_class_field"),
@@ -6563,7 +6571,7 @@ impl WasmTranslator {
                                 ..assign,
                                 W::local_get(&constructor_local),
                                 W::ref_cast(WasmType::r#ref("$Function")),
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 W::local_get(&field_value),
                                 W::call("$fs_define_class_static_field"),
                             ]
@@ -6742,7 +6750,7 @@ impl WasmTranslator {
             // evaluating any static field or block initializer.
             constructor_instructions.extend([
                 W::local_get("$scope"),
-                W::i32_const(name_offset),
+                self.module.data_address(name_offset),
                 W::local_get(&constructor_local),
                 W::ref_cast(WasmType::r#ref("$Function")),
                 W::i32_const(VarType::Const.to_i32()),
@@ -6791,7 +6799,7 @@ impl WasmTranslator {
                 W::call("$new_scope"),
                 W::local_set("$scope"),
                 W::local_get("$scope"),
-                W::i32_const(name_offset),
+                self.module.data_address(name_offset),
                 W::i32_const(VarType::Const.to_i32()),
                 W::call("$fs_predeclare_lexical"),
                 ..constructor_instructions,
@@ -6804,7 +6812,7 @@ impl WasmTranslator {
                 // remains in TDZ, while the private class binding is live.
                 body.extend([
                     W::local_get(&outer_scope),
-                    W::i32_const(name_offset),
+                    self.module.data_address(name_offset),
                     W::local_get(&constructor_local),
                     W::ref_cast(WasmType::r#ref("$Function")),
                     W::i32_const(VarType::Let.to_i32()),
@@ -6866,9 +6874,9 @@ impl WasmTranslator {
         let reference = self.current_function().add_local("$call_reference", WasmType::ref_null("$Scope"));
         let receiver = self.current_function().add_local("$call_receiver", WasmType::Anyref);
         let callee = vec![
-            W::local_get("$scope"), W::i32_const(offset), W::call("$fs_with_resolve_binding"),
+            W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_with_resolve_binding"),
             W::local_tee(&reference), W::call("$fs_with_reference_this"), W::local_set(&receiver),
-            W::local_get(&reference), W::i32_const(offset), W::call("$fs_with_get_binding_reference"),
+            W::local_get(&reference), self.module.data_address(offset), W::call("$fs_with_get_binding_reference"),
             W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference),
         ];
         (callee, W::local_get(&receiver))
@@ -6905,7 +6913,7 @@ impl WasmTranslator {
                 PropertyAccessField::Const(symbol) => {
                     let name = self.interner.resolve_expect(*symbol).to_string();
                     let (offset, _) = self.insert_data_string(&name);
-                    result.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                    result.extend([self.module.data_address(offset), W::call("$fs_get_call_property")]);
                 }
                 PropertyAccessField::Expr(key) => {
                     result.extend(self.translate_expression(key, true));
@@ -6950,13 +6958,13 @@ impl WasmTranslator {
             let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
             let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
             initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-                W::i32_const(index as i32), W::i32_const(offset), W::i32_const(length),
+                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
                 W::call("$new_static_string"), W::call("$fs_template_set")]);
             initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
             if let Some(cooked) = cooked {
                 let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
                 let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
-                initialize.extend([W::i32_const(offset), W::i32_const(length), W::call("$new_static_string")]);
+                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
             } else { initialize.push(W::ref_null_any()); }
             initialize.push(W::call("$fs_template_set"));
         }
@@ -7605,7 +7613,7 @@ impl WasmTranslator {
                         ..self.translate_identifier(identifier),
                         W::local_set(&temp),
                         ..target_get(),
-                        W::i32_const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&temp),
                         W::call("$fs_define_literal_named"),
                     ];
@@ -7632,7 +7640,7 @@ impl WasmTranslator {
                             result.extend(vec![
                                 W::local_set(&temp),
                                 ..target_get(),
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 W::local_get(&temp),
                                 W::call("$fs_define_literal_named"),
                             ]);
@@ -7675,7 +7683,7 @@ impl WasmTranslator {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
                                         ..target_get(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..self.translate_get_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
@@ -7707,7 +7715,7 @@ impl WasmTranslator {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
                                         ..target_get(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..self.translate_set_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
@@ -7739,7 +7747,7 @@ impl WasmTranslator {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
                                         ..target_get(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..self.translate_method_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
@@ -7769,7 +7777,7 @@ impl WasmTranslator {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
                                         ..target_get(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..self.translate_generator_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
@@ -7799,7 +7807,7 @@ impl WasmTranslator {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
                                         ..target_get(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..self.translate_async_generator_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
@@ -7829,7 +7837,7 @@ impl WasmTranslator {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
                                         ..target_get(),
-                                        W::i32_const(offset),
+                                        self.module.data_address(offset),
                                         ..self.translate_async_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
@@ -8264,13 +8272,13 @@ impl WasmTranslator {
                 let reference = self.current_function().add_local("$binding_reference",
                     WasmType::Ref("$Scope".into(), Nullable::True));
                 let resolve = if global {
-                    vec![W::i32_const(offset), W::call("$fs_global_resolve_binding"), W::local_set(&reference)]
+                    vec![self.module.data_address(offset), W::call("$fs_global_resolve_binding"), W::local_set(&reference)]
                 } else {
-                    vec![W::local_get("$scope"), W::i32_const(offset), W::call("$fs_resolve_binding"), W::local_set(&reference)]
+                    vec![W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_resolve_binding"), W::local_set(&reference)]
                 };
                 (resolve,
-                 vec![W::local_get(&reference), W::i32_const(offset), W::call("$fs_get_binding_reference")],
-                 vec![W::local_get(&reference), W::i32_const(offset), W::local_get(value), W::call("$fs_put_binding_reference")])
+                 vec![W::local_get(&reference), self.module.data_address(offset), W::call("$fs_get_binding_reference")],
+                 vec![W::local_get(&reference), self.module.data_address(offset), W::local_get(value), W::call("$fs_put_binding_reference")])
             }
             AssignTarget::Access(PropertyAccess::Simple(access)) => {
                 let receiver = self.current_function().add_local("$receiver", WasmType::Anyref);
@@ -8280,8 +8288,8 @@ impl WasmTranslator {
                     PropertyAccessField::Const(symbol) => {
                         let offset = self.add_symbol(*symbol);
                         (prefix,
-                         vec![W::local_get(&receiver), W::i32_const(offset), W::call("$fs_read_named_property")],
-                         vec![W::local_get(&receiver), W::i32_const(offset), W::local_get(value), W::call("$set_property_value")])
+                         vec![W::local_get(&receiver), self.module.data_address(offset), W::call("$fs_read_named_property")],
+                         vec![W::local_get(&receiver), self.module.data_address(offset), W::local_get(value), W::call("$set_property_value")])
                     }
                     PropertyAccessField::Expr(expression) => {
                         let key = self.current_function().add_local("$key", WasmType::Anyref);
@@ -8372,13 +8380,13 @@ impl WasmTranslator {
                             prefix,
                             vec![
                                 W::local_get(&base),
-                                W::i32_const(key),
+                                self.module.data_address(key),
                                 W::local_get(&receiver),
                                 W::call("$fs_get_named_property_with_receiver"),
                             ],
                             vec![
                                 W::local_get(&base),
-                                W::i32_const(key),
+                                self.module.data_address(key),
                                 W::local_get(&receiver),
                                 W::local_get(value),
                                 W::call("$fs_set_named_super_property"),
@@ -8601,7 +8609,7 @@ impl WasmTranslator {
         let mut result = self.translate_expression(expression, true);
         let (offset, length) = self.insert_data_string(name);
         result.extend([
-            W::i32_const(offset),
+            self.module.data_address(offset),
             W::i32_const(length),
             W::call("$new_static_string"),
             W::call("$fs_set_function_name"),
@@ -8621,7 +8629,7 @@ impl WasmTranslator {
         }
         let (offset, length) = self.insert_data_string(&name);
         vec![
-            W::i32_const(offset),
+            self.module.data_address(offset),
             W::i32_const(length),
             W::call("$new_static_string"),
             W::call("$fs_set_function_name"),
@@ -8634,7 +8642,7 @@ impl WasmTranslator {
         let text = self.interner.resolve_expect(name.sym()).to_string();
         let (offset, length) = self.insert_data_string(&text);
         creation.extend([
-            W::i32_const(offset),
+            self.module.data_address(offset),
             W::i32_const(length),
             W::call("$new_static_string"),
             W::call("$fs_set_function_name"),
@@ -8788,7 +8796,7 @@ impl WasmTranslator {
                 // unresolvable name deletes successfully and declarative
                 // bindings cannot be deleted.
                 let offset = self.add_identifier(identifier);
-                vec![W::local_get("$scope"), W::i32_const(offset), W::call("$fs_delete_identifier")]
+                vec![W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_delete_identifier")]
             } else if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = target {
                 // Delete the reference without reading it or invoking getters.
                 let mut instructions = self.translate_expression(access.target(), true);
@@ -8796,7 +8804,7 @@ impl WasmTranslator {
                     PropertyAccessField::Const(symbol) => {
                         let name = self.interner.resolve_expect(*symbol).to_string();
                         let (offset, length) = self.insert_data_string(&name);
-                        instructions.extend([W::i32_const(offset), W::i32_const(length), W::call("$new_static_string")]);
+                        instructions.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
                     }
                     PropertyAccessField::Expr(expression) => instructions.extend(self.translate_expression(expression, true)),
                 }
@@ -8884,9 +8892,9 @@ impl WasmTranslator {
         // Straight-line code: generator lowering splits functions at control flow.
         vec![
             W::global_get(&site),
-            W::i32_const(pattern_offset),
+            self.module.data_address(pattern_offset),
             W::i32_const(pattern_length),
-            W::i32_const(flags_offset),
+            self.module.data_address(flags_offset),
             W::i32_const(flags_length),
             W::call("$fs_regexp_literal_record"),
             W::global_set(&site),
@@ -8906,7 +8914,7 @@ impl WasmTranslator {
                 let (offset, length) = if s.is_empty() { (-1, 0) } else { self.insert_data(&s) };
 
                 vec![
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     W::i32_const(length),
                     W::call("$new_static_string"),
                 ]
@@ -8985,7 +8993,7 @@ impl WasmTranslator {
                 // function declaration still needs to be added to the scope if function has a name
                 // TODO: declared functions need to be hoisted
                 let offset = self.add_identifier(&decl.name());
-                let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
+                let mut result = vec![W::local_get("$scope"), self.module.data_address(offset)];
                 result.append(&mut declaration);
                 result.append(&mut vec![
                     W::i32_const(VarType::Function.to_i32()),
@@ -9002,7 +9010,7 @@ impl WasmTranslator {
                 );
                 let mut declaration = self.with_declared_function_name(declaration, &generator.name());
                 let offset = self.add_identifier(&generator.name());
-                let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
+                let mut result = vec![W::local_get("$scope"), self.module.data_address(offset)];
                 result.append(&mut declaration);
                 result.append(&mut vec![
                     W::i32_const(VarType::Function.to_i32()),
@@ -9019,7 +9027,7 @@ impl WasmTranslator {
                 );
                 let mut declaration = self.with_declared_function_name(declaration, &decl.name());
                 let offset = self.add_identifier(&decl.name());
-                let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
+                let mut result = vec![W::local_get("$scope"), self.module.data_address(offset)];
                 result.append(&mut declaration);
                 result.append(&mut vec![
                     W::i32_const(VarType::Function.to_i32()),
@@ -9035,7 +9043,7 @@ impl WasmTranslator {
                 );
                 let mut declaration = self.with_declared_function_name(declaration, &generator.name());
                 let offset = self.add_identifier(&generator.name());
-                let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
+                let mut result = vec![W::local_get("$scope"), self.module.data_address(offset)];
                 result.append(&mut declaration);
                 result.append(&mut vec![
                     W::i32_const(VarType::Function.to_i32()),
@@ -9083,7 +9091,7 @@ impl WasmTranslator {
         for name in boa_ast::operations::bound_names(binding) {
             let offset = self.add_identifier(&name);
             result.extend([
-                W::local_get("$scope"), W::i32_const(offset),
+                W::local_get("$scope"), self.module.data_address(offset),
                 W::i32_const(var_type.to_i32()), W::call(helper),
             ]);
         }
@@ -9268,7 +9276,7 @@ impl WasmTranslator {
                     unreachable!("using for-of initializer must have an iteration resource stack");
                 };
                 vec![
-                    W::local_get("$scope"), W::i32_const(offset),
+                    W::local_get("$scope"), self.module.data_address(offset),
                     W::local_get(resources), W::local_get(&current),
                     W::call("$fs_declare_using"),
                 ]
@@ -9286,7 +9294,7 @@ impl WasmTranslator {
                     W::call("$fs_async_resource_scope_add_await"),
                     W::local_set(&current),
                     W::local_get("$scope"),
-                    W::i32_const(offset),
+                    self.module.data_address(offset),
                     W::local_get(&current),
                     W::i32_const(VarType::Const.to_i32()),
                     W::call("$declare_variable"),
@@ -9778,7 +9786,7 @@ impl WasmTranslator {
         let mut predeclared = Vec::new();
         for offset in offsets {
             predeclared.extend([
-                W::local_get("$scope"), W::i32_const(offset),
+                W::local_get("$scope"), self.module.data_address(offset),
                 W::i32_const(kind.to_i32()), W::call("$fs_predeclare_local_lexical"),
             ]);
         }
@@ -9843,7 +9851,7 @@ impl WasmTranslator {
             let offset = self.add_identifier(&name);
             offsets.push(offset);
             predeclared.extend([
-                W::local_get("$scope"), W::i32_const(offset),
+                W::local_get("$scope"), self.module.data_address(offset),
                 W::i32_const(kind.to_i32()), W::call("$fs_predeclare_lexical"),
             ]);
         }
@@ -9869,14 +9877,14 @@ impl WasmTranslator {
                 .collect();
             for (offset, copy) in offsets.iter().zip(&copies) {
                 next_iteration.extend([
-                    W::local_get("$scope"), W::i32_const(*offset), W::call("$get_variable"),
+                    W::local_get("$scope"), self.module.data_address(*offset), W::call("$get_variable"),
                     W::local_set(copy),
                 ]);
             }
             next_iteration.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
             for (offset, copy) in offsets.iter().zip(&copies) {
                 next_iteration.extend([
-                    W::local_get("$scope"), W::i32_const(*offset), W::local_get(copy),
+                    W::local_get("$scope"), self.module.data_address(*offset), W::local_get(copy),
                     W::i32_const(VarType::Let.to_i32()), W::call("$declare_variable"),
                     W::ref_null_any(), W::local_set(copy),
                 ]);
@@ -10239,7 +10247,7 @@ impl WasmTranslator {
                         vec![
                             W::local_set(&temp),
                             W::local_get("$scope"),
-                            W::i32_const(offset),
+                            self.module.data_address(offset),
                             W::local_get(&temp),
                             W::i32_const(VarType::Param.to_i32()),
                             W::call("$declare_variable"),
@@ -10425,7 +10433,7 @@ impl WasmTranslator {
                             let offset = self.add_identifier(&name);
                             switch_body.extend([
                                 W::local_get("$scope"),
-                                W::i32_const(offset),
+                                self.module.data_address(offset),
                                 W::i32_const(var_type.to_i32()),
                                 W::call("$fs_predeclare_lexical"),
                             ]);
@@ -10463,14 +10471,14 @@ impl WasmTranslator {
                                 let offset = self.add_identifier(&name);
                                 function_entries.extend([
                                     W::local_get("$scope"),
-                                    W::i32_const(offset),
+                                    self.module.data_address(offset),
                                     W::ref_null_any(),
                                     W::i32_const(VAR_WITHOUT_INITIALIZER),
                                     W::call("$declare_variable"),
                                     W::local_get("$annex_b_var_scope"),
-                                    W::i32_const(offset),
+                                    self.module.data_address(offset),
                                     W::local_get("$scope"),
-                                    W::i32_const(offset),
+                                    self.module.data_address(offset),
                                     W::call("$get_variable"),
                                     W::call("$assign_variable"),
                                 ]);
@@ -10732,7 +10740,7 @@ impl WasmTranslator {
             for name in boa_ast::operations::bound_names(declaration) {
                 let offset = self.add_identifier(&name);
                 predeclared.extend([
-                    W::local_get("$scope"), W::i32_const(offset),
+                    W::local_get("$scope"), self.module.data_address(offset),
                     W::i32_const(var_type.to_i32()), W::call("$fs_predeclare_lexical"),
                 ]);
             }
@@ -10782,10 +10790,10 @@ impl WasmTranslator {
                         }
                         let offset = self.add_identifier(&name);
                         instructions.extend([
-                            W::local_get("$scope"), W::i32_const(offset), W::ref_null_any(),
+                            W::local_get("$scope"), self.module.data_address(offset), W::ref_null_any(),
                             W::i32_const(VAR_WITHOUT_INITIALIZER), W::call("$declare_variable"),
-                            W::local_get("$annex_b_var_scope"), W::i32_const(offset),
-                            W::local_get("$scope"), W::i32_const(offset), W::call("$get_variable"),
+                            W::local_get("$annex_b_var_scope"), self.module.data_address(offset),
+                            W::local_get("$scope"), self.module.data_address(offset), W::call("$get_variable"),
                             W::call("$assign_variable"),
                         ]);
                     }
@@ -10883,7 +10891,7 @@ impl WasmTranslator {
         let mut instructions = Vec::new();
         for ((_, kind), offset) in declared.iter().zip(offsets) {
             instructions.extend([
-                W::local_get("$scope"), W::i32_const(offset),
+                W::local_get("$scope"), self.module.data_address(offset),
                 W::i32_const(kind.to_i32()), W::call("$fs_predeclare_local_lexical"),
             ]);
         }

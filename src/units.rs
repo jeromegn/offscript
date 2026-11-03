@@ -1124,12 +1124,13 @@ fn table_link(module: &WatModule, bases: &BTreeMap<String, usize>) -> Result<Str
             continue;
         }
         let base = bases.get(name).context("unit table without runtime table")?;
+        let base=if module.unit_table_base.is_some(){"global.get $fs_unit_table_base".to_owned()}else{format!("i32.const {base}")};
         let _ = write!(
             link,
-            " table.size {name} i32.const {base} i32.ne if unreachable end
+            " table.size {name} {base} i32.ne if unreachable end
               ref.null {signature} i32.const {count} table.grow {name}
               i32.const -1 i32.eq if unreachable end
-              i32.const {base} i32.const 0 i32.const {count} table.init {name} {elements}
+              {base} i32.const 0 i32.const {count} table.init {name} {elements}
               elem.drop {elements} ",
             signature = table.signature,
             count = table.functions.len(),
@@ -1996,6 +1997,7 @@ fn print_unit<'m>(
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     let mut code = String::new();
     for global in globals {
+        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_")) {continue;}
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
@@ -2068,6 +2070,9 @@ fn print_unit<'m>(
     );
     let mut declared = Vec::new();
     for name in &referenced {
+        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base") {
+            writeln!(imports,"(import \"ferroscript:unit\" \"{}\" (global {name} i32))",&name[1..])?;
+        }
         if let Some(function) = manifest.functions.get(name) {
             if !defined_functions.contains(name) {
                 let _ = writeln!(
@@ -2336,7 +2341,7 @@ impl DynamicKind {
 }
 
 /// What a running program's link state contributes to a dynamic unit.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DynamicRequest {
     pub kind: DynamicKind,
     /// For direct eval: whether the caller is strict code, and whether its
@@ -2407,11 +2412,13 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
     let wanted: HashSet<u32> = names.iter().copied().collect();
     let mut readers: Vec<OperatorsReader<'_>> = Vec::new();
     let (mut imported, mut new_static, mut static_type) = (0_u32, None, None);
+    let mut globals=Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         match payload? {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import?;
+                    if matches!(import.ty,TypeRef::Global(_)) {globals.push(if import.module=="ferroscript:unit" {import.name.strip_prefix("fs_unit_data_").and_then(|offset|offset.parse::<u32>().ok())}else{None});}
                     if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
                         if import.name == "func/new_static_string" {
                             new_static = Some(imported);
@@ -2458,6 +2465,7 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
         while !reader.eof() {
             let op = match reader.read()? {
                 Operator::I32Const { value } => Op::Const(value as u32),
+                Operator::GlobalGet { global_index } => globals.get(global_index as usize).copied().flatten().map_or(Op::Other,Op::Const),
                 Operator::StructNew { struct_type_index } => Op::StructNew(struct_type_index),
                 Operator::Call { function_index } => Op::Call(function_index),
                 _ => Op::Other,
@@ -2533,12 +2541,17 @@ impl Runtime {
         &self,
         request: &DynamicRequest,
     ) -> std::result::Result<DynamicUnit, DynamicError> {
-        self.compile_dynamic_tracked(request,false).map(|compiled|compiled.unit)
+        self.compile_dynamic_tracked(request,false,false).map(|compiled|compiled.unit)
     }
     pub(crate) fn compile_script_for_cache(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {
-        self.compile_dynamic_tracked(request,true)
+        self.compile_dynamic_tracked(request,true,false)
     }
-    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
+    pub(crate) fn independent_layout(&self)->(u32,usize) {
+        (((self.manifest.data_end as u64).div_ceil(65536)*65536) as u32,
+          self.manifest.tables.get("$fs_js_code_table").map_or(0,|table|table.functions.len()))
+    }
+    pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true)}
+    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
@@ -2600,7 +2613,7 @@ impl Runtime {
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
@@ -2609,7 +2622,7 @@ impl Runtime {
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track, relocatable).map_err(unsupported);
         }
         let source: std::borrow::Cow<'_, str> = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
@@ -2645,7 +2658,7 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track).map_err(unsupported)
+        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported)
     }
 }
 
@@ -2707,11 +2720,13 @@ fn compile_dynamic_unit(
     text: Text<'_>,
     interner: Interner,
     track:bool,
+    relocatable:bool,
 ) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let manifest = &runtime.manifest;
     let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
     let baseline_globals = &runtime.baseline_globals;
+    if relocatable {translator.module.unit_data_base=Some(request.data_start as usize);translator.module.unit_table_base=Some(request.table_length);}
     let lookups=track.then(||translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
@@ -2813,7 +2828,8 @@ fn compile_dynamic_unit(
         .keys()
         .map(|name| (name.clone(), request.table_length))
         .collect();
-    let link = table_link(&module, &bases)?;
+    let mut link = table_link(&module, &bases)?;
+    for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
     // The host may run one instance again for the same source, so link only
     // once, and keep a running evaluation's context if the same instance is
     // entered recursively.

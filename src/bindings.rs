@@ -131,7 +131,7 @@ fn scope_argument(args: &[InstructionsList]) -> bool {
 
 fn identifier(args: &[InstructionsList]) -> Option<i32> {
     match args.get(1)?.as_slice() {
-        [W::I32Const(id)] => Some(*id),
+        [value] => value.i32_identity(),
         _ => None,
     }
 }
@@ -1243,7 +1243,7 @@ fn cache_fallback_bindings(
                     cursor.replace_current(vec![
                         W::call(target),
                         W::local_get("$scope"),
-                        W::i32_const(id),
+                        cursor.get_call_arguments().unwrap()[1][0].clone(),
                         W::call("$variablemap_get"),
                         W::local_set(cache_slot(id)),
                         W::local_get("$scope"),
@@ -1279,7 +1279,7 @@ fn cache_fallback_bindings(
                         W::local_get(cache(id)),
                         W::local_get(cache_slot(id)),
                         W::local_get("$scope"),
-                        W::i32_const(id),
+                        args[1][0].clone(),
                     ];
                     match target.as_str() {
                         "$fs_resolve_binding" => code = vec![W::ref_null(WasmType::ref_null("$Scope"))],

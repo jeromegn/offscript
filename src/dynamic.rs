@@ -1998,6 +1998,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
 /// embeds all three, so it links only into a store in that state; its native
 /// code can be cached for any such store.
 pub struct ScriptUnit {
+    pub position_independent:bool,
     pub wasm: Vec<u8>,
     pub data: Vec<u8>,
     pub names: Vec<(u32, Vec<u8>)>,
@@ -2032,6 +2033,7 @@ fn link_state<T: crate::embedding::Host>(
 /// store handles or browser capabilities cross this boundary.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ScriptSnapshot {
+    position_independent:bool,
     variant: Variant,
     options: crate::JavascriptOptions,
     request: DynamicRequest,
@@ -2066,11 +2068,13 @@ impl ScriptSnapshot {
         let r=&self.request;
         Ok(postcard::to_allocvec(&(self.variant,self.options,
             (r.kind,r.strict_caller,r.in_function,r.in_parameters,r.in_derived_constructor,r.in_field_initializer,r.has_new_target,r.in_method,r.in_class,r.in_with,r.in_parameter_expressions),
-            (&r.parameters,&r.body,r.data_start,r.table_length)))?)
+            (&r.parameters,&r.body,self.position_independent,if self.position_independent {None}else{Some((r.data_start,r.table_length))})))?)
     }
     /// Validate used canonical names and previous negative lookups before
     /// adopting a native candidate from an otherwise different realm context.
     pub fn adopt_cached(&self,unit:&mut ScriptUnit)->bool {
+        if self.position_independent && unit.position_independent {return true;}
+        if unit.position_independent || self.position_independent {return false;}
         if unit.data_start!=self.request.data_start || unit.table_length as usize!=self.request.table_length {return false;}
         let names=&self.request.names;
         for (offset,text) in &unit.dependencies {
@@ -2103,11 +2107,11 @@ impl ScriptSnapshot {
 }
 impl ScriptUnit {
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies))?)
+        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies,self.position_independent))?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
-        let (data, names, data_start, table_length, names_digest, dependencies) = postcard::from_bytes(metadata)?;
-        Ok(Self { wasm, data, names, data_start, table_length, names_digest, dependencies })
+        let (data, names, data_start, table_length, names_digest, dependencies, position_independent) = postcard::from_bytes(metadata)?;
+        Ok(Self { wasm, data, names, data_start, table_length, names_digest, dependencies, position_independent })
     }
 }
 
@@ -2117,11 +2121,12 @@ pub fn compile_script_unit<T: crate::embedding::Host>(
 
 pub fn snapshot_script_unit<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, source: &str,
-) -> Result<ScriptSnapshot> {
+) -> Result<ScriptSnapshot> {snapshot_unit(store,source,false)}
+fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,source:&str,position_independent:bool)->Result<ScriptSnapshot> {
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     let (variant, options) = (state.variant, state.options);
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
-    let names = link_names(store, runtime, memory)?;
+    let names = if position_independent {Default::default()}else{link_names(store, runtime, memory)?};
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     let names_key = (state.id, state.names_generation);
         let request = DynamicRequest {
@@ -2144,19 +2149,31 @@ pub fn snapshot_script_unit<T: crate::embedding::Host>(
             table_length: table_length as usize,
         };
 
-    Ok(ScriptSnapshot { variant, options, request, names_digest })
+    Ok(ScriptSnapshot { variant, options, request, names_digest,position_independent })
 }
 
+/// A source-only compilation snapshot. Realm addresses are bound by the linker,
+/// never added to its native cache identity or transported to the compiler.
+pub fn snapshot_independent_script_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,source:&str)->Result<ScriptSnapshot> {
+    snapshot_unit(store,source,true)
+}
 pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> {
-    let compiled=crate::units::on_compiler_thread(||crate::units::runtime(snapshot.variant,snapshot.options).map(|runtime|runtime.compile_script_for_cache(&snapshot.request)))?;
+    let (compiled,placement)=crate::units::on_compiler_thread(||->Result<_>{
+        let runtime=crate::units::runtime(snapshot.variant,snapshot.options)?;
+        if snapshot.position_independent {
+            let mut request=snapshot.request.clone();let placement=runtime.independent_layout();
+            request.data_start=placement.0;request.table_length=placement.1;request.names=Default::default();request.names_key=(0,0);
+            Ok((runtime.compile_independent_script(&request),placement))
+        }else {Ok((runtime.compile_script_for_cache(&snapshot.request),(snapshot.request.data_start,snapshot.request.table_length)))}
+    })?;
     let compiled = match compiled {
         Ok(unit) => unit,
         Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
         Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
     };
     let unit=compiled.unit;
-    Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names,
-        data_start: snapshot.request.data_start, table_length: snapshot.request.table_length as u32, names_digest: snapshot.names_digest, dependencies:compiled.dependencies })
+    Ok(ScriptUnit { position_independent:snapshot.position_independent,wasm: unit.wasm, data: unit.data, names: unit.names,
+        data_start: placement.0, table_length: placement.1 as u32, names_digest: snapshot.names_digest, dependencies:compiled.dependencies })
 }
 
 /// Link a script unit compiled for this store's current link state (now or
@@ -2171,9 +2188,10 @@ pub fn link_script_unit<T: crate::embedding::Host>(
 ) -> Result<wasmtime::Func> {
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     ensure!(
-        data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest,
+        unit.position_independent || (data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest),
         "the store is not in the link state the unit was compiled for"
     );
+    if unit.position_independent {return link_independent_script(store,runtime,memory,data_start,table_length,unit,module);}
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(store, runtime, "fs_interned_filter")? as usize;
     let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
@@ -2209,6 +2227,67 @@ pub fn link_script_unit<T: crate::embedding::Host>(
     instance
         .get_func(&mut *store, "ferroscript.dynamic")
         .context("script unit entry")
+}
+
+/// Bind a source-only native module to this realm without recompiling code.
+fn link_independent_script<T:crate::embedding::Host>(
+    store:&mut impl wasmtime::AsContextMut<Data=T>,runtime:wasmtime::Instance,memory:wasmtime::Memory,
+    data_start:u32,table_length:u32,unit:&ScriptUnit,module:&wasmtime::Module,
+)->Result<wasmtime::Func> {
+    use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
+    let canonical=link_names(store,runtime,memory)?;
+    let existing:std::collections::HashMap<&[u8],u32>=canonical.iter().map(|(at,text)|(text.as_slice(),*at)).collect();
+    let mut addresses=std::collections::BTreeMap::new();let mut added=Vec::new();
+    for (offset,text) in &unit.names {
+        let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
+        ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=unit.data.len()),"unit name outside data");
+        let physical=data_start.checked_add(relative).context("unit data address overflow")?;
+        let resolved=existing.get(text.as_slice()).copied().unwrap_or(physical);
+        addresses.insert(*offset,(resolved,text.len() as u32));
+        if resolved==physical {added.push((physical,text.clone()));}
+    }
+    let address=|virtual_address:u32|->Result<u32>{
+        let relative=virtual_address.checked_sub(unit.data_start).context("relocation precedes unit data")?;
+        ensure!((relative as usize)<unit.data.len(),"relocation outside unit data");
+        if let Some((&start,&(resolved,length)))=addresses.range(..=virtual_address).next_back() {
+            let within=virtual_address-start;
+            if within<length {return resolved.checked_add(within).context("canonical relocation overflow");}
+        }
+        data_start.checked_add(relative).context("relocation overflow")
+    };
+    // Check map-local keys against the virtual code operands before rebasing.
+    let filter=global_i32(store,runtime,"fs_interned_filter")? as usize;
+    let virtual_added:Vec<_>=unit.names.iter().filter(|(offset,text)|!existing.contains_key(text.as_slice())&&addresses.contains_key(offset)).cloned().collect();
+    let kept=interned_names(memory.data(&*store),filter,&virtual_added,&unit.wasm)
+        .map_err(|name|anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
+    if let Some(kept)=kept {
+        let allowed:std::collections::HashSet<u32>=kept.iter().map(|(offset,_)|*offset).collect();
+        added.retain(|(offset,_)|offset.checked_sub(data_start).and_then(|delta|unit.data_start.checked_add(delta)).is_some_and(|at|allowed.contains(&at)));
+    }
+    let mut imports=Vec::with_capacity(module.imports().len());
+    for import in module.imports() {
+        if import.module()=="ferroscript:unit" {
+            let name=import.name();
+            let value=if name=="fs_unit_table_base" {table_length}
+            else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}
+            else if let Some(offset)=name.strip_prefix("fs_unit_source_") {
+                let value=address(offset.parse()?)?;
+                ensure!(value%4==0 && value/4<(1<<23),"function source descriptor exceeds runtime address space");value/4
+            }else if let Some(index)=name.strip_prefix("fs_unit_code_") {
+                table_length.checked_add(index.parse::<u32>()?.checked_sub(unit.table_length).context("code relocation precedes unit")?).context("function table overflow")?
+            }else {bail!("unknown unit relocation import");};
+            let global=Global::new(&mut *store,GlobalType::new(ValType::I32,Mutability::Const),Val::I32(value as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+            imports.push(Extern::Global(global));
+        }else {imports.push(runtime.get_export(&mut *store,import.name()).with_context(||format!("runtime lacks {}",import.name()))?);}
+    }
+    let pages=(unit.data.len() as u64).div_ceil(65536).max(1);
+    let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
+    memory.grow(&mut *store,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;memory.write(&mut *store,data_start as usize,&unit.data)?;
+    set_arena(store,runtime,data_start.checked_add(u32::try_from(unit.data.len())?).context("unit data overflow")?.checked_add(3).context("unit alignment overflow")? & !3,end)?;
+    register_names(store,runtime,memory,added.iter().map(|(at,text)|(*at,text.as_slice())))?;
+    let instance=wasmtime::Instance::new(&mut *store,module,&imports).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    instance.get_typed_func::<(),()>(&mut *store,"ferroscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")
 }
 
 /// A script unit's link record for the cache: everything but its Wasm.
@@ -2252,7 +2331,7 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
     }
     let length = word(&mut at)? as usize;
     let data = bytes.get(at..at + length)?.to_vec();
-    (at + length == bytes.len()).then_some(ScriptUnit { wasm: Vec::new(), data, names, data_start, table_length, names_digest, dependencies:Vec::new() })
+    (at + length == bytes.len()).then_some(ScriptUnit {position_independent:false, wasm: Vec::new(), data, names, data_start, table_length, names_digest, dependencies:Vec::new() })
 }
 
 /// The host key of the module `specifier` names from the module keyed
@@ -3018,6 +3097,40 @@ mod tests {
         let mut unit=super::compile_script_snapshot(&left).unwrap();assert!(right.adopt_cached(&mut unit),"only unused literal payloads changed");
         let module=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();let entry=super::link_script_unit(&mut second,&unit,&module).unwrap();
         entry.call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();assert_eq!(second.data().stdout,b"bootstrap-independent cache passed\n");
+    }
+    #[test]
+    fn independent_native_script_relocates_data_names_tables_and_reflection() {
+        use crate::units::{Variant,testing};
+        let options=crate::JavascriptOptions::default();
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile(&["var configuration={answer:40};"],|_,_|{})).unwrap();
+        let (mut first,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        let (mut second,_,result)=testing::start(options,&artifact.wasm,true);assert_eq!(result.unwrap(),0);
+        let bootstrap="var shiftedKey='different data and flags';function priorA(x){return x+1;}function priorB(x){return x+2;}configuration.answer=41;var otherFlags={renamedFeature:true};";
+        let before=super::compile_script_unit(&mut second,bootstrap).unwrap();let native=crate::units::quick_module(testing::engine(),&before.wasm).unwrap();
+        super::link_script_unit(&mut second,&before,&native).unwrap().call(&mut second,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let source=r#"function cachedOuter(value) {let answer=value;return function cachedInner(extra){answer+=extra;return answer;};}
+          class CachedType { constructor(value){this.value=value;} result(){return this.value;} }
+          let cachedLexical=configuration.answer;
+          var namedExpression=function repeatedSelf(n){return n>0?repeatedSelf(n-1)+1:0;};
+          if(namedExpression(3)!==3)throw Error('function name binding');
+          var iterations=[];for(let item=0;item<3;item++)iterations.push(()=>item);
+          if(iterations.map(f=>f()).join(',')!=='0,1,2')throw Error('iteration keys');
+          function* cachedGenerator(){yield cachedLexical;yield 9;}
+          var iterator=cachedGenerator();if(iterator.next().value!==configuration.answer||iterator.next().value!==9)throw Error('generator');
+          var asyncHead=0;async function cachedAsync(){asyncHead=1;await 0;asyncHead=2;}cachedAsync();if(asyncHead!==1)throw Error('async head');
+          var cachedClosure=cachedOuter(configuration.answer);var cachedObject=new CachedType(cachedClosure(2));
+          if(cachedObject.result()!==configuration.answer+2)throw Error('wrong relocated value');
+          if(!cachedOuter.toString().includes('cachedOuter(value)'))throw Error('source reflection');
+          if(!/reloc/gi.test('RELOCATION'))throw Error('regex');
+          if((851968|0)!==851968)throw Error('number mistaken for address');
+          print(cachedObject.result());"#;
+        let left=super::snapshot_independent_script_unit(&mut first,source).unwrap();let right=super::snapshot_independent_script_unit(&mut second,source).unwrap();
+        assert_ne!(left.request.data_start,right.request.data_start);assert_ne!(left.request.table_length,right.request.table_length);
+        assert_eq!(left.cache_bucket_material().unwrap(),right.cache_bucket_material().unwrap());
+        let mut unit=super::compile_script_snapshot(&left).unwrap();assert!(unit.position_independent);assert!(right.adopt_cached(&mut unit));
+        let native=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
+        for store in [&mut first,&mut second] {super::link_script_unit(&mut *store,&unit,&native).unwrap().call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();}
+        assert_eq!(first.data().stdout,b"42\n");assert_eq!(second.data().stdout,b"43\n");
     }
     #[test]
     fn script_snapshot_roundtrip_compiles_large_later_script_with_finalization() {

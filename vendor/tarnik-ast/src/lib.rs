@@ -625,6 +625,14 @@ impl WatInstruction {
         Self::CallRef(name.into())
     }
 
+    /// Constant identity for compiler analysis, without erasing a unit relocation.
+    pub fn i32_identity(&self)->Option<i32> {
+        match self {
+            Self::I32Const(value)=>Some(*value),
+            Self::GlobalGet(name)=>["$fs_unit_data_","$fs_unit_code_"].iter().find_map(|prefix|name.strip_prefix(prefix).and_then(|value|value.parse().ok())),
+            _=>None,
+        }
+    }
     pub fn i32_const(value: i32) -> Self {
         Self::I32Const(value)
     }
@@ -1367,6 +1375,10 @@ pub struct WatModule {
     /// Declare function tables without a maximum, so that separately
     /// compiled units can append to them.
     pub growable_tables: bool,
+    /// Position-independent unit constants; ordinary programs leave these unset.
+    pub unit_data_base: Option<usize>,
+    pub unit_table_base: Option<usize>,
+    pub unit_initializers: Vec<WatInstruction>,
 }
 
 impl WatModule {
@@ -1386,6 +1398,7 @@ impl WatModule {
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             growable_tables: false,
+            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(),
             function_keys: Default::default(),
             function_names: HashMap::new(),
             frozen: 0,
@@ -1556,6 +1569,28 @@ impl WatModule {
         self.types.push(TypeDefinition::Type(name.into(), ty));
     }
 
+    /// An address remains symbolic through optimization and becomes an immutable
+    /// import when a separately compiled unit is emitted. Numeric JS constants
+    /// never pass through this API, even if their value equals an address.
+    pub fn data_address(&mut self, value: i32) -> WatInstruction {
+        if self.unit_data_base.is_some_and(|base| value >= 0 && value as usize >= base) {
+            self.unit_constant("data", value, value)
+        } else { WatInstruction::I32Const(value) }
+    }
+    pub fn code_address(&mut self, value:i32)->WatInstruction {
+        if self.unit_table_base.is_some_and(|base|value>=0 && value as usize>=base) {
+            self.unit_constant("code",value,value)
+        } else { WatInstruction::I32Const(value) }
+    }
+    pub fn source_word(&mut self, address:i32)->WatInstruction {
+        if self.unit_data_base.is_some_and(|base|address>=0 && address as usize>=base) {self.unit_constant("source",address,address/4)}
+        else {WatInstruction::I32Const(address/4)}
+    }
+    fn unit_constant(&mut self,kind:&str,id:i32,value:i32)->WatInstruction {
+        let name=format!("$fs_unit_{kind}_{id}");
+        self.globals.entry(name.clone()).or_insert_with(||Global{name:name.clone(),ty:WasmType::I32,mutable:false,init:vec![WatInstruction::I32Const(value)]});
+        WatInstruction::GlobalGet(name)
+    }
     pub fn add_data(&mut self, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
         let offset = self.data_offset;

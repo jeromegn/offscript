@@ -25,8 +25,8 @@ fn visit(
             let list = list.borrow();
             if pool.is_none() {
                 for at in 2..list.len() {
-                    if let (W::I32Const(a), W::I32Const(b), true) = (&list[at - 2], &list[at - 1], site(&list[at])) {
-                        *counts.entry((*a, *b)).or_default() += 1;
+                    if let (Some(a), W::I32Const(b), true) = (list[at - 2].i32_identity(), &list[at - 1], site(&list[at])) {
+                        *counts.entry((a, *b)).or_default() += 1;
                     }
                 }
             }
@@ -40,7 +40,7 @@ fn visit(
     rewrite_list(module, list, &mut |rewriter, instruction| {
         if matches!(&instruction, W::Call(name) if name == "$new_static_string") {
             let pair = match rewriter.output() {
-                [.., W::I32Const(a), W::I32Const(b)] => Some((*a, *b)),
+                [.., a, W::I32Const(b)] => a.i32_identity().map(|a|(a,*b)),
                 _ => None,
             };
             if let Some(pair) = pair {
@@ -92,6 +92,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         // Named by value: a separately compiled unit shares equal pools.
         let name = format!("$fs_constant_string_{offset}_{length}");
         ensure!(!module.globals.contains_key(&name), "duplicate string pool");
+        let address=module.data_address(offset);
         module.globals.insert(
             name.clone(),
             Global {
@@ -99,7 +100,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 ty: T::r#ref("$StaticString"),
                 mutable: false,
                 init: vec![
-                    W::I32Const(offset),
+                    address,
                     W::I32Const(length),
                     W::StructNew("$StaticString".into()),
                 ],

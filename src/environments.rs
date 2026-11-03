@@ -673,7 +673,7 @@ impl Walker<'_> {
                 .iter()
                 .take(3)
                 .map(|arg| match arg.as_slice() {
-                    [W::I32Const(value)] => Some(*value),
+                    [value] => value.i32_identity(),
                     _ => None,
                 })
                 .collect(),
