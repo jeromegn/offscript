@@ -2860,6 +2860,7 @@ impl Config {
                     Collector::DeferredReferenceCounting => EnvCollector::DeferredReferenceCounting,
                     Collector::Null => EnvCollector::Null,
                     Collector::Copying => EnvCollector::Copying,
+                    Collector::MarkCompact => EnvCollector::MarkCompact,
                     Collector::Auto => unreachable!(),
                 })
             }
@@ -3032,6 +3033,13 @@ impl Config {
                 }
                 #[cfg(not(feature = "gc-copying"))]
                 Collector::Copying => unreachable!(),
+
+                #[cfg(feature = "gc-copying")]
+                Collector::MarkCompact => {
+                    try_new::<Arc<_>>(crate::runtime::vm::MarkCompactCollector::default())? as _
+                }
+                #[cfg(not(feature = "gc-copying"))]
+                Collector::MarkCompact => unreachable!(),
 
                 Collector::Auto => unreachable!(),
             }))
@@ -3770,6 +3778,18 @@ pub enum Collector {
     /// Note that this collector is still under construction and is not yet
     /// functional.
     Copying,
+
+    /// Ferroscript: the mark-compact collector.
+    ///
+    /// A tracing collector that bump-allocates objects in one space, the whole
+    /// GC heap, and when it fills up marks the live objects in a side bitmap
+    /// and slides them down to the start of the heap, in allocation order. It
+    /// uses the copying collector's object layout and compiled code (and needs
+    /// the `gc-copying` feature), but no reserve semi-space: a heap holds
+    /// twice the live data of a copying heap of the same capacity. A
+    /// collection does more work per live byte (a trace, then a pass that
+    /// updates and moves the live objects).
+    MarkCompact,
 }
 
 impl Default for Collector {
@@ -3821,6 +3841,14 @@ impl Collector {
             #[cfg(not(feature = "gc-copying"))]
             Some(Collector::Copying) => bail!(
                 "cannot create an engine using the copying collector because \
+                 the `gc-copying` feature was not enabled at compile time",
+            ),
+
+            #[cfg(feature = "gc-copying")]
+            Some(c @ Collector::MarkCompact) => Ok(c),
+            #[cfg(not(feature = "gc-copying"))]
+            Some(Collector::MarkCompact) => bail!(
+                "cannot create an engine using the mark-compact collector because \
                  the `gc-copying` feature was not enabled at compile time",
             ),
 

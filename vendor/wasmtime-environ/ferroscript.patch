@@ -55,3 +55,23 @@
          layout.align = ALIGN;
          debug_assert!(layout.size >= MIN_OBJECT_SIZE);
          Ok(layout)
+--- a/src/tunables.rs
++++ b/src/tunables.rs
+@@ -446,6 +446,9 @@
+     Null,
+     /// The copying collector.
+     Copying,
++    /// Ferroscript: the mark-compact collector. Same object layout and
++    /// compiled code as `Copying`, one space without a reserve.
++    MarkCompact,
+ }
+ 
+ impl fmt::Display for Collector {
+@@ -454,6 +457,7 @@
+             Collector::DeferredReferenceCounting => write!(f, "deferred reference-counting"),
+             Collector::Null => write!(f, "null"),
+             Collector::Copying => write!(f, "copying"),
++            Collector::MarkCompact => write!(f, "mark-compact"),
+         }
+     }
+ }

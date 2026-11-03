@@ -68,7 +68,11 @@ impl Session {
     /// Read between dispatches. No guest execution, collection or heap walk.
     pub(crate) fn memory_details(&self) -> serde_json::Value {
         serde_json::json!({
-            "engine": "wasm", "collector": "copying",
+            "engine": "wasm",
+            "collector": match self.store.engine().get_collector() {
+                Some(wasmtime::Collector::MarkCompact) => "mark-compact",
+                _ => "copying",
+            },
             "gc_heap_base": self.store.gc_heap_base_address(),
             "gc_heap_capacity_bytes": self.store.gc_heap_capacity(),
             "gc_occupied_bytes": self.store.gc_heap_allocated_bytes(),

@@ -634,6 +634,18 @@ pub fn with_guest_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
 /// (docs/gc-heap.md).
 pub const GC_HEAP_GROWTH_TARGET_PERCENT: u8 = 33;
 
+/// With the mark-compact collector, the share of the heap the last live set
+/// may fill before the heap grows rather than collects (Wasmtime's default is
+/// 50%). Mark-compact has no reserve, so the same growth target makes its
+/// heap half a copying heap's (three times the live set at growth, against
+/// six), with the same allocation between collections at 50%. Each of its
+/// collections costs more instructions per live byte than a copying one (a
+/// trace, then a pass that updates and moves the live objects), and 40%
+/// keeps more free space in small heaps: a 1.9 MB live set in a 4 MiB heap
+/// grows to 5.4 MiB instead of collecting every 2 MiB (app-generators: 13%
+/// more instructions than copying at 50%, 4% at 40%; docs/gc-generational.md).
+pub const MARK_COMPACT_TARGET_UTILIZATION_PERCENT: u8 = 40;
+
 /// A GC heap sized by its live set L (the bytes the last collection kept), for
 /// embedders that want a tighter heap for large live sets or a hard cap
 /// ([`configure_gc_heap_policy`]): each copying semi-space becomes
@@ -644,7 +656,9 @@ pub const GC_HEAP_GROWTH_TARGET_PERCENT: u8 = 33;
 /// at least a quarter of its size, and never grows past `max_capacity_bytes`
 /// (`None`: only the store's resource limiter bounds it), collecting instead.
 /// A copying collector keeps both semi-spaces resident, so the heap's resident
-/// size is about twice the ratio times L.
+/// size is about twice the ratio times L. The mark-compact collector has one
+/// space: its heap is the ratio times L, and the same cap holds twice the
+/// live data.
 ///
 /// The default is three times the live set at every size, the proportion of
 /// [`configure_gc_heap`]. Ferroscript's own stores keep that: tighter large
@@ -675,13 +689,20 @@ impl Default for GcHeapPolicy {
 /// Ferroscript's GC heap policy for a store: grow in proportion to the live
 /// set ([`GC_HEAP_GROWTH_TARGET_PERCENT`]) rather than doubling. The heap
 /// still grows only when a collection leaves less than half of it free
-/// (Wasmtime's grow-or-collect heuristic). The stores this crate creates for
+/// (Wasmtime's grow-or-collect heuristic), or with the mark-compact
+/// collector, when the live set fills more than
+/// [`MARK_COMPACT_TARGET_UTILIZATION_PERCENT`] of it. The stores this crate creates for
 /// scripts call it; an embedder creating its own store should too, or call
 /// [`configure_gc_heap_policy`] instead.
 pub fn configure_gc_heap<T>(store: &mut Store<T>) {
     store
         .set_gc_heap_growth_target(Some(GC_HEAP_GROWTH_TARGET_PERCENT))
         .expect("the growth target is in range");
+    if store.engine().get_collector() == Some(wasmtime::Collector::MarkCompact) {
+        store
+            .set_gc_heap_target_utilization(MARK_COMPACT_TARGET_UTILIZATION_PERCENT)
+            .expect("the target utilization is in range");
+    }
 }
 
 /// Size `store`'s GC heap by `policy`. Fails if a ratio is not above 100%.
@@ -709,6 +730,7 @@ pub fn configure_gc_heap_policy<T>(store: &mut Store<T>, policy: GcHeapPolicy) -
 pub fn runtime_config() -> Config {
     let mut config = Config::new();
     config
+        .collector(collector_from_environment())
         .wasm_gc(true)
         .wasm_function_references(true)
         .wasm_exceptions(true)
@@ -734,6 +756,18 @@ pub fn runtime_config() -> Config {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
     config
+}
+
+/// The collector `runtime_config` selects: Wasmtime's copying collector
+/// unless `FERROSCRIPT_GC=mark-compact` selects the mark-compact collector
+/// (docs/gc-generational.md). Both compile the same code, but an artifact
+/// compiled for one is refused by an engine using the other. Embedders select
+/// one with `Config::collector`.
+pub fn collector_from_environment() -> wasmtime::Collector {
+    match std::env::var("FERROSCRIPT_GC").as_deref() {
+        Ok("mark-compact") => wasmtime::Collector::MarkCompact,
+        _ => wasmtime::Collector::Copying,
+    }
 }
 
 /// The quick compiler's Cranelift settings (`runtime_config`): no
@@ -1335,5 +1369,132 @@ mod gc_census_probe {
             let names = by_id.get(&id).map_or("?".into(), |names| names.join("|"));
             println!("{bytes:>12} {objects:>9} {:>7.1} {names}", bytes as f64 / objects as f64);
         }
+    }
+}
+
+#[cfg(test)]
+mod mark_compact_collector {
+    use std::sync::Arc;
+    use wasmtime::{Collector, Config, Engine, ExternRef, Instance, Module, Rooted, Store, Val};
+
+    /// The mark-compact collector (docs/gc-generational.md) keeps reachable
+    /// objects, their contents and identity while it slides them over dead
+    /// ones, frees unreachable `externref` host data and keeps reachable ones.
+    #[test]
+    fn slides_live_objects_and_frees_dead_externrefs() -> wasmtime::Result<()> {
+        let mut config = Config::new();
+        config
+            .wasm_gc(true)
+            .wasm_function_references(true)
+            .collector(Collector::MarkCompact)
+            .gc_heap_initial_size(1 << 20);
+        let engine = Engine::new(&config)?;
+        let module = Module::new(
+            &engine,
+            r#"(module
+                (rec
+                  (type $Node (struct (field $v i32) (field $next (mut (ref null $Node)))
+                                      (field $items (mut (ref null $Items)))))
+                  (type $Items (array (mut (ref null $Node)))))
+                (type $Bytes (array (mut i8)))
+                (global $head (mut (ref null $Node)) (ref.null $Node))
+                (global $big (mut (ref null $Items)) (ref.null $Items))
+                (global $host (export "host") (mut externref) (ref.null extern))
+                ;; Keep every `keep`-th of `n` nodes in a list, newest first, with
+                ;; dead nodes and arrays of every size between them.
+                (func (export "build") (param $n i32) (param $keep i32) (local $i i32) (local $x (ref null $Node))
+                  (loop $l
+                    (local.set $x (struct.new $Node (local.get $i) (ref.null $Node) (ref.null $Items)))
+                    (if (i32.eqz (i32.rem_u (local.get $i) (local.get $keep)))
+                      (then (struct.set $Node $next (local.get $x) (global.get $head))
+                            (global.set $head (local.get $x))))
+                    (drop (array.new_default $Bytes (i32.rem_u (local.get $i) (i32.const 700))))
+                    (drop (array.new_default $Items (i32.rem_u (local.get $i) (i32.const 300))))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $l (i32.lt_u (local.get $i) (local.get $n)))))
+                (func (export "sum") (result i32) (local $x (ref null $Node)) (local $s i32)
+                  (local.set $x (global.get $head))
+                  (block $done (loop $l
+                    (br_if $done (ref.is_null (local.get $x)))
+                    (local.set $s (i32.add (local.get $s) (struct.get $Node $v (local.get $x))))
+                    (local.set $x (struct.get $Node $next (local.get $x)))
+                    (br $l)))
+                  (local.get $s))
+                ;; An array over several bitmap words that refers to the first
+                ;; `len` nodes of the list, and that the list's head refers to.
+                (func (export "fill") (param $len i32) (local $i i32) (local $x (ref null $Node))
+                  (global.set $big (array.new_default $Items (local.get $len)))
+                  (local.set $x (global.get $head))
+                  (loop $l
+                    (array.set $Items (global.get $big) (local.get $i) (local.get $x))
+                    (local.set $x (struct.get $Node $next (local.get $x)))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $l (i32.lt_u (local.get $i) (local.get $len))))
+                  (struct.set $Node $items (global.get $head) (global.get $big)))
+                ;; Dead structs and arrays only.
+                (func (export "garbage") (param $n i32) (local $i i32)
+                  (loop $l
+                    (drop (struct.new $Node (local.get $i) (ref.null $Node) (ref.null $Items)))
+                    (drop (array.new_default $Bytes (i32.rem_u (local.get $i) (i32.const 700))))
+                    (drop (array.new_default $Items (i32.rem_u (local.get $i) (i32.const 300))))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $l (i32.lt_u (local.get $i) (local.get $n)))))
+                (func (export "check") (result i32) (local $i i32) (local $s i32)
+                  (local.set $s (i32.const 0))
+                  (loop $l
+                    (local.set $s (i32.add (local.get $s)
+                      (struct.get $Node $v (array.get $Items (global.get $big) (local.get $i)))))
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $l (i32.lt_u (local.get $i) (array.len (global.get $big)))))
+                  ;; The head's items are the same array.
+                  (i32.add (local.get $s)
+                    (ref.eq (struct.get $Node $items (global.get $head)) (global.get $big)))))"#,
+        )?;
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &module, &[])?;
+        let build = instance.get_typed_func::<(i32, i32), ()>(&mut store, "build")?;
+        let sum = instance.get_typed_func::<(), i32>(&mut store, "sum")?;
+        let fill = instance.get_typed_func::<i32, ()>(&mut store, "fill")?;
+        let check = instance.get_typed_func::<(), i32>(&mut store, "check")?;
+        let garbage = instance.get_typed_func::<i32, ()>(&mut store, "garbage")?;
+
+        // Nodes 0, 3, 6, ... 29997 survive.
+        build.call(&mut store, (30_000, 3))?;
+        let expected: i32 = (0..30_000).step_by(3).sum();
+        store.gc(None)?;
+        assert_eq!(sum.call(&mut store, ())?, expected);
+        // 300 references (1,216 bytes) to the newest 300 nodes.
+        fill.call(&mut store, 300)?;
+        let big: i32 = (0..300).map(|i| 29_997 - 3 * i).sum::<i32>() + 1;
+        assert_eq!(check.call(&mut store, ())?, big);
+        // More garbage below and above, then collections that move them.
+        garbage.call(&mut store, 20_000)?;
+        store.gc(None)?;
+        store.gc(None)?;
+        assert_eq!(check.call(&mut store, ())?, big);
+        assert_eq!(sum.call(&mut store, ())?, expected);
+
+        // A dropped externref's host data is freed; a global's is kept.
+        let dead = Arc::new(1);
+        let kept = Arc::new(2);
+        {
+            let mut scope = wasmtime::RootScope::new(&mut store);
+            let _dead: Rooted<ExternRef> = ExternRef::new(&mut scope, dead.clone())?;
+            let kept_ref = ExternRef::new(&mut scope, kept.clone())?;
+            let global = instance.get_global(&mut scope, "host").unwrap();
+            global.set(&mut scope, Val::ExternRef(Some(kept_ref)))?;
+        }
+        garbage.call(&mut store, 10_000)?;
+        store.gc(None)?;
+        assert_eq!(Arc::strong_count(&dead), 1, "the dead externref's host data is dropped");
+        assert_eq!(Arc::strong_count(&kept), 2, "the reachable externref's host data is kept");
+        let global = instance.get_global(&mut store, "host").unwrap();
+        let Val::ExternRef(Some(host)) = global.get(&mut store) else {
+            panic!("the global lost its externref");
+        };
+        let data = host.data(&store)?.expect("host data");
+        assert_eq!(data.downcast_ref::<Arc<i32>>().map(|value| **value), Some(2));
+        assert_eq!(sum.call(&mut store, ())?, expected);
+        Ok(())
     }
 }
