@@ -51,9 +51,16 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
     for name in names {
         let function = module.get_function_mut(&name).expect("listed function");
         let global = local_counts(&function.body.borrow());
+        let mut live = ExceptionLiveness {
+            all: function.params.iter().filter_map(|(name, _)| name.clone())
+                .chain(function.locals.keys().cloned()).collect(),
+            handlers: HashMap::new(),
+            labels: HashMap::new(),
+        };
+        live.before(&function.body.borrow(), HashSet::new(), &HashSet::new());
         let mut chunks = Vec::new();
         let body = function.body.clone();
-        split_nested(function, &body, &global, &HashSet::new(), false, &mut taken, &mut stats, &mut chunks);
+        split_nested(function, &body, &global, &HashSet::new(), &HashSet::new(), &live.handlers, &mut taken, &mut stats, &mut chunks);
         chunks.extend(split_function(function, &mut taken, &mut stats, &Context::default()));
         if !chunks.is_empty() {
             stats.functions += 1;
@@ -89,9 +96,11 @@ fn has_split_blocks(body: &[W]) -> bool {
         || tarnik_ast::rewrite::nested_lists(instruction).iter().any(|list| has_split_blocks(&list.borrow())))
 }
 
-/// A helper cannot return updated locals when it throws. Protected chunks
-/// therefore may not write locals observed outside their containing list;
-/// captured JavaScript bindings remain shared through Scope cells as before.
+/// A helper cannot return updated locals when it throws. Only locals live at
+/// the exception handler must therefore stay in the caller. Counting every
+/// read elsewhere in the function also bans reusable constructor scratch,
+/// even when its next use overwrites it, and leaves enormous functions inline.
+/// Captured JavaScript bindings remain shared through Scope cells as before.
 #[derive(Default)]
 struct Context {
     external: HashSet<String>,
@@ -101,6 +110,71 @@ struct Context {
 
 #[derive(Default)]
 struct Counts { uses: usize, reads: usize }
+
+struct ExceptionLiveness {
+    all: HashSet<String>,
+    handlers: HashMap<usize, HashSet<String>>,
+    labels: HashMap<String, HashSet<String>>,
+}
+
+impl ExceptionLiveness {
+    fn key(list: &InstructionsListWrapped) -> usize { std::rc::Rc::as_ptr(list) as usize }
+
+    /// Backwards local liveness, with separate normal and exceptional edges.
+    /// Loop backedges conservatively include every local read in the loop;
+    /// unknown/raw instructions include all locals. Neither can hide a read.
+    fn before(&mut self, code: &[W], mut live: HashSet<String>, exceptional: &HashSet<String>) -> HashSet<String> {
+        for instruction in code.iter().rev() {
+            match instruction {
+                W::LocalGet(name) => { live.insert(name.clone()); }
+                W::LocalSet(name) | W::LocalTee(name) => { live.remove(name); }
+                W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
+                    let mut target = live.clone();
+                    if matches!(instruction, W::Loop { .. }) {
+                        target.extend(exceptional.iter().cloned());
+                        target.extend(local_counts(&instructions.borrow()).into_iter().filter_map(|(name, count)| (count.reads > 0).then_some(name)));
+                        // A raw instruction in a loop may refer to any local.
+                        if contains_raw(&instructions.borrow()) { target.extend(self.all.iter().cloned()); }
+                    }
+                    let previous = self.labels.insert(label.clone(), target);
+                    live = self.before(&instructions.borrow(), live, exceptional);
+                    if let Some(previous) = previous { self.labels.insert(label.clone(), previous); }
+                    else { self.labels.remove(label); }
+                }
+                W::If { then, r#else } => {
+                    let mut before = self.before(&then.borrow(), live.clone(), exceptional);
+                    before.extend(if let Some(otherwise) = r#else {
+                        self.before(&otherwise.borrow(), live, exceptional)
+                    } else { live });
+                    live = before;
+                }
+                W::Br(label) => { live = self.labels.get(label).unwrap_or(&self.all).clone(); }
+                W::BrIf(label) => { live.extend(self.labels.get(label).unwrap_or(&self.all).iter().cloned()); }
+                W::Try { try_block, catches, catch_all } => {
+                    // Unmatched exceptions still reach the enclosing handler.
+                    let mut handlers = exceptional.clone();
+                    for arm in catches.iter().map(|(_, arm)| arm).chain(catch_all.iter()) {
+                        handlers.extend(self.before(&arm.borrow(), live.clone(), exceptional));
+                        self.handlers.insert(Self::key(arm), exceptional.clone());
+                    }
+                    self.handlers.insert(Self::key(try_block), handlers.clone());
+                    live = self.before(&try_block.borrow(), live, &handlers);
+                }
+                W::Return => { live.clear(); }
+                W::Throw(_) | W::ReturnCall(_) => { live = exceptional.clone(); }
+                W::Call(_) | W::CallRef(_) | W::CallIndirect { .. } => { live.extend(exceptional.iter().cloned()); }
+                W::Identifier(_) | W::Local { .. } | W::Log => { live.extend(self.all.iter().cloned()); }
+                _ => {}
+            }
+        }
+        live
+    }
+}
+
+fn contains_raw(code: &[W]) -> bool {
+    code.iter().any(|instruction| matches!(instruction, W::Identifier(_) | W::Local { .. } | W::Log)
+        || tarnik_ast::rewrite::nested_lists(instruction).iter().any(|list| contains_raw(&list.borrow())))
+}
 
 fn local_counts(code: &[W]) -> HashMap<String, Counts> {
     fn scan(code: &[W], counts: &mut HashMap<String, Counts>) {
@@ -128,7 +202,8 @@ fn split_nested(
     list: &InstructionsListWrapped,
     global: &HashMap<String, Counts>,
     initialized: &HashSet<String>,
-    protected: bool,
+    exceptional: &HashSet<String>,
+    handlers: &HashMap<usize, HashSet<String>>,
     taken: &mut HashSet<String>,
     stats: &mut Stats,
     chunks: &mut Vec<WatFunction>,
@@ -141,16 +216,14 @@ fn split_nested(
         // Clone one instruction (nested lists share their Rc), not the entire
         // large region and every instruction's owned strings at each depth.
         let instruction = list.borrow()[index].clone();
-        let protected = protected || matches!(instruction, W::Try { .. });
         for child in tarnik_ast::rewrite::nested_lists(&instruction) {
-            split_nested(function, &child, global, &initialized, protected, taken, stats, chunks);
+            let exceptional = handlers.get(&ExceptionLiveness::key(&child)).unwrap_or(exceptional);
+            split_nested(function, &child, global, &initialized, exceptional, handlers, taken, stats, chunks);
             if !child.borrow().iter().any(is_split_block) { continue; }
             let counts = local_counts(&child.borrow());
             let context = Context {
                 external: counts.keys().filter(|name| global.get(*name).is_some_and(|all| all.uses > counts[*name].uses)).cloned().collect(),
-                forbidden: if protected {
-                    counts.keys().filter(|name| global.get(*name).is_some_and(|all| all.reads > counts[*name].reads)).cloned().collect()
-                } else { HashSet::new() },
+                forbidden: exceptional.clone(),
                 initialized: initialized.clone(),
             };
             let mut nested = WatFunction::new(format!("{}_nested{}", function.name, chunks.len()));
@@ -363,6 +436,8 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
     let mut moved = HashSet::new();
     let mut position = 0;
     let mut body = body.into_iter().zip(usages).peekable();
+    let barrier = |usage: &Usage| usage.free_labels || usage.unsupported
+        || usage.written.iter().any(|&id| context.forbidden.contains(&types[id as usize].0));
     while let Some((instruction, usage)) = body.next() {
         if !is_split_block(&instruction) {
             new_body.push(instruction);
@@ -374,9 +449,11 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
         let mut run = vec![(instruction, usage)];
         position += 1;
         let mut size = run[0].1.size;
-        while size < CHUNK_INSTRUCTIONS {
+        // One unoutlinable statement must not strand an otherwise safe run.
+        // Keep barriers alone and end the preceding chunk before them.
+        while size < CHUNK_INSTRUCTIONS && !barrier(&run[0].1) {
             match body.peek() {
-                Some((next, _)) if is_split_block(next) => {
+                Some((next, usage)) if is_split_block(next) && !barrier(usage) => {
                     let (next, usage) = body.next().unwrap();
                     size += usage.size;
                     run.push((next, usage));
@@ -508,6 +585,28 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn exception_edges_distinguish_dead_scratch_from_observed_values() {
+        fn wrapped(code: Vec<W>) -> InstructionsListWrapped { Rc::new(RefCell::new(code)) }
+        let read = || vec![W::local_get("$value"), W::drop()];
+        for (case, suffix, catch, outer, expected) in [
+            ("overwritten after catch", vec![W::i32_const(0), W::local_set("$value"), W::local_get("$value"), W::drop()], vec![], false, false),
+            ("read after catch", read(), vec![], false, true),
+            ("read by catch", vec![], read(), false, true),
+            ("overwritten by catch", read(), vec![W::i32_const(0), W::local_set("$value")], false, false),
+            ("rethrow to outer catch", vec![], vec![W::throw("$tag")], true, true),
+            ("branch preserves destination liveness", vec![W::block("$exit", Default::default(), vec![W::Br("$exit"), W::i32_const(0), W::local_set("$value")]), W::local_get("$value"), W::drop()], vec![], false, true),
+        ] {
+            let protected = wrapped(vec![W::call("$may_throw")]);
+            let inner = W::Try { try_block: protected.clone(), catches: vec![], catch_all: Some(wrapped(catch)) };
+            let mut code = vec![inner]; code.extend(suffix);
+            if outer { code = vec![W::Try { try_block: wrapped(code), catches: vec![], catch_all: Some(wrapped(read())) }]; }
+            let mut analysis = ExceptionLiveness { all: HashSet::from(["$value".into()]), handlers: HashMap::new(), labels: HashMap::new() };
+            analysis.before(&code, HashSet::new(), &HashSet::new());
+            assert_eq!(analysis.handlers[&ExceptionLiveness::key(&protected)].contains("$value"), expected, "{case}");
+        }
+    }
 
     #[test]
     fn protected_regions_outline_scratch_but_preserve_exception_visible_locals() {
