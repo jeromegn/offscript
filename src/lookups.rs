@@ -570,9 +570,10 @@ pub(crate) fn install(
         & !3;
     // Two 512-entry slot caches, then the global read cache's 256 two-way
     // sets of 16-byte entries, then the prototype chain cache's 4,096
-    // entries of 24 bytes (fs_chain_entry).
+    // entries of 24 bytes (fs_chain_entry), then the holder cache's 1,024
+    // keys of 12 bytes (fs_read_inherited_at).
     let cache_end = cache_start
-        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)
+        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)
         .context("slot cache size overflow")?;
     ensure!(
         cache_end <= i32::MAX as usize,
@@ -599,6 +600,11 @@ pub(crate) fn install(
         "$fs_chain_cache_offset",
         i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32)?,
     );
+    constant(
+        module,
+        "$fs_holder_cache_offset",
+        i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)?,
+    );
     Ok(())
 }
 
@@ -606,6 +612,10 @@ pub(crate) fn install(
 /// receiver shape, first prototype and name (vendor/jawsm/src/wasm.rs,
 /// fs_chain_entry).
 const CHAIN_CACHE_BYTES: usize = 4096 * 24;
+
+/// The holder cache's keys: 1,024 entries of (site, watch epoch, first
+/// prototype's identity), whose holders are a GC array (fs_holder_refs).
+const HOLDER_CACHE_BYTES: usize = 1024 * 12;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some(instruction) = cursor.next() {
@@ -645,6 +655,7 @@ pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
         "$fs_variable_slots_offset",
         "$fs_global_reads_offset",
         "$fs_chain_cache_offset",
+        "$fs_holder_cache_offset",
         "$fs_string_concat_enabled",
         "$fs_compact_properties_enabled",
     ] {

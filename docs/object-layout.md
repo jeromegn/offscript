@@ -1,13 +1,14 @@
 # Folded property maps and cheaper property paths
 
 Lane: property-maps. Status: implemented. Code: the `Object` and `PropertyMap`
-definitions, `fs_new_object`, `fs_map_may_hold` and `fs_instance_of_object` in
-`vendor/jawsm/src/wasm.rs`; the hit paths in `src/lookups.rs` and the field
-installer in `src/construction.rs`. Regressions:
-`tests/js/object-layout-fold.js` and `instanceof-fast-path.js`, whose outputs
-match Node.js. This carries out steps 3 and 4 of docs/object-model.md (without
-inline slots, below) and one of the remaining costs of docs/property-access.md
-(site-cell hits).
+definitions, `fs_new_object`, `fs_map_may_hold`, `fs_instance_of_object` and
+`fs_read_inherited_at` in `vendor/jawsm/src/wasm.rs`; the hit paths in
+`src/lookups.rs` and the field installer in `src/construction.rs`.
+Regressions: `tests/js/object-layout-fold.js`, `instanceof-fast-path.js` and
+`inherited-holder-cache.js`, whose outputs match Node.js. This carries out
+steps 3 and 4 of docs/object-model.md (without inline slots, below) and two of
+the remaining costs of docs/property-access.md (site-cell hits, deep inherited
+reads).
 
 All sizes are GC heap bytes with the copying collector's 12-byte header and
 8-byte alignment (docs/memory-gc-survey.md): a struct of n 4-byte fields takes
@@ -114,6 +115,27 @@ functions, accessor or non-Object prototypes (a primitive one must throw),
 Proxies anywhere on the chain (the trap is observable), a non-Object level
 (`Array.prototype` in the chain) and other realms. A primitive instance never
 reaches it, since OrdinaryHasInstance returns false before Get(C, "prototype").
+
+## A holder cache for deep inherited reads
+
+A watched chain record (docs/property-sites.md, mode 256 + depth) proves that
+while the watch epoch holds, every level from the receiver's first prototype
+on is as recorded; `fs_read_inherited_at` still followed `depth - 1` prototype
+pointers to the holder, about 19 instructions a level. Since the holder is
+then fixed by the site, the epoch and the first prototype, a direct-mapped
+cache of 1,024 entries keyed by site keeps it: the key (site, epoch, first
+prototype's identity number, 12 bytes) in linear memory after the chain cache
+(`fs_holder_cache_offset`, 12 KB, untouched until used), the holder in a GC
+array (`fs_holder_refs`, 4 KB). A hit replaces the walk; the holder's entry is
+validated by its key as before. Only reads at least `FS_HOLDER_CACHE_DEPTH`
+(5) levels up use it: below that the walk is cheaper than the probe. The array
+keeps at most 1,024 prototypes alive, which are usually alive anyway.
+
+A read nine levels up costs 549 instead of 647 instructions, five levels up
+549 instead of 571; one three levels up, which the cache does not serve, 539
+instead of 530 (the longer function; moving the probe into a function of its
+own kept that and cost the hits 26). tooling-babel-parser -0.75%,
+octane-typescript -0.2%.
 
 ## Measurements
 

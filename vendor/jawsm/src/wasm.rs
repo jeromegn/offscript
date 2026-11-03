@@ -539,6 +539,7 @@ pub fn generate_module() -> WatModule {
             own_prototype: mut anyref,
             value: mut anyref,
         }
+        type FSObjectArray = [mut Nullable<Object>];
 
         // ArrayBuffer's backing bytes are packed Wasm GC storage, shared by
         // its DataView objects and retained only while either remains live.
@@ -885,8 +886,14 @@ pub fn generate_module() -> WatModule {
         static fs_global_reads_offset: i32 = 0;
         // Recorded prototype chains shared by every site (fs_chain_entry).
         static fs_chain_cache_offset: i32 = 0;
+        // The holder cache's keys (fs_read_inherited_at, fs_holder_refs).
+        static fs_holder_cache_offset: i32 = 0;
         // Returned by fs_read_inherited_at when a cached chain no longer holds.
         static fs_inherited_miss: Number = Number { value: 0.0 };
+        // The least depth (levels from the receiver to the holder) whose
+        // watched inherited reads use the holder cache: below it, walking
+        // the prototype pointers costs less than a cache probe.
+        static FS_HOLDER_CACHE_DEPTH: i32 = 4;
         // What fs_iterator_step returns for a finished iterator.
         static fs_iterator_done_marker: CollectionIteratorRecord = CollectionIteratorRecord { table: null, position: 0, kind: 0 };
         static mut fs_global_read_epoch: i32 = 1;
@@ -959,6 +966,13 @@ pub fn generate_module() -> WatModule {
         // slots; unknown shapes fall back when full, and ancestors cannot
         // accumulate outside it.
         static mut fs_property_shape_hints: PropertyShapes = [];
+        // Holders of deep inherited reads (fs_read_inherited_at): entry i,
+        // direct-mapped by site, says that in the watch epoch of its key
+        // (12 bytes at fs_holder_cache_offset + 12i: the site, the epoch,
+        // the first prototype's identity number) the site's holder was
+        // fs_holder_refs[i]. Created on first use; a later site overwrites
+        // an entry, so it keeps at most 1,024 prototypes alive.
+        static mut fs_holder_refs: FSObjectArray = [];
         static mut fs_property_shape_count: i32 = 0;
         // Watched prototype chains (docs/property-sites.md): a site that
         // reads through, or adds a property past, a chain of plain Objects
@@ -29424,6 +29438,35 @@ pub fn generate_module() -> WatModule {
                 if !fs_watched_chain_holds(object, site) { return fs_inherited_miss; }
                 if depth >= 512 { return null; }
                 depth = depth - 256;
+                if depth >= FS_HOLDER_CACHE_DEPTH && fs_lookup_cache_enabled {
+                    // While the epoch holds, every level from the first
+                    // prototype (whose identity fs_watched_chain_holds
+                    // checked) on is as recorded, so the holder `depth`
+                    // levels up is the same object: the cache skips the
+                    // walk.
+                    if len!(fs_holder_refs) == 0 { fs_holder_refs = [null; 1024]; }
+                    let entry: i32 = (site >> 3) & 1023;
+                    let key: i32 = fs_holder_cache_offset + entry * 12;
+                    let identity: i32 = memory::<i32>[site + 12];
+                    if memory::<i32>[key] == site && memory::<i32>[key + 4] == fs_watch_epoch && memory::<i32>[key + 8] == identity {
+                        let refs: FSObjectArray = fs_holder_refs;
+                        current = refs[entry];
+                        level = depth;
+                    } else {
+                        while level < depth {
+                            if !ref_test!(current, Object) { return fs_inherited_miss; }
+                            current = (current as Object).own_prototype;
+                            level += 1;
+                        }
+                        if ref_test!(current, Object) {
+                            let refs: FSObjectArray = fs_holder_refs;
+                            refs[entry] = current as Object;
+                            memory::<i32>[key] = site;
+                            memory::<i32>[key + 4] = fs_watch_epoch;
+                            memory::<i32>[key + 8] = identity;
+                        }
+                    }
+                }
                 while level < depth {
                     if !ref_test!(current, Object) { return fs_inherited_miss; }
                     current = (current as Object).own_prototype;
@@ -34525,7 +34568,10 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(target, Object) { return -1; }
             if !fs_inherits_function_has_instance(function) { return -1; }
             let wanted: Object = target as Object;
-            if ref_test!(instance.value, ProxyRecord) { return -1; }
+            let value: anyref = instance.value;
+            if !ref_test!(value, null) {
+                if ref_test!(value, ProxyRecord) { return -1; }
+            }
             let current: anyref = instance.own_prototype;
             while 1 {
                 if !ref_test!(current, Object) {
@@ -34538,7 +34584,10 @@ pub fn generate_module() -> WatModule {
                 }
                 let level: Object = current as Object;
                 if level == wanted { return 1; }
-                if ref_test!(level.value, ProxyRecord) { return -1; }
+                let inner: anyref = level.value;
+                if !ref_test!(inner, null) {
+                    if ref_test!(inner, ProxyRecord) { return -1; }
+                }
                 current = level.own_prototype;
             }
             return -1;
