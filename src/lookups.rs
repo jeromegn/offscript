@@ -252,19 +252,21 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     ensure!(start % 4 == 0, "read sites must be aligned");
     let mut next = start;
     let top = crate::backend::top_level(module);
+    let relocatable=module.unit_data_base.is_some();
     let mut cursor = module.cursor();
     for name in functions.iter().chain(&top).map(String::as_str) {
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        sites(&mut cursor, &mut next)?;
+        sites(&mut cursor, &mut next, relocatable)?;
     }
     drop(cursor);
+    if relocatable {for address in (start..next).step_by(24) {let _=module.data_address(i32::try_from(address)?);}}
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok(next)
 }
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool) -> Result<()> {
     while let Some(instruction) = cursor.next() {
         let site = if instruction == W::call("$fs_read_named_property") {
             Some("$fs_read_named_property_at")
@@ -276,13 +278,14 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
             None
         };
         if let Some(target) = site {
-            cursor.replace_current(vec![W::I32Const(i32::try_from(*next)?), W::call(target)]);
+            let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
+            cursor.replace_current(vec![address, W::call(target)]);
             *next += 24;
         }
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next)?;
+                sites(cursor, next, relocatable)?;
             }
             cursor.exit_block();
         }

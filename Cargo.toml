@@ -14,7 +14,7 @@ ferroscript-intl-host = { path = "crates/intl-host" }
 # tanh and atanh; src/musl_math.rs ports the rest from musl 1.2.3. See
 # docs/math-musl.md. Exact pin: these results must not change between builds.
 libm = "=0.2.16"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 foldhash = "0.2"
@@ -103,6 +103,7 @@ tarnik-ast = { path = "vendor/tarnik-ast" }
 tarnik = { path = "vendor/tarnik" }
 
 [patch.crates-io]
+wast = { path = "vendor/wast" }
 boa_ast = { path = "vendor/boa-ast" }
 boa_parser = { path = "vendor/boa-parser" }
 # The ECMAScript regex engine that validates literals and, compiled to Wasm,

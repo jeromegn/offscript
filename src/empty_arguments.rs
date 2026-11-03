@@ -40,7 +40,7 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>) -> usize {
     sites
 }
 
-pub(crate) fn share(module: &mut WatModule) -> Result<usize> {
+pub(crate) fn validate(module: &WatModule) -> Result<()> {
     let args = module.types.iter().find_map(|definition| match definition {
         TypeDefinition::Type(name, ty) if name == "$JSArgs" => Some(ty),
         TypeDefinition::Rec(types) => types
@@ -57,6 +57,11 @@ pub(crate) fn share(module: &mut WatModule) -> Result<usize> {
         !module.globals.contains_key(EMPTY),
         "duplicate empty-arguments global"
     );
+    Ok(())
+}
+
+pub(crate) fn share(module: &mut WatModule) -> Result<usize> {
+    validate(module)?;
     let keys = module.function_keys();
     let mut sites = 0;
     {

@@ -44,7 +44,8 @@ const RECEIVER: &str = "$fs_sloppy_receiver_ref";
 /// The call budget (docs/stack-overflow.md), and the local that holds a
 /// frame's level: what the budget is while the frame runs, between calls.
 const BUDGET: &str = "$fs_call_budget";
-const LEVEL: &str = "$fs_frame_budget";
+// Landing pads read this bookkeeping slot after local compaction.
+pub(crate) const LEVEL: &str = "$fs_frame_budget";
 const DEPTH: &str = "$fs_call_depth_exceeded_ref";
 const DEPTH_TYPE: &str = "$fs_call_depth_type";
 const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
@@ -88,6 +89,11 @@ pub(crate) struct PadStats {
 /// What one body does with the protocol's globals.
 #[derive(Default)]
 struct Facts {
+    /// Reuse the call-graph scan when selecting bodies for direct-call rewrites.
+    scalar_calls: bool,
+    raw_returns: bool,
+    reads_receiver: bool,
+    sites: Vec<CreationSite>,
     /// Reads one, or calls code this analysis cannot follow.
     observes: bool,
     /// Writes one: one of the protocol's own functions.
@@ -96,9 +102,20 @@ struct Facts {
     callees: Vec<usize>,
 }
 
+/// Exact locations captured by the graph scan. Patch them before receiver
+/// prologues or other transforms can shift those instruction positions.
+struct CreationSite {
+    list: tarnik_ast::InstructionsListWrapped,
+    at: usize,
+    code: i32,
+    strict: Option<i32>,
+    builtin_after: usize,
+}
+
 /// The module's direct call graph and each function's own facts, from one
 /// scan of every body; names map to indices without per-edge allocations.
 struct Graph {
+    scalar_functions: Vec<String>,
     index: HashMap<String, usize>,
     facts: Vec<Facts>,
     /// Whether each function can observe the protocol's state for its caller.
@@ -109,8 +126,11 @@ struct Graph {
 
 impl Graph {
     /// `imported` adds a unit's runtime functions, whose bodies it does not see.
-    fn new(module: &WatModule, imported: &BTreeSet<String>) -> Self {
-        let functions = module.all_functions();
+    fn new(module: &WatModule, imported: &BTreeSet<String>, unit: bool) -> Self {
+        // Runtime bodies cannot call functions a later unit defines. Their
+        // transitive observer facts are already in its manifest, so a unit's
+        // graph needs only its own functions and edges to imported observers.
+        let functions = if unit { module.functions() } else { module.all_functions() };
         let index: HashMap<String, usize> = functions
             .iter()
             .enumerate()
@@ -120,7 +140,7 @@ impl Graph {
             .iter()
             .map(|function| {
                 let mut facts = Facts::default();
-                scan(&function.body.borrow(), &index, &mut facts);
+                scan(&function.body, &index, imported, function.params.get(1).and_then(|p|p.0.as_deref()), &mut facts);
                 facts
             })
             .collect();
@@ -159,7 +179,9 @@ impl Graph {
                 }
             }
         }
-        Graph { index, facts, observer, called: direct }
+        let scalar_functions = functions.iter().zip(&facts)
+            .filter(|(_, facts)| facts.scalar_calls).map(|(function, _)| function.name.clone()).collect();
+        Graph { index, facts, observer, called: direct, scalar_functions }
     }
 
     /// Whether running `body` (a function name without `$`) can observe the
@@ -167,6 +189,8 @@ impl Graph {
     fn called(&self, body: &str) -> bool {
         self.index.get(&format!("${body}")).is_none_or(|&i| self.called[i])
     }
+
+    fn own(&self, body: &str) -> Option<&Facts> { self.index.get(&format!("${body}")).map(|&i| &self.facts[i]) }
 
     fn observes(&self, body: &str) -> bool {
         let Some(&i) = self.index.get(&format!("${body}")) else {
@@ -177,24 +201,41 @@ impl Graph {
     }
 }
 
-fn scan(list: &[W], index: &HashMap<String, usize>, facts: &mut Facts) {
-    for w in list {
+fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, facts: &mut Facts) {
+    let list = body.borrow();
+    for (at, w) in list.iter().enumerate() {
+        if let Some((code, strict)) = creation(&list[at..]) {
+            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: Some(strict), builtin_after: 0 });
+        } else if let Some((code, after)) = builtin(&list[at..]) {
+            facts.sites.push(CreationSite { list: body.clone(), at, code, strict: None, builtin_after: after });
+        }
+        match w {
+            W::LocalGet(local) | W::LocalTee(local) => facts.reads_receiver |= receiver == Some(local.as_str()),
+            W::Identifier(text) => {
+                facts.reads_receiver |= receiver.is_some_and(|name| text.contains(name));
+                facts.raw_returns |= text.split(|c: char| c.is_whitespace() || c == '(' || c == ')').any(|t|t.starts_with("return"));
+            }
+            _ => {}
+        }
         match w {
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
+                facts.scalar_calls |= matches!(w, W::Call(_)) && name == "$fs_call_scalar";
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
+                } else if imported.contains(name) {
+                    facts.observes = true;
                 }
             }
             W::CallRef(signature) => facts.observes |= enters_code(signature),
             W::CallIndirect { table, signature } => {
                 facts.observes |= enters_code(table) && enters_code(signature)
             }
-            W::Identifier(text) => raw(text, index, facts),
+            W::Identifier(text) => raw(text, index, imported, facts),
             _ => {}
         }
-        children(w, |block| scan(&block.borrow(), index, facts));
+        children(w, |block| scan(block, index, imported, receiver, facts));
     }
 }
 
@@ -213,7 +254,7 @@ fn enters_code(name: &str) -> bool {
 }
 
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
-fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
+fn raw(text: &str, index: &HashMap<String, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
     let mut tokens = text
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .filter(|t| !t.is_empty())
@@ -223,6 +264,8 @@ fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
             "call" | "return_call" => {
                 if let Some(&callee) = tokens.peek().and_then(|name| index.get(*name)) {
                     facts.callees.push(callee);
+                } else if tokens.peek().is_some_and(|name| imported.contains(*name)) {
+                    facts.observes = true;
                 }
             }
             "global.get" | "global.set" => {
@@ -252,7 +295,7 @@ fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
 
 /// The protocol observers of a compiled runtime, for its units.
 pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
-    let graph = Graph::new(module, &BTreeSet::new());
+    let graph = Graph::new(module, &BTreeSet::new(), false);
     graph
         .index
         .iter()
@@ -264,13 +307,13 @@ pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
 /// The function that runs for a code-table entry: `call_arguments` turns an
 /// eligible function into an adapter that dispatches to `fs_scalar_body_*`,
 /// which holds the original body.
-fn executed(module: &WatModule, name: &str) -> Option<String> {
+fn executed(graph: &Graph, name: &str) -> Option<String> {
     let bare = name.trim_start_matches('$');
     let scalar = format!("fs_scalar_body_{bare}");
-    if module.get_function(&scalar).is_some() {
+    if graph.index.contains_key(&format!("${scalar}")) {
         Some(scalar)
     } else {
-        module.get_function(bare).map(|_| bare.to_owned())
+        graph.index.contains_key(&format!("${bare}")).then(||bare.to_owned())
     }
 }
 
@@ -321,15 +364,12 @@ pub(crate) fn mark(
     // built-ins created by a runtime's install code: one walk.
     let mut sites: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
-    // The functions holding sites: only they are changed (a module's
-    // functions may be shared with another until one changes).
-    let mut holders = Vec::new();
-    for function in module.all_functions() {
-        let before = (sites.len(), builtins.len());
-        let mut found = false;
-        collect(&function.body.borrow(), &mut sites, &mut builtins, &mut found);
-        if found || (sites.len(), builtins.len()) != before {
-            holders.push(function.name.clone());
+    // The graph also keeps exact creation locations and receiver/return facts.
+    let graph = crate::timings::time("call protocol: facts", || Graph::new(module, imported, base != 0));
+    for own in &graph.facts {
+        for site in &own.sites {
+            if let Some(strict) = site.strict { sites.entry(site.code).or_default().insert(strict); }
+            else { builtins.entry(site.code).or_insert(false); }
         }
     }
     if base != 0 {
@@ -338,7 +378,6 @@ pub(crate) fn mark(
     if sites.is_empty() && builtins.is_empty() {
         return Ok(stats);
     }
-    let graph = Graph::new(module, imported);
     // Code index -> bits to add to its creation sites.
     let mut marks = BTreeMap::new();
     let mut receivers = Vec::new();
@@ -351,7 +390,7 @@ pub(crate) fn mark(
             .and_then(|index| entries.get(index));
         // One strictness per body: the receiver conversion depends on it.
         let Some(body) = name
-            .and_then(|name| executed(module, name))
+            .and_then(|name| executed(&graph, name))
             .filter(|_| constants.len() == 1)
         else {
             stats.protocol += 1;
@@ -369,13 +408,34 @@ pub(crate) fn mark(
         marks.insert(*code, PLAIN);
     }
     // The conversion runs in the callee's prologue instead of the protocol.
-    if graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
+    if imported.contains("$fs_sloppy_receiver") || graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
         anyhow::bail!("the sloppy receiver conversion observes the call protocol");
     }
+    for (code, plain) in builtins.iter_mut() {
+        let body = usize::try_from(*code)
+            .ok()
+            .and_then(|index| entries.get(index))
+            .and_then(|name| executed(&graph, name));
+        *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
+        if *plain {
+            counted.insert(body.unwrap());
+        }
+        stats.builtins += usize::from(*plain);
+    }
+    // Marked functions skip fs_call_explicit, which counts calls: they count
+    // themselves (docs/stack-overflow.md), once every pass that moves code
+    // has run (`landing_pads`). The level's local marks them until then.
+    for body in &counted {
+        module
+            .get_function_mut(body)
+            .unwrap()
+            .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
+    }
+    stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins));
     for body in receivers {
         let function = module.get_function_mut(&body).unwrap();
         let this = function.params[1].0.clone().unwrap();
-        if reads_local(&function.body.borrow(), &this) {
+        if graph.own(&body).is_some_and(|facts| facts.reads_receiver) {
             // Calls without a receiver pass none (null), and method calls
             // usually an ordinary object, which stays.
             function.prepend_instructions(vec![
@@ -405,32 +465,28 @@ pub(crate) fn mark(
             stats.receivers += 1;
         }
     }
-    for (code, plain) in builtins.iter_mut() {
-        let body = usize::try_from(*code)
-            .ok()
-            .and_then(|index| entries.get(index))
-            .and_then(|name| executed(module, name));
-        *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
-        if *plain {
-            counted.insert(body.unwrap());
-        }
-        stats.builtins += usize::from(*plain);
-    }
-    // Marked functions skip fs_call_explicit, which counts calls: they count
-    // themselves (docs/stack-overflow.md), once every pass that moves code
-    // has run (`landing_pads`). The level's local marks them until then.
-    for body in &counted {
-        module
-            .get_function_mut(body)
-            .unwrap()
-            .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
-    }
-    for name in holders {
-        let body = module.get_function_mut(&name).unwrap().body.clone();
-        stats.sites += patch(&mut body.borrow_mut(), &marks, &builtins);
-    }
-    stats.direct = direct_calls(module, &entries, base, &marks, unit_helpers, program);
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions));
     Ok(stats)
+}
+
+fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
+    let mut count = 0;
+    // Patch saved locations directly; ordinary sites only change a constant.
+    // Builtin insertions run backwards within each list so offsets stay valid.
+    for own in &graph.facts {
+        for site in own.sites.iter().rev() {
+            let mut list = site.list.borrow_mut();
+            if site.strict.is_some() {
+                if let Some(bits) = marks.get(&site.code)
+                    && let W::I32Const(strict) = &mut list[site.at + 3] {
+                    *strict |= bits; count += 1;
+                }
+            } else if builtins.get(&site.code) == Some(&true) {
+                list.insert(site.at + site.builtin_after + 1, W::call("$fs_plain_builtin"));
+            }
+        }
+    }
+    count
 }
 
 /// The marked functions a call through a name may reach directly: name id
@@ -442,6 +498,10 @@ fn direct_targets(
     base: usize,
     marks: &BTreeMap<i32, i32>,
 ) -> HashMap<i32, (i32, String)> {
+    // A failed WatModule lookup scans every function to accommodate legacy
+    // in-place renames. This pass has just captured the actual names; do not
+    // pay that fallback once for every non-scalar table entry.
+    let defined: std::collections::HashSet<_> = module.all_functions().into_iter().map(|f|f.name.as_str()).collect();
     let mut by_name: HashMap<String, Vec<(i32, String)>> = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
         let Ok(code) = i32::try_from(index + base) else { continue };
@@ -451,7 +511,7 @@ fn direct_targets(
         let bare = entry.trim_start_matches('$');
         let body = format!("fs_scalar_body_{bare}");
         let Some((name, number)) = bare.rsplit_once('-') else { continue };
-        if number.parse::<u32>().is_err() || module.get_function(&body).is_none() {
+        if number.parse::<u32>().is_err() || !defined.contains(body.as_str()) {
             continue;
         }
         by_name.entry(name.to_owned()).or_default().push((code, body));
@@ -520,6 +580,7 @@ fn direct_calls(
     marks: &BTreeMap<i32, i32>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
+    scalar_functions: &[String],
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
     if module.get_function("fs_call_scalar").is_none()
@@ -531,50 +592,50 @@ fn direct_calls(
     if targets.is_empty() {
         return 0;
     }
-    let names: Vec<String> = module
-        .all_functions()
+    let names: Vec<String> = scalar_functions
         .iter()
-        .filter(|function| !module.is_frozen(&function.name) && calls_scalar(&function.body.borrow()))
+        .filter(|name| !module.is_frozen(name))
         // In a whole program, only its own functions (and their scalar
         // bodies): see `mark`'s `program`.
-        .filter(|function| {
+        .filter(|name| {
             program.is_none_or(|program| {
-                let name = function.name.trim_start_matches("fs_scalar_body_");
+                let name = name.trim_start_matches("fs_scalar_body_");
                 program.contains(name)
             })
         })
-        .map(|function| function.name.clone())
+        .cloned()
         .collect();
     let mut total = 0;
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
         let mut callees: HashMap<String, i32> = HashMap::new();
         let mut sites = 0;
+        let relocatable=module.unit_table_base.is_some();
         tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
             match &instruction {
                 W::LocalSet(local) | W::LocalTee(local) => {
                     let id = match rewriter.output() {
-                        [.., W::I32Const(id), W::Call(read)]
+                        [.., id, W::Call(read)]
                             if matches!(read.as_str(), "$get_variable" | "$fs_global_get") =>
                         {
-                            Some(*id)
+                            id.i32_identity()
                         }
                         [.., W::LocalGet(binding)] => binding_name(binding),
                         _ => None,
                     };
                     match id {
-                        Some(id) => callees.insert(local.clone(), id),
-                        None => callees.remove(local),
+                        Some(id) if targets.contains_key(&id) => callees.insert(local.clone(), id),
+                        _ => callees.remove(local),
                     };
                 }
-                W::Call(call) if call == "$fs_call_scalar" => {
-                    let arguments = rewriter.arguments(&instruction);
+                W::Call(call) if call == "$fs_call_scalar" && !callees.is_empty() => {
+                    let arguments = rewriter.argument_slices(&instruction);
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
-                            if this.as_slice() == [W::ref_null_any()]
+                            if *this == [W::ref_null_any()]
                                 && rest.iter().all(|a| duplicable(a)) =>
                         {
-                            match func.as_slice() {
+                            match *func {
                                 [W::LocalGet(local)] => callees.get(local).and_then(|id| targets.get(id)),
                                 _ => None,
                             }
@@ -582,8 +643,7 @@ fn direct_calls(
                         _ => None,
                     };
                     if let Some((code, scalar)) = target {
-                        let arguments = arguments.concat();
-                        let mut generic = arguments.clone();
+                        let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                         let mut direct = vec![
                             W::local_get(DIRECT_CALLEE),
@@ -591,12 +651,11 @@ fn direct_calls(
                             W::ref_null_any(),
                         ];
                         // The operands after the callee and the receiver.
-                        let operands = rewriter.arguments(&instruction);
-                        direct.extend(operands[2..].concat());
+                        direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
                         direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
-                        let mut code_list = operands[0].clone();
+                        let mut code_list = arguments[0].to_vec();
                         code_list.extend([
-                            W::i32_const(*code),
+                            if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
                             W::call("$fs_direct_target"),
                             W::local_tee(DIRECT_CALLEE),
                             W::ref_test(tarnik_ast::WasmType::NullRef),
@@ -633,16 +692,6 @@ fn duplicable(operand: &[W]) -> bool {
     }
 }
 
-fn calls_scalar(list: &[W]) -> bool {
-    list.iter().any(|w| {
-        matches!(w, W::Call(name) if name == "$fs_call_scalar") || {
-            let mut found = false;
-            children(w, |block| found |= calls_scalar(&block.borrow()));
-            found
-        }
-    })
-}
-
 /// Whether a marked body can count its own call: it is entered only through
 /// the code tables (nothing calls it directly, which would count a call
 /// that `fs_call_explicit` does not), and every return is an instruction
@@ -655,9 +704,10 @@ fn countable(module: &WatModule, graph: &Graph, body: &str) -> bool {
         && function.results.len() == 1
         && !function.params.iter().any(|(name, _)| name.as_deref() == Some(LEVEL))
         && !function.locals.contains_key(LEVEL)
-        && !raw_returns(&function.body.borrow())
+        && graph.own(body).is_some_and(|facts| !facts.raw_returns)
 }
 
+#[cfg(test)]
 fn raw_returns(list: &[W]) -> bool {
     list.iter().any(|w| {
         (match w {
@@ -944,6 +994,7 @@ fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
     function.set_body(wrapped);
 }
 
+#[cfg(test)]
 fn reads_local(list: &[W], name: &str) -> bool {
     list.iter().any(|w| {
         (match w {
@@ -965,15 +1016,15 @@ fn reads_local(list: &[W], name: &str) -> bool {
 /// at position 3.
 fn creation(window: &[W]) -> Option<(i32, i32)> {
     match window {
-        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(strict), rest @ ..]
-            if new == "$new_function" =>
+        [code, W::RefNull(_), W::Call(new), W::I32Const(strict), rest @ ..]
+            if new == "$new_function" && code.i32_identity().is_some() =>
         {
             match rest {
                 [W::I32Const(_), W::Call(with), ..] if with == "$fs_function_with_site" => {
-                    Some((*code, *strict))
+                    Some((code.i32_identity()?, *strict))
                 }
                 [W::Call(with), ..] if with == "$fs_function_with_strict" => {
-                    Some((*code, *strict))
+                    Some((code.i32_identity()?, *strict))
                 }
                 _ => None,
             }
@@ -998,6 +1049,7 @@ fn builtin(window: &[W]) -> Option<(i32, usize)> {
     }
 }
 
+#[cfg(test)]
 fn collect(
     list: &[W],
     sites: &mut BTreeMap<i32, BTreeSet<i32>>,
@@ -1018,6 +1070,7 @@ fn collect(
 
 /// Add the marks to creation sites, and mark plain built-ins after their
 /// creation (`fs_plain_builtin`). Returns the creation sites marked.
+#[cfg(test)]
 fn patch(list: &mut Vec<W>, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
     let mut count = 0;
     // Where a plain built-in's creation ends: the call that follows goes
@@ -1082,6 +1135,38 @@ fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_call_facts_and_creation_locations_match_reference_walks() {
+        fn fixture() -> WatModule {
+            let mut module=WatModule::new();
+            let site=vec![W::I32Const(3),W::ref_null_any(),W::call("$new_function"),
+                W::I32Const(1),W::call("$fs_function_with_strict"),W::Drop];
+            let mut function=tarnik_ast::WatFunction::new("owner");
+            function.add_param("$scope",&tarnik_ast::WasmType::Anyref);
+            function.add_param("$this",&tarnik_ast::WasmType::Anyref);
+            function.set_body([site.clone(),vec![W::r#if(site,None),W::local_get("$this"),W::Drop,
+                W::Identifier("return_call $outside".into()),W::I32Const(4),W::ref_null_any(),W::call("$new_function"),
+                W::I32Const(0),W::I32Const(0),W::call("$fs_named_builtin")]].concat());
+            module.add_function(function); module
+        }
+        let mut expected=fixture(); let actual=fixture();
+        let graph=Graph::new(&actual,&BTreeSet::new(),false);
+        let mut sites=BTreeMap::new(); let mut builtins=BTreeMap::new();
+        for function in expected.all_functions() {
+            collect(&function.body.borrow(),&mut sites,&mut builtins,&mut false);
+        }
+        let retained: BTreeMap<_,BTreeSet<_>>=graph.facts.iter().flat_map(|f| &f.sites)
+            .filter_map(|s|s.strict.map(|strict|(s.code,[strict].into_iter().collect()))).collect();
+        assert_eq!(sites,retained);
+        assert_eq!(graph.facts[0].raw_returns,raw_returns(&expected.functions()[0].body.borrow()));
+        assert_eq!(graph.facts[0].reads_receiver,reads_local(&expected.functions()[0].body.borrow(),"$this"));
+        for plain in builtins.values_mut() {*plain=true;}
+        let marks=sites.keys().map(|&code|(code,PLAIN)).collect();
+        let reference=expected.function_keys().into_iter().map(|key|patch(&mut expected.get_function_by_key_unchecked_mut(key).body.borrow_mut(),&marks,&builtins)).sum::<usize>();
+        assert_eq!(patch_saved(&graph,&marks,&builtins),reference);
+        assert_eq!(actual.to_string(),expected.to_string());
+    }
 
     #[test]
     fn inherited_direct_target_names_keep_precedence_aliases_and_dependency_tracking() {

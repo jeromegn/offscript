@@ -140,13 +140,13 @@ impl RuntimeArities {
 /// every one of them with the same counts, and the others.
 struct Calls<'a> {
     shared: Option<&'a HashMap<String, (usize, usize)>>,
-    own: BTreeMap<String, (usize, usize)>,
+    own: HashMap<String, (usize, usize), foldhash::fast::RandomState>,
 }
 
 impl<'a> Calls<'a> {
     fn new(module: &WatModule, runtime: Option<&'a RuntimeArities>) -> Self {
         if let Some(RuntimeArities(shared)) = runtime {
-            let mut own = BTreeMap::new();
+            let mut own = HashMap::with_hasher(foldhash::fast::RandomState::default());
             let mut matched = 0;
             for f in module.all_functions() {
                 let arity = (f.params.len(), f.results.len());
@@ -1851,8 +1851,8 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
 }
 
 /// One function's analysis and rewrite.
-struct Outcome {
-    output: InstructionsList,
+struct Outcome<O = InstructionsList> {
+    output: O,
     numbers: BTreeSet<String>,
     unboxed: BTreeSet<String>,
     /// Arithmetic pair locals (an f64 and its `_pair` companion).
@@ -1864,6 +1864,13 @@ struct Outcome {
     needed_pairs: BTreeSet<PairHelper>,
     needed_elements: BTreeSet<&'static str>,
     needed_calls: BTreeSet<u8>,
+}
+
+impl<O> Outcome<O> {
+    fn map_output<P>(self, map: impl FnOnce(O) -> P) -> Outcome<P> {
+        let Self { output, numbers, unboxed, pairs, needed_pair_box, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls } = self;
+        Outcome { output: map(output), numbers, unboxed, pairs, needed_pair_box, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls }
+    }
 }
 
 impl Outcome {
@@ -2389,6 +2396,46 @@ pub(crate) fn optimize(
         additions,
         typed_names: &typed_names,
     };
+    // Ordinary JavaScript has no typed-entry decisions. Each function can
+    // analyze against the same immutable arities and struct facts. Detach
+    // ownership first: Rc trees must never be sent to another thread.
+    let mut parallel_outcomes = HashMap::new();
+    if hints.is_empty() && names.len() >= 4096 && crate::parallel::threads() > 1
+        && names.iter().collect::<BTreeSet<_>>().len() == names.len()
+    {
+        use tarnik_ast::owned::OwnedInstructions as Owned;
+        let mut jobs = Vec::new();
+        for name in names {
+            if let Some(function) = module.get_function_mut(name) {
+                let body = std::mem::replace(&mut function.body, Rc::new(RefCell::new(Vec::new())));
+                jobs.push((name.clone(), function.locals.clone(), function.results.len(), Owned::take(body)));
+            }
+        }
+        let outcomes = crate::parallel::map(jobs, |(name, locals, returns, body)| {
+            let input = body.into_list();
+            let result = match context.analyze(&locals, returns, &input, None, false, false, None) {
+                Ok(outcome) => {
+                    // The analysis may reuse unchanged child lists. Release
+                    // the input before detaching the output, avoiding deep
+                    // copies of children shared only with this dead input.
+                    drop(input);
+                    Ok(outcome.map_output(Owned::from_list))
+                },
+                Err(reason) => Err((reason, Owned::from_list(input))),
+            };
+            (name, result)
+        })?;
+        for (name, result) in outcomes {
+            let result = match result {
+                Ok(outcome) => Ok(outcome.map_output(Owned::into_list)),
+                Err((reason, input)) => {
+                    module.get_function_mut(&name).unwrap().body = input.into_wrapped();
+                    Err(reason)
+                }
+            };
+            parallel_outcomes.insert(name, result);
+        }
+    }
     let mut typed_functions = Vec::new();
     let mut typed_entries: Vec<(String, String, u8)> = Vec::new();
     // Whether an accepted typed entry tests for typed arrays.
@@ -2401,7 +2448,7 @@ pub(crate) fn optimize(
         };
         let typed_caller = typed_calls && strict.contains(name);
         // Analysis owns its output; release the body borrow before specialization.
-        let analyzed = {
+        let analyzed = if let Some(outcome) = parallel_outcomes.remove(name) { outcome } else {
             let input = function.body.borrow();
             context.analyze(
                 &function.locals,

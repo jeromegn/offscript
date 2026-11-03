@@ -275,12 +275,12 @@ fn copy_units(script: &Script, start: usize, out: &mut [u8]) -> bool {
 }
 
 /// Provide the `script_source` import to every guest linked here.
-pub(crate) fn link(linker: &mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()> {
+pub(crate) fn link<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     use wasmtime::{Caller, error::Context};
     linker.func_wrap(
         "ferroscript:js",
         "script_source",
-        |mut caller: Caller<'_, crate::host::Host>,
+        |mut caller: Caller<'_, T>,
          low: i32,
          high: i32,
          length: i32,
@@ -288,7 +288,7 @@ pub(crate) fn link(linker: &mut wasmtime::Linker<crate::host::Host>) -> wasmtime
          destination: i32,
          count: i32|
          -> wasmtime::Result<i32> {
-            caller.data_mut().import_calls += 1;
+            caller.data_mut().runtime_charge(count.max(0) as usize * 2)?;
             let identity = (u64::from(low as u32) | u64::from(high as u32) << 32, length as u32);
             let (Some(script), Ok(start), Ok(count), Ok(destination)) = (
                 lookup(identity),

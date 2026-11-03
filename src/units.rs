@@ -26,10 +26,12 @@ const UNIT_DATA: &str = "$fs_unit_data";
 const SCRATCH_BYTES: usize = 65_536 - 30_000;
 
 /// Which runtime a unit links against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Variant {
     /// Ordinary scripts (`compile_javascript`).
     Script,
+    /// Sandboxed browser page with engine-independent document/I/O bridge.
+    Browser,
     /// The conformance executor's instrumented runtime.
     Test262,
 }
@@ -38,6 +40,7 @@ impl Variant {
     fn name(self) -> &'static str {
         match self {
             Variant::Script => "script",
+            Variant::Browser => "browser",
             Variant::Test262 => "test262",
         }
     }
@@ -349,7 +352,7 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
     match variant {
         // The conformance compiler always lowers with both call options.
         Variant::Test262 => (true, true),
-        Variant::Script => (
+        Variant::Script | Variant::Browser => (
             options.optimize_forwarding && options.optimize_bindings,
             options.optimize_call_arguments && options.optimize_function_tables,
         ),
@@ -359,7 +362,7 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
 /// The runtime prelude every program shares, lowered but not yet optimized.
 fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmTranslator> {
     let modules = crate::dynamic::modules_source(&crate::dynamic::MODULE_SECTIONS);
-    let sources = [
+    let mut sources = vec![
         include_str!("javascript.js"),
         crate::ecmascript::SOURCE,
         include_str!("iterables.js"),
@@ -367,14 +370,19 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         crate::dynamic::SOURCE,
         modules.as_str(),
     ];
+    if variant==Variant::Browser { sources.extend(crate::browser::page::bindings().iter().copied()); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
-        crate::backend::start_runtime_scripts(&sources, forwarding, scalar)?;
+        // Shared browser bindings are translated here, before install() can
+        // select the target policy. Bare setTimeout calls inside those bindings
+        // must resolve the browser global, not the CLI's WASI timer intrinsic.
+        crate::backend::start_runtime_scripts(&sources, forwarding, scalar, variant != Variant::Browser)?;
     install(&mut translator, variant, options)?;
     Ok(translator)
 }
 
 fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::JavascriptOptions) -> Result<()> {
+    translator.legacy_timers = variant != Variant::Browser;
     // The runtime carries the async generator driver and its helpers, so
     // units may use async iteration.
     translator.has_async_iteration = true;
@@ -382,6 +390,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
+    if variant == Variant::Browser { crate::browser::page::install(translator)?; }
     if variant == Variant::Test262 {
         crate::conformance::instrument(&mut translator.module)?;
     }
@@ -395,6 +404,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
 /// (`tests::baseline_regenerates_the_bodies_it_needs` checks both).
 const INSTALL_BODIES: &[&str] = &[
     "install_globals",
+    "log",
     "NumberToString",
     "exp",
     "get_or_create_interned_string",
@@ -472,6 +482,9 @@ fn unit_baseline_from(
     translator.module.data = names;
     translator.function_name_counters =
         manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
+    // Browser runtime bindings contain literal-site caches. Units own their
+    // regex/template/new-site globals, rather than aliasing those host sites.
+    if variant==Variant::Browser {translator.tagged_template_namespace="bowser_unit".into();}
     translator.tagged_template_source = manifest.template_source;
     translator.tagged_template_site_count = manifest.template_sites;
     translator.new_sites = manifest.new_sites;
@@ -592,6 +605,12 @@ impl Runtime {
     /// A page unit: `scripts` in document order, each with its own top-level
     /// function and entry (`PAGE_SCRIPT`), so a host runs them one at a time
     /// and can run inline scripts between them (docs/lazy-compilation.md).
+    pub fn compile_page_lazy(&self, scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<crate::Artifact> {
+        let mut sources = scripts.to_vec();
+        sources.push("__fsDrain();");
+        compile_unit(self, &sources, |_, _| {}, true, Some(lazy))
+    }
+
     pub fn compile_page(&self, scripts: &[&str]) -> Result<crate::Artifact> {
         let mut sources = scripts.to_vec();
         // The microtask checkpoint after each script.
@@ -889,8 +908,8 @@ fn compile_unit(
             .try_for_each(|script| crate::syntax_support::check_with(script, &interner, true))
     })?;
     // Lazy compilation: which functions to defer, and what a batch needs to
-    // know about each script. Page units keep every function eager.
-    let lazy = lazy.filter(|_| !page).map(|options| {
+    // know about each script. Page units share one namespace across scripts.
+    let lazy = lazy.map(|options| {
         let selection = crate::timings::time("lazy selection", || crate::lazy::select(&scripts, sources, &interner, options));
         let scripts: Vec<(bool, bool)> = scripts
             .iter()
@@ -1054,15 +1073,10 @@ fn unit_passes(
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
     }
-    time("numeric helpers", || crate::numeric_helpers::inline(&mut module))?;
+    time("function local pipeline", || crate::function_pipeline::run(
+        &mut module, options.optimize_empty_arguments, options.optimize_bindings))?;
     if options.optimize_constants {
         time("constant numbers", || crate::constant_numbers::pool(&mut module))?;
-    }
-    if options.optimize_empty_arguments {
-        time("empty arguments", || crate::empty_arguments::share(&mut module))?;
-    }
-    if options.optimize_bindings {
-        time("pool declarations", || crate::scope_storage::pool_declarations(&mut module))?;
     }
     if options.optimize_strings {
         time("constant strings", || crate::constant_strings::install(&mut module))?;
@@ -1082,15 +1096,19 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
+    use crate::timings::time;
     let options = runtime.options;
-    crate::lookups::specialize_configuration(module)?;
+    time("configuration", || crate::lookups::specialize_configuration(module))?;
     if options.optimize_function_tables {
-        crate::function_tables::lower(module, Some((runtime.code_entries()?, base)))?;
+        time("function tables", || crate::function_tables::lower(module, Some((runtime.code_entries()?, base))))?;
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
-            crate::call_arguments::lower(module, Some(base))?;
+            time("scalar call arguments", || crate::call_arguments::lower(module, Some(base)))?;
         }
+        // Reuse basic-block temporaries before direct-call fast paths add
+        // conditional arms which make the same values appear cross-block.
+        time("local slots before call protocol", || crate::local_slots::run(module));
         let helpers = runtime.manifest.functions.get("$fs_direct_target").is_some();
-        crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None)?;
+        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, helpers, None))?;
     }
     Ok(())
 }
@@ -1104,12 +1122,13 @@ fn table_link(module: &WatModule, bases: &BTreeMap<String, usize>) -> Result<Str
             continue;
         }
         let base = bases.get(name).context("unit table without runtime table")?;
+        let base=if module.unit_table_base.is_some(){"global.get $fs_unit_table_base".to_owned()}else{format!("i32.const {base}")};
         let _ = write!(
             link,
-            " table.size {name} i32.const {base} i32.ne if unreachable end
+            " table.size {name} {base} i32.ne if unreachable end
               ref.null {signature} i32.const {count} table.grow {name}
               i32.const -1 i32.eq if unreachable end
-              i32.const {base} i32.const 0 i32.const {count} table.init {name} {elements}
+              {base} i32.const 0 i32.const {count} table.init {name} {elements}
               elem.drop {elements} ",
             signature = table.signature,
             count = table.functions.len(),
@@ -1216,6 +1235,7 @@ fn finish_unit(
         });
     }
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
+    crate::timings::time("local slots", || crate::local_slots::run_final(&mut module));
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // Units of a runtime that marks calls (it then has the counting helpers).
     let counts = manifest.functions.get("$fs_call_enter").is_some();
@@ -1341,6 +1361,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }
     if coalescing {
         // A distinct policy family even when this input is ineligible: cache
         // lookup must not reparse source to decide eligibility. The actual
@@ -1766,14 +1787,16 @@ struct UnitText<'m> {
 
 /// Every `$` name a function's text would contain: what `identifiers`
 /// would find in it, without printing it.
-fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
-    fn add(name: &str, out: &mut BTreeSet<String>) {
+type FunctionNames = HashSet<String, foldhash::fast::RandomState>;
+
+fn function_names(function: &WatFunction, out: &mut FunctionNames) {
+    fn add(name: &str, out: &mut FunctionNames) {
         if name.starts_with('$') && !out.contains(name) {
             out.insert(name.to_owned());
         }
     }
-    fn names_in_type(ty: &T, out: &mut BTreeSet<String>) {
-        let signature = |signature: &tarnik_ast::Signature, out: &mut BTreeSet<String>| {
+    fn names_in_type(ty: &T, out: &mut FunctionNames) {
+        let signature = |signature: &tarnik_ast::Signature, out: &mut FunctionNames| {
             for (name, param) in &signature.params {
                 if let Some(name) = name {
                     add(name, out);
@@ -1812,7 +1835,7 @@ fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
             _ => {}
         }
     }
-    fn names_in_list(list: &[W], out: &mut BTreeSet<String>) {
+    fn names_in_list(list: &[W], out: &mut FunctionNames) {
         for instruction in list {
             match instruction {
                 W::Local { name, ty: local } => {
@@ -1877,7 +1900,7 @@ fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
                 }
                 W::RefNull(reference) | W::RefCast(reference) | W::RefTest(reference) => names_in_type(reference, out),
                 W::Log => add("$log", out),
-                W::Identifier(text) => identifiers(text, out),
+                W::Identifier(text) => { let mut raw = BTreeSet::new(); identifiers(text, &mut raw); out.extend(raw); },
                 W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
                     add(label, out);
                     names_in_list(&instructions.borrow(), out);
@@ -1985,6 +2008,7 @@ fn print_unit<'m>(
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     let mut code = String::new();
     for global in globals {
+        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_")) {continue;}
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
@@ -2004,7 +2028,7 @@ fn print_unit<'m>(
     let mut function_code = String::new();
     let mut referenced = BTreeSet::new();
     let encoding = crate::encode::enabled();
-    let mut named = BTreeSet::new();
+    let mut named = FunctionNames::default();
     for function in module.functions() {
         let name = format!("${}", function.name);
         // The unit's top-level code has the same name as the runtime's.
@@ -2038,9 +2062,9 @@ fn print_unit<'m>(
         if crate::encode::check() && text {
             let mut scanned = BTreeSet::new();
             identifiers(&function_code, &mut scanned);
-            ensure!(scanned == named, "unit function names differ from their text's");
+            ensure!(scanned.len() == named.len() && scanned.iter().all(|name| named.contains(name)), "unit function names differ from their text's");
         }
-        referenced.append(&mut named);
+        referenced.extend(named);
     } else {
         identifiers(&function_code, &mut referenced);
     }
@@ -2057,6 +2081,9 @@ fn print_unit<'m>(
     );
     let mut declared = Vec::new();
     for name in &referenced {
+        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base") {
+            writeln!(imports,"(import \"ferroscript:unit\" \"{}\" (global {name} i32))",&name[1..])?;
+        }
         if let Some(function) = manifest.functions.get(name) {
             if !defined_functions.contains(name) {
                 let _ = writeln!(
@@ -2219,7 +2246,8 @@ fn emit_unit(
                 .sum::<usize>()
                 >= RELEASE_INSTRUCTIONS;
         match crate::timings::time("encode", || {
-            crate::encode::encode(&printed.declarations, &printed.functions, &segments, release)
+            if text { crate::encode::encode(&printed.declarations, &printed.functions, &segments, release) }
+            else { crate::encode::encode_consuming_stream(&printed.declarations, &printed.functions, &segments, release) }
         }) {
             Ok(bytes) => wasm = Some(bytes),
             // Bodies freed in encoding cannot be printed.
@@ -2258,12 +2286,19 @@ fn emit_unit(
         }
         None => crate::timings::time("WAT to Wasm", || parse(&wat))?,
     };
+    // Binary-only diagnostics avoid printing a large WAT tree, and preserve
+    // invalid output for inspection before the embedder's validation rejects it.
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_WASM_DUMP") {
+        let path = std::path::Path::new(&directory)
+            .join(format!("unit-{:016x}.wasm", fnv(&wasm)));
+        std::fs::write(&path, &wasm).with_context(|| format!("writing {}", path.display()))?;
+    }
     Ok((wat, wasm))
 }
 
 /// Source compiled while a program runs: CreateDynamicFunction's kinds and
 /// PerformEval (docs/runtime-split.md).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DynamicKind {
     Function,
     Generator,
@@ -2318,6 +2353,7 @@ impl DynamicKind {
 }
 
 /// What a running program's link state contributes to a dynamic unit.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DynamicRequest {
     pub kind: DynamicKind,
     /// For direct eval: whether the caller is strict code, and whether its
@@ -2388,11 +2424,13 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
     let wanted: HashSet<u32> = names.iter().copied().collect();
     let mut readers: Vec<OperatorsReader<'_>> = Vec::new();
     let (mut imported, mut new_static, mut static_type) = (0_u32, None, None);
+    let mut globals=Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         match payload? {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import?;
+                    if matches!(import.ty,TypeRef::Global(_)) {globals.push(if import.module=="ferroscript:unit" {import.name.strip_prefix("fs_unit_data_").and_then(|offset|offset.parse::<u32>().ok())}else{None});}
                     if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
                         if import.name == "func/new_static_string" {
                             new_static = Some(imported);
@@ -2439,6 +2477,7 @@ fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
         while !reader.eof() {
             let op = match reader.read()? {
                 Operator::I32Const { value } => Op::Const(value as u32),
+                Operator::GlobalGet { global_index } => globals.get(global_index as usize).copied().flatten().map_or(Op::Other,Op::Const),
                 Operator::StructNew { struct_type_index } => Op::StructNew(struct_type_index),
                 Operator::Call { function_index } => Op::Call(function_index),
                 _ => Op::Other,
@@ -2514,6 +2553,17 @@ impl Runtime {
         &self,
         request: &DynamicRequest,
     ) -> std::result::Result<DynamicUnit, DynamicError> {
+        self.compile_dynamic_tracked(request,false,false).map(|compiled|compiled.unit)
+    }
+    pub(crate) fn compile_script_for_cache(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {
+        self.compile_dynamic_tracked(request,true,false)
+    }
+    pub(crate) fn independent_layout(&self)->(u32,usize) {
+        (((self.manifest.data_end as u64).div_ceil(65536)*65536) as u32,
+          self.manifest.tables.get("$fs_js_code_table").map_or(0,|table|table.functions.len()))
+    }
+    pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true)}
+    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
@@ -2575,7 +2625,7 @@ impl Runtime {
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
@@ -2584,7 +2634,7 @@ impl Runtime {
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track, relocatable).map_err(unsupported);
         }
         let source: std::borrow::Cow<'_, str> = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
@@ -2600,8 +2650,8 @@ impl Runtime {
             }
         };
         let mut interner = Interner::default();
-        let script = parse_source(&source, &mut interner)?;
-        crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
+        let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
+        crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
         // CreateDynamicFunction's source text names the function
         // `anonymous`, but the parsed function must not bind that name.
         let shown = match request.kind {
@@ -2620,7 +2670,9 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner).map_err(unsupported)
+        let result = compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported);
+        crate::timings::time("drop parsed source", || drop(script));
+        result
     }
 }
 
@@ -2681,11 +2733,15 @@ fn compile_dynamic_unit(
     unit: Unit<'_>,
     text: Text<'_>,
     interner: Interner,
-) -> Result<DynamicUnit> {
+    track:bool,
+    relocatable:bool,
+) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let manifest = &runtime.manifest;
     let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
     let baseline_globals = &runtime.baseline_globals;
+    if relocatable {translator.module.unit_data_base=Some(request.data_start as usize);translator.module.unit_table_base=Some(request.table_length);}
+    let lookups=track.then(||translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
         detach_runtime_bodies(module);
@@ -2714,6 +2770,13 @@ fn compile_dynamic_unit(
             &lowered
         }
     };
+    if track && request.kind==DynamicKind::Script {
+        time("static name prefix",|| {
+            for name in crate::lazy::script_static_names(script,&translator.interner) {
+                translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+            }
+        });
+    }
     translator.completion = Some(COMPLETION.into());
     // A scoped function's source is one function expression, evaluated
     // like direct eval code whose lexical environment is the host's chain
@@ -2753,6 +2816,14 @@ fn compile_dynamic_unit(
     // The property sites' cells follow the data: zeros the host writes with it.
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    // Dynamic scripts need the same body finalization as initial page units
+    // and lazy batches. Otherwise a later-loaded bundle bypasses outlining
+    // and final slot compaction even though it uses the same compiler.
+    time("function splitting", || crate::function_splitting::split(&mut module))?;
+    time("local slots", || crate::local_slots::run_final(&mut module));
+    time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    let counts = manifest.functions.get("$fs_call_enter").is_some();
+    time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     let data_start = request.data_start as usize;
     let names: Vec<(u32, Vec<u8>)> = module
         .data
@@ -2771,7 +2842,8 @@ fn compile_dynamic_unit(
         .keys()
         .map(|name| (name.clone(), request.table_length))
         .collect();
-    let link = table_link(&module, &bases)?;
+    let mut link = table_link(&module, &bases)?;
+    for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
     // The host may run one instance again for the same source, so link only
     // once, and keep a running evaluation's context if the same instance is
     // entered recursively.
@@ -2843,8 +2915,17 @@ fn compile_dynamic_unit(
     ))));
     module.add_function(entry);
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
-    let wasm = crate::wasm_names::prune(wasm)?;
-    Ok(DynamicUnit { wasm, data, names })
+    let wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
+    time("drop unit trees", || { drop(module); drop(translator); });
+    let dependencies=lookups.map(|lookups| {
+        let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
+        offsets.into_iter().filter_map(|offset| {
+            let offset=u32::try_from(offset).ok()?;
+            let at=request.names.binary_search_by_key(&offset,|(at,_)|*at).ok()?;
+            Some(request.names[at].clone())
+        }).collect()
+    }).unwrap_or_default();
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names},dependencies})
 }
 
 impl Runtime {
@@ -3030,14 +3111,14 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         ]);
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer };
-    let (mut module, site_functions, _) = unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy)?;
-    jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
+    let (mut module, site_functions, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy))?;
+    time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
     // Scalar argument lowering moves these bodies into fs_scalar_body_* and
     // leaves adapters under the original names. Install the sites first,
     // as finish_unit does, so the implementation keeps the same cache cells.
-    lower_tables(&mut module, runtime, request.table_length)?;
+    time("lazy tables and call protocol", || lower_tables(&mut module, runtime, request.table_length))?;
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len())?;
     }
@@ -3058,6 +3139,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
     time("function splitting", || crate::function_splitting::split(&mut module))?;
+    time("local slots", || crate::local_slots::run_final(&mut module));
     time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
@@ -3089,8 +3171,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     entry.add_instruction(W::Identifier(crate::allocator::flat_body(&linking)));
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
-    let (_, wasm) = emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic)?;
-    let wasm = crate::wasm_names::prune(wasm)?;
+    let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic))?;
+    let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     if let Some(((names, sites), stats)) = record_census {
         match crate::global_records::reader_wasm_stats(&wasm) {
             Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
@@ -3286,7 +3368,8 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
             "runtime-v{VERSION}-{}-{:03x}{current}{}",
             variant.name(),
             option_bits(options),
-            if crate::wasm_names::keep_all() { "-names" } else { "" }
+            format!("{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
+                if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()})
         ),
         owner,
         current,
@@ -4049,6 +4132,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use crate::embedding::Host as _;
     use super::*;
 
     #[test]
@@ -4122,7 +4206,7 @@ mod tests {
                 let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
                 assert_eq!(run.call(&mut store, ()).unwrap(), 0);
                 assert_eq!(store.data().stdout, b"coalesced ok\n");
-                let state = store.data().dynamic.as_ref().unwrap();
+                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
                 let requests = if overlapping { 2 } else { 1 };
                 assert_eq!((state.lazy_native_hits, state.lazy_translation_attempts),
                     if visit == 0 { (0, requests) } else { (requests, 0) }, "cold compilation then true fresh-store native reuse");
@@ -4207,7 +4291,7 @@ mod tests {
                     let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
                     assert_eq!(run.call(&mut store, ()).unwrap(), 0);
                     assert_eq!(store.data().stdout, expected);
-                    let state = store.data().dynamic.as_ref().unwrap();
+                    let state = store.data().embedded.dynamic.as_ref().unwrap();
                     if visit != 0 {
                         assert!(state.lazy_native_hits > 0);
                         assert_eq!(state.lazy_translation_attempts, 0, "learned batches survive bootstrap tier/config");
@@ -4292,7 +4376,7 @@ mod tests {
             let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
             assert_eq!(run.call(&mut store, ()).unwrap(), 0);
             assert_eq!(store.data().stdout, b"descriptor views ok\n");
-            let state = store.data().dynamic.as_ref().unwrap();
+            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
             if stage == "replay" {
                 assert!(state.lazy_native_hits > 0); assert_eq!(state.lazy_translation_attempts, 0);
             } else {
@@ -4460,7 +4544,7 @@ mod tests {
                     let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
                     assert_eq!(result.unwrap(), 0, "{options:?}, visit={visit}");
                     assert_eq!(store.data().stdout, expected.as_bytes());
-                    let state = store.data().dynamic.as_ref().unwrap();
+                    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
                     if visit == 0 {
                         assert!(state.lazy_translation_attempts > 0, "exercise cold body compilation");
                     } else {

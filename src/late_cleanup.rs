@@ -87,6 +87,7 @@ fn install_function_at(module: &mut WatModule) -> bool {
 /// `ref.null any; call $new_function; i32.const s; i32.const t; call
 /// $fs_function_with_site` becomes `i32.const s; i32.const t; call
 /// $fs_new_function_at`.
+#[cfg(test)]
 fn use_function_at(list: &mut InstructionsList) -> usize {
     let mut rewritten = 0;
     let mut out = Vec::with_capacity(list.len());
@@ -166,6 +167,7 @@ fn install_scalar_call_entries(module: &mut WatModule) -> bool {
 /// Replace the padding before `call $fs_call_scalar` with a call of the
 /// entry for the arity: `(4 - N)` null slots, `i32.const N` and a null
 /// metadata.
+#[cfg(test)]
 fn use_scalar_call_entries(list: &mut InstructionsList) -> usize {
     let mut rewritten = 0;
     let mut out = Vec::with_capacity(list.len());
@@ -200,6 +202,33 @@ fn padded_arity(before: &[W]) -> Option<i32> {
         .iter()
         .all(|instruction| *instruction == W::RefNull(WasmType::Anyref))
         .then_some(arity)
+}
+
+/// The two call-pattern rewrites have disjoint terminal calls. Visit each
+/// child once and reuse one output vector instead of rebuilding every list
+/// separately for each pattern.
+fn cleanup_calls(list: &mut InstructionsList, scalar: bool, function_at: bool) -> (usize, usize) {
+    let mut counts = (0,0);
+    let mut output = Vec::with_capacity(list.len());
+    for instruction in std::mem::take(list) {
+        if scalar && matches!(&instruction, W::Call(name) if name == "$fs_call_scalar") {
+            if let Some(arity) = padded_arity(&output) {
+                output.truncate(output.len() - (4 - arity as usize) - 2);
+                output.push(W::call(format!("${}", scalar_call_name(arity)))); counts.0 += 1; continue;
+            }
+        }
+        if function_at && matches!(&instruction, W::Call(name) if name == "$fs_function_with_site") {
+            if let [.., W::RefNull(WasmType::Anyref), W::Call(create), W::I32Const(_), W::I32Const(_)] = output.as_slice() {
+                if create == "$new_function" {
+                    let at=output.len()-4; output.drain(at..at+2);
+                    output.push(W::call(format!("${FUNCTION_AT}"))); counts.1 += 1; continue;
+                }
+            }
+        }
+        for_each_list(&instruction, |child| { let nested=cleanup_calls(child,scalar,function_at); counts.0+=nested.0; counts.1+=nested.1; });
+        output.push(instruction);
+    }
+    *list=output; counts
 }
 
 /// The runtime's markers must stay empty for units to drop their calls.
@@ -246,12 +275,9 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         if remove_unused_new_target(function) {
             stats.new_target += 1;
         }
-        if scalar_entries && !function.name.starts_with("fs_call_scalar") {
-            stats.scalar_calls += use_scalar_call_entries(&mut function.body.borrow_mut());
-        }
-        if function_at && function.name != FUNCTION_AT {
-            stats.function_creations += use_function_at(&mut function.body.borrow_mut());
-        }
+        let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
+        stats.scalar_calls += calls.0;
+        stats.function_creations += calls.1;
     }
     module.globals = globals;
     module.types = types;
@@ -452,4 +478,20 @@ fn remove_unused_new_target(function: &mut WatFunction) -> bool {
     }
     body.drain(at..at + 3);
     true
+}
+
+#[cfg(test)]
+mod fused_tests {
+    use super::*;
+    #[test]
+    fn combined_call_cleanup_matches_ordered_passes() {
+        let mut body=vec![W::RefNull(WasmType::Anyref),W::RefNull(WasmType::Anyref),W::call("$new_function"),W::I32Const(1),W::I32Const(2),W::call("$fs_function_with_site")];
+        body.extend((0..6).map(|_|W::RefNull(WasmType::Anyref)));
+        body.extend([W::I32Const(0),W::RefNull(WasmType::Anyref),W::call("$fs_call_scalar")]);
+        body.push(W::r#if(body.clone(),Some(vec![W::Nop])));
+        let mut reference=tarnik_ast::deep_clone_instructions(&body);
+        let counts=(use_scalar_call_entries(&mut reference),use_function_at(&mut reference));
+        assert_eq!(cleanup_calls(&mut body,true,true),counts);
+        assert_eq!(body,reference);
+    }
 }

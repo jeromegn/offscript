@@ -15,17 +15,17 @@ pub(crate) struct Host {
     pub stream_output: bool,
     pub import_calls: u64,
     pub setup_time: std::time::Duration,
-    /// Link state for source compiled while the program runs.
-    pub dynamic: Option<Box<crate::dynamic::State>>,
-    pub weak: std::sync::Arc<WeakDeaths>,
+    pub embedded: crate::embedding::State,
     /// SharedArrayBuffer support (docs/atomics.md); empty until used.
     pub shared: crate::shared_memory::State,
     /// Test262's `$262.agent` (src/test262_agents.rs).
     pub agent: Option<crate::test262_agents::Role>,
-    /// The named time zones a program's Temporal objects use (src/temporal.rs).
-    pub temporal: Option<Box<crate::temporal::Zones>>,
-    /// The Intl payload found by the last `data_len` (src/intl.rs).
-    pub intl_payload: Option<ferroscript_intl_host::Payload>,
+}
+
+impl crate::embedding::Host for Host {
+    fn ferroscript(&self) -> &crate::embedding::State { &self.embedded }
+    fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
+    fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
 }
 
 /// Which sentinels the collector has swept, for weak collections and
@@ -39,6 +39,7 @@ pub(crate) struct Host {
 /// sentinels, and the guest drains one each time it creates one.
 #[derive(Default)]
 pub(crate) struct WeakDeaths {
+    retained: std::sync::atomic::AtomicUsize,
     slots: std::sync::Mutex<Vec<u32>>,
     /// Cells by kind: 1 plus the realm that registered them, so one realm's
     /// poll never takes another's.
@@ -50,6 +51,11 @@ pub(crate) struct WeakDeaths {
 }
 
 impl WeakDeaths {
+    pub(crate) fn reserve(&self, limit: usize) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.retained.fetch_update(Relaxed, Relaxed, |n| (n < limit).then(|| n + 1)).is_ok()
+    }
+
     /// A queued weak collection slot, if any. The count makes the usual
     /// empty answer a single atomic load.
     pub(crate) fn pop_slot(&self) -> Option<u32> {
@@ -59,6 +65,7 @@ impl WeakDeaths {
         }
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let slot = slots.pop();
+        if slot.is_some() { self.retained.fetch_sub(1, Relaxed); }
         self.queued_slots.store(slots.len(), Relaxed);
         slot
     }
@@ -75,6 +82,7 @@ impl WeakDeaths {
         let cell = cells.get_mut(&kind)?.pop().map(|std::cmp::Reverse((_, id))| id);
         if cell.is_some() {
             self.queued_cells.fetch_sub(1, SeqCst);
+            self.retained.fetch_sub(1, Relaxed);
         }
         cell
     }

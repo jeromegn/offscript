@@ -88,11 +88,13 @@ pub struct LazyOptions {
     pub min_bytes: usize,
     /// Starts (line, column) of functions to keep eager, from a profile.
     pub eager: Option<Arc<HashSet<(u32, u32)>>>,
+    /// Initial scripts to compile eagerly (for host-provided setup code).
+    pub eager_prefix: usize,
 }
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None }
+        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None, eager_prefix: 0 }
     }
 }
 
@@ -109,6 +111,7 @@ impl LazyOptions {
         if let Some(bytes) = number("FERROSCRIPT_LAZY_MIN_BYTES") {
             options.min_bytes = bytes;
         }
+        if let Some(count) = number("FERROSCRIPT_LAZY_EAGER_PREFIX") { options.eager_prefix=count; }
         if let Some(path) = std::env::var_os("FERROSCRIPT_LAZY_EAGER") {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.to_string_lossy()))?;
             let mut eager = HashSet::new();
@@ -299,6 +302,15 @@ fn needs_eager_bindings<N: VisitWith>(node: &N) -> bool {
 
 /// Collect captures and static names in one walk, including nested bodies.
 /// Property names are not captures; string values are neither kind of name.
+/// Static names get a deterministic prefix before variable literal payloads.
+/// This keeps an unrelated bootstrap value from moving later scripts' keys.
+pub(crate) fn script_static_names(node:&boa_ast::Script,interner:&Interner)->Vec<Sym> {
+    let mut identifiers=HashSet::new();let mut names=HashSet::new();
+    collect_names(node,&mut identifiers,&mut names);
+    let mut names:Vec<_>=names.into_iter().collect();
+    names.sort_unstable_by(|a,b|interner.resolve_expect(*a).utf16().cmp(interner.resolve_expect(*b).utf16()));names
+}
+
 fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>) {
     struct Collect<'a> {
         identifiers: &'a mut HashSet<Sym>,
@@ -617,6 +629,7 @@ pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, 
     for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
         let nested = jawsm::global_names::nested_bindings(script);
         selection.nested.push(nested.is_some());
+        if index < options.eager_prefix { continue; }
         let mut visitor = SelectVisitor {
             select: Select {
                 script: index as u32,
@@ -2192,7 +2205,8 @@ mod tests {
         let after = std::mem::size_of::<super::Program>();
         eprintln!("lazy-coalesce layout: Program {before}->{after} B; LazyOptions {} B", std::mem::size_of::<super::LazyOptions>());
         assert!(after <= before + std::mem::align_of::<super::Program>());
-        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 3 * std::mem::size_of::<usize>());
+        // The embedding API also retains the eager setup-script prefix.
+        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 4 * std::mem::size_of::<usize>());
     }
 
     #[test]
@@ -2365,6 +2379,23 @@ mod tests {
     }
 
     #[test]
+    fn eager_script_prefix_keeps_page_state_and_lazy_identity_separate() {
+        let scripts=["var bridgeCell={value:1}; function bridgeValue(){return bridgeCell.value;}",
+            "function pageHandler(){return bridgeValue();}","bridgeCell.value=42; print(pageHandler());"];
+        let options=crate::JavascriptOptions::default();
+        let lazy=super::LazyOptions {eager_prefix:1,batch_bytes:1024,..Default::default()};
+        let artifact=crate::units::on_compiler_thread(||crate::units::runtime(Variant::Script,options)?.compile_page_lazy(&scripts,&lazy)).unwrap();
+        let program=artifact.lazy_program.as_ref().unwrap();
+        assert!(program.functions()>0);
+        assert!(program.functions_iter().all(|f|f.candidate.script>=1));
+        assert_ne!(crate::units::lazy_key(Variant::Script,&scripts,options,&lazy),
+            crate::units::lazy_key(Variant::Script,&scripts,options,&super::LazyOptions::default()));
+        let (store,_,result)=testing::start(options,&artifact.wasm,true);
+        assert_eq!(result.unwrap(),0);
+        assert_eq!(store.data().stdout,b"42\n");
+    }
+
+    #[test]
     fn shared_lazy_stubs_preserve_duplicate_script_sites() {
         let source = include_str!("../tests/js/lazy-shared-source-sites.js");
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions {
@@ -2480,7 +2511,7 @@ mod tests {
                 let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
                 entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 assert_eq!(store.data().stdout, if reverse { b"42\n41\n6\n6\n" } else { b"41\n42\n6\n6\n" });
-                let state = store.data().dynamic.as_ref().unwrap();
+                let state = store.data().embedded.dynamic.as_ref().unwrap();
                 assert_eq!(state.lazy_native_hits, if learned { 2 } else { 0 }, "reverse={reverse}, learned={learned}");
                 assert_eq!(state.lazy_translation_attempts, if learned { 0 } else { 2 }, "reverse={reverse}, learned={learned}");
             }

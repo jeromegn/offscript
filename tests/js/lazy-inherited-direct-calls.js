@@ -57,4 +57,17 @@ Object.defineProperty(globalThis, 'accessorTarget', {
 inheritedCheck(callAccessorTarget(2), 12, 'getter result scope survives rebinding');
 inheritedCheck(accessorGets, 1, 'callee getter runs once');
 inheritedCheck(callAccessorTarget(2), 22, 'next call sees getter replacement');
+// A unit's own call graph must still honor imported runtime functions that
+// reenter JavaScript and observe the current receiver/argument protocol.
+function importedStrictReceiver() { 'use strict'; return this; }
+function importedReflectCall(receiver) { return Reflect.apply(importedStrictReceiver, receiver, [1, 2]); }
+function importedArrayCall(receiver) { return [1, 2].map(importedStrictReceiver, receiver)[1]; }
+function importedApplyCall(receiver) { return importedStrictReceiver.apply(receiver, []); }
+var importedReceiver = { label: 'unit receiver' };
+for (var importedIteration = 0; importedIteration < 3; importedIteration++) {
+  inheritedCheck(importedReflectCall(importedReceiver), importedReceiver, 'Reflect.apply receiver through import');
+  inheritedCheck(importedArrayCall(importedReceiver), importedReceiver, 'Array.map receiver through import');
+  inheritedCheck(importedApplyCall(undefined), undefined, 'Function.apply strict undefined through import');
+  inheritedCheck(inheritedReceivers(), true, 'receiver protocol restored after imports');
+}
 print('inherited direct calls ok');

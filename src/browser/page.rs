@@ -1,0 +1,181 @@
+//! Browser page target. Only JSON bridges are imported; browser capabilities
+//! remain with the embedder, never the command-line loader or WASI.
+use anyhow::Result;
+use jawsm::WasmTranslator;
+use tarnik_ast::{Global, Signature, WasmType as T, WatFunction, WatInstruction as W};
+use crate::ecmascript::raw;
+
+// Immutable host-provided bindings: configured once before the browser runtime
+// is built. Only their code/metadata is shared; init runs in each fresh store.
+static BINDINGS: std::sync::OnceLock<Vec<&'static str>>=std::sync::OnceLock::new();
+pub fn configure_bindings(sources: &[&'static str]) -> Result<()> {
+    let configured=BINDINGS.get_or_init(||sources.to_vec());
+    anyhow::ensure!(configured==sources,"browser bindings changed within one compiler process");
+    Ok(())
+}
+pub(crate) fn bindings() -> &'static [&'static str] { BINDINGS.get().map_or(&[],|v|v.as_slice()) }
+pub(crate) fn binding_source(source:&str) -> bool { bindings().iter().any(|s|s.len()==source.len() && *s==source) }
+pub(crate) fn binding_key() -> String {
+    use sha2::Digest;
+    if bindings().is_empty(){return String::new();}
+    let mut hash=sha2::Sha256::new();
+    for source in bindings(){hash.update((source.len() as u64).to_le_bytes());hash.update(source.as_bytes());}
+    format!("-bindings{:x}",hash.finalize())
+}
+
+pub struct Compilation {
+    pub runtime: std::sync::Arc<[u8]>,
+    pub unit: crate::Artifact,
+    pub phases: Vec<crate::timings::Measurement>,
+}
+/// Transfer deferred bodies between trusted compiler processes of the same
+/// build. This is compiler metadata, not a stable application/file format.
+pub fn deferred_descriptors(artifact: &crate::Artifact) -> Option<Vec<u8>> {
+    artifact.lazy_program.as_ref().map(|program| crate::lazy::encode(program))
+}
+
+/// Adopt the output of a trusted compiler worker. Register the actual source
+/// text before decoding descriptors and reject source/key collisions with live
+/// programs. Executable native artifacts must be authenticated by the host.
+pub fn restore_artifact(wasm: Vec<u8>, descriptors: Option<&[u8]>, sources: &[&str]) -> Result<crate::Artifact> {
+    let mut page_sources = sources.to_vec();
+    page_sources.push("__fsDrain();");
+    for source in bindings().iter().copied().chain(page_sources.iter().copied()) {
+        crate::script_sources::register(source);
+    }
+    let lazy_program = descriptors.map(|bytes| {
+        let program = crate::lazy::decode(bytes).ok_or_else(|| anyhow::anyhow!("Invalid deferred page descriptors"))?;
+        anyhow::ensure!(program.matches_sources(&page_sources), "Deferred page sources changed");
+        crate::lazy::register_verified(program).ok_or_else(|| anyhow::anyhow!("Deferred page identity collision"))
+    }).transpose()?;
+    Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm, lazy_program })
+}
+/// Initial classic scripts share one lazy namespace and one global realm.
+/// Additional scripts can be linked eagerly through `embedding::compile_script_unit`.
+pub fn compile(scripts: &[&str]) -> Result<Compilation> {
+    compile_with_options(scripts,&crate::lazy::LazyOptions::from_env()?)
+}
+pub fn compile_with_options(scripts: &[&str], lazy: &crate::lazy::LazyOptions) -> Result<Compilation> {
+    compile_mode(scripts, Some(lazy))
+}
+/// Compile all initial function bodies without running page code. Dynamic
+/// scripts can still link later into the same fresh document realm.
+pub fn compile_eager(scripts: &[&str]) -> Result<Compilation> {
+    compile_mode(scripts, None)
+}
+fn compile_mode(scripts: &[&str], lazy: Option<&crate::lazy::LazyOptions>) -> Result<Compilation> {
+    BINDINGS.get_or_init(Vec::new);
+    static RUNTIME:std::sync::OnceLock<std::sync::Arc<[u8]>>=std::sync::OnceLock::new();
+    crate::units::on_compiler_thread(|| {
+        let (result, phases) = crate::timings::capture(|| {
+            let runtime = crate::units::runtime(crate::units::Variant::Browser, Default::default())?;
+            let unit = match lazy {Some(lazy)=>runtime.compile_page_lazy(scripts, lazy)?,None=>runtime.compile_page(scripts)?};
+            Ok::<_, anyhow::Error>((RUNTIME.get_or_init(||std::sync::Arc::from(runtime.wasm.as_slice())).clone(), unit))
+        });
+        let (runtime, unit) = result?;
+        Ok(Compilation { runtime, unit, phases })
+    })
+}
+
+#[cfg(test)]
+mod transport_tests {
+    #[test]
+    fn deferred_page_roundtrip_rejects_changed_sources() {
+        let sources = ["function workerTransportValue(n){ return n + 42; } globalThis.workerTransport = workerTransportValue;"];
+        let compiled = super::compile_with_options(&sources, &crate::lazy::LazyOptions::default()).unwrap();
+        let descriptors = super::deferred_descriptors(&compiled.unit).expect("lazy owner");
+        let restored = super::restore_artifact(compiled.unit.wasm.clone(), Some(&descriptors), &sources).unwrap();
+        assert_eq!(restored.wasm, compiled.unit.wasm);
+        assert_eq!(super::deferred_descriptors(&restored).unwrap(), descriptors);
+        assert!(super::restore_artifact(Vec::new(), Some(&descriptors), &["different source"]).is_err());
+        assert!(super::restore_artifact(Vec::new(), Some(b"invalid"), &sources).is_err());
+        assert!(super::restore_artifact(Vec::new(), None, &sources).unwrap().lazy_program.is_none());
+    }
+}
+
+pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
+    super::install_boundary(translator)?;
+    let m = &mut translator.module;
+    // Reused 64 KiB request/reply slots; inbound buffers grow only on demand.
+    // Codecs allocate guest strings, never a host pointer into a GC object.
+    const REPLY: i32 = 65536;
+    const STAGING: i32 = 65536 + REPLY;
+    for name in ["bp_inbound", "bp_inbound_capacity"] {
+        m.globals.insert(format!("${name}"),Global{name:format!("${name}"),ty:T::I32,mutable:true,init:vec![W::i32_const(0)]});
+    }
+    let mut setup = WatFunction::new("bp_install");
+    for (name, namespace, entry, console) in [
+        ("__ferroDocument", "bowser_document_v1", "call", false),
+        ("__ferroIo", "bowser_page_io_v1", "call", false),
+        ("__bowserConsole", "bowser_document_v1", "console", true),
+    ] {
+        let internal = format!("bp_host_{name}");
+        m.add_import(namespace, entry, T::Func {
+            name: Some(format!("${internal}")),
+            signature: Box::new(Signature {
+                params: vec![(None,T::I32); if console {2} else {4}],
+                result: if console {None} else {Some(T::I32)},
+            }),
+        });
+        let body = if console {
+            format!("global.get $br_memory local.get $n call ${internal} ref.null any")
+        } else {
+            format!("global.get $br_memory local.get $n global.get $br_memory i32.const 65536 i32.add i32.const {REPLY} call ${internal} local.set $n global.get $br_memory i32.const 65536 i32.add local.get $n call $br_decode")
+        };
+        let target = format!("bp_js_{name}");
+        raw(m, &target, &[
+            ("$scope",T::r#ref("$Scope")),("$this",T::Anyref),
+            ("$arguments",T::r#ref("$JSArgs")),("$meta",T::Anyref),
+        ],Some(T::Anyref),&[("$n",T::I32)], &format!(
+            "local.get $arguments i32.const 0 call $get_arguments_element global.get $br_memory call $br_encode local.set $n {body}"));
+        let key = super::data(m,name);
+        setup.add_instructions(vec![
+            W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope")), W::i32_const(key as i32),
+            W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope")), W::ref_func(format!("${target}")),
+            W::ref_null_any(),W::call("$new_function"),W::i32_const(1),W::call("$declare_variable"),
+        ]);
+    }
+    m.add_function(setup);
+    super::trusted_types::install(m)?;
+    raw(m,"page_init",&[],Some(T::I32),&[],&format!(
+        "global.get $br_memory i32.eqz if i32.const 0 i32.const 0 i32.const 4 i32.const {STAGING} call $cabi_realloc global.set $br_memory call $bp_install end i32.const 0"));
+    if !bindings().is_empty() {
+        m.get_function_mut("install_globals").unwrap().add_instructions(vec![W::call("$page_init"),W::drop()]);
+    }
+    raw(m,"page_alloc",&[("$n",T::I32)],Some(T::I32),&[],
+        "local.get $n i32.const 8388609 i32.gt_u if i32.const 0 return end
+         local.get $n global.get $bp_inbound_capacity i32.gt_u if
+           global.get $bp_inbound global.get $bp_inbound_capacity i32.const 4 local.get $n call $cabi_realloc global.set $bp_inbound
+           local.get $n global.set $bp_inbound_capacity
+         end global.get $bp_inbound");
+    raw(m,"page_free",&[("$ptr",T::I32)],None,&[],"");
+    raw(m,"page_set_eval_allowed",&[("$allow",T::I32)],None,&[],"local.get $allow global.set $bp_eval_allowed");
+    raw(m,"page_heap_stats",&[],Some(T::I64),&[],"i64.const 0");
+    for name in ["page_compile","page_import_bytecode","page_import_complete"] {
+        raw(m,name,&[("$p",T::I32),("$n",T::I32)],Some(T::I32),&[],"i32.const -1");
+    }
+    raw(m,"page_execute",&[],Some(T::I32),&[],"i32.const -1");
+    for (name,callback,args) in [
+        ("page_event","__ferroDispatch",true),
+        ("page_complete","__ferroComplete",true),
+        ("page_jobs","__ferroJobs",false),
+    ] {
+        let key = super::data(m, callback);
+        let params = if args {vec![("$p",T::I32),("$n",T::I32)]} else {vec![]};
+        raw(m,name,&params,Some(T::I32),&[("$error",T::Anyref),("$status",T::I32)],"i32.const 0");
+        let arguments = if args {"local.get $p local.get $n call $br_decode call $create_arguments_1"}else{"call $create_arguments_0"};
+        let result = if name == "page_event" { "call $ToInt32 local.set $status" } else { "drop" };
+        let body=format!("global.get $global_scope ref.as_non_null i32.const {key} call $get_variable ref.null any {arguments} ref.null any call $call_function {result}");
+        m.get_function_mut(name).unwrap().set_body(vec![
+            W::r#try(vec![W::Identifier(crate::allocator::flat_body(&body))],vec![("$JSException".into(),vec![
+                W::local_set("$error"),W::local_get("$error"),W::i32_const(10),W::call("$fs_http_log_value"),W::i32_const(-1),W::r#return()
+            ])],None),W::local_get("$status"),
+        ]);
+    }
+    for name in ["page_init","page_alloc","page_free","page_set_eval_allowed","page_compile","page_import_bytecode","page_execute","page_event","page_complete","page_import_complete","page_jobs","page_heap_stats"] {
+        m.add_export(name,"func",format!("${name}"));
+    }
+    // Keep this state distinct from the standalone app target's root handle.
+    m.globals.insert("$bp_version".into(),Global{name:"$bp_version".into(),ty:T::I32,mutable:false,init:vec![W::i32_const(1)]});
+    Ok(())
+}

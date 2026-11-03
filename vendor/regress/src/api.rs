@@ -434,6 +434,15 @@ impl Regex {
     }
 
     /// Searches `text` to find the first match.
+    pub fn program_size(&self)->usize {self.cr.insns.len()*core::mem::size_of::<crate::insn::Insn>()+self.cr.brackets.iter().map(|b|core::mem::size_of_val(b.cps.intervals())).sum::<usize>()+self.cr.group_names.iter().map(|n|n.len()).sum::<usize>()}
+
+    /// Search with a shared instruction budget, including nested assertions and backtracking.
+    /// `Err(())` means the budget was exhausted, rather than a non-match.
+    #[cfg(feature = "std")]
+    pub fn find_with_limit(&self, text: &str, steps: usize) -> Result<Option<Match>, ()> {
+        crate::budget::run(steps, || self.find(text))
+    }
+
     pub fn find(&self, text: &str) -> Option<Match> {
         self.find_iter(text).next()
     }

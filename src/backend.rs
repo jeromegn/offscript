@@ -290,8 +290,9 @@ pub(crate) fn start_runtime_scripts(
     sources: &[&str],
     forwarding: bool,
     scalar_arguments: bool,
+    legacy_timers: bool,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, Some(true), Some(true), |_, _| {}, None)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, true, true, Some(true), Some(true), |_, _| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -436,7 +437,7 @@ fn start_scripts_options(
     // Index zero is the backend's prelude. Every other script that is not a
     // runtime source reports its own text from Function.prototype.toString.
     let retained: Vec<bool> = std::iter::once(false)
-        .chain(sources.iter().map(|source| !is_runtime_source(source)))
+        .chain(sources.iter().map(|source| !is_runtime_source(source) && !(runtime && crate::browser::page::binding_source(source))))
         .collect();
     let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied())
@@ -666,6 +667,27 @@ pub(crate) fn finish_with_partition(
     mut partition: Partition<'_>,
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
 ) -> Result<crate::Artifact> {
+    finish_partition(translator, options, partition, finish, None)
+}
+
+/// Native browser lowering supplies a small WAT fragment after shared passes.
+/// Other targets retain the direct binary encoder.
+pub(crate) fn finish_with_wat(
+    translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+    mut text: impl FnMut(&mut String) -> Result<()>,
+) -> Result<crate::Artifact> {
+    finish_partition(translator, options, Partition::Whole, finish, Some(&mut text))
+}
+
+fn finish_partition(
+    mut translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    mut partition: Partition<'_>,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+    mut text_hook: Option<&mut dyn FnMut(&mut String) -> Result<()>>,
+) -> Result<crate::Artifact> {
     translator.exit_function();
     let scope_type = WasmType::Ref("$Scope".into(), Nullable::False);
     let init = translator.module.get_function_mut("init").unwrap();
@@ -847,6 +869,7 @@ pub(crate) fn finish_with_partition(
         && module.get_function("fs_call_scalar").is_some())
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
+    time("local slots before call protocol", || crate::local_slots::run(&mut module));
     // Code indices are final: mark closures that need no call protocol.
     let call_protocol_stats = function_table_stats
         .is_some()
@@ -886,6 +909,7 @@ pub(crate) fn finish_with_partition(
         // Units drop calls to the markers without seeing their bodies.
         crate::late_cleanup::check_markers(&module)?;
     }
+    time("local slots", || crate::local_slots::run_final(&mut module));
     let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // After every pass that adds or moves code (docs/call-protocol.md).
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));
@@ -934,7 +958,7 @@ pub(crate) fn finish_with_partition(
     }
     // Encoded from the syntax trees, unless that fails (`encode`) or text
     // is wanted anyway.
-    let encoded = if crate::encode::enabled() {
+    let encoded = if text_hook.is_none() && crate::encode::enabled() {
         match time("encode module", || crate::encode::module(&module)) {
             Ok(wasm) => Some(wasm),
             Err(error) => {
@@ -1018,6 +1042,7 @@ pub(crate) fn finish_with_partition(
         ));
         wat.insert_str(0, &header.concat());
     }
+    if let Some(hook) = text_hook.as_mut() { hook(&mut wat)?; }
     let wasm = match encoded {
         Some(wasm) => {
             if crate::encode::check() {

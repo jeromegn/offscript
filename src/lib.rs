@@ -5,9 +5,12 @@ mod allocator;
 mod array_storage;
 mod arrays;
 mod backend;
+pub mod browser;
 mod benchmark;
 mod binding_report;
 mod bindings;
+mod instruction_facts;
+mod function_pipeline;
 mod environments;
 mod bounds;
 mod buffers;
@@ -25,6 +28,7 @@ mod dynamic;
 mod module_units;
 pub mod module_bundle;
 mod ecmascript;
+pub mod embedding;
 mod element_reads;
 mod empty_arguments;
 mod encode;
@@ -33,6 +37,7 @@ mod feature_use;
 mod frontend;
 mod function_probe;
 mod function_splitting;
+mod local_slots;
 mod function_tables;
 mod host;
 mod intl;
@@ -55,6 +60,7 @@ mod musl_math_tables;
 pub mod native_allocator;
 mod numeric_helpers;
 mod numeric_locals;
+mod parallel;
 mod quickjs;
 mod realms;
 mod engines;
@@ -130,7 +136,7 @@ pub fn compile_javascript(source: &str) -> Result<Artifact> {
 
 /// Controls the generic compiler's optimization passes; disabling them permits A/B
 /// comparisons with the same runtime and correctness fixes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JavascriptOptions {
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
@@ -162,7 +168,7 @@ pub struct JavascriptOptions {
 
 /// Whether a compiled program carries an embedded engine (the regex engine,
 /// docs/regexp-elision.md, or the Unicode normalizer, docs/string-normalize.md).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EngineLinking {
     /// Link it unless the program provably cannot reach it.
     #[default]

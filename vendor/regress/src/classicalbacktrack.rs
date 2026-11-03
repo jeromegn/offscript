@@ -499,6 +499,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         _dir: Dir,
     ) -> bool {
         loop {
+            #[cfg(feature = "std")]
+            if !crate::budget::step() { return false; }
             // We always have a single Exhausted instruction backstopping our stack,
             // so we do not need to check for empty bts.
             debug_assert!(!self.bts.is_empty(), "Backtrack stack should not be empty");
@@ -631,6 +633,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         mut pos: Input::Position,
         dir: Dir,
     ) -> Option<Input::Position> {
+        #[cfg(feature = "std")]
+        if !crate::budget::step() { self.bts.truncate(1); return None; }
         debug_assert!(
             self.bts.len() == 1,
             "Should be only initial exhausted backtrack insn"
@@ -642,6 +646,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // to.
         #[allow(clippy::never_loop)]
         'nextinsn: loop {
+            #[cfg(feature = "std")]
+            if !crate::budget::step() { self.bts.truncate(1); return None; }
             'backtrack: loop {
                 // Helper macro to either increment ip and go to the next insn, or backtrack.
                 macro_rules! next_or_bt {

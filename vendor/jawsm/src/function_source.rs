@@ -345,15 +345,18 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
     drop(offsets);
     if existing.is_none() { module._add_data_raw(base, blob); } else { drop(blob); }
     let keys = module.function_keys();
+    let relocation_base=module.unit_data_base;
+    let relocatable=relocation_base.is_some();
+    if relocatable {for word in &words {let _=module.source_word(word*4);}}
     let mut cursor = module.cursor();
     for key in keys.into_iter().skip(table.runtime_functions) {
         cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
-        patch(&mut cursor, &words)?;
+        patch(&mut cursor, &words, relocation_base)?;
     }
     Ok(shared)
 }
 
-fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32]) -> Result<(), String> {
+fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32], relocation_base:Option<usize>) -> Result<(), String> {
     while let Some(instruction) = cursor.next() {
         let position = cursor.current_position();
         if matches!(&instruction, W::Call(name) if name == SITE_CALL) {
@@ -364,7 +367,7 @@ fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32]) -> Result<(), Strin
                     let word = words
                         .get(!placeholder as usize)
                         .ok_or("function source placeholder outside the table")?;
-                    list.borrow_mut()[position - 1] = W::I32Const(*word);
+                    list.borrow_mut()[position - 1] = if relocation_base.is_some_and(|base|(*word as usize)*4>=base) {W::global_get(format!("$fs_unit_source_{}",word*4))}else{W::I32Const(*word)};
                 }
                 _ => return Err("a function source site lost its placeholder".into()),
             }
@@ -372,7 +375,7 @@ fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32]) -> Result<(), Strin
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().map_err(|error| error.to_string())?;
             while arms.next(cursor) {
-                patch(cursor, words)?;
+                patch(cursor, words, relocation_base)?;
             }
             cursor.exit_block();
         }

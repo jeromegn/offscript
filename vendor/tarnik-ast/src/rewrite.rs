@@ -8,7 +8,7 @@
 //! cursor would show it after the edits so far, so a call's arguments are its
 //! tail and replacing them costs only their length. The rewrite visits each
 //! instruction once, before the lists nested in it, as a cursor walk does.
-use crate::cursor::{arguments_before, call_arguments_start, stack_effect};
+use crate::cursor::{argument_slices_before, arguments_before, call_arguments_start, stack_effect};
 use crate::{InstructionsList, InstructionsListWrapped, WatInstruction, WatModule};
 
 /// The rewritten part of the list being rewritten.
@@ -31,6 +31,11 @@ impl<'a> Rewriter<'a> {
     /// `InstructionsCursor::get_call_arguments`.
     pub fn arguments(&self, instruction: &WatInstruction) -> Vec<Vec<WatInstruction>> {
         arguments_before(self.module, &self.output, stack_effect(self.module, instruction).0)
+    }
+
+    /// Borrow operand instructions until this rewriter is next mutated.
+    pub fn argument_slices(&self, instruction: &WatInstruction) -> Vec<&[WatInstruction]> {
+        argument_slices_before(self.module, &self.output, stack_effect(self.module, instruction).0)
     }
 
     /// Replace `call`, which is current, and its arguments with `code`, and

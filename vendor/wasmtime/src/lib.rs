@@ -555,3 +555,7 @@ pub mod _internal {
     // Exported just for the CLI.
     pub use crate::runtime::vm::MmapVec;
 }
+
+/// Optional host-owned native compilation telemetry (Ferroscript embedding).
+#[cfg(feature = "cranelift")]
+pub use wasmtime_cranelift::compilation_progress;

@@ -8,9 +8,53 @@
 //! peak is the process's peak so far. When the variable is unset, a phase
 //! costs one relaxed atomic load.
 use std::sync::Mutex;
+use std::cell::RefCell;
+
+/// Bounded per-compilation telemetry for embedding hosts; no environment or I/O.
+#[derive(Clone, Debug)]
+pub struct Measurement {
+    pub name: &'static str,
+    pub duration_ms: f64,
+    pub depth: usize,
+}
+#[derive(Default)]
+struct Trace { rows: Vec<Measurement>, depth: usize }
+thread_local! { static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) }; }
+
+pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Vec<Measurement>) {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { TRACE.with(|s| { s.borrow_mut().take(); }); } }
+    TRACE.with(|s| { assert!(s.borrow().is_none(), "nested compiler capture"); *s.borrow_mut() = Some(Trace::default()); });
+    let reset = Reset;
+    let result = work();
+    let rows = TRACE.with(|s| s.borrow_mut().take().unwrap().rows);
+    drop(reset);
+    (result, rows)
+}
+
+pub fn record(name: &'static str, start: Instant) {
+    TRACE.with(|s| if let Some(trace) = s.borrow_mut().as_mut() && trace.rows.len() < 256 {
+        trace.rows.push(Measurement { name, duration_ms: start.elapsed().as_secs_f64() * 1000., depth: trace.depth });
+    });
+}
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
+/// Process-wide phase observer for an isolated embedding compiler worker.
+/// The host owns admission and must remove it after compilation.
+pub type PhaseObserver = std::sync::Arc<dyn Fn(&'static str) + Send + Sync>;
+static PHASE_OBSERVER: std::sync::RwLock<Option<PhaseObserver>> = std::sync::RwLock::new(None);
+static OBSERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_phase_observer(observer: Option<PhaseObserver>) {
+    let mut current = PHASE_OBSERVER.write().unwrap_or_else(|e|e.into_inner());
+    OBSERVING.store(observer.is_some(), Ordering::Release);
+    *current = observer;
+}
+fn observe_phase(name: &'static str) {
+    if !OBSERVING.load(Ordering::Relaxed) { return; }
+    let observer = PHASE_OBSERVER.read().unwrap_or_else(|e|e.into_inner()).clone();
+    if let Some(observer) = observer { observer(name); }
+}
 static STATE: AtomicU8 = AtomicU8::new(0);
 
 /// Whether the report is on; read once.
@@ -47,29 +91,46 @@ fn memory() -> (u64, u64) {
 pub struct Phase {
     name: &'static str,
     start: Instant,
+    reporting: bool,
+    captured: bool,
+    row: Option<usize>,
 }
 
 /// Start a phase that ends when the returned guard is dropped.
 pub fn phase(name: &'static str) -> Option<Phase> {
-    if !enabled() {
-        return None;
+    observe_phase(name);
+    let reporting = enabled();
+    let (captured, row) = TRACE.with(|s| {
+        let mut state = s.borrow_mut();
+        let Some(trace) = state.as_mut() else { return (false, None) };
+        let row = (trace.rows.len() < 256).then(|| {
+            let index = trace.rows.len();
+            trace.rows.push(Measurement { name, duration_ms: 0., depth: trace.depth }); index
+        });
+        trace.depth += 1;
+        (true, row)
+    });
+    if !reporting && !captured { return None; }
+    if reporting {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let (rss, peak) = memory();
+        for outer in open.iter_mut() { *outer = (*outer).max(peak); }
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+        open.push(rss);
     }
-    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    let (rss, peak) = memory();
-    for outer in open.iter_mut() {
-        *outer = (*outer).max(peak);
-    }
-    let _ = std::fs::write("/proc/self/clear_refs", "5");
-    open.push(rss);
-    Some(Phase {
-        name,
-        start: Instant::now(),
-    })
+    Some(Phase { name, start: Instant::now(), reporting, captured, row })
 }
 
 impl Drop for Phase {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
+        if self.captured {
+            TRACE.with(|s| if let Some(trace) = s.borrow_mut().as_mut() {
+                trace.depth = trace.depth.saturating_sub(1);
+                if let Some(row) = self.row { trace.rows[row].duration_ms = elapsed.as_secs_f64() * 1000.; }
+            });
+        }
+        if !self.reporting { return; }
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let (rss, peak) = memory();
         let own = open.pop().unwrap_or(0).max(peak);
@@ -154,4 +215,23 @@ pub(crate) fn resident_bytes(address: usize) -> Option<u64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod embedding_tests {
+    #[test]
+    fn in_memory_capture_is_nested_bounded_and_does_not_escape_its_thread() {
+        let (_, rows) = super::capture(|| super::time("outer", || {
+            super::time("inner", || ());
+            for _ in 0..300 { super::record("extra", std::time::Instant::now()); }
+        }));
+        assert_eq!(rows.len(), 256);
+        assert_eq!(rows[0].name, "outer");
+        assert_eq!(rows[0].depth, 0);
+        assert_eq!(rows[1].name, "inner");
+        assert_eq!(rows[1].depth, 1);
+        assert!(rows[0].duration_ms >= rows[1].duration_ms);
+        let (_, rows) = super::capture(|| std::thread::spawn(|| super::time("other", || ())).join().unwrap());
+        assert!(rows.is_empty());
+    }
 }

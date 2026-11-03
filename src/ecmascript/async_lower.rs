@@ -51,7 +51,7 @@ pub(crate) fn install(module: &mut WatModule, http: bool) {
         f.add_instructions(vec![
             W::global_get("$global_scope"),
             W::ref_cast(T::r#ref("$Scope")),
-            W::i32_const(key as i32),
+            module.data_address(key as i32),
             W::call("$get_variable"),
             W::ref_cast(T::r#ref("$Function")),
             W::ref_null_any(),

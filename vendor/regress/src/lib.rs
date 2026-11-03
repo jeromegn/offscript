@@ -195,3 +195,6 @@ mod unicodetables;
 
 #[cfg(feature = "backend-pikevm")]
 mod pikevm;
+
+#[cfg(feature = "std")]
+mod budget;

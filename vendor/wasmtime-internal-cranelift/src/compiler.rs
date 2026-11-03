@@ -1091,6 +1091,7 @@ impl InliningCompiler for Compiler {
             Some(Abi::Patchable) => Cow::Owned(format!("{symbol}_patchable_call")),
         };
 
+        let progress_bytes = input.as_ref().map(|body| body.get_binary_reader().bytes_remaining());
         let compiled_func = if let Some(input) = input {
             compiler.finish_with_info(Some((&input, &self.tunables)), &symbol)?
         } else {
@@ -1102,6 +1103,7 @@ impl InliningCompiler for Compiler {
         log::trace!("`{symbol}` timing info\n{timing}");
 
         func_body.code = box_dyn_any_compiled_function(compiled_func);
+        if let Some(bytes) = progress_bytes { crate::compilation_progress::finished(bytes); }
         Ok(())
     }
 }

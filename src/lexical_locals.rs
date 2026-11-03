@@ -31,19 +31,6 @@ fn local(id: i32) -> String {
     format!("$fs_lexical_{id}")
 }
 
-fn walk(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>, visit: &mut impl FnMut(&mut tarnik_ast::cursor::InstructionsCursor<'_>)) {
-    while let Some(instruction) = cursor.next() {
-        visit(cursor);
-        if instruction.is_block_type() {
-            let mut arms = cursor.enter_block().unwrap();
-            while arms.next(cursor) {
-                walk(cursor, visit);
-            }
-            cursor.exit_block();
-        }
-    }
-}
-
 /// The mentions of one renamed key in one function.
 #[derive(Default)]
 struct Binding {
@@ -52,6 +39,44 @@ struct Binding {
     unknown: bool,
     /// The kind its predeclaration gives, if this function declares it.
     kind: Option<i32>,
+}
+
+fn analyze(module: &WatModule, list: &[W], renamed: &BTreeMap<i32, i32>, bindings: &mut BTreeMap<i32, Binding>) {
+    for (at, instruction) in list.iter().enumerate() {
+        match instruction {
+            W::I32Const(id) if renamed.contains_key(id) => {
+                bindings.entry(*id).or_default().constants += 1;
+            }
+            W::Call(target) => {
+                let scope_operand = match target.as_str() {
+                    "$fs_predeclare_local_lexical" | "$declare_variable" | "$get_variable"
+                    | "$get_variable_for_typeof" | "$assign_variable" | "$fs_resolve_binding"
+                    | "$fs_delete_identifier" => Some(true),
+                    "$fs_get_binding_reference" | "$fs_put_binding_reference" => Some(false),
+                    _ => None,
+                };
+                if let Some(scope_operand) = scope_operand {
+                    let args = tarnik_ast::cursor::argument_slices_before(module, &list[..at],
+                        tarnik_ast::cursor::stack_effect(module, instruction).0);
+                    if let Some([W::I32Const(id)]) = args.get(1).copied()
+                        && renamed.contains_key(id)
+                        && let Some(binding) = bindings.get_mut(id)
+                    {
+                        binding.operations += 1;
+                        if scope_operand && args[0] != [W::local_get("$scope")] { binding.unknown = true; }
+                        if target == "$fs_predeclare_local_lexical" {
+                            match args[2] {
+                                [W::I32Const(kind)] if binding.kind.is_none_or(|k| k == *kind) => binding.kind = Some(*kind),
+                                _ => binding.unknown = true,
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        crate::instruction_facts::children(instruction, |child| analyze(module, &child.borrow(), renamed, bindings));
+    }
 }
 
 pub(crate) fn promote(
@@ -66,108 +91,57 @@ pub(crate) fn promote(
     }
     let top = crate::backend::top_level(module);
     let functions: Vec<&str> = names.iter().chain(&top).map(String::as_str).collect();
-    let mut bindings = BTreeMap::<(String, i32), Binding>::new();
-    {
-        let mut cursor = module.cursor();
-        for name in &functions {
-            cursor.set_current_function(name).unwrap();
-            walk(&mut cursor, &mut |cursor| match cursor.current_instruction().unwrap() {
-                W::I32Const(id) if renamed.contains_key(&id) => {
-                    bindings.entry(((*name).to_owned(), id)).or_default().constants += 1;
-                }
-                W::Call(target) => {
-                    let scope_operand = match target.as_str() {
-                        "$fs_predeclare_local_lexical" | "$declare_variable" | "$get_variable"
-                        | "$get_variable_for_typeof" | "$assign_variable" | "$fs_resolve_binding"
-                        | "$fs_delete_identifier" => true,
-                        // The reference operand was produced by fs_resolve_binding.
-                        "$fs_get_binding_reference" | "$fs_put_binding_reference" => false,
-                        _ => return,
-                    };
-                    let args = cursor.get_call_arguments().unwrap();
-                    let Some([W::I32Const(id)]) = args.get(1).map(Vec::as_slice) else {
-                        return;
-                    };
-                    let Some(binding) = bindings
-                        .get_mut(&((*name).to_owned(), *id))
-                        .filter(|_| renamed.contains_key(id))
-                    else {
-                        return;
-                    };
-                    binding.operations += 1;
-                    if scope_operand && args[0] != [W::local_get("$scope")] {
-                        binding.unknown = true;
-                    }
-                    if target == "$fs_predeclare_local_lexical" {
-                        match args[2].as_slice() {
-                            [W::I32Const(kind)] if binding.kind.is_none_or(|k| k == *kind) => {
-                                binding.kind = Some(*kind)
-                            }
-                            _ => binding.unknown = true,
-                        }
-                    }
-                }
-                _ => {}
-            });
-        }
+    // Function identity is its position, rather than an owned name in every
+    // (function, binding) key. Borrow the body and the operands during analysis.
+    let mut bindings = Vec::with_capacity(functions.len());
+    for name in &functions {
+        let mut own = BTreeMap::<i32, Binding>::new();
+        analyze(module, &module.get_function(name).unwrap().body.borrow(), renamed, &mut own);
+        bindings.push(own);
     }
-    // A function names a key only for a binding it declares itself. A key
-    // that some function mentions without declaring it escaped its function,
-    // so it stays in scope storage everywhere.
-    let escaped: BTreeSet<i32> = bindings
-        .iter()
-        .filter(|(_, binding)| binding.kind.is_none())
-        .map(|((_, id), _)| *id)
-        .collect();
-    // Every mention of the key must be one of the operations above, in a
-    // function that keeps Wasm locals across its whole activation.
+    let escaped: BTreeSet<i32> = bindings.iter().flat_map(|own| own.iter())
+        .filter(|(_, binding)| binding.kind.is_none()).map(|(id, _)| *id).collect();
     let mut promoted = BTreeMap::<String, BTreeMap<i32, i32>>::new();
-    for ((function, id), binding) in &bindings {
-        let Some(kind) = binding.kind else { continue };
-        if binding.unknown
-            || binding.constants != binding.operations
-            || escaped.contains(id)
-            || suspended.contains(function)
-        {
-            continue;
+    for (function, own) in functions.iter().zip(&bindings) {
+        for (id, binding) in own {
+            let Some(kind) = binding.kind else { continue };
+            if binding.unknown || binding.constants != binding.operations
+                || escaped.contains(id) || suspended.contains(*function) { continue; }
+            promoted.entry((*function).to_owned()).or_default().insert(*id, kind);
         }
-        promoted.entry(function.clone()).or_default().insert(*id, kind);
     }
     for (name, ids) in &promoted {
         let function = module.get_function_mut(name).unwrap();
         for id in ids.keys() {
             function.add_local_exact(local(*id), WasmType::Anyref);
         }
-        let mut cursor = module.cursor();
-        cursor.set_current_function(name).unwrap();
-        walk(&mut cursor, &mut |cursor| {
-            let Some(W::Call(target)) = cursor.current_instruction() else {
-                return;
-            };
+        let body = module.get_function(name).unwrap().body.clone();
+        tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
+            let W::Call(target) = &instruction else { return Some(instruction); };
             if !matches!(
                 target.as_str(),
                 "$fs_predeclare_local_lexical" | "$declare_variable" | "$get_variable"
                     | "$get_variable_for_typeof" | "$assign_variable" | "$fs_resolve_binding"
                     | "$fs_delete_identifier" | "$fs_get_binding_reference" | "$fs_put_binding_reference"
             ) {
-                return;
+                return Some(instruction);
             }
-            let args = cursor.get_call_arguments().unwrap();
-            let Some([W::I32Const(id)]) = args.get(1).map(Vec::as_slice) else {
-                return;
+            let args = rewriter.argument_slices(&instruction);
+            let Some([W::I32Const(id)]) = args.get(1).copied() else {
+                return Some(instruction);
             };
-            let Some(kind) = ids.get(id) else { return };
+            let Some(kind) = ids.get(id) else { return Some(instruction) };
             let (id, original) = (*id, renamed[id]);
             let check = |helper: &str| vec![W::local_get(local(id)), W::i32_const(original), W::call(helper)];
             let code = match target.as_str() {
                 "$fs_predeclare_local_lexical" => {
                     vec![W::i32_const(UNINITIALIZED), W::ref_i31(), W::local_set(local(id))]
                 }
-                "$declare_variable" => [args[2].clone(), vec![W::local_set(local(id))]].concat(),
+                "$declare_variable" => [args[2].to_vec(), vec![W::local_set(local(id))]].concat(),
                 "$get_variable" | "$get_variable_for_typeof" | "$fs_get_binding_reference" => check(READ),
                 "$assign_variable" | "$fs_put_binding_reference" => {
                     let helper = if *kind == CONST { CONST_WRITE } else { WRITE };
-                    [args[2].clone(), check(helper), vec![W::local_set(local(id))]].concat()
+                    [args[2].to_vec(), check(helper), vec![W::local_set(local(id))]].concat()
                 }
                 // The reference is never consulted: its reads and writes
                 // become local accesses too.
@@ -175,7 +149,9 @@ pub(crate) fn promote(
                 // Lexical bindings are not deletable.
                 _ => vec![W::i32_const(0), W::ref_i31()],
             };
-            cursor.replace_current_call_with_arguments(code);
+            let consumed = args.iter().map(|argument| argument.len()).sum();
+            rewriter.replace_tail(consumed, code);
+            None
         });
         let locals: BTreeSet<String> = ids.keys().map(|id| local(*id)).collect();
         let function = module.get_function_mut(name).unwrap();

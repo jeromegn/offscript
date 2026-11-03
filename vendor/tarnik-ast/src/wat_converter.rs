@@ -164,7 +164,7 @@ impl WatConverter {
                 let instructions = Rc::new(RefCell::new(Vec::new()));
                 let block = W::Block {
                     label: with_dollar(label),
-                    signature: Signature::default(),
+                    signature: Box::default(),
                     instructions: instructions.clone(),
                 };
 
