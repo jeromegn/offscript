@@ -417,6 +417,13 @@ impl Instance {
         self.runtime_info.offsets()
     }
 
+    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
+    /// the `VMFuncRef`s of its functions.
+    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
+        let start = self.vmctx().as_ptr() as usize;
+        start..start + self.offsets().size_of_vmctx() as usize
+    }
+
     /// Return the indexed `VMFunctionImport`.
     fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
         unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }

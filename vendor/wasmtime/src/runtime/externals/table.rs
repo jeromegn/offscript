@@ -515,6 +515,24 @@ impl Table {
         }
     }
 
+    /// Ferroscript: this function-reference table's elements, or `None` for
+    /// a table of another element type. Elements that a lazily initialized
+    /// table has not initialized yet are not materialized.
+    pub(crate) fn ferroscript_func_table<'a>(
+        &self,
+        store: &'a mut StoreOpaque,
+    ) -> Option<&'a mut vm::Table> {
+        if self.ty_(store).element().heap_type().top() != crate::HeapTopType::Func {
+            return None;
+        }
+        Some(self.wasmtime_table(store, iter::empty()).0)
+    }
+
+    /// Ferroscript: whether `other` is this table.
+    pub(crate) fn ferroscript_same(&self, other: &Table) -> bool {
+        self.instance == other.instance && self.index == other.index
+    }
+
     pub(crate) fn from_raw(instance: StoreInstanceId, index: DefinedTableIndex) -> Table {
         Table { instance, index }
     }
