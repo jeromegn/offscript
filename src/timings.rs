@@ -184,7 +184,8 @@ pub fn gc_report<T>(store: &wasmtime::Store<T>) {
 
 /// Report how many run-time names the program registered, their text in
 /// UTF-16 units (docs/object-model.md, "Run-time names") and the runtime's
-/// linear memory size, when the runtime has them.
+/// linear memory size, and how many shapes and shape key words it made,
+/// when the runtime has them.
 pub fn runtime_names_report<T>(store: &mut wasmtime::Store<T>, runtime: &wasmtime::Instance) {
     if !enabled() {
         return;
@@ -196,6 +197,10 @@ pub fn runtime_names_report<T>(store: &mut wasmtime::Store<T>, runtime: &wasmtim
     if let (Some(count), Some(units)) = (read(store, "fs_runtime_name_count"), read(store, "fs_runtime_name_units")) {
         let memory = runtime.get_memory(&mut *store, "memory").map_or(0, |memory| memory.data_size(&*store));
         eprintln!("[timings] run-time names={count} units={units} linear_memory={memory}");
+    }
+    // The agent's shape table (docs/object-model.md, "Shape keys").
+    if let (Some(shapes), Some(words)) = (read(store, "fs_property_shape_count"), read(store, "fs_property_shape_words")) {
+        eprintln!("[timings] shapes={shapes} key_words={words}");
     }
 }
 

@@ -306,7 +306,8 @@ bounded by memory instead of 512 shapes and 16 keys.
 
 - **Shape table.** `fs_property_transition` creates up to 16,384 shapes
   (`FS_SHAPE_LIMIT`), while their key arrays hold at most 262,144 key words
-  in all (`FS_SHAPE_WORDS`, 1 MB), with up to 64 keys each
+  in all (`FS_SHAPE_WORDS`, 1 MB; shared along transition chains since, see
+  "Shape keys"), with up to 64 keys each
   (`FS_SHAPE_KEYS`). The transition table doubles and stays at most half
   full. A layout beyond these is a dictionary, as before. Values arrays grow
   3, 6, 12, 24, 48, 64; literals and `JSON.parse` objects of up to 64
@@ -587,4 +588,52 @@ collector's heap grow to 360 MB instead of 310 MB: a growth-timing effect of
 the heap policy, not retained memory. Most of what remains of `new K(o)` is the call
 (`fs_call_scalar`), the first store (performance-8), the two allocations of
 an object and its property map (step 4 folds them), and collection.
+
+## Shape keys (implemented)
+
+A shape's keys were a fresh array of all its keys, so a transition chain of
+n keys held n(n+1)/2 key words. With run-time names, objects keyed at run
+time stay compact up to 64 keys, and octane-typescript filled the 262,144
+key words (`FS_SHAPE_WORDS`) in its first iteration: 262,119 at 14,532
+shapes (agent/performance-9's finding). Every layout after that was a
+dictionary, including the 19-key `Emitter` whose methods it calls, so each
+read missed the own map and walked the chain.
+
+Shapes along a chain now share one key array (`fs_property_transition`): a
+shape stores its key count, its keys are `keys[0..count]`, and its first
+child claims the next entry of the same array when that entry is free (keys
+are never 0). A full array is copied with room to grow (twice the new
+count, at most 64), and a second child of a shape (a branch, whose entry is
+taken) copies the keys before it exactly. The words budget counts the
+arrays' capacity, so a chain of n keys costs O(n) words, and every reader
+bounds its index by the shape's count or the map's size (the field
+installer in `construction.rs` and the add-property site cache read
+`count`; the rest already compared against the map's size).
+`FERROSCRIPT_TIMINGS` reports the shapes and key words at exit.
+
+Measured on release builds of trunk 50c30463 and this branch:
+
+| | trunk | branch |
+| --- | ---: | ---: |
+| octane-typescript, shapes and key words after 3 iterations | 14,532, 262,119 (full) | 14,785, 67,041 |
+| octane-typescript, instructions per iteration | | -3.9% |
+| tooling-prettier, instructions per iteration | | -2.0% |
+| octane-typescript, bytes allocated in 3 iterations | 731.9 MB | 655.2 MB (-10%) |
+
+The other workloads measured (acorn, babel-parser, typescript-transpile,
+terser, earley-boyer, app-objects, -json, -vdom, -classes, micro-props) are
+within 0.2% of trunk; none of them comes near the budgets (at most 4,965
+shapes and 13,371 key words, typescript-transpile). octane-typescript is
+now the one workload near `FS_SHAPE_LIMIT` (16,384 shapes).
+
+Peak RSS rose on the two workloads that changed (octane-typescript +32%,
+tooling-prettier +27%) although their live data did not: prettier's largest
+live set after a collection is 9.2 MB on both, and its heap made 66
+collections instead of 78 and grew to 55 MB instead of 37 MB; octane-
+typescript allocates 10% less, and its heap reached about the same capacity
+(301 MB against 312 MB) with more of it resident. The copying collector
+grows the heap when a collection leaves less than half of it free, so
+fewer collections at different moments end at a different size; this is the
+heap policy's sensitivity to allocation timing (docs/gc-heap.md), not
+retained memory.
 

@@ -362,7 +362,12 @@ pub fn generate_module() -> WatModule {
             struct PropertyShape {
                 parent: Nullable<PropertyShape>,
                 key: i32,
+                // The shape's keys in order are keys[0..count]. Shapes along
+                // a transition chain share one array (fs_property_transition),
+                // so it can be longer, holding a descendant's keys after
+                // count; read it only below count (or a map's size).
                 keys: I32Array,
+                count: i32,
                 id: i32,
                 // The most recent child transition: constructors add the same
                 // keys in the same order, so this usually answers the lookup.
@@ -911,7 +916,7 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], id: 0, transition: null
+            parent: null, key: 0, keys: [], count: 0, id: 0, transition: null
         };
         // A fixed, non-evicting transition table: every shape, linearly probed
         // by parent and key. At most 512 shapes fill at most half of its 1024
@@ -932,7 +937,9 @@ pub fn generate_module() -> WatModule {
         // watched maps share: unique while below FS_MAP_ID_MASK.
         static mut fs_collection_identity: i32 = 0;
         // Shapes are agent-wide and never freed, so their number, the key
-        // words their arrays hold and their keys per shape are bounded
+        // words their arrays hold (fs_property_transition shares one array
+        // along a chain, so this grows with the keys added, not with the sum
+        // of every shape's keys) and their keys per shape are bounded
         // (docs/object-model.md). A layout beyond these is a dictionary.
         static mut fs_property_shape_words: i32 = 0;
         static FS_SHAPE_LIMIT: i32 = 16384;
@@ -30994,8 +31001,7 @@ pub fn generate_module() -> WatModule {
             let parent: Nullable<PropertyShape> = added_shape.parent;
             if ref_test!(parent, null) || added_shape.key != name { return; }
             if !((parent as PropertyShape) == shape) { return; }
-            let shape_keys: I32Array = shape.keys;
-            memory::<i32>[site] = len!(shape_keys);
+            memory::<i32>[site] = shape.count;
             let current: anyref = object.own_prototype;
             let levels: i32 = 0;
             while !ref_test!(current, null) {
@@ -31333,8 +31339,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_property_transition(parent: PropertyShape, key: i32) -> Nullable<PropertyShape> {
-            let previous_keys: I32Array = parent.keys;
-            let size: i32 = len!(previous_keys);
+            let size: i32 = parent.count;
             if size >= FS_SHAPE_KEYS { return null; }
             let recent: Nullable<PropertyShape> = parent.transition;
             if !ref_test!(recent, null) {
@@ -31358,19 +31363,35 @@ pub fn generate_module() -> WatModule {
                 slot = (slot + 1) & mask;
             }
             if fs_property_shape_count >= FS_SHAPE_LIMIT { return null; }
-            if fs_property_shape_words + size + 1 > FS_SHAPE_WORDS { return null; }
+            // The new shape's keys: the parent's array when its next entry is
+            // free (a chain's first child claims it; keys are never 0), else
+            // a copy of the parent's keys. A full array is copied with room
+            // for the chain to continue; a taken entry (a second child: a
+            // branch) is copied exactly.
+            let previous_keys: I32Array = parent.keys;
+            let capacity: i32 = 0;
+            if size < len!(previous_keys) {
+                if previous_keys[size] != 0 { capacity = size + 1; }
+            } else {
+                capacity = (size + 1) * 2;
+                if capacity > FS_SHAPE_KEYS { capacity = FS_SHAPE_KEYS; }
+            }
+            if fs_property_shape_words + capacity > FS_SHAPE_WORDS { return null; }
             if (fs_property_shape_count + 1) * 2 > len!(fs_property_shape_hints) {
                 fs_grow_property_shape_hints();
                 mask = len!(fs_property_shape_hints) - 1;
                 slot = fs_property_shape_slot(fs_property_shape_hints, parent.id, key);
                 while !ref_test!(fs_property_shape_hints[slot], null) { slot = (slot + 1) & mask; }
             }
-            fs_property_shape_words = fs_property_shape_words + size + 1;
-            let keys: I32Array = [0; size + 1];
-            array_copy(I32Array, I32Array, keys, 0, parent.keys, 0, size);
+            let keys: I32Array = previous_keys;
+            if capacity != 0 {
+                fs_property_shape_words = fs_property_shape_words + capacity;
+                keys = [0; capacity];
+                array_copy(I32Array, I32Array, keys, 0, previous_keys, 0, size);
+            }
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
-                parent: parent, key: key, keys: keys, id: fs_property_shape_count + 1, transition: null
+                parent: parent, key: key, keys: keys, count: size + 1, id: fs_property_shape_count + 1, transition: null
             };
             parent.transition = shape;
             fs_property_shape_count += 1;
