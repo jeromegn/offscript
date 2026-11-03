@@ -113,6 +113,8 @@ regress = { path = "vendor/regress" }
 reqwest = { path = "vendor/reqwest" }
 wasmtime = { path = "vendor/wasmtime" }
 wasmtime-internal-cranelift = { path = "vendor/wasmtime-internal-cranelift" }
+# The copying collector's object layout (docs/gc-heap.md, "Object layout").
+wasmtime-environ = { path = "vendor/wasmtime-environ" }
 rquickjs-sys = { path = "vendor/rquickjs-sys" }
 
 [profile.dev]

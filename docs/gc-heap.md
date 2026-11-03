@@ -320,6 +320,15 @@ argument arrays to the call lane. Measured here for them and for later work:
   host-side work (the collector, growth, host calls) differ from the release
   build's; the table above gives both.
 
+## Object layout
+
+The vendored `wasmtime-environ` gives copying-collector objects a 12-byte
+header and 8-byte alignment instead of upstream's 16 and 16: a Number box,
+String, Object or Property is 24 bytes instead of 32, live sets are 10-15%
+smaller and allocation volume 8-25% smaller. Details, measurements and the
+survey of the memory floor, the large peaks, Wasmtime's DRC collector and a
+nursery are in docs/memory-gc-survey.md.
+
 ## Array copies of references
 
 Wasmtime compiles `array.copy` between arrays of GC references as a loop

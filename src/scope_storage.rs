@@ -251,6 +251,7 @@ mod tests {
                 .unwrap();
         }
         eprintln!("1000 four-binding scopes, dynamic metadata vs shared: {sizes:?}");
-        assert_eq!(sizes[0] - sizes[1], 4000 * 32);
+        // A BindingMetadata struct (two i32 fields) is 24 bytes.
+        assert_eq!(sizes[0] - sizes[1], 4000 * 24);
     }
 }

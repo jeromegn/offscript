@@ -281,7 +281,8 @@
     "Diagnostic surviving_bytes counter: the sum of post-collection occupancy (bytes a copying collection copied)",
     "Opt-in proportional growth (Store::set_gc_heap_growth_target): size each GC heap growth so the last live set, with collector reserves, uses the given share of the new capacity (by at least a quarter of the current size), instead of doubling",
     "Opt-in quick compiler (Config::ferroscript_quick_compiler, CodeBuilder::ferroscript_quick): a second Cranelift compiler with its own optimization level and register allocator, for modules a user waits for; such modules compile without inlining, record the engine's own settings (both settings are semantics-free in compatibility checks) and leave the engine's compatibility hash unchanged",
-    "Opt-in live-set heap policy (Store::set_gc_heap_live_policy): grow each GC heap to a ratio of the last live set that falls from a small-heap ratio to a large-heap ratio, linear in log(live), collect while half that headroom remains, and never past an optional capacity cap"
+    "Opt-in live-set heap policy (Store::set_gc_heap_live_policy): grow each GC heap to a ratio of the last live set that falls from a small-heap ratio to a large-heap ratio, linear in log(live), collect while half that headroom remains, and never past an optional capacity cap",
+    "Copying collector with wasmtime-environ's Ferroscript object layout (12-byte header, 8-byte alignment): the header's fields are written individually (the Rust struct's trailing padding is the object's first field), array lengths are read and written at ARRAY_LENGTH_OFFSET, the externref's forwarding slot is sized from FORWARDING_REF_OFFSET (correct with either layout), small objects copy in 16-byte chunks plus an 8-byte tail; serialized artifacts carry engine-section version 1 when the copying layout differs from upstream's, so artifacts of the other layout are rejected"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -299,13 +300,14 @@
     "src/runtime/instantiate.rs",
     "src/runtime/vm/instance.rs",
     "src/engine.rs",
-    "src/compile/runtime.rs"
+    "src/compile/runtime.rs",
+    "src/engine/serialization.rs"
   ],
-  "patch_sha256": "4873ac170415055127111a2d4b209af7c1bec790f997775fc19e4be9520493a3",
+  "patch_sha256": "8e5c8cdb2bada38a70723585507198492391a35de0290d7b258987941a008300",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
     "src/runtime/store/gc.rs": "51a0b8e6b538fb7cad5b6b2f4969fa1176874ee9c75b40aa91a82032b866f57f",
-    "src/runtime/vm/gc/enabled/copying.rs": "7eee8f897212f3968c21dbdfbc0e776075dc31998252acb5d0aa8b7abaaf4966",
+    "src/runtime/vm/gc/enabled/copying.rs": "ae522d11ecbdfe075c3f34799a192bd69875910f2b41c34f55dfa756f902b665",
     "src/runtime/vm/gc/gc_ref.rs": "1912396dbd6b2d7986711d3e2a63ad486907ec56b720ac2f96114b26555c4751",
     "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
     "src/runtime/vm/gc.rs": "b867ade0cd5d2ec00f144fa5e994385b3f889a39d01b29f75c605e8691b7ebd1",
@@ -317,6 +319,7 @@
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
     "src/runtime/vm/instance.rs": "ecbfa188b85682962a38a30d80a75190e3283356c0747508f944403f2b5b0810",
     "src/engine.rs": "d53432386387730cedf7d05613d99803f1842eeffe122a691686ae843f0588ea",
-    "src/compile/runtime.rs": "af94b80251f901707abf46dc219705bd053e94c3712ddf22145af4f9bc109974"
+    "src/compile/runtime.rs": "af94b80251f901707abf46dc219705bd053e94c3712ddf22145af4f9bc109974",
+    "src/engine/serialization.rs": "64235b65a17df4a31ca7ff91e4bd57e735a0653ab40d20473a02c90321f0705b"
   }
 }

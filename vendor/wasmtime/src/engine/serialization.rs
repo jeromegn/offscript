@@ -36,6 +36,19 @@ use object::{
 use serde_derive::{Deserialize, Serialize};
 use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, obj};
 
+/// Ferroscript: compiled code embeds the copying collector's object layout
+/// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
+/// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
+/// the other layout must not load, so it has its own version byte.
+#[cfg(feature = "gc-copying")]
+const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
+    && wasmtime_environ::copying::ALIGN == 16
+{
+    0
+} else {
+    1
+};
+#[cfg(not(feature = "gc-copying"))]
 const VERSION: u8 = 0;
 
 /// Verifies that the serialized engine in `mmap` is compatible with the

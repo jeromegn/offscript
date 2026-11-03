@@ -195,10 +195,11 @@ fn empty_arrays_share_only_unwritable_backing_storage() {
     let before = store.gc_heap_allocated_bytes();
     call(&mut store, &instance, "populate");
     store.gc(None).unwrap();
-    // Wasmtime 50's copying collector uses a 16-byte header and 16-byte
-    // alignment. Five four-byte Array fields therefore occupy 48 bytes per
-    // wrapper. No per-array empty backing survives, and wrappers are distinct.
-    assert_eq!(store.gc_heap_allocated_bytes() - before, 1000 * 48);
+    // The copying collector's objects have a 12-byte header and 8-byte
+    // alignment (vendor/wasmtime-environ, docs/gc-heap.md): an Array wrapper
+    // occupies 40 bytes. No per-array empty backing survives, and wrappers
+    // are distinct.
+    assert_eq!(store.gc_heap_allocated_bytes() - before, 1000 * 40);
     call(&mut store, &instance, "verify");
 }
 
@@ -244,12 +245,13 @@ fn shrinking_releases_truncated_roots_even_when_storage_is_reused() {
     let full = store.gc_heap_allocated_bytes();
     call(&mut store, &instance, "trim");
     store.gc(None).unwrap();
-    // Each payload: 1,056-byte one-byte array plus 32-byte String on Wasmtime 50.
-    assert_eq!(full - store.gc_heap_allocated_bytes(), 96 * 1088);
+    // Each payload: 1,040-byte one-byte array plus 32-byte String (12-byte
+    // header, 8-byte alignment).
+    assert_eq!(full - store.gc_heap_allocated_bytes(), 96 * 1072);
     call(&mut store, &instance, "regrow");
     call(&mut store, &instance, "small");
     store.gc(None).unwrap();
-    assert_eq!(store.gc_heap_allocated_bytes() - before, 1088 + 32);
+    assert_eq!(store.gc_heap_allocated_bytes() - before, 1072 + 32);
     call(&mut store, &instance, "empty");
     store.gc(None).unwrap();
     assert_eq!(store.gc_heap_allocated_bytes(), before);
