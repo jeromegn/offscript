@@ -19,6 +19,7 @@ pub struct Symbol(u32);
 pub struct Symbols {
     index: std::collections::HashMap<String, (u32, u32), foldhash::fast::RandomState>,
     names: Vec<(String, u32)>,
+    local_slots: Vec<Option<u32>>,
 }
 /// Operand storage for detached worker jobs. The table belongs to one tree.
 pub trait Operand: Clone + std::fmt::Debug {
@@ -27,6 +28,7 @@ pub trait Operand: Clone + std::fmt::Debug {
     fn finish(table: &mut Self::Table);
     fn restore(self, table: &mut Self::Table) -> String;
     fn symbol_count(table: &Self::Table) -> usize;
+    fn local_slot(&self, _: &Self::Table) -> Option<u32> { None }
 }
 impl Operand for String {
     type Table = ();
@@ -55,6 +57,15 @@ impl Operand for Symbol {
         if *remaining == 0 { std::mem::take(name) } else { name.clone() }
     }
     fn symbol_count(table: &Symbols) -> usize { table.names.len() }
+    fn local_slot(&self, table: &Symbols) -> Option<u32> { table.local_slots.get(self.0 as usize).copied().flatten() }
+}
+impl InstructionTree<Symbol> {
+    /// Resolve named local operands once per distinct symbol. This belongs to
+    /// the emission copy only; its untouched input remains available on failure.
+    pub fn resolve_locals(&mut self, locals: impl IntoIterator<Item = (String, u32)>) {
+        let locals: std::collections::HashMap<_,_,foldhash::fast::RandomState> = locals.into_iter().collect();
+        self.names.local_slots = self.names.names.iter().map(|(name,_)| locals.get(name).copied()).collect();
+    }
 }
 fn unwrap(list: InstructionsListWrapped) -> InstructionsList {
     match Rc::try_unwrap(list) {
@@ -89,6 +100,9 @@ enum OwnedInstruction<N: Operand> {
     GlobalSet(N),
     LocalGet(N),
     LocalSet(N),
+    LocalGetSlot(u32),
+    LocalSetSlot(u32),
+    LocalTeeSlot(u32),
     Call(N),
     CallRef(N),
     CallIndirect { table: N, signature: N },
@@ -269,6 +283,9 @@ impl<N: Operand> OwnedInstruction<N> {
             W::GlobalSet(v0) => Self::GlobalSet(N::intern(v0, names)),
             W::LocalGet(v0) => Self::LocalGet(N::intern(v0, names)),
             W::LocalSet(v0) => Self::LocalSet(N::intern(v0, names)),
+            W::LocalGetSlot(v0) => Self::LocalGetSlot(v0),
+            W::LocalSetSlot(v0) => Self::LocalSetSlot(v0),
+            W::LocalTeeSlot(v0) => Self::LocalTeeSlot(v0),
             W::Call(v0) => Self::Call(N::intern(v0, names)),
             W::CallRef(v0) => Self::CallRef(N::intern(v0, names)),
             W::CallIndirect { table, signature } => Self::CallIndirect { table: N::intern(table, names), signature: N::intern(signature, names) },
@@ -446,8 +463,17 @@ impl<N: Operand> OwnedInstruction<N> {
             Self::Local { name, ty } => W::Local { name: N::restore(name, names), ty: ty },
             Self::GlobalGet(v0) => W::GlobalGet(N::restore(v0, names)),
             Self::GlobalSet(v0) => W::GlobalSet(N::restore(v0, names)),
-            Self::LocalGet(v0) => W::LocalGet(N::restore(v0, names)),
-            Self::LocalSet(v0) => W::LocalSet(N::restore(v0, names)),
+            Self::LocalGet(v0) => match v0.local_slot(names) {
+                Some(slot) => W::LocalGetSlot(slot),
+                None => W::LocalGet(N::restore(v0, names)),
+            },
+            Self::LocalGetSlot(v0) => W::LocalGetSlot(v0),
+            Self::LocalSetSlot(v0) => W::LocalSetSlot(v0),
+            Self::LocalTeeSlot(v0) => W::LocalTeeSlot(v0),
+            Self::LocalSet(v0) => match v0.local_slot(names) {
+                Some(slot) => W::LocalSetSlot(slot),
+                None => W::LocalSet(N::restore(v0, names)),
+            },
             Self::Call(v0) => W::Call(N::restore(v0, names)),
             Self::CallRef(v0) => W::CallRef(N::restore(v0, names)),
             Self::CallIndirect { table, signature } => W::CallIndirect { table: N::restore(table, names), signature: N::restore(signature, names) },
@@ -612,7 +638,10 @@ impl<N: Operand> OwnedInstruction<N> {
             Self::Log => W::Log,
             Self::Identifier(v0) => W::Identifier(v0.into_string()),
             Self::Drop => W::Drop,
-            Self::LocalTee(v0) => W::LocalTee(N::restore(v0, names)),
+            Self::LocalTee(v0) => match v0.local_slot(names) {
+                Some(slot) => W::LocalTeeSlot(slot),
+                None => W::LocalTee(N::restore(v0, names)),
+            },
             Self::RefI31 => W::RefI31,
             Self::Throw(v0) => W::Throw(N::restore(v0, names)),
             Self::Try { try_block, catches, catch_all } => W::Try { try_block: OwnedBody::unwrap_box(try_block, names), catches: catches.into_iter().map(|(tag, list)| (N::restore(tag, names), OwnedBody::unwrap_box(list, names))).collect(), catch_all: catch_all.map(|body| OwnedBody::unwrap_box(body, names)) },

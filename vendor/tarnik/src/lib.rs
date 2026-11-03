@@ -1716,6 +1716,12 @@ fn get_type(
                 .unwrap()
                 .clone(),
         ),
+        WatInstruction::LocalSetSlot(_) => None,
+        WatInstruction::LocalGetSlot(slot) | WatInstruction::LocalTeeSlot(slot) => {
+            function.params.get(*slot as usize).map(|(_,ty)|ty)
+                .or_else(|| (*slot as usize).checked_sub(function.params.len())
+                    .and_then(|slot|function.locals.get_index(slot).map(|(_,ty)|ty))).cloned()
+        }
         WatInstruction::LocalSet(_) => todo!("get_type: WatInstruction::LocalSet(_)"),
         WatInstruction::Call(name) => module
             .get_function(name)
@@ -3507,6 +3513,9 @@ impl ToTokens for OurWatInstruction {
             GlobalSet(name) => quote! { #w::GlobalSet(#name.to_string()) },
             LocalGet(name) => quote! { #w::LocalGet(#name.to_string()) },
             LocalSet(name) => quote! { #w::LocalSet(#name.to_string()) },
+            LocalGetSlot(slot) => quote! { #w::LocalGetSlot(#slot) },
+            LocalSetSlot(slot) => quote! { #w::LocalSetSlot(#slot) },
+            LocalTeeSlot(slot) => quote! { #w::LocalTeeSlot(#slot) },
 
             Call(name) => quote! { #w::Call(#name.to_string()) },
             CallRef(name) => quote! { #w::CallRef(#name.to_string()) },

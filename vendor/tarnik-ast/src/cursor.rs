@@ -779,9 +779,9 @@ pub fn stack_effect(module: &WatModule, instruction: &WatInstruction) -> (usize,
                 (0, 0)
             }
         }
-        WatInstruction::LocalGet(_) => (0, 1),
-        WatInstruction::LocalSet(_) => (1, 0),
-        WatInstruction::LocalTee(_) => (1, 1),
+        WatInstruction::LocalGet(_) | WatInstruction::LocalGetSlot(_) => (0, 1),
+        WatInstruction::LocalSet(_) | WatInstruction::LocalSetSlot(_) => (1, 0),
+        WatInstruction::LocalTee(_) | WatInstruction::LocalTeeSlot(_) => (1, 1),
         WatInstruction::GlobalGet(_) => (0, 1),
         WatInstruction::GlobalSet(_) => (1, 0),
         WatInstruction::RefNull(_) => (0, 1),
@@ -1178,7 +1178,15 @@ impl InstructionsCursor<'_> {
                     }
                 }
 
-                WatInstruction::LocalSet(_name) => {
+                WatInstruction::LocalGetSlot(slot) | WatInstruction::LocalTeeSlot(slot) => {
+                    let function = self.current_function();
+                    let ty = function.params.get(*slot as usize).map(|(_,ty)|ty)
+                        .or_else(|| (*slot as usize).checked_sub(function.params.len())
+                            .and_then(|local|function.locals.get_index(local).map(|(_,ty)|ty)));
+                    if matches!(instruction,WatInstruction::LocalTeeSlot(_)) { state.pop(); }
+                    if let Some(ty) = ty { state.push(ty.clone()); }
+                }
+                WatInstruction::LocalSet(_) | WatInstruction::LocalSetSlot(_) => {
                     state.pop(); // Pop the value being set
                 }
 

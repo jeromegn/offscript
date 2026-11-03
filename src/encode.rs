@@ -380,6 +380,9 @@ impl<'a> Body<'a, '_> {
             W::LocalGet(name) => I::local_get(index(name)?),
             W::LocalSet(name) => I::local_set(index(name)?),
             W::LocalTee(name) => I::local_tee(index(name)?),
+            W::LocalGetSlot(slot) => I::local_get(Index::Num(*slot,span())),
+            W::LocalSetSlot(slot) => I::local_set(Index::Num(*slot,span())),
+            W::LocalTeeSlot(slot) => I::local_tee(Index::Num(*slot,span())),
             W::Call(name) => I::call(index(name)?),
             W::Log => I::call(index("$log")?),
             W::CallRef(name) => I::call_ref(index(name)?),
@@ -750,7 +753,12 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
     }).collect();
     let results = crate::parallel::map(jobs, |(index, name, params, results, locals, body)| {
         let mut item = WatFunction::new(name);
-        item.params = params; item.results = results; item.locals = locals; item.body = body.clone().into_wrapped();
+        item.params = params; item.results = results; item.locals = locals;
+        let mut emission = body.clone();
+        let named = item.params.iter().enumerate().filter_map(|(slot,(name,_))| name.clone().map(|name|(name,slot as u32)))
+            .chain(item.locals.keys().enumerate().map(|(slot,name)|(name.clone(),(item.params.len()+slot) as u32)));
+        emission.resolve_locals(named);
+        item.body = emission.into_wrapped();
         let encoded = (|| -> Result<(Vec<u8>,bool)> {
             let names = Names::default();
             let mut texts = Vec::new(); raw_text(&item.body.borrow(), &mut texts);
@@ -879,8 +887,8 @@ mod tests {
     fn streaming_functions_match_legacy_encoding_and_restore_input() {
         use tarnik_ast::{Signature, WatFunction};
         let declarations = "(module (type $S (struct (field $x i32))) (type $exc (func (param anyref))) (tag $JSException (type $exc)) (memory 1) (global $g (mut i32) (i32.const 0)) (elem declare func $first $second))";
-        let mut first = WatFunction::new("first"); first.add_local_exact("$x", T::I32);
-        first.set_body(vec![W::Identifier("i32.const 3 local.set $x".into()),
+        let mut first = WatFunction::new("first"); first.params.push((None,T::I32)); first.add_param("$input", &T::I32); first.add_local_exact("$x", T::I32);
+        first.set_body(vec![W::Identifier("i32.const 3 local.set $x".into()), W::local_get("$input"), W::local_tee("$x"), W::Drop,
             W::block("$exit", Signature::default(), vec![W::r#try(vec![W::local_get("$x"), W::Drop], vec![("$JSException".into(),vec![W::Drop])],None)]),
             W::i32_const(9), W::struct_new("$S"), W::struct_get("$S","$x"), W::Drop,
             W::RefFunc("$second".into()), W::Drop, W::call("$second")]);
@@ -907,6 +915,10 @@ mod tests {
         super::encode(declarations,&[&first,&second],&[],false).unwrap();
         assert!(super::streaming(declarations,&[&first,&second],&[],true).is_err());
         assert_eq!(first.to_string(),before,"consuming failures also restore the text fallback");
+        first.set_body(vec![W::local_get("$missing"),W::Drop]);
+        let before=first.to_string();
+        assert!(super::streaming(declarations,&[&first,&second],&[],true).is_err());
+        assert_eq!(first.to_string(),before,"unresolved locals preserve their named fallback");
         first.set_body(vec![W::Nop]);
         super::streaming(declarations,&[&first,&second],&[],true).unwrap();
         assert!(first.body.borrow().is_empty(),"finished units need no rehydrated compiler body");

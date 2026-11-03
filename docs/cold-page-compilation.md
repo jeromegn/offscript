@@ -180,3 +180,42 @@ protected construction, minified sequences and lexical/TDZ behavior. Bowser
 keeps the raw before/after and link profiles under
 `docs/benchmarks/ferroscript-cold-parallel-linux-2026-11-02.json`; its reproducible
 driver is `scripts/bench-ferro-cold.py`.
+
+## Reuse facts and compact the emission boundary (2026-11-03)
+
+Binding analyses now borrow instruction/operand slices. Lexical bookkeeping uses
+function positions rather than repeated owned function-name keys. Call-protocol
+analysis retains receiver/return facts and exact closure-creation locations,
+which are patched before prologues can move them. Its actual function index
+also avoids the legacy module's linear absent-name fallback for non-scalar code
+entries. Numeric-helper, empty-argument and declaration transforms share a
+function-local forward pipeline; saved declaration sites are rebuilt linearly
+after sorted global metadata selection. Differential tests retain the old
+ordered transforms as a reference.
+
+The detached IR has two operand policies sharing one exhaustive implementation:
+move-only strings for numeric analysis, and function-scoped dense symbols for
+emission. Compact slots are 48 bytes (string slots remain 56); the interner and
+its hashing allocation do not survive beyond the detached tree. Numeric
+analysis deliberately does not intern its round-trip transfers: measurements
+showed extra allocation churn and memory retention. Emission copies resolve
+local symbols to numeric parameter/local slots once, avoiding per-use string
+allocation and repeated local-name resolution. Raw WAT retains the original
+local declarations. Anonymous parameters consume slots normally. Editing passes
+continue to receive named instructions; resolved operands are introduced only
+at the emission boundary.
+
+Streaming keeps an untouched compact input until all functions finish. Failures
+restore every body for the text fallback. A successful binary-only unit discards
+finished compiler bodies instead of rehydrating data immediately before drop;
+text diagnostics retain their bodies. Source parsing, syntax checks and teardown
+now have explicit phase timings. The parser uses an append-maintained lookup
+index for scopes with at least 32 bindings; small scopes keep their simple
+linear search. Lookup slots are separate from escape-reordered binding indices,
+and the derived index is ignored by AST equality.
+
+Bowser records the controlled saved-bundle and small-script replays, phase
+measurements and browser validation in
+`docs/benchmarks/ferroscript-cold-facts-linux-2026-11-03.json`. Measurements use
+its normal isolated workers under an 8 GiB/no-swap cgroup; they do not measure
+whole-page network or script execution time.
