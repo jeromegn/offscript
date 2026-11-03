@@ -1141,3 +1141,58 @@
 +    let observer = OBSERVER.read().unwrap_or_else(|e|e.into_inner()).clone();
 +    if let Some(observer) = observer { observer(bytes); }
 +}
+--- a/src/func_environ.rs
++++ b/src/func_environ.rs
+@@ -12,7 +12,7 @@ use crate::{
+     BuiltinFunctionSignatures, Reachability, TRAP_ARRAY_OUT_OF_BOUNDS, TRAP_GC_HEAP_CORRUPT,
+     TRAP_TABLE_OUT_OF_BOUNDS,
+ };
+-use cranelift_codegen::cursor::FuncCursor;
++use cranelift_codegen::cursor::{Cursor as _, FuncCursor};
+ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+ use cranelift_codegen::ir::immediates::{Ieee32, Ieee64, Imm64, V128Imm};
+ use cranelift_codegen::ir::{
+@@ -231,6 +231,14 @@ pub struct FuncEnvironment<'module_environment> {
+     /// spill, and this isn't any worse than reloading each time.
+     epoch_ptr_var: cranelift_frontend::Variable,
+ 
++    /// Ferroscript: the `*mut VMStoreContext`, loaded once at the top of the
++    /// entry block of functions compiled without optimization (which has no
++    /// GVN to merge the reloads). Fuel saves and reloads around every call,
++    /// epoch checks and GC heap accesses each reloaded it from the vmctx:
++    /// about half the CLIF of a call-dense GC unit with fuel. As with
++    /// `epoch_ptr_var`, keeping it is no worse than reloading it.
++    vmstore_context_ptr: Option<ir::Value>,
++
+     fuel_consumed: i64,
+ 
+     /// A stack limit for when signals-based traps are disabled.
+@@ -314,6 +322,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
+             fuel_var: Variable::reserved_value(),
+             epoch_deadline_var: Variable::reserved_value(),
+             epoch_ptr_var: Variable::reserved_value(),
++            vmstore_context_ptr: None,
+ 
+             // Start with at least one fuel being consumed because even empty
+             // functions should consume at least some fuel.
+@@ -578,6 +587,20 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
+ 
+     /// Get the `*mut VMStoreContext` value for our `VMContext`.
+     fn get_vmstore_context_ptr(&mut self, builder: &mut FunctionBuilder) -> ir::Value {
++        if let Some(ptr) = self.vmstore_context_ptr {
++            return ptr;
++        }
++        // Ferroscript: without optimization, load it once, at the top of
++        // the entry block, where it dominates every use.
++        if self.isa.flags().opt_level() == cranelift_codegen::settings::OptLevel::None
++            && let Some(entry) = builder.func.layout.entry_block()
++        {
++            let vmctx = self.vmctx_val(&mut builder.cursor());
++            let mut pos = FuncCursor::new(builder.func).at_first_insertion_point(entry);
++            let ptr = self.alias_regions.vmctx().store_context().load(&mut pos, vmctx);
++            self.vmstore_context_ptr = Some(ptr);
++            return ptr;
++        }
+         let vmctx = self.vmctx_val(&mut builder.cursor());
+         self.alias_regions
+             .vmctx()
