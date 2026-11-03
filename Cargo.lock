@@ -780,6 +780,7 @@ dependencies = [
  "jawsm",
  "jiff",
  "libm",
+ "log",
  "num-bigint 0.4.8",
  "postcard",
  "rand 0.8.8",
