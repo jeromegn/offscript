@@ -46,3 +46,8 @@ program (docs/regexp-engine.md). Local changes:
   than 1,536 levels with "Regular expression is too deeply nested",
   measuring and dismantling it without recursion, so that the recursive IR
   passes and drops cannot exhaust the call stack.
+- `unitpredicate` tracks where a node can match the empty string (only at
+  the input's start behind `^`, only at its end before `$`, without the m
+  flag, or anywhere) and what the matches that can only begin at the start
+  begin with, so a pattern such as `/^\s*|\s*$/` gets a predicate (the
+  start, the end, or a whitespace unit) instead of trying every position.

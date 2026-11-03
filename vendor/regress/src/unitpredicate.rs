@@ -6,8 +6,14 @@
 //! units. A position whose unit cannot start a match is skipped without
 //! entering the backtracker. The predicate is only a necessary condition;
 //! the backtracker still decides every candidate.
+//!
+//! A pattern that can match the empty string usually has no predicate, but
+//! when its empty matches and some of its alternatives are tied to `^` or
+//! `$` (without the m flag), as in `/^\s*|\s*$/`, a match can only begin at
+//! the input's start, at its end, or at a unit of the other alternatives'
+//! first units.
 use crate::codepointset::{CodePointSet, Interval};
-use crate::ir::Node;
+use crate::ir::{AnchorType, Node};
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
 
@@ -15,14 +21,28 @@ use alloc::{boxed::Box, vec::Vec};
 /// truncated, which keeps the predicate a necessary condition.
 const MAX_LITERAL_UNITS: usize = 16;
 
+/// Where a match may begin: at a position that `kind` accepts, at the
+/// input's start when `first` accepts it, or at its end when `at_end`.
+#[derive(Debug, Clone)]
+pub struct UnitPredicate {
+    kind: UnitKind,
+    /// The test at the input's start when it differs from `kind`: joined
+    /// with what the matches that can only begin there (behind `^`) begin
+    /// with.
+    first: Option<UnitKind>,
+    at_end: bool,
+}
+
 /// The first code unit of a match, or its first units.
 #[derive(Debug, Clone)]
-pub enum UnitPredicate {
-    /// No constraint.
+enum UnitKind {
+    /// No constraint: every position.
     Arbitrary,
-    /// Every match begins with these units (at least one).
+    /// No position (beyond the predicate's start and end).
+    Never,
+    /// A match begins with these units (at least one).
     Literal(Box<[u16]>),
-    /// Every match begins with a unit in this set.
+    /// A match begins with a unit in this set.
     Set(Box<UnitSet>),
 }
 
@@ -68,6 +88,7 @@ impl UnitSet {
 }
 
 /// What the non-empty matches of a node begin with.
+#[derive(Clone)]
 enum Start {
     /// The node has no non-empty match (it is zero-width or always fails).
     Nothing,
@@ -80,21 +101,48 @@ enum Start {
     Set(CodePointSet),
 }
 
+/// Where a node can match the empty string, as bits: only at the input's
+/// start (`^` without m), only at its end (`$` without m), or anywhere.
+const EMPTY_AT_START: u8 = 1;
+const EMPTY_AT_END: u8 = 2;
+const EMPTY_ANY: u8 = 4;
+
+/// The positions where both a prefix and the next node can be empty.
+fn empty_and(a: u8, b: u8) -> u8 {
+    if a & EMPTY_ANY != 0 {
+        return b;
+    }
+    if b & EMPTY_ANY != 0 || a == 0 || b == 0 {
+        return if b == 0 { 0 } else { a };
+    }
+    // Both the start and the end: an empty input, at position 0.
+    if a & b == 0 { EMPTY_AT_START } else { a & b }
+}
+
+/// The positions where either of two alternatives can be empty.
+fn empty_or(a: u8, b: u8) -> u8 {
+    if (a | b) & EMPTY_ANY != 0 { EMPTY_ANY } else { a | b }
+}
+
 struct First {
+    /// What the non-empty matches begin with.
     start: Start,
-    /// Whether the node can match the empty string.
-    nullable: bool,
+    /// What the non-empty matches that can only begin at the input's start
+    /// (behind `^`) begin with.
+    start0: Start,
+    /// Where the node can match the empty string (EMPTY_* bits; 0: nowhere).
+    empty: u8,
     /// Whether every match of the node is empty (an assertion).
     zero_width: bool,
 }
 
 impl First {
     fn new(start: Start, nullable: bool) -> First {
-        First { start, nullable, zero_width: false }
+        First { start, start0: Start::Nothing, empty: if nullable { EMPTY_ANY } else { 0 }, zero_width: false }
     }
 
-    fn zero_width() -> First {
-        First { start: Start::Nothing, nullable: true, zero_width: true }
+    fn zero_width(empty: u8) -> First {
+        First { start: Start::Nothing, start0: Start::Nothing, empty, zero_width: true }
     }
 }
 
@@ -166,9 +214,13 @@ fn union(x: Start, y: Start) -> Start {
 
 fn first(node: &Node) -> First {
     match node {
-        Node::Empty | Node::Goal => First::zero_width(),
+        Node::Empty | Node::Goal => First::zero_width(EMPTY_ANY),
+        Node::Anchor { anchor_type, multiline: false } => First::zero_width(match anchor_type {
+            AnchorType::StartOfLine => EMPTY_AT_START,
+            AnchorType::EndOfLine => EMPTY_AT_END,
+        }),
         Node::Anchor { .. } | Node::WordBoundary { .. } | Node::LookaroundAssertion { .. } => {
-            First::zero_width()
+            First::zero_width(EMPTY_ANY)
         }
         Node::Char { c } => {
             let mut units = Vec::new();
@@ -200,41 +252,64 @@ fn first(node: &Node) -> First {
         Node::CaptureGroup { contents, .. } => first(contents),
         Node::Cat(nodes) => {
             // While every child so far consumes exactly `prefix` (literals
-            // and assertions), extend it; otherwise take the union of the
-            // children's starts up to the first that cannot be empty.
+            // and assertions that hold anywhere), extend it. Then the
+            // children contribute their starts, at the positions where the
+            // children before them can all be empty, up to the first child
+            // that cannot be empty there.
             let mut prefix: Vec<u16> = Vec::new();
-            let mut exact = true;
-            let mut start = Start::Nothing;
-            for node in nodes {
+            let mut rest = nodes.iter();
+            let mut pending = None;
+            for node in rest.by_ref() {
                 let next = first(node);
-                if exact {
-                    if next.zero_width {
+                if next.zero_width && next.empty == EMPTY_ANY {
+                    continue;
+                }
+                if let (Start::Seq(units, child_exact), 0, Start::Nothing) = (&next.start, next.empty, &next.start0) {
+                    prefix.extend_from_slice(units);
+                    if *child_exact {
                         continue;
                     }
-                    if let (Start::Seq(units, child_exact), false) = (&next.start, next.nullable) {
-                        prefix.extend_from_slice(units);
-                        if *child_exact {
-                            continue;
-                        }
-                        return First::new(Start::Seq(prefix, false), false);
-                    }
-                    if !prefix.is_empty() {
-                        return First::new(Start::Seq(prefix, false), false);
-                    }
-                    exact = false;
+                    return First::new(Start::Seq(prefix, false), false);
                 }
-                start = union(start, next.start);
-                if !next.nullable {
-                    return First::new(start, false);
+                if !prefix.is_empty() {
+                    return First::new(Start::Seq(prefix, false), false);
                 }
+                pending = Some(next);
+                break;
             }
-            if exact {
+            let Some(next) = pending else {
                 if prefix.is_empty() {
-                    return First::zero_width();
+                    return First::zero_width(EMPTY_ANY);
                 }
                 return First::new(Start::Seq(prefix, true), false);
+            };
+            let mut start = Start::Nothing;
+            let mut start0 = Start::Nothing;
+            let mut empty = EMPTY_ANY;
+            let mut zero_width = true;
+            let mut next = Some(next);
+            loop {
+                let child = match next.take() {
+                    Some(child) => child,
+                    None => match rest.next() {
+                        Some(node) => first(node),
+                        None => break,
+                    },
+                };
+                zero_width &= child.zero_width;
+                if empty & EMPTY_ANY != 0 {
+                    start = union(start, child.start);
+                    start0 = union(start0, child.start0);
+                } else if empty & EMPTY_AT_START != 0 {
+                    // Everything before can only be empty at the start.
+                    start0 = union(start0, union(child.start, child.start0));
+                }
+                empty = empty_and(empty, child.empty);
+                if empty == 0 {
+                    break;
+                }
             }
-            First::new(start, true)
+            First { start, start0, empty, zero_width }
         }
         Node::Alt(left, right) => {
             // The parser nests alternatives to the right (`make_alt`), so a
@@ -253,7 +328,8 @@ fn first(node: &Node) -> First {
                 let alternative = first(alternative);
                 found = First {
                     start: union(found.start, alternative.start),
-                    nullable: found.nullable || alternative.nullable,
+                    start0: union(found.start0, alternative.start0),
+                    empty: empty_or(found.empty, alternative.empty),
                     zero_width: found.zero_width && alternative.zero_width,
                 };
                 match next {
@@ -264,14 +340,15 @@ fn first(node: &Node) -> First {
         }
         Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
             if quant.max == Some(0) {
-                return First::zero_width();
+                return First::zero_width(EMPTY_ANY);
             }
             let body = first(loopee);
-            let start = match body.start {
+            let inexact = |start| match start {
                 Start::Seq(units, _) => Start::Seq(units, false),
                 other => other,
             };
-            First { start, nullable: quant.min == 0 || body.nullable, zero_width: body.zero_width }
+            let empty = if quant.min == 0 { EMPTY_ANY } else { body.empty };
+            First { start: inexact(body.start), start0: inexact(body.start0), empty, zero_width: body.zero_width }
         }
     }
 }
@@ -279,23 +356,54 @@ fn first(node: &Node) -> First {
 /// The predicate of a pattern, given its top-level node.
 pub fn predicate_for_node(node: &Node) -> UnitPredicate {
     let found = first(node);
-    if found.nullable {
-        return UnitPredicate::Arbitrary;
+    if found.empty & EMPTY_ANY != 0 {
+        return UnitPredicate { kind: UnitKind::Arbitrary, first: None, at_end: false };
     }
-    match found.start {
-        Start::Nothing | Start::Any => UnitPredicate::Arbitrary,
+    let first = if found.empty & EMPTY_AT_START != 0 {
+        Some(UnitKind::Arbitrary)
+    } else if matches!(found.start0, Start::Nothing) {
+        None
+    } else {
+        Some(unit_kind(union(found.start.clone(), found.start0)))
+    };
+    UnitPredicate { kind: unit_kind(found.start), first, at_end: found.empty & EMPTY_AT_END != 0 }
+}
+
+fn unit_kind(start: Start) -> UnitKind {
+    match start {
+        Start::Nothing => UnitKind::Never,
+        Start::Any => UnitKind::Arbitrary,
         Start::Seq(mut units, _) => {
             units.truncate(MAX_LITERAL_UNITS);
-            UnitPredicate::Literal(units.into_boxed_slice())
+            UnitKind::Literal(units.into_boxed_slice())
         }
         Start::Set(set) => {
             if set.intervals() == [Interval::new(0, 0xFFFF)] {
-                UnitPredicate::Arbitrary
+                UnitKind::Arbitrary
             } else {
-                UnitPredicate::Set(Box::new(UnitSet::new(&set)))
+                UnitKind::Set(Box::new(UnitSet::new(&set)))
             }
         }
     }
+}
+
+impl UnitKind {
+    /// Whether a match may begin at `at`, a position below the input's end.
+    #[inline]
+    fn accepts(&self, hay: &[u16], at: usize) -> bool {
+        match self {
+            UnitKind::Arbitrary => true,
+            UnitKind::Never => false,
+            UnitKind::Literal(units) => hay.get(at..).is_some_and(|rest| rest.starts_with(units)),
+            UnitKind::Set(set) => hay.get(at).is_some_and(|&unit| set.contains(unit)),
+        }
+    }
+}
+
+/// The index of the first unit of `set` in `hay[from..]`.
+#[inline]
+fn find_in_set(set: &UnitSet, hay: &[u16], from: usize) -> Option<usize> {
+    (from..hay.len()).find(|&at| set.contains(hay[at]))
 }
 
 /// The index of the first unit equal to `needle` in `hay[from..]`, four
@@ -335,32 +443,32 @@ impl UnitPredicate {
     /// begins at or after `from` are not code point boundaries.
     #[inline]
     pub fn next_candidate(&self, hay: &[u16], from: usize, unicode: bool) -> Option<usize> {
+        if from == 0 {
+            if let Some(first) = &self.first {
+                if first.accepts(hay, 0) {
+                    return Some(0);
+                }
+            }
+        }
         let mut i = from;
         loop {
-            let found = match self {
-                UnitPredicate::Arbitrary => return if i <= hay.len() { Some(i) } else { None },
-                UnitPredicate::Literal(units) => {
+            let found = match &self.kind {
+                UnitKind::Arbitrary => return if i <= hay.len() { Some(i) } else { None },
+                UnitKind::Never => None,
+                UnitKind::Literal(units) => {
                     let mut at = i;
                     loop {
-                        let found = find_unit(hay, at, units[0])?;
-                        if hay[found..].starts_with(units) {
-                            break found;
+                        match find_unit(hay, at, units[0]) {
+                            Some(found) if hay[found..].starts_with(units) => break Some(found),
+                            Some(found) => at = found + 1,
+                            None => break None,
                         }
-                        at = found + 1;
                     }
                 }
-                UnitPredicate::Set(set) => {
-                    let mut at = i;
-                    loop {
-                        if at >= hay.len() {
-                            return None;
-                        }
-                        if set.contains(hay[at]) {
-                            break at;
-                        }
-                        at += 1;
-                    }
-                }
+                UnitKind::Set(set) => find_in_set(set, hay, i),
+            };
+            let Some(found) = found else {
+                return if self.at_end && from <= hay.len() { Some(hay.len()) } else { None };
             };
             if unicode
                 && found > from
@@ -377,10 +485,12 @@ impl UnitPredicate {
     /// Whether a match may begin at `at`.
     #[inline]
     pub fn may_start_at(&self, hay: &[u16], at: usize) -> bool {
-        match self {
-            UnitPredicate::Arbitrary => true,
-            UnitPredicate::Literal(units) => hay.get(at..).is_some_and(|rest| rest.starts_with(units)),
-            UnitPredicate::Set(set) => hay.get(at).is_some_and(|&unit| set.contains(unit)),
+        if self.at_end && at == hay.len() {
+            return true;
+        }
+        match &self.first {
+            Some(first) if at == 0 => first.accepts(hay, 0),
+            _ => self.kind.accepts(hay, at),
         }
     }
 }
