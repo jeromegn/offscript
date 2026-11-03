@@ -1036,8 +1036,11 @@ fn creation(window: &[W]) -> Option<(i32, i32)> {
 
 /// A built-in's creation by the runtime: `i32.const code`, `ref.null any`,
 /// `call $new_function`, then `fs_named_builtin` or `fs_lazy_builtin` with
-/// two constants. Both set bit 0 of `builtin`: no receiver conversion, as in
-/// `fs_call_explicit`. Returns the code and the position of that call.
+/// two constants, or Map's and Set's `fs_collection_method` (one constant;
+/// it calls `fs_lazy_builtin` and installs the method) or
+/// `fs_collection_getter` (none). Each sets bit 0 of `builtin`: no receiver
+/// conversion, as in `fs_call_explicit`, and returns the function. Returns
+/// the code and the position of that call.
 fn builtin(window: &[W]) -> Option<(i32, usize)> {
     match window {
         [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::I32Const(_), W::Call(with), ..]
@@ -1045,6 +1048,16 @@ fn builtin(window: &[W]) -> Option<(i32, usize)> {
                 && matches!(with.as_str(), "$fs_named_builtin" | "$fs_lazy_builtin") =>
         {
             Some((*code, 5))
+        }
+        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::Call(with), ..]
+            if new == "$new_function" && with == "$fs_collection_method" =>
+        {
+            Some((*code, 4))
+        }
+        [W::I32Const(code), W::RefNull(_), W::Call(new), W::Call(with), ..]
+            if new == "$new_function" && with == "$fs_collection_getter" =>
+        {
+            Some((*code, 3))
         }
         _ => None,
     }

@@ -27334,12 +27334,15 @@ pub fn generate_module() -> WatModule {
             return method;
         }
 
-        fn fs_collection_getter(target: Object, name: i32, getter_name: i32, callable: Function) {
+        // Returns the getter, which src/call_protocol.rs marks after this
+        // call when its body cannot observe the call protocol.
+        fn fs_collection_getter(target: Object, name: i32, getter_name: i32, callable: Function) -> Function {
             let getter: Function = fs_lazy_builtin(callable, getter_name, 0);
             set_property(target, name, Property {
                 value: AccessorMethod { get: getter, set: null },
                 flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
+            return getter;
         }
 
         fn fs_collection_internal(callable: Function) -> Function {
@@ -28520,7 +28523,11 @@ pub fn generate_module() -> WatModule {
                 } else {
                     let object: Object = target as Object;
                     let inner: anyref = object.value;
-                    if !ref_test!(inner, null) {
+                    // Maps, Sets, Dates, RegExps, Promises and boxed
+                    // primitives other than strings read named properties as
+                    // ordinary objects do (fs_plain_object_value), so their
+                    // methods are served from the cell like a plain Object's.
+                    if !fs_plain_object_value(inner) {
                         if name == data!("length") && ref_test!(inner, Uint8ArrayRecord) {
                             let typed_length: i32 = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord);
                             if typed_length >= 0 { return new_number(typed_length as f64); }
