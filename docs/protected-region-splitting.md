@@ -28,3 +28,18 @@ Small blocks have unchanged lowering. Unit tests assert both nested outlining
 and conservative rejection of exception-visible local writes. The JavaScript
 regression checks large nested try/catch/finally, throws partway through a region,
 captured state and early returns in optimized and unoptimized configurations.
+
+Nested splitting rewrites inner lists before the lists around them, and its
+bookkeeping must follow the rewritten body. The use counts that decide which
+locals a nested list shares are updated after each nested split: an inner
+call site reads and writes the locals it shares, so two inner regions that
+each wrote a local once, read after the enclosing region, made that region
+use it as often as the original body did, and the enclosing chunk kept a
+private copy whose writes the function never saw. A nested split with a
+`return` leaves call sites that use `$fs_split_return0`; when an enclosing
+chunk takes that name as its own, the enclosing function keeps declaring it
+for its own call sites, which use the same name (Octane's Mandreel failed to
+compile with `unknown local: failed to find name $fs_split_return0`). Unit
+tests cover both at the WAT level, and
+`nested_large_regions_return_and_write_through_outlined_chunks` runs both
+through the compiler in both configurations.

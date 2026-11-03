@@ -140,6 +140,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // unit sets when it links (0: unknown). Units' data and the dynamic arena
     // lie above it, so larger staging goes to the end of memory.
     global(module, "$fs_scratch_end", T::I32, true, W::I32Const(0));
+    // That staging region, which every later source too large for the
+    // scratch area reuses when it fits: its address and size in bytes.
+    global(module, "$fs_dynamic_staging", T::I32, true, W::I32Const(0));
+    global(module, "$fs_dynamic_staging_size", T::I32, true, W::I32Const(0));
     // A literal's value, which the host computes without compiling a unit;
     // fs_dynamic_literal hands it over as an entry would.
     global(module, "$fs_dynamic_value", T::Anyref, true, W::ref_null_any());
@@ -206,7 +210,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // Compile `body` (with `parameters` for a function kind) through the host
     // and run the resulting unit; its completion value is the result. A
     // source that does not fit in the scratch area is staged at the end of
-    // memory instead: units' data and the dynamic arena lie above it.
+    // memory instead: units' data and the dynamic arena lie above it. That
+    // region is reused by the next such source that fits, so a program that
+    // evaluates large sources repeatedly does not grow memory by each one:
+    // the host copies the source before it runs any code, and nothing reads
+    // it after the compiler returns.
     crate::ecmascript::raw(
         module,
         crate::backend::DYNAMIC_COMPILE_FUNCTION,
@@ -217,6 +225,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ("$plen", T::I32),
             ("$blen", T::I32),
             ("$pages", T::I32),
+            ("$grown", T::I32),
             ("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True)),
             ("$strict", T::I32),
             ("$result", T::Anyref),
@@ -235,11 +244,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                i32.const 0 i32.gt_s
                if local.get $pages memory.grow i32.const -1 i32.eq if unreachable end end
              else
-               memory.size local.set $pages
                local.get $plen local.get $blen i32.add i32.const 1 i32.shl
-               i32.const 65535 i32.add i32.const 16 i32.shr_u
-               memory.grow i32.const -1 i32.eq if unreachable end
-               local.get $pages i32.const 16 i32.shl local.set $at
+               global.get $fs_dynamic_staging_size i32.le_u
+               if
+                 global.get $fs_dynamic_staging local.set $at
+               else
+                 memory.size local.set $pages
+                 local.get $plen local.get $blen i32.add i32.const 1 i32.shl
+                 i32.const 65535 i32.add i32.const 16 i32.shr_u local.tee $grown
+                 memory.grow i32.const -1 i32.eq if unreachable end
+                 local.get $pages i32.const 16 i32.shl local.tee $at global.set $fs_dynamic_staging
+                 local.get $grown i32.const 16 i32.shl global.set $fs_dynamic_staging_size
+               end
              end
              local.get $parameters local.get $at call $fs_dynamic_store
              local.get $body local.get $at local.get $plen i32.const 1 i32.shl i32.add call $fs_dynamic_store
@@ -1709,7 +1725,7 @@ fn compile<T: crate::embedding::Host>(
             table_length,
         };
     let mut unit = loop {
-        request.data_start = arena(caller, memory, reserve)?;
+        request.data_start = unit_arena(caller, memory, reserve)?;
         let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request))? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
@@ -2689,6 +2705,31 @@ fn arena<T: crate::embedding::Host>(
     let end = u32::try_from((previous + pages) * 65_536)?;
     set_arena(caller, runtime, start, end)?;
     Ok(start)
+}
+
+/// [`arena`] for a dynamic unit's data, which grows an arena that ends
+/// where memory does in place. A fresh region would leave the rest of this
+/// one unused for good: each request reserves about three times its source,
+/// so a program that evaluates new source repeatedly grew memory by its
+/// reservations rather than by the data its units keep, until the units'
+/// function descriptors were beyond what a closure can address
+/// (`jawsm::function_source`). Other callers, and tests that want a fresh
+/// page-aligned region, keep `arena`.
+fn unit_arena<T: crate::embedding::Host>(
+    caller: &mut impl wasmtime::AsContextMut<Data = T>,
+    memory: wasmtime::Memory,
+    bytes: usize,
+) -> Result<u32> {
+    let runtime = caller.as_context().data().ferroscript().dynamic.as_ref().unwrap().runtime;
+    let (start, end) = arena_bounds(caller, runtime)?;
+    if start != 0 && (end as usize) < start as usize + bytes && u64::from(end) == memory.data_size(&*caller) as u64 {
+        let pages = (start as usize + bytes - end as usize).div_ceil(65_536) as u64;
+        let extended = u32::try_from(u64::from(end) + pages * 65_536)?;
+        memory.grow(&mut *caller, pages).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        set_arena(caller, runtime, start, extended)?;
+        return Ok(start);
+    }
+    arena(caller, memory, bytes)
 }
 
 /// Lazy native code embeds absolute data addresses. Quantize unit placement
@@ -4216,5 +4257,37 @@ mod tests {
             (outcome.status.as_str(), outcome.stdout.as_str()),
             ("pass", "true,true,true,true,function,true,undefined,true,true,undefined,false2,TypeError,false,5,6,1,false\n")
         );
+    }
+
+    /// Octane's CodeLoad evaluates a new 95 KB source twice per iteration.
+    /// Each source too large for the scratch area was staged in fresh
+    /// pages, and each unit's arena reservation (three times its source)
+    /// took a fresh region whenever the old one's rest was smaller, so
+    /// memory grew by about 0.5 MB per iteration, not by the 31 KB of data
+    /// its units keep, until a unit's function descriptors lay beyond the
+    /// 32 MiB a closure can address and eval failed ("Dynamic compilation
+    /// of this source is not supported").
+    #[test]
+    fn repeated_large_evals_reuse_staging_and_grow_the_arena_in_place() {
+        use crate::units::testing;
+        // 240 KB of UTF-16 to stage, 40 KB of string data that stays.
+        let source = r#"
+            var pad = '/*' + 'x'.repeat(100000) + '*/', text = 'y'.repeat(20000);
+            for (var i = 0; i < 64; i++) {
+                var value = (0, eval)(pad + '(function f' + i + '() { return "' + text + i + '"; })()');
+                if (value !== text + i) throw new Error('eval ' + i + ': ' + value.length);
+            }
+            print('evaluated');
+        "#;
+        let (mut store, runtime, result) = testing::start(Default::default(), &testing::unit(source), true);
+        let stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+        assert!(matches!(result, Ok(0)), "{result:?}: {stdout}");
+        assert_eq!(stdout, "evaluated\n");
+        let staging = runtime.get_global(&mut store, "global/fs_dynamic_staging_size").unwrap().get(&mut store).i32().unwrap();
+        assert_eq!(staging, 4 << 16, "one staging region of the source's pages");
+        // Before: 4 staging pages and a fresh 6-page region per eval, and
+        // eval failed past 32 MiB. Now about the data the units keep.
+        let size = runtime.get_memory(&mut store, "memory").unwrap().data_size(&store);
+        assert!(size < 8 << 20, "linear memory grew to {size} bytes");
     }
 }
