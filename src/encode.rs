@@ -572,6 +572,9 @@ fn function<'a>(
     raw: Option<&mut std::vec::IntoIter<ast::Expression<'a>>>,
     function: &WatFunction,
 ) -> Result<ast::Func<'a>> {
+    function_inner(names, raw, function, true)
+}
+fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast::Expression<'a>>>, function: &WatFunction, body: bool) -> Result<ast::Func<'a>> {
     let params = function
         .params
         .iter()
@@ -586,8 +589,8 @@ fn function<'a>(
         .iter()
         .map(|(name, ty)| Ok(ast::Local { id: Some(names.definition(name)?), name: None, ty: names.value(ty)? }))
         .collect::<Result<Box<[_]>>>()?;
-    let mut body = Body { names, raw, out: Vec::new() };
-    body.list(&function.body.borrow())?;
+    let mut converted = Body { names, raw, out: Vec::new() };
+    if body { converted.list(&function.body.borrow())?; }
     // As parsed: without parameters or results there is no inline type.
     let inline = (!params.is_empty() || !results.is_empty()).then_some(ast::FunctionType { params, results });
     Ok(ast::Func {
@@ -598,7 +601,7 @@ fn function<'a>(
         kind: ast::FuncKind::Inline {
             locals,
             expression: ast::Expression {
-                instrs: body.out.into_boxed_slice(),
+                instrs: converted.out.into_boxed_slice(),
                 branch_hints: Box::new([]),
                 instr_spans: None,
             },
@@ -619,6 +622,11 @@ pub(crate) fn encode(
     data: &[Segment<'_>],
     release: bool,
 ) -> Result<Vec<u8>> {
+    if functions.len() >= 4096 && !check() && !crate::wasm_names::keep_all()
+        && std::env::var_os("FERROSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
+    {
+        return streaming(declarations, functions, data);
+    }
     let mut texts = Vec::new();
     for function in functions {
         raw_text(&function.body.borrow(), &mut texts);
@@ -678,6 +686,83 @@ pub(crate) fn encode(
         }));
     }
     Ok(module.encode()?)
+}
+
+/// Freeze the module interface once, then convert, resolve and encode each
+/// function independently. Only the original owned IR and a bounded number of
+/// temporary function ASTs coexist. Successful and failed attempts restore the
+/// input trees, so callers retain their checked text fallback.
+fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>]) -> Result<Vec<u8>> {
+    use tarnik_ast::owned::OwnedInstructions;
+    let header_names = Names::default();
+    let buffer = wast::parser::ParseBuffer::new(declarations)?;
+    let wast::Wat::Module(mut module) = wast::parser::parse::<wast::Wat>(&buffer)? else { bail!("expected module") };
+    let ast::ModuleKind::Text(fields) = &mut module.kind else { bail!("expected text module") };
+    for item in functions { fields.push(ast::ModuleField::Func(function_inner(&header_names, None, item, false)?)); }
+    for segment in data {
+        let (id, kind, bytes) = match segment {
+            Segment::Active { offset, bytes } => (None, ast::DataKind::Active {
+                memory: Index::Num(0, span()), offset: ast::Expression::one(I::i32_const(i32::try_from(*offset)?)),
+            }, &**bytes),
+            Segment::Passive { name, bytes } => (Some(header_names.id(name)?), ast::DataKind::Passive, *bytes),
+        };
+        fields.push(ast::ModuleField::Data(ast::Data { span: span(), id, name: None, kind,
+            data: vec![ast::DataVal::String(bytes)] }));
+    }
+    let interface = module.resolve()?;
+    let ast::ModuleKind::Text(fields) = &module.kind else { unreachable!() };
+    let indices: Vec<u32> = fields.iter().filter_map(|field| match field {
+        ast::ModuleField::Func(function) => Some(match function.ty.index.as_ref() {
+            Some(Index::Num(index, _)) => Ok(*index), _ => Err(anyhow::anyhow!("unresolved function type")),
+        }), _ => None,
+    }).collect::<Result<_>>()?;
+    ensure!(indices.len() == functions.len(), "interface function order changed");
+    let template = module.encode()?;
+    let mut detached = Vec::with_capacity(functions.len());
+    let jobs = functions.iter().zip(indices).map(|(function, index)| {
+        let unique = std::rc::Rc::strong_count(&function.body) == 1;
+        detached.push(unique);
+        let body = if unique { std::mem::take(&mut *function.body.borrow_mut()) }
+            else { tarnik_ast::deep_clone_instructions(&function.body.borrow()) };
+        (index, function.name.clone(), function.params.clone(), function.results.clone(),
+            function.locals.clone(), OwnedInstructions::from_list(body))
+    }).collect();
+    let results = crate::parallel::map(jobs, |(index, name, params, results, locals, body)| {
+        let mut item = WatFunction::new(name);
+        item.params = params; item.results = results; item.locals = locals; item.body = body.into_wrapped();
+        let encoded = (|| -> Result<Vec<u8>> {
+            let names = Names::default();
+            let mut texts = Vec::new(); raw_text(&item.body.borrow(), &mut texts);
+            let buffers = texts.iter().map(|text| wast::parser::ParseBuffer::new(text)).collect::<std::result::Result<Vec<_>,_>>()?;
+            let mut raw = Vec::with_capacity(buffers.len());
+            for buffer in &buffers {
+                let expression = wast::parser::parse::<ast::Expression>(buffer)?;
+                check_raw(&expression.instrs)?; raw.push(expression);
+            }
+            let mut raw = raw.into_iter();
+            let mut function = function(&names, Some(&mut raw), &item)?;
+            ensure!(raw.next().is_none(), "raw text out of order");
+            function.ty.index = Some(Index::Num(index, span()));
+            let function = interface.resolve_function(function)?;
+            Ok(function.encode_resolved_body()?)
+        })();
+        (OwnedInstructions::take(item.body), encoded)
+    })?;
+    let mut code = wasm_encoder::CodeSection::new();
+    let mut error = None;
+    for (((body, encoded), function), detached) in results.into_iter().zip(functions).zip(detached) {
+        if detached { *function.body.borrow_mut() = body.into_list(); }
+        match encoded { Ok(body) => { code.raw(&body); }, Err(e) if error.is_none() => error = Some(e), _ => {} }
+    }
+    if let Some(error) = error { return Err(error); }
+    let mut output = wasm_encoder::Module::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&template) {
+        if let Some((id, range)) = payload?.as_section() {
+            if id == 10 { output.section(&code); }
+            else { output.section(&wasm_encoder::RawSection { id, data: &template[range.start as usize..range.end as usize] }); }
+        }
+    }
+    Ok(output.finish())
 }
 
 /// A whole module's declarations as `WatModule`'s `Display` prints them,
@@ -763,6 +848,46 @@ pub(crate) fn module(module: &tarnik_ast::WatModule) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_functions_match_legacy_encoding_and_restore_input() {
+        use tarnik_ast::{Signature, WatFunction};
+        let declarations = "(module (type $S (struct (field $x i32))) (type $exc (func (param anyref))) (tag $JSException (type $exc)) (global $g (mut i32) (i32.const 0)) (elem declare func $first $second))";
+        let mut first = WatFunction::new("first"); first.add_local_exact("$x", T::I32);
+        first.set_body(vec![W::Identifier("i32.const 3 local.set $x".into()),
+            W::block("$exit", Signature::default(), vec![W::r#try(vec![W::local_get("$x"), W::Drop], vec![("$JSException".into(),vec![W::Drop])],None)]),
+            W::i32_const(9), W::struct_new("$S"), W::struct_get("$S","$x"), W::Drop,
+            W::RefFunc("$second".into()), W::Drop, W::call("$second")]);
+        let mut second = WatFunction::new("second"); second.set_body(vec![W::Nop]);
+        let functions = [&first, &second];
+        let before = first.to_string();
+        let reference = super::encode(declarations, &functions, &[], false).unwrap();
+        for threads in [1,4] {
+            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &[])).unwrap();
+            super::compare(&encoded,&reference).unwrap();
+            wasmtime::Module::validate(crate::units::testing::engine(), &encoded).unwrap();
+            assert_eq!(first.to_string(), before);
+        }
+        first.set_body(vec![W::call("$does_not_exist")]);
+        let before = first.to_string();
+        assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[])).is_err());
+        assert_eq!(first.to_string(),before,"failed streaming preserves text fallback");
+    }
+
+    #[test]
+    fn owned_instruction_transfer_detaches_shared_children() {
+        use tarnik_ast::{Signature, owned::OwnedInstructions};
+        let original = W::block("$shared",Signature::default(),vec![W::i32_const(7)]);
+        let shared = original.clone();
+        let transfer = OwnedInstructions::from_list(vec![original]);
+        let changed = std::thread::spawn(move || {
+            let list=transfer.into_list();
+            if let W::Block {instructions,..}=&list[0] {instructions.borrow_mut().push(W::Drop);}
+            OwnedInstructions::from_list(list)
+        }).join().unwrap().into_list();
+        if let W::Block {instructions,..}=shared {assert_eq!(&*instructions.borrow(), &[W::i32_const(7)]);}
+        if let W::Block {instructions,..}=&changed[0] {assert_eq!(instructions.borrow().len(),2);}
+    }
 
     #[test]
     fn instruction_slots_keep_uncommon_payloads_out_of_line() {

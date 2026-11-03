@@ -1778,14 +1778,16 @@ struct UnitText<'m> {
 
 /// Every `$` name a function's text would contain: what `identifiers`
 /// would find in it, without printing it.
-fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
-    fn add(name: &str, out: &mut BTreeSet<String>) {
+type FunctionNames = HashSet<String, foldhash::fast::RandomState>;
+
+fn function_names(function: &WatFunction, out: &mut FunctionNames) {
+    fn add(name: &str, out: &mut FunctionNames) {
         if name.starts_with('$') && !out.contains(name) {
             out.insert(name.to_owned());
         }
     }
-    fn names_in_type(ty: &T, out: &mut BTreeSet<String>) {
-        let signature = |signature: &tarnik_ast::Signature, out: &mut BTreeSet<String>| {
+    fn names_in_type(ty: &T, out: &mut FunctionNames) {
+        let signature = |signature: &tarnik_ast::Signature, out: &mut FunctionNames| {
             for (name, param) in &signature.params {
                 if let Some(name) = name {
                     add(name, out);
@@ -1824,7 +1826,7 @@ fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
             _ => {}
         }
     }
-    fn names_in_list(list: &[W], out: &mut BTreeSet<String>) {
+    fn names_in_list(list: &[W], out: &mut FunctionNames) {
         for instruction in list {
             match instruction {
                 W::Local { name, ty: local } => {
@@ -1889,7 +1891,7 @@ fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
                 }
                 W::RefNull(reference) | W::RefCast(reference) | W::RefTest(reference) => names_in_type(reference, out),
                 W::Log => add("$log", out),
-                W::Identifier(text) => identifiers(text, out),
+                W::Identifier(text) => { let mut raw = BTreeSet::new(); identifiers(text, &mut raw); out.extend(raw); },
                 W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
                     add(label, out);
                     names_in_list(&instructions.borrow(), out);
@@ -2017,7 +2019,7 @@ fn print_unit<'m>(
     let mut function_code = String::new();
     let mut referenced = BTreeSet::new();
     let encoding = crate::encode::enabled();
-    let mut named = BTreeSet::new();
+    let mut named = FunctionNames::default();
     for function in module.functions() {
         let name = format!("${}", function.name);
         // The unit's top-level code has the same name as the runtime's.
@@ -2051,9 +2053,9 @@ fn print_unit<'m>(
         if crate::encode::check() && text {
             let mut scanned = BTreeSet::new();
             identifiers(&function_code, &mut scanned);
-            ensure!(scanned == named, "unit function names differ from their text's");
+            ensure!(scanned.len() == named.len() && scanned.iter().all(|name| named.contains(name)), "unit function names differ from their text's");
         }
-        referenced.append(&mut named);
+        referenced.extend(named);
     } else {
         identifiers(&function_code, &mut referenced);
     }

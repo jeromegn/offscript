@@ -103,6 +103,7 @@ tarnik-ast = { path = "vendor/tarnik-ast" }
 tarnik = { path = "vendor/tarnik" }
 
 [patch.crates-io]
+wast = { path = "vendor/wast" }
 boa_ast = { path = "vendor/boa-ast" }
 boa_parser = { path = "vendor/boa-parser" }
 # The ECMAScript regex engine that validates literals and, compiled to Wasm,

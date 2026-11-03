@@ -1317,12 +1317,13 @@ impl RuntimeImports {
         }
     }
 
-    fn resolve<T: crate::embedding::Host>(
+    fn resolve<T: crate::embedding::Host, S: wasmtime::AsContextMut<Data = T>>(
         &mut self,
-        store: &mut impl wasmtime::AsContextMut<Data = T>,
+        store: &mut S,
         runtime: wasmtime::Instance,
         module: &wasmtime::Module,
         cache: bool,
+        mut relocation: impl FnMut(&mut S, &wasmtime::ImportType<'_>) -> Result<Option<wasmtime::Extern>>,
     ) -> Result<Vec<wasmtime::Extern>> {
         if self.runtime != Some(runtime) {
             self.exports.clear();
@@ -1337,6 +1338,7 @@ impl RuntimeImports {
         let mut resolved = 0;
         let result = (|| {
             for import in descriptors {
+                if let Some(value) = relocation(store, &import)? { imports.push(value); continue; }
                 let name = import.name();
                 if cache && let Some(value) = self.exports.get(name) {
                     imports.push(value.clone());
@@ -1373,6 +1375,12 @@ fn runtime_imports<T: crate::embedding::Host>(
     runtime: wasmtime::Instance,
     module: &wasmtime::Module,
 ) -> Result<Vec<wasmtime::Extern>> {
+    runtime_imports_with(store, runtime, module, |_,_| Ok(None))
+}
+fn runtime_imports_with<T: crate::embedding::Host, S: wasmtime::AsContextMut<Data = T>>(
+    store: &mut S, runtime: wasmtime::Instance, module: &wasmtime::Module,
+    relocation: impl FnMut(&mut S, &wasmtime::ImportType<'_>) -> Result<Option<wasmtime::Extern>>,
+) -> Result<Vec<wasmtime::Extern>> {
     let (managed, mut imports) = {
         let mut context = store.as_context_mut();
         let state = context.data_mut().ferroscript_mut().dynamic.as_mut();
@@ -1385,7 +1393,7 @@ fn runtime_imports<T: crate::embedding::Host>(
     };
     // Export lookup cannot execute guest code. Restore the context before
     // Instance::new, which can execute a start function and reenter the host.
-    let result = imports.resolve(store, runtime, module, managed);
+    let result = imports.resolve(store, runtime, module, managed, relocation);
     if managed {
         store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().imports = imports;
     }
@@ -2195,12 +2203,19 @@ pub fn link_script_unit<T: crate::embedding::Host>(
     unit: &ScriptUnit,
     module: &wasmtime::Module,
 ) -> Result<wasmtime::Func> {
+    let _link_phase = crate::timings::phase("script link");
+    if unit.position_independent {
+        let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+        let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
+        let data_start = u32::try_from(memory.data_size(&*store))?;
+        let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
+        return link_independent_script(store, runtime, memory, data_start, table_length, unit, module);
+    }
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     ensure!(
-        unit.position_independent || (data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest),
+        data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest,
         "the store is not in the link state the unit was compiled for"
     );
-    if unit.position_independent {return link_independent_script(store,runtime,memory,data_start,table_length,unit,module);}
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(store, runtime, "fs_interned_filter")? as usize;
     let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
@@ -2244,21 +2259,30 @@ fn link_independent_script<T:crate::embedding::Host>(
     data_start:u32,table_length:u32,unit:&ScriptUnit,module:&wasmtime::Module,
 )->Result<wasmtime::Func> {
     use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
-    let canonical=link_names(store,runtime,memory)?;
-    let existing:std::collections::HashMap<&[u8],u32>=canonical.iter().map(|(at,text)|(text.as_slice(),*at)).collect();
-    let mut addresses=std::collections::BTreeMap::new();let mut added=Vec::new();
+    let names_phase = crate::timings::phase("script link: names");
+    let (table, count) = name_table(store, runtime, memory)?;
+    let index = global_i32(store, runtime, "fs_unit_index_offset")? as usize;
+    let slots = global_i32(store, runtime, "fs_unit_index_size")? as usize;
+    let indexed = global_i32(store, runtime, "fs_unit_index_count")? as u32;
+    let existing = CanonicalNames { data: memory.data(&*store), table: table as usize, count: count as usize,
+        index, slots: if indexed == count { slots } else { 0 } };
+    let mut addresses=Vec::with_capacity(unit.names.len());let mut added=Vec::new();
+    let mut virtual_added=Vec::new();
     for (offset,text) in &unit.names {
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
         ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=unit.data.len()),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
-        let resolved=existing.get(text.as_slice()).copied().unwrap_or(physical);
-        addresses.insert(*offset,(resolved,text.len() as u32));
-        if resolved==physical {added.push((physical,text.clone()));}
+        let resolved=existing.find(text, name_hash(text))?.unwrap_or(physical);
+        addresses.push((*offset,resolved,text.len() as u32));
+        if resolved==physical {added.push((physical,text.as_slice()));virtual_added.push((*offset,text.as_slice()));}
     }
+    addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
     let address=|virtual_address:u32|->Result<u32>{
         let relative=virtual_address.checked_sub(unit.data_start).context("relocation precedes unit data")?;
         ensure!((relative as usize)<unit.data.len(),"relocation outside unit data");
-        if let Some((&start,&(resolved,length)))=addresses.range(..=virtual_address).next_back() {
+        let upper = addresses.partition_point(|(offset,_,_)| *offset <= virtual_address);
+        if upper != 0 {
+            let (start,resolved,length) = addresses[upper-1];
             let within=virtual_address-start;
             if within<length {return resolved.checked_add(within).context("canonical relocation overflow");}
         }
@@ -2266,15 +2290,17 @@ fn link_independent_script<T:crate::embedding::Host>(
     };
     // Check map-local keys against the virtual code operands before rebasing.
     let filter=global_i32(store,runtime,"fs_interned_filter")? as usize;
-    let virtual_added:Vec<_>=unit.names.iter().filter(|(offset,text)|!existing.contains_key(text.as_slice())&&addresses.contains_key(offset)).cloned().collect();
-    let kept=interned_names(memory.data(&*store),filter,&virtual_added,&unit.wasm)
-        .map_err(|name|anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
+    let mut values = None;
+    let kept=interned_names_with_values(memory.data(&*store),filter,virtual_added.iter().copied(), |offset| {
+        values.get_or_insert_with(|| crate::units::value_names(&unit.wasm, &virtual_added.iter().map(|(offset,_)| *offset).collect::<Vec<_>>())).binary_search(&offset).is_ok()
+    }).map_err(|name|anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     if let Some(kept)=kept {
         let allowed:std::collections::HashSet<u32>=kept.iter().map(|(offset,_)|*offset).collect();
         added.retain(|(offset,_)|offset.checked_sub(data_start).and_then(|delta|unit.data_start.checked_add(delta)).is_some_and(|at|allowed.contains(&at)));
     }
-    let mut imports=Vec::with_capacity(module.imports().len());
-    for import in module.imports() {
+    drop(names_phase);
+    let imports_phase = crate::timings::phase("script link: imports");
+    let imports=runtime_imports_with(store,runtime,module, |store,import| {
         if import.module()=="ferroscript:unit" {
             let name=import.name();
             let value=if name=="fs_unit_table_base" {table_length}
@@ -2286,15 +2312,21 @@ fn link_independent_script<T:crate::embedding::Host>(
                 table_length.checked_add(index.parse::<u32>()?.checked_sub(unit.table_length).context("code relocation precedes unit")?).context("function table overflow")?
             }else {bail!("unknown unit relocation import");};
             let global=Global::new(&mut *store,GlobalType::new(ValType::I32,Mutability::Const),Val::I32(value as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-            imports.push(Extern::Global(global));
-        }else {imports.push(runtime.get_export(&mut *store,import.name()).with_context(||format!("runtime lacks {}",import.name()))?);}
-    }
+            Ok(Some(Extern::Global(global)))
+        }else {Ok(None)}
+    })?;
+    drop(imports_phase);
+    let data_phase = crate::timings::phase("script link: data and registration");
     let pages=(unit.data.len() as u64).div_ceil(65536).max(1);
     let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
     memory.grow(&mut *store,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;memory.write(&mut *store,data_start as usize,&unit.data)?;
     set_arena(store,runtime,data_start.checked_add(u32::try_from(unit.data.len())?).context("unit data overflow")?.checked_add(3).context("unit alignment overflow")? & !3,end)?;
-    register_names(store,runtime,memory,added.iter().map(|(at,text)|(*at,text.as_slice())))?;
-    let instance=wasmtime::Instance::new(&mut *store,module,&imports).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    register_names(store,runtime,memory,added.iter().copied())?;
+    drop(data_phase);
+    let _instantiate_phase = crate::timings::phase("script link: instantiation and tables");
+    let instance=wasmtime::Instance::new(&mut *store,module,&imports);
+    recycle_runtime_imports(store,runtime,imports);
+    let instance=instance.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     instance.get_typed_func::<(),()>(&mut *store,"ferroscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")
 }
@@ -3021,6 +3053,21 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     use crate::embedding::Host as _;
+    #[test]
+    fn parallel_numeric_and_streaming_are_deterministic_for_large_units() {
+        let source = (0..4100).map(|i| format!("function numericParallel{i}(x){{let n={i};for(let j=0;j<4;j++)n=n*2+j;return x+n;}}\n")).collect::<String>();
+        let compile = |threads| {
+            let source=source.clone();
+            crate::units::on_compiler_thread(move || crate::parallel::with_threads(threads, || {
+                let snapshot=super::ScriptSnapshot::independent(crate::units::Variant::Script, Default::default(), source);
+                super::compile_script_snapshot(&snapshot).map(|unit| unit.wasm)
+            })).unwrap()
+        };
+        let serial=compile(1); let parallel=compile(4);
+        assert_eq!(serial,parallel,"worker scheduling changed generated code");
+        wasmtime::Module::validate(crate::units::testing::engine(),&parallel).unwrap();
+    }
+
     #[test]
     fn script_cache_identity_does_not_depend_on_digest_sampling_boundaries() {
         use crate::units::{Variant, testing};

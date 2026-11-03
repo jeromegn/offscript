@@ -58,6 +58,7 @@ mod musl_math_tables;
 pub mod native_allocator;
 mod numeric_helpers;
 mod numeric_locals;
+mod parallel;
 mod quickjs;
 mod realms;
 mod engines;
