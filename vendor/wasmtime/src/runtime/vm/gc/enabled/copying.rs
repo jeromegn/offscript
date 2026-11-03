@@ -40,6 +40,14 @@ const _: () = {
     assert!(VM_GC_HEADER_KIND_OFFSET == 0);
     assert!(OBJECT_SIZE_OFFSET as usize == mem::offset_of!(VMCopyingHeader, object_size));
     assert!(FORWARDING_REF_OFFSET + 4 <= MIN_OBJECT_SIZE);
+    // Ferroscript: the header's meaningful bytes may be fewer than the Rust
+    // struct's size (12 against 16, see `HEADER_SIZE`); the struct's padding
+    // then belongs to the object, so it is never written as a whole.
+    assert!(OBJECT_SIZE_OFFSET + 4 <= HEADER_SIZE);
+    assert!(HEADER_SIZE as usize <= mem::size_of::<VMCopyingHeader>());
+    assert!(MIN_OBJECT_SIZE as usize >= mem::size_of::<VMCopyingHeader>());
+    assert!(ARRAY_LENGTH_OFFSET + 4 <= MIN_OBJECT_SIZE);
+    assert!(ALIGN.is_multiple_of(8) && MIN_OBJECT_SIZE.is_multiple_of(8));
 };
 
 /// The copying collector.
@@ -82,31 +90,12 @@ impl VMCopyingHeader {
     }
 }
 
-/// A copying collector header together with a forwarding reference.
-///
-/// During collection, after an object has been copied to the new semi-space,
-/// its old location is overwritten with the forwarding reference pointing to
-/// the new location.
-#[repr(C)]
-struct VMCopyingHeaderAndForwardingRef {
-    header: VMCopyingHeader,
-    forwarding_ref: Option<VMGcRef>,
-}
-
-// Safety: All copying collector objects have a `VMCopyingHeader` and space for
-// the forwarding reference.
-unsafe impl GcHeapObject for VMCopyingHeaderAndForwardingRef {
-    #[inline]
-    fn is(_header: &VMGcHeader) -> bool {
-        true
-    }
-}
-
-/// The header for an array in the copying collector.
+/// The header for an array in the copying collector. The length is the
+/// `u32` at `ARRAY_LENGTH_OFFSET`, which can be inside the Rust struct's
+/// trailing padding (see `HEADER_SIZE`), so it is read and written by offset.
 #[repr(C)]
 struct VMCopyingArrayHeader {
     header: VMCopyingHeader,
-    length: u32,
 }
 
 unsafe impl GcHeapObject for VMCopyingArrayHeader {
@@ -116,12 +105,20 @@ unsafe impl GcHeapObject for VMCopyingArrayHeader {
     }
 }
 
+/// The `u32` slots, after the Rust header struct, that the forwarding
+/// reference at `FORWARDING_REF_OFFSET` needs: none when it falls in the
+/// struct's padding (a 12-byte header), one with upstream's 16-byte header.
+const EXTERNREF_FORWARDING_SLOTS: usize =
+    (FORWARDING_REF_OFFSET as usize + 4).saturating_sub(mem::size_of::<VMCopyingHeader>()) / 4;
+
 /// The representation of an `externref` in the copying collector.
 #[repr(C)]
 struct VMCopyingExternRef {
+    header: VMCopyingHeader,
+
     /// NB: Explicitly leave room for the forwarding ref so that our other
     /// fields aren't overwritten after copying to the new semi-space.
-    header: VMCopyingHeaderAndForwardingRef,
+    forwarding_ref: [u32; EXTERNREF_FORWARDING_SLOTS],
 
     /// The raw encoding of this ref's `ExternRefHostDataId`; the ID type does
     /// not accept every bit pattern, and heap bytes are untrusted.
@@ -137,6 +134,10 @@ unsafe impl GcHeapObject for VMCopyingExternRef {
         header.kind() == Some(VMGcKind::ExternRef)
     }
 }
+
+const _: () = assert!(
+    mem::offset_of!(VMCopyingExternRef, host_data) >= FORWARDING_REF_OFFSET as usize + 4
+);
 
 /// A [`VMCopyingHeapData`] as this heap owns it.
 ///
@@ -462,13 +463,21 @@ impl CopyingHeap {
             let source = spaces.base.add(source);
             let destination = spaces.base.add(destination);
             if size <= 64 {
+                // Sizes are multiples of `ALIGN` (8): 16-byte chunks, then
+                // an 8-byte tail.
                 let mut offset = 0;
-                while offset < size as usize {
+                while offset + 16 <= size as usize {
                     destination
                         .add(offset)
                         .cast::<u128>()
                         .write_unaligned(source.add(offset).cast::<u128>().read_unaligned());
                     offset += 16;
+                }
+                if offset < size as usize {
+                    destination
+                        .add(offset)
+                        .cast::<u64>()
+                        .write_unaligned(source.add(offset).cast::<u64>().read_unaligned());
                 }
             } else {
                 core::ptr::copy_nonoverlapping(source, destination, size as usize);
@@ -766,6 +775,7 @@ unsafe impl GcHeap for CopyingHeap {
         // Take the old list head before borrowing self mutably through index_mut.
         let old_head = self.active_extern_ref_set_head.take();
         let externref_obj = self.index_mut::<VMCopyingExternRef>(gc_ref.as_typed_unchecked())?;
+        externref_obj.forwarding_ref = [0; EXTERNREF_FORWARDING_SLOTS];
         externref_obj.host_data = host_data.into_raw();
         externref_obj.next_extern_ref = old_head;
         let externref = gc_ref.into_externref_unchecked();
@@ -856,11 +866,11 @@ unsafe impl GcHeap for CopyingHeap {
             );
         }
 
-        let object_size = size;
-        *self.index_mut(copying_ref(&gc_ref))? = VMCopyingHeader {
-            header,
-            object_size,
-        };
+        // Write the header's fields, not the whole Rust struct, whose padding
+        // can be the object's first field (see `HEADER_SIZE`).
+        let object = self.index_mut(copying_ref(&gc_ref))?;
+        object.header = header;
+        object.object_size = size;
         Ok(Ok(gc_ref))
     }
 
@@ -907,8 +917,8 @@ unsafe impl GcHeap for CopyingHeap {
             Ok(gc_ref) => gc_ref,
         };
 
-        self.index_mut(gc_ref.as_typed_unchecked::<VMCopyingArrayHeader>())?
-            .length = length;
+        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
+        self.raw_spaces().write_u32(at, length)?;
 
         Ok(Ok(gc_ref.into_arrayref_unchecked()))
     }
@@ -921,9 +931,8 @@ unsafe impl GcHeap for CopyingHeap {
 
     fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
         debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
-        Ok(self
-            .index::<VMCopyingArrayHeader>(arrayref.as_gc_ref().as_typed_unchecked())?
-            .length)
+        let at = arrayref.as_gc_ref().heap_index()?.get() + ARRAY_LENGTH_OFFSET;
+        self.raw_spaces().read_u32(at)
     }
 
     fn allocated_bytes(&self) -> usize {
@@ -1266,9 +1275,13 @@ mod tests {
 
     #[test]
     fn vm_copying_header_size_align() {
-        assert_eq!(
-            wasmtime_environ::copying::HEADER_SIZE as usize,
-            core::mem::size_of::<VMCopyingHeader>(),
+        assert!(
+            wasmtime_environ::copying::HEADER_SIZE as usize
+                <= core::mem::size_of::<VMCopyingHeader>(),
+        );
+        assert!(
+            wasmtime_environ::copying::HEADER_SIZE as usize
+                >= core::mem::offset_of!(VMCopyingHeader, object_size) + 4,
         );
         // The struct's natural alignment must not exceed ALIGN, which is
         // enforced by the bump allocator.
@@ -1281,7 +1294,7 @@ mod tests {
     fn vm_copying_array_header_length_offset() {
         assert_eq!(
             wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
-            u32::try_from(core::mem::offset_of!(VMCopyingArrayHeader, length)).unwrap(),
+            wasmtime_environ::copying::HEADER_SIZE,
         );
     }
 
@@ -1297,8 +1310,12 @@ mod tests {
     #[test]
     fn vm_copying_forwarding_ref_offset() {
         assert_eq!(
-            wasmtime_environ::copying::FORWARDING_REF_OFFSET as usize,
-            core::mem::offset_of!(VMCopyingHeaderAndForwardingRef, forwarding_ref),
+            wasmtime_environ::copying::FORWARDING_REF_OFFSET,
+            wasmtime_environ::copying::HEADER_SIZE,
+        );
+        assert!(
+            core::mem::offset_of!(VMCopyingExternRef, host_data)
+                >= wasmtime_environ::copying::FORWARDING_REF_OFFSET as usize + 4
         );
     }
 

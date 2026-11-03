@@ -427,6 +427,11 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             configure_gc_heap(&mut store);
             if page == 0 && crate::timings::enabled() {
                 store.enable_gc_diagnostics();
+                // FERROSCRIPT_TIMINGS=1 FERROSCRIPT_GC_TRACE=1 also prints
+                // every collection and growth (`FERROSCRIPT_GC {...}` lines).
+                if std::env::var_os("FERROSCRIPT_GC_TRACE").is_some() {
+                    store.set_gc_trace_context(Some((0, 0)));
+                }
             }
             let (runtime, instance) = match &runtime_module {
                 Some(runtime) => {
@@ -1290,7 +1295,10 @@ mod gc_census_probe {
             wat = out;
         }
         let engine = engine(false).unwrap();
-        let module = Module::new(&engine, wat).unwrap();
+        // Engines (RegExp and the others) are linked into the binary, as
+        // whole modules are; the instrumented text has only their stubs.
+        let wasm = crate::regex_engine::link(wat::parse_str(&wat).unwrap()).unwrap();
+        let module = Module::new(&engine, wasm).unwrap();
         let (mut store, instance) = initialize(&engine, &module, false).unwrap();
         let mut counts: Vec<(i64, &String)> = sites
             .iter()
