@@ -686,6 +686,9 @@ fn finish_partition(
     ]);
     use crate::timings::time;
     let mut module = time("copy module", || translator.module.clone());
+    if options.optimize_lookups && matches!(partition, Partition::Whole) {
+        crate::lookups::install_whole_site_paths(&mut module)?;
+    }
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;

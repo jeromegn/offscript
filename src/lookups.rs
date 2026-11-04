@@ -449,6 +449,16 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// The text keeps `if`, `else` and `end` on lines of their own: the WAT
 /// printer's exception modernizer (src/exceptions.rs) pairs them by line.
 pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
+    site_paths(module, false)
+}
+
+/// Whole modules can inline the own entry into JS callers. Separately compiled
+/// runtimes cannot: keep their other shape/hint paths together to avoid tails.
+pub(crate) fn install_whole_site_paths(module: &mut WatModule) -> Result<()> {
+    site_paths(module, true)
+}
+
+fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     use tarnik_ast::{Nullable, WatFunction};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
@@ -481,12 +491,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
     // The same, except that a dictionary's own data property at the cell's
     // entry hint (fs_read_own_entry_at) is read too: `Math.PI`, a namespace
     // object's member.
-    let reader = "(block $object_case (result (ref $Object))
-           local.get $target
-           br_on_cast $object_case anyref (ref $Object)
-           drop br $miss)
-         local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-         {dictionary}";
     let dictionary = "local.get $object local.tee $map
          (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
            struct.get $PropertyMap $shape br_on_non_null $compact
@@ -499,7 +503,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
            local.get $property struct.get $Property $value return)
          local.set $shape";
-    let reader = reader.replace("{dictionary}", dictionary);
     let inherited = "local.get $site i32.load offset=8
          local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
          i32.ne br_if $miss
@@ -633,29 +636,69 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            local.get $site local.get $slot i32.store offset=28
          end
          local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
+    // Keep the own-read entry within the existing inlining budget. Prototype
+    // checks belong in a typed tail helper, not in every monomorphic caller.
+    if inline_own {
+        let mut f = WatFunction::new("fs_read_other_shape_at");
+        f.add_param("$object", &reference("$Object"));
+        f.add_param("$name", &WasmType::I32);
+        f.add_param("$site", &WasmType::I32);
+        f.add_result(WasmType::Anyref);
+        for (name, ty) in [
+            ("$target", WasmType::Anyref), ("$map", reference("$PropertyMap")),
+            ("$shape", reference("$PropertyShape")),
+            ("$slot", WasmType::I32), ("$hint", WasmType::I32),
+            ("$entry", WasmType::I32), ("$key", WasmType::I32),
+            ("$holder", reference("$Object")), ("$held_shape", reference("$PropertyShape")),
+            ("$property", nullable("$Property")), ("$compact_value", WasmType::Anyref),
+        ] { f.add_local_exact(name, ty); }
+        f.add_instruction(W::Identifier(format!("local.get $object local.set $target
+local.get $object local.set $map
+(block $miss {dictionary} {own_hint} {direct_holder} {inherited})
+local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
+        module.add_function(f);
+    }
     // Site stores receive JavaScript values. AccessorMethod is an internal
     // descriptor payload, installed through set_property/propertymap_set;
     // it cannot escape an ordinary JS read. Test it in the generic runtime
     // stores, rather than on every lowered assignment and constructor field.
-    let functions = [
-        (
-            "fs_read_named_property_at",
-            false,
-            format!(
+    let read_entry = if inline_own {
+        format!(
                 "(block $miss
-                   {reader}
-                   (block $inherited
+                   {}
+                   (block $other
+                     {}
                      {}
                    )
+                   local.get $object local.get $name local.get $site
+                   return_call $fs_read_other_shape_at
+                 )
+                 local.get $target local.get $name local.get $site
+                 return_call $fs_read_named_property_miss",
+                receiver.split_once("local.get $object local.tee $map").unwrap().0,
+                format!("local.get $object local.tee $map{}", receiver.split_once("local.get $object local.tee $map").unwrap().1)
+                    .replace("br_on_null $miss", "br_on_null $other"),
+                own("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return")
+                    .replace("br_if $miss", "br_if $other")
+            )
+    } else {
+        let reader = format!("{}{}", receiver.split_once("local.get $object local.tee $map").unwrap().0, dictionary);
+        format!("(block $miss
+                   {reader}
+                   (block $inherited {})
                    {own_hint}
                    {direct_holder}
                    {inherited}
                  )
-                 local.get $target local.get $name local.get $site
-                 return_call $fs_read_named_property_miss",
-                own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited")
-            ),
+                 local.get $target local.get $name local.get $site return_call $fs_read_named_property_miss",
+            own("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return")
+                .replace("br_if $miss", "br_if $inherited"))
+    };
+    let functions = [
+        (
+            "fs_read_named_property_at",
+            false,
+            read_entry
         ),
         (
             "set_property_value_at",
