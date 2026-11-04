@@ -558,4 +558,4 @@ pub mod _internal {
 
 /// Optional host-owned native compilation telemetry (Ferroscript embedding).
 #[cfg(feature = "cranelift")]
-pub use wasmtime_cranelift::compilation_progress;
+pub use wasmtime_cranelift::{compilation_progress, function_cache_stats};

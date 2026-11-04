@@ -603,3 +603,6 @@ mod interned_names_tests {
 mod name_implementation_tests;
 
 mod name_collections;
+
+#[cfg(all(test, feature = "test262-cache"))]
+mod function_cache_tests;
