@@ -205,7 +205,7 @@ impl WasmTranslator {
             expected_arguments,
         });
         if candidate.tier0 {
-            self.outline_tier0_creations(candidate.candidate, &function_name, body, strict);
+            self.outline_tier0_creations(candidate.candidate, body, strict);
         }
         let strict = i32::from(strict);
         let site = self
@@ -214,6 +214,11 @@ impl WasmTranslator {
             .map(|sources| sources.lazy_placeholder(&mut self.source_table, source_span, expected_arguments, source_id));
         if let Some(site) = site {
             self.source_table.record_function(&function_name, site);
+            if candidate.tier0 && self.source_table.records_origins() {
+                for creator in self.tier0_creators.iter().filter(|creator| creator.owner == candidate.candidate) {
+                    self.source_table.record_derived_function(&function_name, &creator.helper);
+                }
+            }
         }
         let mut creation = vec![
             W::local_get("$scope"),
@@ -275,7 +280,7 @@ impl WasmTranslator {
 }
 
 impl WasmTranslator {
-    fn outline_tier0_creations(&mut self, owner: u32, parent: &str, body: &FunctionBody, strict: bool) {
+    fn outline_tier0_creations(&mut self, owner: u32, body: &FunctionBody, strict: bool) {
         use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
         use std::ops::ControlFlow;
         #[derive(Clone, Copy)]
@@ -343,7 +348,6 @@ impl WasmTranslator {
             self.derived_lexical_context_frames.pop();
             self.exit_lexical_function();
             self.exit_function();
-            self.source_table.record_derived_function(parent, &helper);
             self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name });
         }
     }

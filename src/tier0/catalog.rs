@@ -65,10 +65,30 @@ impl Catalog {
         result.coverage.symbols = scopes.symbols_len();
         result.coverage.references = scopes.references_len();
         result.coverage.diagnostics = semantic.diagnostics.len();
+        // Native tagged-template globals belong to a parse, and an eager
+        // child must not acquire a second cache when its factory tiers up.
+        // Index once for the whole script, including sites in native children.
+        struct Sites(Vec<u32>);
+        impl<'a> Visit<'a> for Sites {
+            fn visit_tagged_template_expression(&mut self, node: &TaggedTemplateExpression<'a>) {
+                self.0.push(node.span.start);
+                oxc_ast_visit::walk::walk_tagged_template_expression(self, node);
+            }
+        }
+        let mut sites = Sites(Vec::new());
+        sites.visit_program(&parsed.program);
+        sites.0.sort_unstable();
         struct Collect<'s> {
             catalog: &'s mut Catalog,
             scopes: &'s oxc_semantic::Scoping,
             census: bool,
+            native_sites: &'s [u32],
+        }
+        impl Collect<'_> {
+            fn has_native_site(&self, span: oxc_span::Span) -> bool {
+                self.native_sites.get(self.native_sites.partition_point(|&at| at < span.start))
+                    .is_some_and(|&at| at < span.end)
+            }
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, node: AstKind<'a>) {
@@ -87,6 +107,9 @@ impl Catalog {
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
+                        let (body, reason) = if body.is_some() && self.has_native_site(function.span) {
+                            (None, "native template-site identity")
+                        } else { (body, reason) };
                         let index = self.catalog.rows.len();
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
@@ -102,6 +125,9 @@ impl Catalog {
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
+                        let (body, reason) = if body.is_some() && self.has_native_site(function.span) {
+                            (None, "native template-site identity")
+                        } else { (body, reason) };
                         let index = self.catalog.rows.len();
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
@@ -120,6 +146,7 @@ impl Catalog {
             catalog: &mut result,
             scopes,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
+            native_sites: &sites.0,
         }
         .visit_program(&parsed.program);
         result.coverage.functions = result.rows.len();
@@ -154,7 +181,8 @@ impl Catalog {
         self.coverage.emitted.clear();
         for row in self.rows {
             self.coverage.emitted.push((row.start, row.end, row.reason));
-            if let Some(details) = row.details {
+            if let Some(mut details) = row.details {
+                if row.reason == "native template-site identity" { details.blockers.insert(row.reason, 1); }
                 self.coverage.census.push(CensusRow { start: row.start, end: row.end, interpreted: false, reason: row.reason, details });
             }
         }

@@ -92,6 +92,8 @@ pub struct SourceTable {
 }
 
 impl SourceTable {
+    pub(crate) fn records_origins(&self) -> bool { self.record_origins }
+
     pub(crate) fn record_function(&mut self, name: &str, placeholder: i32) {
         if self.record_origins {
             self.functions.push((name.to_owned(), (!placeholder) as usize));
@@ -196,7 +198,7 @@ impl FunctionSources {
 
     pub(crate) fn byte_range(&mut self, span: Span) -> (u32, u32) {
         let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
-        (offsets.byte(span.start()), offsets.byte(span.end()))
+        (offsets.byte(&self.source, span.start()), offsets.byte(&self.source, span.end()))
     }
 
     pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32, id: NonZeroU32) -> i32 {
@@ -253,7 +255,7 @@ struct Offsets {
     line_starts: Vec<u32>,
     /// Code point indices of characters outside the BMP, which take two units.
     astral: Vec<u32>,
-    byte_extras: Vec<(u32, u32)>,
+    byte_extras: Option<Vec<(u32, u32)>>,
 }
 
 impl Offsets {
@@ -268,7 +270,7 @@ impl Offsets {
                 at = end + if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
                 line_starts.push(at as u32);
             }
-            return Self { line_starts, astral: Vec::new(), byte_extras: Vec::new() };
+            return Self { line_starts, astral: Vec::new(), byte_extras: None };
         }
         let mut astral = Vec::new();
         let mut chars = source.chars().peekable();
@@ -289,20 +291,25 @@ impl Offsets {
                 _ => {}
             }
         }
-        let mut extra = 0;
-        let byte_extras = source.chars().enumerate().filter_map(|(index, c)| {
-            if c.len_utf8() == 1 { return None; }
-            extra += c.len_utf8() as u32 - 1;
-            Some((index as u32, extra))
-        }).collect();
-        Self { line_starts, astral, byte_extras }
+        Self { line_starts, astral, byte_extras: None }
     }
 
-    fn byte(&self, position: Position) -> u32 {
+    fn byte(&mut self, source: &str, position: Position) -> u32 {
+        // Most compilations only need UTF-16 reflection offsets. Materialize
+        // UTF-8 conversion data only when tier-0 creation islands need it.
+        let extras = self.byte_extras.get_or_insert_with(|| {
+            if source.is_ascii() { return Vec::new(); }
+            let mut extra = 0;
+            source.chars().enumerate().filter_map(|(index, c)| {
+                if c.len_utf8() == 1 { return None; }
+                extra += c.len_utf8() as u32 - 1;
+                Some((index as u32, extra))
+            }).collect()
+        });
         let line = (position.line_number() as usize - 1).min(self.line_starts.len() - 1);
         let point = self.line_starts[line] + position.column_number() - 1;
-        let before = self.byte_extras.partition_point(|&(at, _)| at < point);
-        point + before.checked_sub(1).map_or(0, |index| self.byte_extras[index].1)
+        let before = extras.partition_point(|&(at, _)| at < point);
+        point + before.checked_sub(1).map_or(0, |index| extras[index].1)
     }
 
     /// The UTF-16 offset of a position.
