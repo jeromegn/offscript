@@ -131,7 +131,8 @@ mod tests {
         super::with_threads(4, || super::functions(&mut parallel, &names, work));
         assert_eq!(original.to_string(), snapshot);
         assert_ne!(parallel.to_string(), before);
-        let duplicates = vec!["f0"; 512];
+        // A prefixed and an unprefixed name resolve to the same slot.
+        let duplicates: Vec<_> = (0..512).map(|i| if i % 2 == 0 { "f0" } else { "$f0" }).collect();
         let counters = super::with_threads(4, || {
             super::functions(&mut parallel, &duplicates, |module, name| {
                 module
@@ -267,7 +268,9 @@ pub(crate) fn functions<U: Send>(
         return names.iter().map(|name| work(module, name)).collect();
     }
     // Duplicate names can alias the same body; retain the ordinary path.
-    let unique: std::collections::HashSet<_> = names.iter().copied().collect();
+    let unique: std::collections::HashSet<_> = names.iter()
+        .map(|name| module.get_function_key(name).expect("worker function"))
+        .collect();
     if unique.len() != names.len() {
         return names.iter().map(|name| work(module, name)).collect();
     }
