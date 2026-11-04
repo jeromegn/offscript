@@ -659,7 +659,7 @@ pub struct OwnedFunction {
     pub name: String,
     params: Vec<(Option<String>, WasmType)>,
     results: Vec<WasmType>,
-    locals: indexmap::IndexMap<String, WasmType>,
+    locals: super::Locals,
     counters: std::collections::HashMap<String, u32>,
     body: OwnedInstructions,
 }
@@ -822,7 +822,7 @@ struct FunctionHeader {
     name: String,
     params: Vec<(Option<String>, WasmType)>,
     results: Vec<WasmType>,
-    locals: indexmap::IndexMap<String, WasmType>,
+    locals: super::Locals,
     counters: std::collections::HashMap<String, u32>,
 }
 impl ExclusiveFunction {
