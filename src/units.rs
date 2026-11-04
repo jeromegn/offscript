@@ -2701,10 +2701,12 @@ fn emit_unit(
     baseline_globals: &HashSet<String>,
     entry: Entry<'_>,
 ) -> Result<(String, Vec<u8>)> {
-    let shared = module.functions().iter().any(|function| {
-        function.name.starts_with("fs_args_entry_") && matches!(function.body.borrow().as_slice(),
-            [W::GlobalGet(code), W::LocalSet(_), ..] if code == "$fs_scalar_code")
-    });
+    let shared = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table"))
+        .is_some_and(|table| table.functions.iter().any(|entry| {
+            entry.trim_start_matches('$').starts_with("fs_args_entry_")
+                && module.get_function(entry).is_some_and(|function| matches!(function.body.borrow().as_slice(),
+                    [W::GlobalGet(code), W::LocalSet(_), ..] if code == "$fs_scalar_code"))
+        }));
     let encoding = crate::encode::enabled();
     let text = !encoding || crate::encode::check() || std::env::var_os("FERROSCRIPT_UNITS_DUMP").is_some();
     let printed = crate::timings::time("print", || print_unit(module, manifest, baseline_globals, &entry, text))?;
