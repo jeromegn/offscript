@@ -170,9 +170,14 @@ fn lazy_linked_layout_and_independent_relocation() {
     let snapshot = super::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.into(), 8, Default::default());
     let (first, record) = super::compile_lazy_script_snapshot_layout(&snapshot, None).unwrap();
     assert!(!record.encode().unwrap().is_empty());
-    let (next, _) = super::compile_lazy_script_snapshot_layout(&snapshot, Some(record)).unwrap();
+    let (next, _) = super::compile_lazy_script_snapshot_layout(&snapshot, Some(record.clone())).unwrap();
+    let changed_source = format!("var aaaNewLayoutName = 'inserted before old names';\n{source}");
+    let changed_snapshot = super::LazyScriptSnapshot::independent(Variant::Script, Default::default(), changed_source, 8, Default::default());
+    let (changed, _) = super::compile_lazy_script_snapshot_layout(&changed_snapshot, Some(record)).unwrap();
+    assert!(changed.unit.names.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "layout predecessors must preserve the canonical-name table's address order");
     assert_eq!(first.program.functions(), next.program.functions());
-    for unit in [first, next] {
+    for unit in [first, next, changed] {
         let initial = testing::units(Variant::Script, Default::default(), &["var priorLayoutValue = 7;"]).remove(0);
         let (mut store, _, result) = testing::start(Default::default(), &initial, true);
         assert_eq!(result.unwrap(), 0);

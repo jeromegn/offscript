@@ -3484,6 +3484,10 @@ fn compile_dynamic_unit(
             names.push((u32::try_from(*offset)?, bytes.clone()));
         }
     }
+    // Layout hints can place a newly encountered name after old names while
+    // emitting it first. The guest table and dependency binary searches use
+    // address order, not emission order. Ordinary append-only units are sorted.
+    if layout { names.sort_unstable_by_key(|(offset, _)| *offset); }
     let relocations = data_literal_relocations(&module, &data, data_start)?;
     if relocatable {
         index_data_literal_keys(&module, &mut data, data_start, &names)?;
