@@ -72,27 +72,36 @@ fn shape(function: &WatFunction) -> Option<(usize, u8)> {
         "$fs_wide_code_table" => 6,
         _ => return None,
     };
-    let target = body.get(body.len().checked_sub(2)?)?.clone();
-    if !matches!(target, W::I32Const(_) | W::GlobalGet(_)) { return None; }
+    let params: [&str; 4] = [
+        function.params[0].0.as_deref()?, function.params[1].0.as_deref()?,
+        function.params[2].0.as_deref()?, function.params[3].0.as_deref()?,
+    ];
+    let mut instructions = body.iter();
+    for param in &params[..2] {
+        if !matches!(instructions.next(), Some(W::LocalGet(name)) if name == param) { return None; }
+    }
     let mut mask = 0;
-    // First infer the read mask, then validate every instruction, including
-    // parameter names and the destination table/signature.
-    for window in body.windows(3) {
-        if let [W::LocalGet(args), W::I32Const(slot), W::Call(read)] = window {
-            if Some(args) == function.params[2].0.as_ref() && read == "$get_arguments_element"
-                && (0..width as i32).contains(slot) { mask |= 1 << *slot; }
-        }
-    }
-    let mut expected = entry(width, mask, target);
-    let names = ["$scope", "$this", "$arguments", "$meta"];
-    for instruction in &mut expected {
-        if let W::LocalGet(name) = instruction {
-            if let Some(index) = names.iter().position(|n| n == name) {
-                *name = function.params[index].0.as_ref()?.clone();
+    for slot in 0..width {
+        match instructions.next()? {
+            W::RefNull(T::Anyref) => {},
+            W::LocalGet(args) if args == params[2] => {
+                if !matches!(instructions.next(), Some(W::I32Const(index)) if *index == slot as i32)
+                    || !matches!(instructions.next(), Some(W::Call(name)) if name == "$get_arguments_element")
+                { return None; }
+                mask |= 1 << slot;
             }
+            _ => return None,
         }
     }
-    (expected.as_slice() == body.as_slice()).then_some((width, mask))
+    if !matches!(instructions.next(), Some(W::LocalGet(name)) if name == params[2])
+        || !matches!(instructions.next(), Some(W::ArrayLen))
+        || !matches!(instructions.next(), Some(W::LocalGet(name)) if name == params[3])
+        || !matches!(instructions.next(), Some(W::I32Const(_) | W::GlobalGet(_)))
+        || !matches!(instructions.next(), Some(W::CallIndirect { table: actual, signature })
+            if actual == table && signature == if width == 4 { "$fs_scalar_signature" } else { "$fs_wide_signature" })
+        || instructions.next().is_some()
+    { return None; }
+    Some((width, mask))
 }
 
 fn references(list: &[W], candidates: &BTreeSet<String>, used: &mut BTreeSet<String>) {
