@@ -67,6 +67,7 @@ mod numeric_locals;
 mod numeric_returns;
 mod wide_calls;
 mod parallel;
+mod script_frontend;
 mod quickjs;
 mod realms;
 mod engines;

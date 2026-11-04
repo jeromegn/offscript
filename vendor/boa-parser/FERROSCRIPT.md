@@ -47,3 +47,10 @@ split by the input's buffer take the general path. The literal's units, its
 escape flags and the cursor's position are the same. YouTube's inline
 scripts have 26,824 `\uHHHH` escapes, which cost about 450 instructions
 each one character at a time.
+
+`Parser::parse_script_syntax` and `parser::analyze_script_scope` expose the two
+existing stages without changing the ordinary `parse_script` API. Ferroscript
+parses complete independent scripts on workers, merges interner symbols in
+source order, then analyzes scopes against the final symbols on workers.
+Binding vectors may depend on symbol hash iteration, so scope analysis must
+follow remapping for deterministic ASTs. See `docs/parallel-frontend.md`.

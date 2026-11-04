@@ -910,17 +910,7 @@ fn compile_unit(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
-    let mut interner = Interner::default();
-    let mut scripts = Vec::new();
-    let parsing = crate::timings::phase("parse");
-    for source in sources {
-        scripts.push(
-            Parser::new(Source::from_bytes(*source))
-                .parse_script(&Scope::default(), &mut interner)
-                .map_err(|e| anyhow::anyhow!("JAWSM parse: {e}"))?,
-        );
-    }
-    drop(parsing);
+    let (mut scripts, mut interner) = crate::script_frontend::parse_scripts(sources)?;
     crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
         scripts
@@ -1202,36 +1192,36 @@ fn finish_unit(
     let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
     // Raw data (a large literal's encoding) is not a name.
-    let names: Vec<_> = module
-        .data
-        .iter()
-        .filter(|(offset, _)| *offset >= data_start && module.is_name(*offset))
-        .cloned()
-        .collect();
-    if layout {
-        let raw = module
-            .data
-            .iter()
-            .filter(|(offset, _)| *offset >= data_start && !module.is_name(*offset))
-            .map(|(offset, bytes)| (tarnik_ast::data_hint_key(bytes), *offset as u32))
-            .collect();
-        crate::layout::record_strings(&names, raw);
-    }
-    let table = if options.optimize_lookups {
-        crate::lookups::ordered_names(&names)?
-    } else {
-        jawsm::generate_data_string(&names)
+    // Borrow the original segments until both tables are constructed. Keeping
+    // every name's bytes in a second Vec through all later passes copied and
+    // retained the whole unit's UTF-16 data just to keep a count.
+    let (table, mut index_bytes, name_count, deferred_index) = {
+        let names = module.data.iter()
+            .filter(|(offset, _)| *offset >= data_start && module.is_name(*offset));
+        let name_count = names.clone().count();
+        if layout {
+            let raw = module.data.iter()
+                .filter(|(offset, _)| *offset >= data_start && !module.is_name(*offset))
+                .map(|(offset, bytes)| (tarnik_ast::data_hint_key(bytes), *offset as u32)).collect();
+            crate::layout::record_strings(names.clone(), raw);
+        }
+        let table = if options.optimize_lookups {
+            crate::lookups::ordered_names(names.clone())?
+        } else { jawsm::generate_data_string(names.clone()) };
+        let deferred_index = lazy.is_some() && options.optimize_lookups
+            && name_count >= crate::lookups::LAZY_INDEX_MIN_NAMES;
+        let index = if !options.optimize_lookups { None }
+            else if deferred_index { Some(crate::lookups::lazy_string_index(names)?) }
+            else { Some(crate::lookups::string_index(names)?) };
+        (table, index, name_count, deferred_index)
     };
     let (names_offset, _) = module.add_data(table);
-    let deferred_index = lazy.is_some() && options.optimize_lookups
-        && names.len() >= crate::lookups::LAZY_INDEX_MIN_NAMES;
-    let mut index = if options.optimize_lookups && !deferred_index {
-        let index = crate::lookups::string_index(&names)?;
-        let size = index.len() / 8;
-        let (offset, _) = module.add_data(index);
-        Some((offset, size))
-    } else {
-        None
+    let mut index = if deferred_index { None } else {
+        index_bytes.take().map(|bytes| {
+            let size = bytes.len() / 8;
+            let (offset, _) = module.add_data(bytes);
+            (offset, size)
+        })
     };
     // After every name and table: no literal's address depends on the
     // functions' source descriptors (jawsm::function_source).
@@ -1255,7 +1245,7 @@ fn finish_unit(
         // move their addresses. The ordered table stays immutable
         // (capacity zero) and moves on first append. This index may be updated
         // in place, so never alias it with equal literal/descriptor data.
-        let bytes = crate::lookups::lazy_string_index(&names)?;
+        let bytes = index_bytes.take().expect("deferred name index");
         let size = bytes.len() / 8;
         ensure!(module.data_offset.checked_add(bytes.len()).and_then(|end| end.checked_add(3))
             .is_some_and(|end| end <= i32::MAX as usize), "lazy name index exceeds address space");
@@ -1378,7 +1368,7 @@ fn finish_unit(
         // Both table and index were populated from these names and copied
         // above. Publish their matching count so the first native batch can
         // use the index; zero would falsely mark it stale and scan the table.
-        let count = names.len();
+        let count = name_count;
         let _ = write!(
             link,
             " i32.const {offset} global.set $fs_unit_index_offset

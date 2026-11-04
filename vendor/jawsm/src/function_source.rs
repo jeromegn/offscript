@@ -21,7 +21,7 @@
 use boa_ast::{Position, Span};
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use tarnik_ast::{WatInstruction as W, WatModule, cursor::InstructionsCursor};
+use tarnik_ast::{WatInstruction as W, WatModule};
 
 /// Descriptor addresses are `i32` constants; an address above this is not
 /// one a module can have.
@@ -346,10 +346,8 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
     let relocation_base=module.unit_data_base;
     let relocatable=relocation_base.is_some();
     if relocatable {for address in &addresses {let _=module.source_address(*address);}}
-    let mut cursor = module.cursor();
     for key in keys.into_iter().skip(table.runtime_functions) {
-        cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
-        patch(&mut cursor, &addresses, relocation_base)?;
+        patch(&mut module.get_function_by_key_unchecked(key).body.borrow_mut(), &addresses, relocation_base)?;
     }
     Ok(shared)
 }
@@ -461,10 +459,8 @@ pub fn resolve_placed(module: &mut WatModule, table: &SourceTable, placement: &d
     }
     let addresses: Vec<i32> = addresses.iter().map(|address| address.unwrap() as i32).collect();
     let keys_list = module.function_keys();
-    let mut cursor = module.cursor();
     for key in keys_list.into_iter().skip(table.runtime_functions) {
-        cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
-        patch(&mut cursor, &addresses, None)?;
+        patch(&mut module.get_function_by_key_unchecked(key).body.borrow_mut(), &addresses, None)?;
     }
     placed.headers = header_addresses;
     placed.descriptors = keys
@@ -515,30 +511,33 @@ fn creations(list: &[W], found: &mut impl FnMut(i32)) {
     }
 }
 
-fn patch(cursor: &mut InstructionsCursor<'_>, addresses: &[i32], relocation_base:Option<usize>) -> Result<(), String> {
-    while let Some((site, block)) = cursor.next_with(|instruction| {
-        (matches!(instruction, W::Call(name) if name == SITE_CALL), instruction.is_block_type())
-    }) {
-        let position = cursor.current_position();
-        if site {
-            let list = cursor.current_instructions_list();
-            let operand = position.checked_sub(1).map(|at| list.borrow()[at].clone());
-            match operand {
-                Some(W::I32Const(placeholder)) if placeholder < 0 => {
-                    let address = addresses
-                        .get(!placeholder as usize)
-                        .ok_or("function source placeholder outside the table")?;
-                    list.borrow_mut()[position - 1] = if relocation_base.is_some_and(|base|(*address as usize)>=base) {W::global_get(format!("$fs_unit_source_{address}"))}else{W::I32Const(*address)};
-                }
+// These are one-for-one operand edits. Borrow each list once, without cursor
+// frames, child-list vectors or cloned Rc handles for every nested block.
+fn patch(list: &mut [W], addresses: &[i32], relocation_base: Option<usize>) -> Result<(), String> {
+    for position in 0..list.len() {
+        if matches!(&list[position], W::Call(name) if name == SITE_CALL) {
+            let placeholder = match position.checked_sub(1).map(|at| &list[at]) {
+                Some(W::I32Const(placeholder)) if *placeholder < 0 => *placeholder,
                 _ => return Err("a function source site lost its placeholder".into()),
-            }
+            };
+            let address = *addresses.get(!placeholder as usize)
+                .ok_or("function source placeholder outside the table")?;
+            list[position - 1] = if relocation_base.is_some_and(|base| address as usize >= base) {
+                W::global_get(format!("$fs_unit_source_{address}"))
+            } else { W::I32Const(address) };
         }
-        if block {
-            let mut arms = cursor.enter_block().map_err(|error| error.to_string())?;
-            while arms.next(cursor) {
-                patch(cursor, addresses, relocation_base)?;
+        match &list[position] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => patch(&mut instructions.borrow_mut(), addresses, relocation_base)?,
+            W::If { then, r#else } => {
+                patch(&mut then.borrow_mut(), addresses, relocation_base)?;
+                if let Some(other) = r#else { patch(&mut other.borrow_mut(), addresses, relocation_base)?; }
             }
-            cursor.exit_block();
+            W::Try { try_block, catches, catch_all } => {
+                patch(&mut try_block.borrow_mut(), addresses, relocation_base)?;
+                for (_, arm) in catches { patch(&mut arm.borrow_mut(), addresses, relocation_base)?; }
+                if let Some(arm) = catch_all { patch(&mut arm.borrow_mut(), addresses, relocation_base)?; }
+            }
+            _ => {}
         }
     }
     Ok(())
