@@ -30046,7 +30046,7 @@ pub fn generate_module() -> WatModule {
         // fs_inherited_miss unless every level still matches.
         fn fs_read_inherited_at(object: Object, name: i32, site: i32) -> anyref {
             let depth: i32 = memory::<i32>[site + 20];
-            if depth <= 0 { return fs_inherited_miss; }
+            if depth <= 0 || depth >= 1024 { return fs_inherited_miss; }
             let current: anyref = object.own_prototype;
             let level: i32 = 1;
             if depth >= 256 {
@@ -32301,19 +32301,32 @@ pub fn generate_module() -> WatModule {
             memory::<i32>[site] = shape.count & 127;
             let current: anyref = object.own_prototype;
             let levels: i32 = 0;
+            let shadow: i32 = 0;
             while !ref_test!(current, null) {
                 if !ref_test!(current, Object) { return; }
                 let level: Object = current as Object;
                 if !ref_test!(level.value, null) { return; }
                 let held: PropertyMap = level;
                 if !ref_test!(held.shape, null) {
-                    if fs_compact_slot(held, name) >= 0 { return; }
+                    let inherited_slot: i32 = fs_compact_slot(held, name);
+                    if inherited_slot >= 0 {
+                        if !ref_test!((held.shape as PropertyShape).attributes, null) {
+                            if (fs_shape_flags(held.shape as PropertyShape, inherited_slot) & 25) != PROPERTY_WRITABLE { return; }
+                        }
+                        shadow = 1;
+                    }
                 } else if fs_dictionary_index(held, name) >= 0 { return; }
                 levels += 1;
                 if levels > 64 { return; }
                 current = level.own_prototype;
             }
-            if levels > 0 { fs_watch_chain(object, levels, 512 + levels, name, site); }
+            if levels > 0 {
+                let mode: i32 = 512 + levels;
+                // A writable inherited datum permits an own store but is
+                // present for reads. Never publish it as a name-absence proof.
+                if shadow { mode = 1024 + levels; }
+                fs_watch_chain(object, levels, mode, name, site);
+            }
         }
 
         fn set_property_value(target: anyref, name: i32, value: anyref) {

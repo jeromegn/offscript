@@ -4,6 +4,8 @@ P.prototype = {x: 0, y: 0, z: 0};
 let total = 0;
 for (let i = 0; i < 40; i++) { const o = new P(i); total += o.x + o.y + o.z; }
 out(total, Object.keys(new P(4)).join(','));
+const uninitialized = Object.create(P.prototype);
+out(uninitialized.x, uninitialized.y, uninitialized.z);
 Object.freeze(P.prototype);
 const frozen = new P(10);
 out(frozen.x, frozen.y, frozen.z, Object.keys(frozen).join(','));

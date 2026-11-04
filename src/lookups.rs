@@ -593,9 +593,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
         watched = 1 << 30,
         keys = 64,
     );
-    // Appends are hot in function constructors, including the first growth.
-    // Keep the existing guarded add path here; absence proofs bypass own PICs.
-    let fast_add = add.replace("$miss", "$add_miss");
     // A direct compact data holder is cheaper than a validity-table probe:
     // the receiver shape proves absence and the holder shape fixes slot/flags.
     let direct_holder = "(block $direct_miss
@@ -607,11 +604,22 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            br_on_cast $direct_object anyref (ref $Object)
            drop br $direct_miss)
          local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $direct_miss
-         local.get $holder struct.get $PropertyMap $shape br_on_null $direct_miss
-         struct.get $PropertyShape $id i32.const 1 i32.add
-         local.get $site i32.load offset=16 i32.ne br_if $direct_miss
-         local.get $holder struct.get $PropertyMap $values
-         local.get $site i32.load offset=4 array.get $PropertyValuesArray return)";
+         local.get $holder struct.get $PropertyMap $shape br_on_null $direct_miss local.set $held_shape
+         (block $direct_hint
+           local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load offset=16 i32.ne br_if $direct_hint
+           local.get $holder struct.get $PropertyMap $values
+           local.get $site i32.load offset=4 array.get $PropertyValuesArray return)
+         ;; Different prototypes can share the receiver's own shape. A live
+         ;; key hint preserves their cheap path without a chain-cache refill.
+         local.get $holder struct.get $PropertyMap $size
+         local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $direct_miss
+         local.get $held_shape struct.get $PropertyShape $keys local.get $hint array.get $I32Array
+         local.get $name i32.ne br_if $direct_miss
+         local.get $holder struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray
+         local.tee $compact_value ref.test (ref $AccessorMethod) br_if $direct_miss
+         local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
+         local.get $compact_value return)";
     let compact_string = compact_string_holder("$string_miss");
     for (name, store) in [("fs_read_secondary_property_at", false), ("fs_store_secondary_property_at", true)] {
         let mut function = WatFunction::new(name);
@@ -629,7 +637,10 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
         ] { function.add_local_exact(local, ty); }
         let body = if store {
             format!("local.get $object local.set $map
-(block $miss (block $add {}) {add})
+(block $miss (block $add
+ local.get $site i32.load offset=8
+ local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.eq br_if $add
+ {}) {add})
 local.get $object local.get $name local.get $value local.get $site return_call $set_property_value_miss",
                 secondary("local.get $map struct.get $PropertyMap $values local.get $slot local.get $value array.set $PropertyValuesArray return").replace("br_if $miss", "br_if $add"))
         } else {
@@ -676,11 +687,6 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $add
                      {}
                    )
-                   (block $add_miss
-                     {fast_add}
-                   )
-                   local.get $site i32.load offset=8
-                   local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.eq br_if $miss
                    local.get $object local.get $shape local.get $name local.get $value local.get $site
                    return_call $fs_store_secondary_property_at
                  )
@@ -773,6 +779,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             ("$key", WasmType::I32),
             ("$holder", reference("$Object")),
             ("$held", reference("$PropertyMap")),
+            ("$held_shape", reference("$PropertyShape")),
             ("$hint", WasmType::I32),
             ("$property", nullable("$Property")),
             ("$next", reference("$PropertyShape")),
