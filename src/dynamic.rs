@@ -1497,7 +1497,7 @@ const RELEASE_MIN_WEIGHT: usize = 8 << 20;
 const FUNCTION_CODE_FIELD: usize = 1;
 /// The runtime's tables that units append their functions to, all indexed by
 /// the same code index.
-const CODE_TABLES: [&str; 3] = ["table/fs_js_code_table", "table/fs_scalar_code_table", "table/fs_typed_code_table"];
+const CODE_TABLES: [&str; 4] = ["table/fs_js_code_table", "table/fs_scalar_code_table", "table/fs_typed_code_table", "table/fs_wide_code_table"];
 
 fn release_min_weight() -> usize {
     #[cfg(test)]
