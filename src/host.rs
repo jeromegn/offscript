@@ -1240,6 +1240,39 @@ mod gc_census_probe {
         let source = std::env::var("FERROSCRIPT_CENSUS_SOURCE")
             .map(|path| std::fs::read_to_string(path).unwrap())
             .unwrap_or_default();
+        if std::env::var_os("FERROSCRIPT_CENSUS_UNIT").is_some() {
+            let engine = crate::units::testing::engine();
+            let (mut store, instance, result) = if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_RUNTIME") {
+                let runtime = Module::from_file(engine, path).unwrap();
+                let unit = Module::from_file(engine, std::env::var_os("FERROSCRIPT_CENSUS_UNIT_FILE").unwrap()).unwrap();
+                let mut store = wasmtime::Store::new(engine, Host::default());
+                let linker = linker(engine).unwrap();
+                let (runtime, unit) = crate::units::instantiate(&mut store, &linker, &runtime, &unit).unwrap();
+                let run = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                let result = run.call(&mut store, ());
+                (store, runtime, result)
+            } else {
+                let unit = crate::units::testing::unit(&source);
+                crate::units::testing::start(Default::default(), &unit, true)
+            };
+            assert!(matches!(result, Ok(0)), "{result:?}: {}", String::from_utf8_lossy(&store.data().stdout));
+            for name in ["fs_property_shape_count", "fs_property_shape_words", "fs_watch_epoch"] {
+                let global = instance.get_global(&mut store, &format!("global/{name}")).unwrap();
+                println!("{name}: {}", global.get(&mut store).i32().unwrap());
+            }
+            store.gc(None).unwrap();
+            let rows = store.gc_heap_object_statistics().unwrap();
+            println!("live heap: {}", store.gc_heap_allocated_bytes());
+            for name in ["fs_empty_property_shape", "fs_empty_i32_array", "fs_deleted_property", "global_object_prototype"] {
+                let global = instance.get_global(&mut store, &format!("global/{name}")).unwrap();
+                let ty = global.ty(&store);
+                let id = store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+                if let Some((_, count, bytes)) = rows.iter().find(|row| row.0 == id) {
+                    println!("{name}: {count} objects, {bytes} bytes, {} bytes each", bytes / count);
+                }
+            }
+            return;
+        }
         let artifact = crate::compile_javascript(&source).unwrap();
         let mut wat = artifact.wat;
         if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_WAT") {
