@@ -652,3 +652,25 @@ impl<N: Operand> OwnedInstruction<N> {
 
 const _: () = assert!(std::mem::size_of::<OwnedInstruction<String>>() <= 56);
 const _: () = assert!(std::mem::size_of::<OwnedInstruction<Symbol>>() <= 48);
+
+/// A function detached from the module for a local compiler pass. Signatures
+/// stay in the source module while locals and the instruction tree move.
+pub struct OwnedFunction {
+    pub name: String,
+    params: Vec<(Option<String>, WasmType)>,
+    results: Vec<WasmType>,
+    locals: indexmap::IndexMap<String, WasmType>,
+    counters: std::collections::HashMap<String, u32>,
+    body: OwnedInstructions,
+}
+impl OwnedFunction {
+    pub fn take(function: &mut super::WatFunction) -> Self {
+        Self { name: function.name.clone(), params: function.params.clone(), results: function.results.clone(),
+            locals: std::mem::take(&mut function.locals), counters: std::mem::take(&mut function.locals_counters),
+            body: OwnedInstructions::take(std::mem::replace(&mut function.body, Rc::new(RefCell::new(Vec::new())))) }
+    }
+    pub fn into_function(self) -> super::WatFunction {
+        super::WatFunction { name: self.name, params: self.params, results: self.results,
+            locals: self.locals, locals_counters: self.counters, body: self.body.into_wrapped() }
+    }
+}

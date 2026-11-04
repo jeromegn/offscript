@@ -106,6 +106,7 @@ pub use host::{
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
 pub use stateful::{StateSnapshot, capture_state};
 pub use type_hints::TypeHints;
+pub use parallel::{set_compiler_threads, compiler_threads};
 
 use anyhow::{Context, Result};
 
