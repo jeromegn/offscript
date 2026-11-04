@@ -1282,7 +1282,7 @@ pub(crate) struct State {
     modules: std::collections::HashSet<String>,
     /// The lazily compiled program linked into this store (lazy.rs), found
     /// and pinned at instantiation, before its first lazy call.
-    lazy: Option<std::sync::Arc<crate::lazy::Program>>,
+    pub(crate) lazy: Option<std::sync::Arc<crate::lazy::Program>>,
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
@@ -2093,6 +2093,7 @@ fn compile_lazy<T: crate::embedding::Host>(
                     lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
                     cached.record.data().len(), cached.record.names().len());
             }
+            caller.data_mut().ferroscript_mut().record_lazy_batch(batch, program.batches());
             return Ok(entry);
         }
         lookup_time += lookup.elapsed();
@@ -2147,6 +2148,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     let linking = std::time::Instant::now();
     let (entry, _) = link_unit_module(caller, runtime, memory, &unit, &module)?;
     let link_time = linking.elapsed();
+    caller.data_mut().ferroscript_mut().record_lazy_batch(batch, program.batches());
     let persist = std::time::Instant::now();
     if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
     let persist_time = persist.elapsed();
@@ -3663,7 +3665,7 @@ mod tests {
         let artifact = crate::units::on_compiler_thread(|| {
             crate::units::runtime(Variant::Script, Default::default())?.compile_lazy_program(
                 &[source], &crate::lazy::LazyOptions {
-                    batch_bytes: if batches == 2 { 1 } else { 65_536 }, min_bytes: 0, eager: None, eager_prefix: 0,
+                    batch_bytes: if batches == 2 { 1 } else { 65_536 }, ..Default::default()
                 })
         }).unwrap();
         let program = artifact.lazy_program.unwrap();

@@ -1162,3 +1162,58 @@ names the feature as the engine's `Spec` does; not run).
 - Not run: the pending branches (read, not built; the error stack prototype was
   built and measured by its own lane), a stock Wasmtime, and the WASI timer
   protocol (no host in the repository drives it).
+
+### Indexed initial-script selection and returning-visit promotion
+
+`browser::page::compile_with_options(&scripts, &lazy)` preserves the ordered
+script slice and its entries. `LazyOptions::eager_scripts` is an optional
+`Arc<BTreeSet<usize>>` of zero-based indexes in **that slice**, combined with
+`eager_prefix`. It selects arbitrary initial scripts' bodies for eager
+compilation within the single initial unit/realm; top-level execution order and
+page entry indexes do not change. Out-of-range indexes do nothing. Shared
+`configure_bindings` scripts are runtime code and do not occupy these indexes.
+Include any bootstrap explicitly passed in `scripts` when numbering them.
+
+For functions, prefer the source-bound `LazyOptions::eager_profile` over the
+legacy `eager` line/column set (which remains supported and applies to all
+scripts). `lazy::EagerProfile` contains script indexes, SHA-256 of each exact
+UTF-8 source, and byte ranges of compiled functions. Changed/reordered source
+ignores mismatching hints; it cannot reuse old function code or bindings.
+Promotion includes nested bodies and neighboring functions loaded in the same
+batch. It describes loaded code, not an exact call trace. Eval/Function bodies
+remain dynamic, and `toString`, closure bindings and release rules are unchanged.
+
+```rust,ignore
+use std::{collections::BTreeSet, sync::Arc};
+let mut options = ferroscript::lazy::LazyOptions::default();
+options.eager_scripts = Some(Arc::new(BTreeSet::from([0, 2])));
+options.eager_profile = Some(Arc::new(previous_profile.clone()));
+let compiled = ferroscript::browser::page::compile_with_options(&scripts, &options)?;
+// Before executing any initial page entries:
+store.data_mut().ferroscript_mut().enable_lazy_promotion(true);
+// At a host-chosen checkpoint, before dropping the visit's Store:
+let learned = store.data_mut().ferroscript_mut().take_lazy_eager_profile();
+previous_profile.merge(&learned);
+```
+
+Import `embedding::Host` to use `ferroscript_mut()`. Recording is opt-in and
+independent of `enable_lazy_profiling`'s 128-compilation telemetry cap. It uses
+one bit per descriptor batch, records successful translations **and native
+cache hits**, retains no additional Program/guest roots, and is dropped when
+disabled or when the Store drops. Taking hints clears the bits and returns
+metadata with no source text. `Program::eager_profile(batch_ids)` also converts
+host-recorded batch IDs without enabling recording. Merge with older hints:
+previously promoted functions no longer enter the lazy hook. A different source
+hash at an index replaces that index's old ranges when profiles merge.
+
+`EagerProfile` supports serde for transport/persistence; hosts bound profile
+bytes, script count and age, partition by origin, and key the **initial unit and
+native artifacts** by all lazy options (including indexed selection and the
+profile). The compiler's lazy identity includes these inputs; descriptors carry
+that identity and the resulting deferred set. Host page caches must add them to
+their own request keys. Source-only page cache keys are insufficient. This is
+an opt-in policy: promotion moves translation/native work into preparation of a
+new initial unit and saves subsequent fresh visits; keep the promoted unit's
+native artifact to obtain that saving. It does not eliminate preparation cost,
+novel execution paths, or eval/Function translation. No global frontend cache
+or automatic eager/lazy size threshold is enabled.

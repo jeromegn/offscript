@@ -21,7 +21,7 @@
 //!   resolved as the stub's were, and installs each body: the closure being
 //!   called is pointed at it (and marked plain when the body is), so later
 //!   calls of that closure skip the stub.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -43,6 +43,9 @@ use jawsm::lazy::{LazyCandidate, LazyKind};
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
 use crate::environments::OuterBinding;
+
+mod profile;
+pub use profile::EagerProfile;
 
 /// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
 pub(crate) const LAZY_KIND: i32 = 10;
@@ -90,11 +93,16 @@ pub struct LazyOptions {
     pub eager: Option<Arc<HashSet<(u32, u32)>>>,
     /// Initial scripts to compile eagerly (for host-provided setup code).
     pub eager_prefix: usize,
+    /// Zero-based indexes in the caller's ordered script slice to compile eagerly.
+    /// Combined with `eager_prefix`; out-of-range indexes have no effect.
+    pub eager_scripts: Option<Arc<BTreeSet<usize>>>,
+    /// Source-validated, script-indexed function ranges from a previous visit.
+    pub eager_profile: Option<Arc<EagerProfile>>,
 }
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None, eager_prefix: 0 }
+        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
     }
 }
 
@@ -360,6 +368,7 @@ struct Select<'a> {
     script: u32,
     index: SourceIndex<'a>,
     options: &'a LazyOptions,
+    eager_ranges: Option<&'a BTreeMap<u32, u32>>,
     /// The names some declaration of the script binds below its top level
     /// (`jawsm::global_names`); others resolve globally and need no slot.
     nested: Option<HashSet<Sym>>,
@@ -395,6 +404,17 @@ impl Select<'_> {
             self.selection.stats.profiled += 1;
             return false;
         }
+        let profiled_span = self.eager_ranges.map(|_| {
+            let (start, unit) = self.index.offsets(span.start());
+            let (end, _) = self.index.offsets(span.end());
+            (start, unit, end)
+        });
+        if profiled_span.is_some_and(|(start, _, end)| self.eager_ranges
+            .and_then(|ranges| ranges.range(..=start as u32).next_back())
+            .is_some_and(|(_, right)| end <= *right as usize)) {
+            self.selection.stats.profiled += 1;
+            return false;
+        }
         let supported = !needs_eager_bindings(params)
             && !needs_eager_bindings(body)
             && !contains(params, ContainsSymbol::Super)
@@ -407,8 +427,11 @@ impl Select<'_> {
             self.selection.stats.unsupported += 1;
             return false;
         }
-        let (start_byte, start_unit) = self.index.offsets(span.start());
-        let (end_byte, _) = self.index.offsets(span.end());
+        let (start_byte, start_unit, end_byte) = profiled_span.unwrap_or_else(|| {
+            let (start, unit) = self.index.offsets(span.start());
+            let (end, _) = self.index.offsets(span.end());
+            (start, unit, end)
+        });
         if end_byte <= start_byte || end_byte > self.index.source.len() {
             self.selection.stats.unsupported += 1;
             return false;
@@ -629,12 +652,13 @@ pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, 
     for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
         let nested = jawsm::global_names::nested_bindings(script);
         selection.nested.push(nested.is_some());
-        if index < options.eager_prefix { continue; }
+        if index < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)) { continue; }
         let mut visitor = SelectVisitor {
             select: Select {
                 script: index as u32,
                 index: SourceIndex::new(source),
                 options,
+                eager_ranges: options.eager_profile.as_ref().and_then(|profile| profile.ranges(index, source)),
                 nested,
                 invoked: HashSet::new(),
                 blocked: 0,
@@ -922,6 +946,23 @@ impl Program {
                 Tables::Encoded(tables) => tables.bytes.capacity() + tables.batch_headers.capacity() * 4,
             }
     }
+    /// Promote all bodies in successfully loaded batches, including neighbors
+    /// and nested bodies, so replay does not expose new deferred children.
+    /// Unknown batch indexes are ignored. The result holds no source/realm roots.
+    pub fn eager_profile(&self, batches: impl IntoIterator<Item = u32>) -> EagerProfile {
+        let mut profile = EagerProfile::default();
+        for batch in batches {
+            let Some(ids) = self.batch(batch as usize) else { continue };
+            for id in ids.iter() {
+                let function = self.function(id as usize).expect("validated function");
+                let candidate = &function.candidate;
+                profile.record(candidate.script as usize, &self.scripts[candidate.script as usize].text,
+                    candidate.start, candidate.end);
+            }
+        }
+        profile
+    }
+
     pub fn functions(&self) -> usize {
         match &self.tables { Tables::Owned(tables) => tables.functions.len(), Tables::Encoded(tables) => tables.functions_count as usize }
     }
@@ -2206,7 +2247,7 @@ mod tests {
         eprintln!("lazy-coalesce layout: Program {before}->{after} B; LazyOptions {} B", std::mem::size_of::<super::LazyOptions>());
         assert!(after <= before + std::mem::align_of::<super::Program>());
         // The embedding API also retains the eager setup-script prefix.
-        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 4 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 6 * std::mem::size_of::<usize>());
     }
 
     #[test]
@@ -2377,6 +2418,92 @@ mod tests {
         install.call(&mut store, (1002, i32::MAX, 0, 1003)).unwrap();
         store.gc(None).unwrap();
         assert_eq!(create(&mut store, 1002, 1), (i32::MAX, 1 | 16), "current code/flags after GC");
+    }
+
+    #[test]
+    fn indexed_promotion_is_source_bound_and_covers_nested_bodies() {
+        let first = format!("// promotion process {}\nfunction promotedOuter(x) {{ return function child(y) {{ return x+y; }}; }}", std::process::id());
+        let scripts = [&*first, "function unvisitedOuter(x) { return function child(y) { return x+y; }; }",
+            "var promotedChild = promotedOuter(40); print(promotedChild(2)); print(promotedOuter.toString().indexOf('function child') >= 0); print(eval('promotedChild(3)')); print(Function('return promotedChild(4)')());"];
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let lazy = super::LazyOptions { batch_bytes: 1, ..Default::default() };
+            let compile = |lazy: &super::LazyOptions, scripts: &[&str]| crate::units::on_compiler_thread(||
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(scripts, lazy)).unwrap();
+            let artifact = compile(&lazy, &scripts);
+            let program = artifact.lazy_program.as_ref().unwrap();
+            assert_eq!(program.functions(), 2);
+            let mut learned = super::EagerProfile::default();
+            for visit in 0..2 {
+                let engine = testing::engine();
+                let linked = testing::linked(Variant::Script, options);
+                let linker = crate::host::linker(engine).unwrap();
+                let module = wasmtime::Module::new(engine, &artifact.wasm).unwrap();
+                let mut host = crate::host::Host::default();
+                host.embedded.enable_lazy_promotion(true);
+                let mut store = wasmtime::Store::new(engine, host);
+                let (runtime, instance) = crate::units::instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+                crate::dynamic::enable(&mut store, runtime, Variant::Script, options).unwrap();
+                let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+                assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                assert_eq!(store.data().stdout, b"42\ntrue\n43\n44\n");
+                let state = store.data().embedded.dynamic.as_ref().unwrap();
+                assert_eq!(state.lazy_native_hits, visit);
+                assert_eq!(state.lazy_translation_attempts, 1 - visit);
+                let profile = store.data_mut().embedded.take_lazy_eager_profile();
+                assert!(!profile.is_empty(), "native hits must train too");
+                assert!(store.data_mut().embedded.take_lazy_eager_profile().is_empty());
+                learned.merge(&profile);
+            }
+            let restored = serde_json::from_slice::<super::EagerProfile>(&serde_json::to_vec(&learned).unwrap()).unwrap();
+            assert_eq!(learned, restored);
+            let promoted = super::LazyOptions { eager_profile: Some(std::sync::Arc::new(restored)), ..lazy.clone() };
+            let next = compile(&promoted, &scripts);
+            let next_program = next.lazy_program.as_ref().unwrap();
+            assert_eq!(next_program.functions(), 1, "only the unvisited script remains deferred, including no new nested child");
+            assert!(next_program.functions_iter().all(|f| f.candidate.script == 1));
+            assert_ne!(program.key, next_program.key);
+            assert_ne!(program.native_digest(), next_program.native_digest());
+            let (store, _, result) = testing::start(options, &next.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(store.data().stdout, b"42\ntrue\n43\n44\n");
+            assert_eq!(store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts, 0);
+            let changed = first.replace("x+y", "x-y");
+            let stale = compile(&promoted, &[&changed, scripts[1], scripts[2]]);
+            assert_eq!(stale.lazy_program.as_ref().unwrap().functions(), 2, "edited source ignores stale hints");
+            let reordered = compile(&promoted, &[scripts[1], scripts[0], scripts[2]]);
+            assert_eq!(reordered.lazy_program.as_ref().unwrap().functions(), 2, "script indexes cannot alias");
+            let wire = super::encode(next_program);
+            assert_eq!(wire, super::encode(&super::decode(&wire).unwrap()));
+        }
+    }
+
+    #[test]
+    fn indexed_eager_scripts_preserve_order_descriptors_and_identity() {
+        let scripts = [
+            "var indexedCell = 1; function indexedFirst(){return indexedCell;}",
+            "indexedCell += 10; function indexedSecond(){return indexedFirst();}",
+            "indexedCell *= 2; function indexedThird(){return indexedSecond();} print(indexedThird());",
+        ];
+        let options = crate::JavascriptOptions::default();
+        for selected in [vec![], vec![0], vec![1], vec![0, 2], vec![0, 1, 2], vec![9]] {
+            let lazy = super::LazyOptions {
+                eager_scripts: Some(std::sync::Arc::new(selected.iter().copied().collect())),
+                ..Default::default()
+            };
+            let artifact = crate::units::on_compiler_thread(||
+                crate::units::runtime(Variant::Script, options)?.compile_page_lazy(&scripts, &lazy)).unwrap();
+            let program = artifact.lazy_program.as_ref().unwrap();
+            assert!(program.functions_iter().all(|f| !selected.contains(&(f.candidate.script as usize))));
+            let bytes = super::encode(program);
+            let restored = super::decode(&bytes).unwrap();
+            assert_eq!(super::encode(&restored), bytes);
+            let (store, _, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(store.data().stdout, b"22\n");
+            let plain = crate::units::lazy_key(Variant::Script, &scripts, options, &Default::default());
+            let key = crate::units::lazy_key(Variant::Script, &scripts, options, &lazy);
+            assert_eq!(key == plain, selected.is_empty());
+        }
     }
 
     #[test]
