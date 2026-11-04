@@ -1,9 +1,15 @@
 use crate::units::{testing, Variant};
 
-fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOptions) -> String {
+fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOptions, prelink: bool) -> String {
     let initial = testing::units(Variant::Script, options, &[""]).remove(0);
     let (mut store, _, result) = testing::start(options, &initial, true);
     assert_eq!(result.unwrap(), 0);
+    let mut entries = Vec::new();
+    let call = |store: &mut wasmtime::Store<crate::host::Host>, index, entry: wasmtime::Func| {
+        if let Err(error) = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
+            panic!("part {index}: {error:#}\n{}", String::from_utf8_lossy(&store.data().stdout));
+        }
+    };
     for (index, source) in parts.iter().enumerate() {
         eprintln!("part {index}: {} bytes", source.len());
         let unit = if independent {
@@ -13,10 +19,9 @@ fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOpti
         }.unwrap();
         let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
         let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
-        if let Err(error) = entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
-            panic!("part {index}: {error:#}\n{}", String::from_utf8_lossy(&store.data().stdout));
-        }
+        if prelink { entries.push((index, entry)); } else { call(&mut store, index, entry); }
     }
+    for (index, entry) in entries { call(&mut store, index, entry); }
     String::from_utf8(store.data().stdout.clone()).unwrap()
 }
 
@@ -26,7 +31,9 @@ fn independent_parameter_body_var_names() {
         include_str!("../../tests/js/independent-parameter-body-vars.js").into()];
     for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
         for independent in [false, true] {
-            assert_eq!(run_parts(&parts, independent, options), "independent body vars passed\n");
+            for prelink in [false, true] {
+                assert_eq!(run_parts(&parts, independent, options, prelink), "independent body vars passed\n");
+            }
         }
     }
 }
@@ -37,7 +44,9 @@ fn independent_address_operands_after_prior_script() {
         include_str!("../../tests/js/independent-address-operands.js").into()];
     for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
         for independent in [false, true] {
-            assert_eq!(run_parts(&parts, independent, options), "independent addresses passed\n");
+            for prelink in [false, true] {
+                assert_eq!(run_parts(&parts, independent, options, prelink), "independent addresses passed\n");
+            }
         }
     }
 }
@@ -48,7 +57,9 @@ fn independent_skipped_environment_names() {
         include_str!("../../tests/js/independent-skipped-environment-names.js").into()];
     for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
         for independent in [false, true] {
-            assert_eq!(run_parts(&parts, independent, options), "independent skipped environments passed\n");
+            for prelink in [false, true] {
+                assert_eq!(run_parts(&parts, independent, options, prelink), "independent skipped environments passed\n");
+            }
         }
     }
 }
@@ -62,6 +73,7 @@ fn independent_script_corpus() {
         std::env::var("FERROSCRIPT_INDEPENDENT_PARTS").unwrap()).unwrap()).unwrap();
     let parts: Vec<_> = paths.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect();
     let independent = std::env::var("FERROSCRIPT_INDEPENDENT_MODE").as_deref() != Ok("stateful");
-    let output = run_parts(&parts, independent, crate::JavascriptOptions::default());
+    let prelink = std::env::var("FERROSCRIPT_INDEPENDENT_PRELINK").as_deref() == Ok("1");
+    let output = run_parts(&parts, independent, crate::JavascriptOptions::default(), prelink);
     print!("{output}");
 }
