@@ -1293,8 +1293,10 @@ branch-hint-enabled compilation, native/guest debugging, wmemcheck and CLIF
 dumps retain ordinary translation. Large type graphs also fall back. Every hit
 still runs Wasm validation using the current module and enabled features.
 
-With module-wide inlining, the first implementation deliberately uses an
-exact-module key. A complete set of function hits skips translation and the
+With module-wide inlining, the first implementation deliberately keys the exact
+Wasm plus its prepared module, segment maps and canonical types. Preparation
+settings outside Tunables can change this context even for identical Wasm.
+A complete set of function hits skips translation and the
 inliner. Partial eviction reconstructs ordinary IR before computing the call
 graph, preserving inlining decisions and generated code. Changed releases do
 not get this full-tier shortcut. This trades reuse for a sound dependency

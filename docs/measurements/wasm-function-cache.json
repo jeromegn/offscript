@@ -2584,5 +2584,82 @@
     "ok   crypto.compile_seconds                   0.35 ->         0.35 (+1.2%)",
     "ok   crypto.compile_instructions      2,923,392,322.00 -> 2,923,462,308.00 (+0.0%)",
     "ok   crypto.wasm_bytes                1,592,215.00 -> 1,592,215.00 (+0.0%)"
-  ]
+  ],
+  "merged_validation": {
+    "merge_commit": "c9b372c0",
+    "test262_trunk": "0dccf5f4",
+    "rust_command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "library": {
+      "passed": 294,
+      "failed": 0,
+      "ignored": 15
+    },
+    "javascript": {
+      "scripts": 292,
+      "variants_passed": 584,
+      "failed": 0
+    },
+    "integration": {
+      "benchmark": 4,
+      "buffers": 5,
+      "cli": 6,
+      "modules": 12,
+      "pipeline": 9,
+      "retained": 20
+    },
+    "test262": {
+      "unoptimized": {
+        "passed": 559,
+        "failed": 0,
+        "report": "20261104T144625.128205574Z"
+      },
+      "optimized": {
+        "passed": 559,
+        "failed": 0,
+        "report": "20261104T144635.356820477Z"
+      }
+    },
+    "agent_check": "pass",
+    "candidate_release_bytes": 88887888,
+    "native_matrix_scope": "Cache lane before frontend merge; merged Wasmtime/cache sources unchanged. Final Zoo comparison checks the combined tree.",
+    "perf_command": "python3 scripts/perf-gate.py --ferro target/function-cache/candidate-release/release/ferroscript --reference target/function-cache/base-release/release/ferroscript --cpus 16,17 --repetitions 1 --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15",
+    "perf_exit": 0,
+    "perf_output": [
+      "ok   string-append.scaling                    4.00 ->         4.00 (-0.0%)",
+      "ok   minimal.compile_seconds                  0.37 ->         0.37 (-1.1%)",
+      "ok   minimal.compile_instructions     2,275,798,142.00 -> 2,248,874,189.00 (-1.2%)",
+      "ok   minimal.wasm_bytes                 965,198.00 ->   965,198.00 (+0.0%)",
+      "ok   raytrace.instructions            1,739,672,518.00 -> 1,739,966,409.50 (+0.0%)",
+      "ok   raytrace.score                       3,444.00 ->     3,474.00 (+0.9%)",
+      "ok   raytrace.compile_seconds                 0.40 ->         0.42 (+4.8%)",
+      "ok   raytrace.compile_instructions    2,624,572,805.00 -> 2,588,655,264.00 (-1.4%)",
+      "ok   raytrace.wasm_bytes              1,508,733.00 -> 1,508,733.00 (+0.0%)",
+      "ok   richards.instructions            1,091,423,010.00 -> 1,091,436,744.50 (+0.0%)",
+      "ok   richards.score                       2,072.00 ->     2,063.00 (-0.4%)",
+      "ok   richards.compile_seconds                 0.37 ->         0.36 (-4.1%)",
+      "ok   richards.compile_instructions    2,504,711,119.00 -> 2,469,823,373.00 (-1.4%)",
+      "ok   richards.wasm_bytes              1,480,120.00 -> 1,480,120.00 (+0.0%)",
+      "ok   navier-stokes.instructions       2,270,474,665.50 -> 2,270,827,715.50 (+0.0%)",
+      "ok   navier-stokes.score                  3,692.00 ->     4,638.00 (+25.6%)",
+      "ok   navier-stokes.compile_seconds            0.39 ->         0.37 (-4.5%)",
+      "ok   navier-stokes.compile_instructions 2,549,240,268.00 -> 2,514,792,805.00 (-1.4%)",
+      "ok   navier-stokes.wasm_bytes         1,484,933.00 -> 1,484,933.00 (+0.0%)",
+      "ok   deltablue.instructions           1,377,098,282.50 -> 1,377,128,868.50 (+0.0%)",
+      "ok   deltablue.score                      1,759.00 ->     1,940.00 (+10.3%)",
+      "ok   deltablue.compile_seconds                0.39 ->         0.37 (-5.0%)",
+      "ok   deltablue.compile_instructions   2,577,220,856.00 -> 2,541,393,964.00 (-1.4%)",
+      "ok   deltablue.wasm_bytes             1,498,145.00 -> 1,498,145.00 (+0.0%)",
+      "ok   splay.instructions               1,113,842,329.50 -> 1,113,834,098.00 (-0.0%)",
+      "ok   splay.score                          3,941.00 ->     3,936.00 (-0.1%)",
+      "ok   splay.compile_seconds                    0.37 ->         0.36 (-2.4%)",
+      "ok   splay.compile_instructions       2,412,023,299.00 -> 2,376,569,611.00 (-1.5%)",
+      "ok   splay.wasm_bytes                 1,004,203.00 -> 1,004,203.00 (+0.0%)",
+      "ok   crypto.instructions              1,306,418,486.50 -> 1,306,491,246.50 (+0.0%)",
+      "ok   crypto.score                         1,533.00 ->     1,831.00 (+19.4%)",
+      "ok   crypto.compile_seconds                   0.46 ->         0.44 (-2.5%)",
+      "ok   crypto.compile_instructions      2,923,495,102.00 -> 2,885,256,566.00 (-1.3%)",
+      "ok   crypto.wasm_bytes                1,592,215.00 -> 1,592,215.00 (+0.0%)"
+    ],
+    "four_aggregate_patches": "entire upstream source trees reproduce; restored pre-existing omitted unchanged environ .gitignore"
+  }
 }

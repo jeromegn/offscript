@@ -117,7 +117,9 @@ provenance. This lane also records the existing Cranelift frontend fork, whose
 source was previously documented only in `FERROSCRIPT.md`, and restores its
 unchanged upstream VCS packaging metadata. No frontend source changes are made.
 All four patched trees are reconstructed from their pinned crates.io archives
-and compared with the vendored files.
+and compared with the vendored files. The final whole-tree replay also found
+and restored an unchanged upstream `wasmtime-environ/.gitignore` omitted before
+this lane; this packaging repair changes no compiler source or build key.
 
 ## Validation
 
@@ -272,14 +274,19 @@ live in-memory cache and temporary compilation data, was:
 | quick | 666.1 | 676.0 |
 | full | 804.0 | 775.5 |
 
-RSS rises by about 10 MiB rather than falling. Serialized index bytes explain
-about 2 MB; map/vector capacity, allocator retention, per-module fingerprints
-and scratch account for additional resident/transient cost. RSS is a process
-high-water including the cold compile, not an isolated warm-compile peak.
+Quick-tier RSS rises by about 10 MiB. The full-tier high-water is less stable:
+an earlier implementation sample measured 801.2 → 811.1 MiB, whereas this final
+sample measured 804.0 → 775.5 MiB. This does not establish a full-tier RSS
+reduction. Serialized index bytes explain about 2 MB of additional live data;
+map/vector capacity, allocator retention, per-module fingerprints and scratch
+also contribute resident/transient cost. RSS is a process high-water including
+the cold compile, not an isolated warm-compile peak.
 
 The release CLI grew from 88,683,568 to 88,993,368 bytes (+0.35%); `.text` from
 49,675,376 to 49,857,456 (+0.37%). No guest runtime builtins or Wasm emission
-change. The uncached full-tier `11a45ffb` native artifact was byte-identical
+change in this lane. These sizes and the native-cache matrix isolate the cache
+lane before merging the frontend lane; the combined branch is checked by the
+final Zoo gate below. The uncached full-tier `11a45ffb` native artifact was byte-identical
 before and after: 55,875,224 bytes, SHA-256
 `12f669ad9e4d9ae2e66655399a2b9a18c63a8d61c6b5b61b728ef7aeb722e63b`.
 
@@ -324,6 +331,28 @@ The release Zoo gate passed with `--cpus 16,17 --repetitions 1`, tightened to
 instructions moved by at most 0.02%, scores −2.7% to +1.6%, compile instructions
 by at most 0.03%, and compile CPU by −0.2% to +2.6%. String-append scaling was
 4.00. The final combined-trunk rerun is recorded below.
+
+Merged `test262/trunk` at `0dccf5f4` in `c9b372c0`, without conflicts. The final
+combined-tree gate passed:
+
+- the exact requested Rust selection with `FERROSCRIPT_JS_VARIANTS=default,unoptimized`:
+  294 active library tests (15 ignored), 584 JavaScript variants from 292 scripts,
+  benchmark 4, buffers 5, CLI 6, modules 12, pipeline 9 and retained 20;
+- Test262 `--sample-per-group 1`, both without optimization and with
+  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: 559/559 each;
+- `python3 scripts/agents.py check --path .`, whole-tree replay of all four
+  aggregate patches, and the build-key smoke check;
+- the release Zoo reference/candidate comparison on CPUs 16,17 with one
+  repetition, 5% score and 15% compile budgets: exit 0. Wasm output sizes were
+  identical; runtime instructions changed by at most 0.02%; scores ranged from
+  −0.4% to +25.6%; compile instructions fell 1.2–1.5%; compile CPU ranged from
+  −5.0% to +4.8%; string-append instruction scaling remained 4.00.
+
+The merged release CLI is 88,887,888 bytes. These combined results include the
+frontend lane and should not be attributed solely to this cache. The native
+matrix above continues to isolate the cache lane using fixed base-emitted Wasm;
+the merge did not change its Wasmtime/cache sources. Only documentation and
+unchanged upstream packaging metadata changed after this final executable gate.
 
 ### Remaining work
 
