@@ -259,9 +259,9 @@ pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_st
 }
 
 /// Record the unit's strings and raw data (address and bytes).
-pub(crate) fn record_strings(strings: &[(usize, Vec<u8>)], raw: Vec<((u64, u32), u32)>) {
+pub(crate) fn record_strings<'a>(strings: impl IntoIterator<Item = &'a (usize, Vec<u8>)>, raw: Vec<((u64, u32), u32)>) {
     with(|session| {
-        session.record.strings = strings.iter().map(|(offset, bytes)| (tarnik_ast::data_hint_key(bytes), *offset as u32)).collect();
+        session.record.strings = strings.into_iter().map(|(offset, bytes)| (tarnik_ast::data_hint_key(bytes), *offset as u32)).collect();
         session.record.raw = raw;
     });
 }
