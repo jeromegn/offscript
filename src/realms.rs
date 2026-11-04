@@ -24,6 +24,9 @@ const AGENT_GLOBALS: &[&str] = &[
     "$symbols",
     "$fs_property_shapes",
     "$fs_property_shape_hints",
+    // The holder keys and watch epoch are agent-wide; their GC roots must
+    // follow the same lifetime when code reads an object across realms.
+    "$fs_holder_refs",
     "$fs_empty_function_name",
     "$fs_error_data_marker",
     "$fs_weak_generations",

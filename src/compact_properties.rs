@@ -475,9 +475,9 @@ fn compact_layouts_share_keys_keep_values_private_and_bound_retention() {
             loop $fill
                 global.get $fs_empty_property_shape local.get $i i32.const 200000 i32.add
                 call $fs_property_transition drop
-                local.get $i i32.const 1 i32.add local.tee $i i32.const 17000 i32.lt_u br_if $fill
+                local.get $i i32.const 1 i32.add local.tee $i i32.const 33000 i32.lt_u br_if $fill
             end
-            global.get $fs_property_shape_count i32.const 16384 i32.ne if unreachable end
+            global.get $fs_property_shape_count i32.const 32768 i32.ne if unreachable end
             global.get $fs_empty_property_shape i32.const 300000 call $fs_property_transition
             ref.is_null i32.eqz if unreachable end
             global.get $test_b ref.as_non_null i32.const 100001 i32.const 23 ref.i31 call $fs_compact_store

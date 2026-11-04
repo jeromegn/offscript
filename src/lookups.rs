@@ -1,6 +1,8 @@
 //! Immutable UTF-16 name index and guarded, bounded runtime map-slot caches.
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
+pub(crate) const SITE_BYTES: usize = 32;
+
 use tarnik_ast::{Global, WasmType, WatInstruction as W, WatModule, cursor::InstructionsCursor};
 
 /// Reuse the existing offset/length table for reverse lookup. Sorting is stable:
@@ -251,14 +253,14 @@ pub(crate) fn small_index_names(module: &mut WatModule) -> Result<Vec<u8>> {
 }
 
 /// Give each named property read, method lookup and store in `functions`
-/// private slot hints: zero-initialized 24-byte cells reserved after the data
+/// private slot hints: zero-initialized 32-byte cells reserved after the data
 /// so far, passed to the `_at` variants (see fs_read_named_property_miss).
 /// Returns the number of sites.
 pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result<usize> {
     let start = module.data_offset.checked_add(3).context("read site alignment overflow")? & !3;
     let next = place_read_sites(module, functions, start)?;
     module.data_offset = next;
-    Ok((next - start) / 24)
+    Ok((next - start) / SITE_BYTES)
 }
 
 /// `read_sites` with the cells from `start` (4-aligned) on, without
@@ -283,7 +285,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
-    if relocatable {for address in (start..next).step_by(24) {let _=module.data_address(i32::try_from(address)?);}}
+    if relocatable {for address in (start..next).step_by(SITE_BYTES) {let _=module.data_address(i32::try_from(address)?);}}
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok(next)
 }
@@ -316,11 +318,11 @@ pub(crate) fn place_read_sites_placed(
         if count == 0 {
             continue;
         }
-        let mut address = match placement(name, count).filter(|address| *address % 4 == 0 && *address + count * 24 <= start && taken.insert(*address)) {
+        let mut address = match placement(name, count).filter(|address| *address % 4 == 0 && *address + count * SITE_BYTES <= start && taken.insert(*address)) {
             Some(address) => address,
             None => {
                 let address = next;
-                next += count * 24;
+                next += count * SITE_BYTES;
                 address
             }
         };
@@ -353,6 +355,20 @@ fn count_sites(list: &[W]) -> usize {
         .sum()
 }
 
+/// Compact String.prototype uses the same guarded slot hint as its entries
+/// form. Reject accessors here; the general path supplies the string receiver.
+fn compact_string_holder(miss: &str) -> String {
+    format!(r#"(block $string_dictionary
+        local.get $held struct.get $PropertyMap $shape br_on_null $string_dictionary local.set $shape
+        local.get $held struct.get $PropertyMap $size
+        local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if {miss}
+        local.get $shape struct.get $PropertyShape $keys local.get $hint array.get $I32Array
+        local.get $name i32.ne br_if {miss}
+        local.get $held struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray local.tee $compact_value
+        ref.test (ref $AccessorMethod) br_if {miss}
+        local.get $compact_value return)"#)
+}
+
 /// Small enough to inline in a script unit; validates the current realm's
 /// live prototype entry, retaining the general method path on every miss.
 fn string_method_path() -> tarnik_ast::WatFunction {
@@ -361,7 +377,9 @@ fn string_method_path() -> tarnik_ast::WatFunction {
     for (name, ty) in [("$target", WasmType::Anyref), ("$name", WasmType::I32), ("$site", WasmType::I32)] { f.add_param(name, &ty); }
     f.add_result(WasmType::Anyref);
     for (name, ty) in [("$held", WasmType::r#ref("$PropertyMap")), ("$hint", WasmType::I32), ("$property", WasmType::ref_null("$Property"))] { f.add_local_exact(name, ty); }
-    f.add_instruction(W::Identifier(r#"(block $miss
+    f.add_local_exact("$shape", WasmType::r#ref("$PropertyShape"));
+    f.add_local_exact("$compact_value", WasmType::Anyref);
+    f.add_instruction(W::Identifier(format!(r#"(block $miss
                        local.get $site i32.load offset=8 i32.const -3 i32.ne br_if $miss
                        local.get $target ref.test (ref $String)
                        local.get $target ref.test (ref $StaticString) i32.or i32.eqz br_if $miss
@@ -373,7 +391,7 @@ fn string_method_path() -> tarnik_ast::WatFunction {
                        ref.test (ref $ProxyRecord) br_if $miss
                        ;; String.prototype is normally a dictionary. Compact
                        ;; maps retain the general holder path.
-                       local.get $held struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $miss
+                       {compact}
                        local.get $held struct.get $PropertyMap $size
                        local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $miss
                        local.get $held struct.get $PropertyMap $entries local.get $hint
@@ -382,7 +400,7 @@ fn string_method_path() -> tarnik_ast::WatFunction {
                        local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
                        local.get $property struct.get $Property $value return)
 
-    local.get $target local.get $name local.get $site return_call $fs_read_method_at"#.into()));
+    local.get $target local.get $name local.get $site return_call $fs_read_method_at"#, compact = compact_string_holder("$miss"))));
     f
 }
 
@@ -408,7 +426,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if let Some(target) = site {
             let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
             cursor.replace_current(vec![address, W::call(target)]);
-            *next += 24;
+            *next += SITE_BYTES;
         }
         if block {
             let mut arms = cursor.enter_block().unwrap();
@@ -431,17 +449,34 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// The text keeps `if`, `else` and `end` on lines of their own: the WAT
 /// printer's exception modernizer (src/exceptions.rs) pairs them by line.
 pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
+    site_paths(module, false)
+}
+
+/// Whole modules can inline the own entry into JS callers. Separately compiled
+/// runtimes cannot: keep their other shape/hint paths together to avoid tails.
+pub(crate) fn install_whole_site_paths(module: &mut WatModule) -> Result<()> {
+    site_paths(module, true)
+}
+
+fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     use tarnik_ast::{Nullable, WatFunction};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
-    // The receiver's own compact slot at the cell's first word, or the miss.
+    // A site records a shape id only after proving this name is an own data
+    // property (and writable at a store). IDs are immutable and never reused.
+    // Keep its slot separate from the legacy hint used by other receiver kinds.
     let own = |value: &str| {
         format!(
-            "local.get $map struct.get $PropertyMap $size
-             local.get $site i32.load local.tee $slot
-             i32.le_u br_if $miss
-             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-             local.get $name i32.ne br_if $miss
+            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $shape_word
+             local.get $site i32.load offset=24 i32.ne
+             if
+               ;; A negative identity denotes an own accessor, not raw data.
+               i32.const 0 local.get $shape_word i32.sub
+               local.get $site i32.load offset=24 i32.ne br_if $miss
+               local.get $map local.get $site i32.load offset=28 local.get $target
+               return_call $fs_compact_value
+             end
+             local.get $site i32.load offset=28 local.set $slot
              {value}"
         )
     };
@@ -456,12 +491,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
     // The same, except that a dictionary's own data property at the cell's
     // entry hint (fs_read_own_entry_at) is read too: `Math.PI`, a namespace
     // object's member.
-    let reader = "(block $object_case (result (ref $Object))
-           local.get $target
-           br_on_cast $object_case anyref (ref $Object)
-           drop br $miss)
-         local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-         {dictionary}";
     let dictionary = "local.get $object local.tee $map
          (block $compact (param (ref $PropertyMap)) (result (ref $PropertyShape))
            struct.get $PropertyMap $shape br_on_non_null $compact
@@ -474,7 +503,22 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
            local.get $property struct.get $Property $value return)
          local.set $shape";
-    let reader = reader.replace("{dictionary}", dictionary);
+    let inherited = "local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.ne br_if $miss
+         local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u local.tee $entry
+         i32.const 4 i32.shl global.get $fs_holder_cache_offset i32.add local.set $key
+         local.get $key i32.load local.get $site i32.ne br_if $miss
+         local.get $key i32.load offset=4 global.get $fs_watch_epoch i32.ne br_if $miss
+         (block $first_case (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $first_case anyref (ref $Object)
+           drop br $miss)
+         struct.get $PropertyMap $identity i32.const 1073741823 i32.and
+         local.get $key i32.load offset=8 i32.ne br_if $miss
+         global.get $fs_holder_refs local.get $entry array.get $FSObjectArray
+         br_on_null $miss struct.get $PropertyMap $values
+         local.get $key i32.load offset=12 array.get $PropertyValuesArray return";
     // A store that adds `name` as the site recorded for this shape
     // (set_property_value_miss): an extensible receiver whose watched chain
     // holds (fs_watched_chain_holds) gets the shape's last transition, if it
@@ -497,6 +541,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          i32.ne br_if $miss
          local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $next
          struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
+         local.get $next struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
          local.get $map struct.get $PropertyMap $values local.tee $values array.len
          local.get $map struct.get $PropertyMap $size local.tee $hint
          i32.le_u
@@ -531,20 +576,129 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
         watched = 1 << 30,
         keys = 64,
     );
+    // A direct compact data holder is cheaper than a validity-table probe:
+    // the receiver shape proves absence and the holder shape fixes slot/flags.
+    let direct_holder = "(block $direct_miss
+         local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $direct_miss
+         local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
+         (block $direct_object (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $direct_object anyref (ref $Object)
+           drop br $direct_miss)
+         local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $direct_miss
+         (block $compact_holder (result (ref $PropertyShape))
+           local.get $holder struct.get $PropertyMap $shape br_on_non_null $compact_holder
+           ;; Large prototypes (notably parsers) remain dictionaries. Validate
+           ;; their live entry directly, just as the original method path did.
+           local.get $holder struct.get $PropertyMap $size
+           local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $direct_miss
+           local.get $holder struct.get $PropertyMap $entries local.get $hint
+           array.get $PropertyEntriesArray br_on_null $direct_miss local.tee $property
+           struct.get $Property $key local.get $name i32.ne br_if $direct_miss
+           local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $direct_miss
+           local.get $property struct.get $Property $value return)
+         local.set $held_shape
+         (block $direct_hint
+           local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add
+           local.get $site i32.load offset=16 i32.ne br_if $direct_hint
+           local.get $holder struct.get $PropertyMap $values
+           local.get $site i32.load offset=4 array.get $PropertyValuesArray return)
+         ;; Different prototypes can share the receiver's own shape. A live
+         ;; key hint preserves their cheap path without a chain-cache refill.
+         local.get $holder struct.get $PropertyMap $size
+         local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $direct_miss
+         local.get $held_shape struct.get $PropertyShape $keys local.get $hint array.get $I32Array
+         local.get $name i32.ne br_if $direct_miss
+         local.get $holder struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray
+         local.tee $compact_value ref.test (ref $AccessorMethod)
+         if
+           ;; The live key already validated this accessor slot. Dispatch it
+           ;; with the original receiver instead of repeating the whole lookup.
+           local.get $holder local.get $hint local.get $target return_call $fs_compact_value
+         end
+         local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
+         local.get $compact_value return)";
+    let compact_string = compact_string_holder("$string_miss");
+    // A shared slot is cheaper than a secondary-cache dispatch when layouts
+    // keep the same field position. The null attributes pointer proves data.
+    // Warm the primary in place on a cold hint hit: calling a fill helper here
+    // would add a GC frame to every hot read.
+    let own_hint = "(block $hint_miss
+         local.get $map struct.get $PropertyMap $size
+         local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
+         local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+         local.get $name i32.ne br_if $hint_miss
+         local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
+         local.get $site i32.load offset=24 i32.eqz
+         if
+           local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
+           local.get $site local.get $slot i32.store offset=28
+         end
+         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
+    // Keep the own-read entry within the existing inlining budget. Prototype
+    // checks belong in a typed tail helper, not in every monomorphic caller.
+    if inline_own {
+        let mut f = WatFunction::new("fs_read_other_shape_at");
+        f.add_param("$object", &reference("$Object"));
+        f.add_param("$name", &WasmType::I32);
+        f.add_param("$site", &WasmType::I32);
+        f.add_result(WasmType::Anyref);
+        for (name, ty) in [
+            ("$target", WasmType::Anyref), ("$map", reference("$PropertyMap")),
+            ("$shape", reference("$PropertyShape")),
+            ("$slot", WasmType::I32), ("$hint", WasmType::I32),
+            ("$entry", WasmType::I32), ("$key", WasmType::I32),
+            ("$holder", reference("$Object")), ("$held_shape", reference("$PropertyShape")),
+            ("$property", nullable("$Property")), ("$compact_value", WasmType::Anyref),
+        ] { f.add_local_exact(name, ty); }
+        f.add_instruction(W::Identifier(format!("local.get $object local.set $target
+local.get $object local.set $map
+(block $miss {dictionary} {own_hint} {direct_holder} {inherited})
+local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
+        module.add_function(f);
+    }
+    // Site stores receive JavaScript values. AccessorMethod is an internal
+    // descriptor payload, installed through set_property/propertymap_set;
+    // it cannot escape an ordinary JS read. Test it in the generic runtime
+    // stores, rather than on every lowered assignment and constructor field.
+    let read_entry = if inline_own {
+        format!(
+                "(block $miss
+                   {}
+                   (block $other
+                     {}
+                     {}
+                   )
+                   local.get $object local.get $name local.get $site
+                   return_call $fs_read_other_shape_at
+                 )
+                 local.get $target local.get $name local.get $site
+                 return_call $fs_read_named_property_miss",
+                receiver.split_once("local.get $object local.tee $map").unwrap().0,
+                format!("local.get $object local.tee $map{}", receiver.split_once("local.get $object local.tee $map").unwrap().1)
+                    .replace("br_on_null $miss", "br_on_null $other"),
+                own("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return")
+                    .replace("br_if $miss", "br_if $other")
+            )
+    } else {
+        let reader = format!("{}{}", receiver.split_once("local.get $object local.tee $map").unwrap().0, dictionary);
+        format!("(block $miss
+                   {reader}
+                   (block $inherited {})
+                   {own_hint}
+                   {direct_holder}
+                   {inherited}
+                 )
+                 local.get $target local.get $name local.get $site return_call $fs_read_named_property_miss",
+            own("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return")
+                .replace("br_if $miss", "br_if $inherited"))
+    };
     let functions = [
         (
             "fs_read_named_property_at",
             false,
-            format!(
-                "(block $miss
-                   {reader}
-                   {}
-                 )
-                 local.get $target local.get $name local.get $site
-                 return_call $fs_read_named_property_miss",
-                own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return")
-            ),
+            read_entry
         ),
         (
             "set_property_value_at",
@@ -552,20 +706,19 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
             format!(
                 "(block $miss
                    {receiver}
-                   local.get $value ref.test (ref $AccessorMethod) br_if $miss
                    (block $add
                      local.get $map struct.get $PropertyMap $size
-                     local.get $site i32.load local.tee $slot
-                     i32.le_u br_if $add
+                     local.get $site i32.load local.tee $slot i32.le_u br_if $add
                      local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
                      local.get $name i32.ne br_if $add
+                     local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
                      local.get $map struct.get $PropertyMap $values local.get $slot
                      local.get $value array.set $PropertyValuesArray return)
                    {add}
                  )
                  local.get $target local.get $name local.get $value local.get $site
                  return_call $set_property_value_miss"
-            ),
+            )
         ),
         (
             // A method is usually its receiver's direct prototype's (a
@@ -595,7 +748,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                        ref.test (ref $ProxyRecord) br_if $string_miss
                        ;; String.prototype is normally a dictionary. Compact
                        ;; maps retain the general holder path.
-                       local.get $held struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $string_miss
+                       {compact_string}
                        local.get $held struct.get $PropertyMap $size
                        local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $string_miss
                        local.get $held struct.get $PropertyMap $entries local.get $hint
@@ -614,38 +767,17 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                      return_call $fs_read_function_at)
                    local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
                    {dictionary}
-                   (block $own
-                     local.get $site i32.load offset=8
-                     local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-                     i32.ne br_if $own
-                     local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $own
-                     (block $holder_case (result (ref $Object))
-                       local.get $object struct.get $Object $own_prototype
-                       br_on_cast $holder_case anyref (ref $Object)
-                       drop br $own)
-                     local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $own
-                     local.get $holder local.tee $held
-                     struct.get $PropertyMap $size
-                     local.get $site i32.load offset=4 local.tee $hint
-                     i32.le_u br_if $own
-                     (block $dictionary
-                       local.get $held struct.get $PropertyMap $shape br_on_null $dictionary
-                       struct.get $PropertyShape $keys local.get $hint array.get $I32Array
-                       local.get $name i32.ne br_if $own
-                       local.get $held struct.get $PropertyMap $values local.get $hint
-                       array.get $PropertyValuesArray return)
-                     local.get $held struct.get $PropertyMap $entries local.get $hint
-                     array.get $PropertyEntriesArray br_on_null $own local.tee $property
-                     struct.get $Property $key local.get $name i32.ne br_if $own
-                     ;; Accessors take the miss, which calls the getter.
-                     local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $own
-                     local.get $property struct.get $Property $value return)
-                   {}
+                   {direct_holder}
+                   (block $inherited
+                     {}
+                   )
+                   {own_hint}
+                   {inherited}
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
                 own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return")
+                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited")
             ),
         ),
     ];
@@ -664,8 +796,14 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
             ("$map", reference("$PropertyMap")),
             ("$shape", reference("$PropertyShape")),
             ("$slot", WasmType::I32),
+            ("$shape_word", WasmType::I32),
+            ("$compact_value", WasmType::Anyref),
+            ("$row", WasmType::I32),
+            ("$entry", WasmType::I32),
+            ("$key", WasmType::I32),
             ("$holder", reference("$Object")),
             ("$held", reference("$PropertyMap")),
+            ("$held_shape", reference("$PropertyShape")),
             ("$hint", WasmType::I32),
             ("$property", nullable("$Property")),
             ("$next", reference("$PropertyShape")),
@@ -751,7 +889,7 @@ const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 
 /// The holder cache's keys: 1,024 entries of (site, watch epoch, first
 /// prototype's identity), whose holders are a GC array (fs_holder_refs).
-const HOLDER_CACHE_BYTES: usize = 1024 * 12;
+const HOLDER_CACHE_BYTES: usize = 1024 * 16;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some((value, block)) = cursor.next_with(|instruction| {
