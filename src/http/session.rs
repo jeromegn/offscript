@@ -71,6 +71,7 @@ impl Session {
             "engine": "wasm",
             "collector": match self.store.engine().get_collector() {
                 Some(wasmtime::Collector::MarkCompact) => "mark-compact",
+                Some(wasmtime::Collector::Generational) => "generational",
                 _ => "copying",
             },
             "gc_heap_base": self.store.gc_heap_base_address(),

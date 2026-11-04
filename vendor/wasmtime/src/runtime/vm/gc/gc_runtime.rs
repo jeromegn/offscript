@@ -412,6 +412,30 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         allocated_bytes
     }
 
+    /// Ferroscript: the bytes the growth heuristics take as the heap's live set
+    /// after a collection. A generational heap reports the live set of its
+    /// last full collection, not what minor collections promoted since, which
+    /// includes old garbage that only a full collection frees.
+    fn post_gc_live_bytes(&self) -> usize {
+        self.allocated_bytes()
+    }
+
+    /// Ferroscript: the host stored a reference into the field at `offset` of
+    /// `object` (`write_val`). Compiled code marks the card itself; the
+    /// generational collector's host writes come through here.
+    fn reference_stored(&mut self, _object: &VMGcRef, _offset: u32) {}
+
+    /// Ferroscript: collector-specific event counters for diagnostics
+    /// (`Store::gc_heap_diagnostics`).
+    fn statistics(&self) -> Vec<(&'static str, u64)> {
+        Vec::new()
+    }
+
+    /// Ferroscript: make the next collection a full one. Called for explicit
+    /// collections (`Store::gc`), which are expected to find every
+    /// unreachable object; collectors without partial collections ignore it.
+    fn request_full_collection(&mut self) {}
+
     /// Whether a GC should be performed before the next heap growth.
     ///
     /// Some collectors (e.g. the copying collector) need to perform a GC before

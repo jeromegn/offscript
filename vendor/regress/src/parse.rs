@@ -298,7 +298,78 @@ fn make_cat(nodes: ir::NodeList) -> ir::Node {
     }
 }
 
+/// The deepest IR tree the recursive passes are given (ir_depth). Patterns
+/// within MAX_NESTING_DEPTH stay far below it unless their nested groups
+/// also hold long alternations.
+const MAX_IR_DEPTH: usize = 1536;
+
+/// The number of nodes on the longest path from `node` to a leaf, computed
+/// without recursion.
+fn ir_depth(node: &ir::Node) -> usize {
+    let mut deepest = 0;
+    let mut stack: Vec<(&ir::Node, usize)> = Vec::new();
+    stack.push((node, 1));
+    while let Some((node, depth)) = stack.pop() {
+        deepest = deepest.max(depth);
+        match node {
+            ir::Node::Cat(nodes) => stack.extend(nodes.iter().map(|child| (child, depth + 1))),
+            ir::Node::Alt(left, right) => {
+                stack.push((left, depth + 1));
+                stack.push((right, depth + 1));
+            }
+            ir::Node::CaptureGroup { contents, .. } | ir::Node::LookaroundAssertion { contents, .. } => {
+                stack.push((contents, depth + 1))
+            }
+            ir::Node::Loop { loopee, .. } | ir::Node::Loop1CharBody { loopee, .. } => {
+                stack.push((loopee, depth + 1))
+            }
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// Drop a tree without recursion.
+fn dismantle(node: ir::Node) {
+    let mut stack: Vec<ir::Node> = Vec::new();
+    stack.push(node);
+    while let Some(node) = stack.pop() {
+        match node {
+            ir::Node::Cat(nodes) => stack.extend(nodes),
+            ir::Node::Alt(left, right) => {
+                stack.push(*left);
+                stack.push(*right);
+            }
+            ir::Node::CaptureGroup { contents, .. } | ir::Node::LookaroundAssertion { contents, .. } => {
+                stack.push(*contents)
+            }
+            ir::Node::Loop { loopee, .. } | ir::Node::Loop1CharBody { loopee, .. } => stack.push(*loopee),
+            _ => {}
+        }
+    }
+}
+
+/// Alternatives in one right-leaning chain at most; longer lists become a
+/// balanced tree of such chains.
+const ALT_CHAIN: usize = 64;
+
+/// Ferroscript: the alternation of `nodes`. A short list is the usual chain
+/// `Alt(a, Alt(b, Alt(c, ...)))`; a longer one is a balanced tree of chains
+/// of at most ALT_CHAIN alternatives. Ordered alternation is associative,
+/// so the tree tries the same alternatives in the same order, but its depth
+/// grows with the logarithm of their number: the recursive IR passes (and
+/// the tree's drop) would otherwise recurse once per alternative and exhaust
+/// the call stack with tens of thousands of them.
 fn make_alt(nodes: ir::NodeList) -> ir::Node {
+    if nodes.len() <= ALT_CHAIN {
+        return make_alt_chain(nodes);
+    }
+    let mut nodes = nodes;
+    let right = nodes.split_off(nodes.len() / 2);
+    ir::Node::Alt(Box::new(make_alt(nodes)), Box::new(make_alt(right)))
+}
+
+fn make_alt_chain(nodes: ir::NodeList) -> ir::Node {
     let mut mright = None;
     for node in nodes.into_iter().rev() {
         match mright {
@@ -516,7 +587,20 @@ where
             terms.push(self.consume_term()?)
         }
         self.depth -= 1;
-        Ok(make_alt(terms))
+        let node = make_alt(terms);
+        // Ferroscript: the IR passes, the emitter's helpers and the tree's
+        // drop recurse once per level of the tree. Groups are bounded by
+        // MAX_NESTING_DEPTH and alternations are balanced (make_alt), but
+        // nested groups that each hold a long alternation still multiply.
+        // Every group's contents are a disjunction, so checking each one
+        // keeps every tree, even one dropped on a later error, within
+        // MAX_IR_DEPTH plus a few wrappers: a SyntaxError rather than an
+        // exhausted call stack.
+        if ir_depth(&node) > MAX_IR_DEPTH {
+            dismantle(node);
+            return error("Regular expression is too deeply nested");
+        }
+        Ok(node)
     }
 
     /// ES6 21.2.2.5 Term.

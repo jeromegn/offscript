@@ -214,6 +214,9 @@ const TRUTHINESS: &str = "$cast_ref_to_i32_bool";
 /// The comparison functions, whose results are the i31 booleans 0 and 1
 /// (never null, which `i31.get_u` would trap on), and their negations.
 fn comparison(name: &str) -> Option<Option<&'static str>> {
+    // A unit's own copy of a helper (numeric_locals::localize).
+    let local = name.strip_prefix("$fs_local_").map(|rest| format!("${rest}"));
+    let name = local.as_deref().unwrap_or(name);
     let base = name.strip_prefix("$fs_unboxed_").and_then(|rest| rest.rsplit_once('_')).map_or(name, |(op, _)| op);
     let base = base.strip_prefix('$').unwrap_or(base);
     Some(match base {

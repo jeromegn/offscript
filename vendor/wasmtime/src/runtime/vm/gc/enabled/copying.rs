@@ -170,6 +170,12 @@ impl VMCopyingHeapDataCell {
     pub(super) fn set_active_space_end(&mut self, val: u32) {
         self.inner.get_mut().active_space_end = val;
     }
+
+    /// Ferroscript: the generational collector's card table, which compiled
+    /// code reads from here.
+    pub(super) fn set_card_table(&mut self, table: NonNull<u8>) {
+        self.inner.get_mut().card_table = Some(table.into());
+    }
 }
 
 /// Get a typed reference to a copying-collector object from a raw `VMGcRef`.

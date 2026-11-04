@@ -449,6 +449,10 @@ pub enum Collector {
     /// Ferroscript: the mark-compact collector. Same object layout and
     /// compiled code as `Copying`, one space without a reserve.
     MarkCompact,
+    /// Ferroscript: the generational collector, a bump-allocated nursery over
+    /// the mark-compact old space. Same object layout as `Copying`; compiled
+    /// code also marks a card for every reference stored into an object.
+    Generational,
 }
 
 impl fmt::Display for Collector {
@@ -458,6 +462,7 @@ impl fmt::Display for Collector {
             Collector::Null => write!(f, "null"),
             Collector::Copying => write!(f, "copying"),
             Collector::MarkCompact => write!(f, "mark-compact"),
+            Collector::Generational => write!(f, "generational"),
         }
     }
 }

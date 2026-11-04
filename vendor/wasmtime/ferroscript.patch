@@ -149,7 +149,7 @@
      gc_roots: RootSet,
      gc_roots_list: GcRootsList,
      // Types for which the embedder has created an allocator for.
-@@ -67,7 +75,169 @@
+@@ -67,7 +75,170 @@
      subtype_check_cache: HashMap<u64, bool, NopHasher>,
  }
  
@@ -290,6 +290,7 @@
 +            if let Some(live) = gc.last_post_gc_allocated_bytes {
 +                result.push(("last_post_gc_occupied_bytes", live as u64));
 +            }
++            result.extend(gc.gc_heap.statistics());
 +        }
 +        if let Some(d) = &self.inner.gc_data.diagnostics {
 +            result.extend([
@@ -319,7 +320,7 @@
      /// Perform garbage collection.
      ///
      /// Note that it is not required to actively call this function. GC will
-@@ -95,6 +265,103 @@
+@@ -95,6 +266,103 @@
          self.inner.gc_heap_capacity()
      }
  
@@ -423,7 +424,20 @@
      /// Manually grow the GC heap by at least `bytes` bytes.
      ///
      /// This method will attempt to increase the size of the GC heap used for GC
-@@ -293,7 +560,7 @@
+@@ -187,6 +455,12 @@
+     /// Same as [`Store::gc`].
+     pub fn gc(&mut self, why: Option<&GcHeapOutOfMemory<()>>) -> Result<()> {
+         let (mut limiter, store) = self.0.validate_sync_resource_limiter_and_store_opaque()?;
++        // Ferroscript: an explicit collection is a full one.
++        if why.is_none()
++            && let Some(gc) = store.optional_gc_store_mut()
++        {
++            gc.gc_heap.request_full_collection();
++        }
+         vm::assert_ready(store.gc(
+             limiter.as_mut(),
+             None,
+@@ -293,7 +567,7 @@
          if let Some(n) = bytes_needed
              && n > u64::try_from(self.gc_heap_capacity())?.saturating_sub(
                  self.gc_store.as_ref().map_or(0, |gc| {
@@ -432,7 +446,7 @@
                  }),
              )
          {
-@@ -323,6 +590,7 @@
+@@ -323,6 +597,7 @@
              return Ok(());
          }
  
@@ -440,7 +454,7 @@
          // If the GC heap needs a collection before growth (e.g. the copying
          // collector's active space is the second half), do a GC first.
          if self
-@@ -344,6 +612,31 @@
+@@ -344,6 +619,31 @@
          self.ensure_gc_store(limiter.as_deref_mut()).await?;
  
          let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
@@ -472,7 +486,7 @@
  
          // Take the GC heap's underlying memory out of the GC heap, attempt to
          // grow it, then replace it.
-@@ -355,7 +648,16 @@
+@@ -355,7 +655,16 @@
          // Aim to double the heap size, amortizing the cost of growth.
          let doubled_size_in_pages = current_size_in_pages.saturating_mul(2);
          assert!(doubled_size_in_pages >= current_size_in_pages);
@@ -490,7 +504,7 @@
  
          // When doubling our size, saturate at the maximum memory size in pages.
          //
-@@ -375,8 +677,19 @@
+@@ -375,8 +684,19 @@
          // their allocation.
          let pages_needed = bytes_needed.div_ceil(page_size);
          assert!(pages_needed > 0);
@@ -511,7 +525,7 @@
  
          // Safety: we pair growing the GC heap with updating its associated
          // `VMMemoryDefinition` in the `VMStoreContext` immediately
-@@ -403,6 +716,16 @@
+@@ -403,6 +723,16 @@
              "  -> grew GC heap by {:#x} bytes: new size is {new_size_in_bytes:#x} bytes",
              heap.delta_bytes_grown
          );
@@ -528,7 +542,7 @@
          return Ok(());
  
          struct TakenGcHeap<'a> {
-@@ -453,10 +776,12 @@
+@@ -453,10 +783,12 @@
      /// grow-or-collect heuristic and retry.
      ///
      /// The heuristic is:
@@ -543,7 +557,7 @@
      pub(crate) async fn retry_after_gc_async<T, U>(
          &mut self,
          mut limiter: Option<&mut StoreResourceLimiter<'_>>,
-@@ -484,18 +809,64 @@
+@@ -484,18 +816,64 @@
                          .gc_store
                          .as_ref()
                          .map_or(0, |gc_store| gc_store.gc_heap_capacity());
@@ -615,7 +629,7 @@
  
                          match alloc_func(&mut store, value) {
                              Ok(x) => Ok(x),
-@@ -659,11 +1030,48 @@
+@@ -659,11 +1037,48 @@
          }
      }
  
@@ -664,7 +678,7 @@
  
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -702,6 +1110,20 @@
+@@ -702,6 +1117,20 @@
          // Restore the GC roots for the next GC.
          roots.clear();
          self.gc_data.gc_roots_list = roots;
@@ -685,7 +699,7 @@
  
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -715,6 +1137,7 @@
+@@ -715,6 +1144,7 @@
                   \t  GC heap utilization = {utilization:.02}%",
              );
          }
@@ -693,7 +707,7 @@
          Ok(())
      }
  
-@@ -1153,6 +1576,7 @@
+@@ -1153,6 +1583,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
@@ -701,7 +715,7 @@
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
  
-@@ -1194,14 +1618,57 @@
+@@ -1194,14 +1625,57 @@
  
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
@@ -819,8 +833,8 @@
 -    fn inline_trace_info(&self) -> InlineTraceInfo {
 -        InlineTraceInfo::decode(self.header.reserved_u26())
 -    }
--}
--
+ }
+ 
 -/// A copying collector header together with a forwarding reference.
 -///
 -/// During collection, after an object has been copied to the new semi-space,
@@ -869,8 +883,8 @@
 -        self.header.set_copied();
 -        self.forwarding_ref = Some(forwarding_ref);
 -    }
- }
- 
+-}
+-
 -/// The header for an array in the copying collector.
 +/// The header for an array in the copying collector. The length is the
 +/// `u32` at `ARRAY_LENGTH_OFFSET`, which can be inside the Rust struct's
@@ -925,7 +939,7 @@
  /// A [`VMCopyingHeapData`] as this heap owns it.
  ///
  /// Compiled Wasm holds a pointer to the inner `VMCopyingHeapData` and bumps its
-@@ -179,43 +148,37 @@
+@@ -179,43 +148,43 @@
  /// generated one.
  #[derive(Default)]
  #[repr(transparent)]
@@ -956,16 +970,22 @@
 +    pub(super) fn set_active_space_end(&mut self, val: u32) {
          self.inner.get_mut().active_space_end = val;
      }
- }
+-}
  
- /// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
+-/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
 -fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
 -    debug_assert!(!gc_ref.is_i31());
 -    gc_ref.as_typed_unchecked()
--}
--
++    /// Ferroscript: the generational collector's card table, which compiled
++    /// code reads from here.
++    pub(super) fn set_card_table(&mut self, table: NonNull<u8>) {
++        self.inner.get_mut().card_table = Some(table.into());
++    }
+ }
+ 
 -/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
 -fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
++/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
 +pub(super) fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
@@ -976,7 +996,7 @@
      let gc_ref = externref.as_gc_ref();
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
-@@ -412,11 +375,6 @@
+@@ -412,11 +381,6 @@
          Some(result)
      }
  
@@ -988,7 +1008,7 @@
      /// Check whether an index is within the idle semi-space.
      fn is_in_idle_space(&self, index: u32) -> bool {
          index >= self.idle_space_start && index < self.idle_space_end
-@@ -446,189 +404,219 @@
+@@ -446,189 +410,219 @@
          self.worklist_ptr = self.bump_ptr();
      }
  
@@ -1352,7 +1372,7 @@
                          }
                      }
                      TraceInfo::Array { .. } => {
-@@ -637,38 +625,46 @@
+@@ -637,38 +631,46 @@
                  }
              }
          }
@@ -1429,7 +1449,7 @@
          Ok(())
      }
  }
-@@ -779,6 +775,7 @@
+@@ -779,6 +781,7 @@
          // Take the old list head before borrowing self mutably through index_mut.
          let old_head = self.active_extern_ref_set_head.take();
          let externref_obj = self.index_mut::<VMCopyingExternRef>(gc_ref.as_typed_unchecked())?;
@@ -1437,7 +1457,7 @@
          externref_obj.host_data = host_data.into_raw();
          externref_obj.next_extern_ref = old_head;
          let externref = gc_ref.into_externref_unchecked();
-@@ -869,11 +866,11 @@
+@@ -869,11 +872,11 @@
              );
          }
  
@@ -1454,7 +1474,7 @@
          Ok(Ok(gc_ref))
      }
  
-@@ -920,8 +917,8 @@
+@@ -920,8 +923,8 @@
              Ok(gc_ref) => gc_ref,
          };
  
@@ -1465,7 +1485,7 @@
  
          Ok(Ok(gc_ref.into_arrayref_unchecked()))
      }
-@@ -934,15 +931,87 @@
+@@ -934,15 +937,87 @@
  
      fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
          debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
@@ -1556,7 +1576,7 @@
      fn gc<'a, 'b>(
          &'a mut self,
          roots: GcRootsIter<'a>,
-@@ -1003,9 +1072,11 @@
+@@ -1003,9 +1078,11 @@
      }
  
      #[inline]
@@ -1569,7 +1589,7 @@
          let vmmemory = self.vmmemory.as_ref().unwrap();
          VMMemoryDefinition {
              base: vmmemory.base,
-@@ -1040,9 +1111,7 @@
+@@ -1040,9 +1117,7 @@
              if gc_ref.is_i31() {
                  continue;
              }
@@ -1580,7 +1600,7 @@
              root.set(new_ref);
          }
          log::trace!("End processing GC roots");
-@@ -1083,28 +1152,16 @@
+@@ -1083,28 +1158,16 @@
          // error would permanently empty the heap's table and leave the GC in
          // an inconsistent state.
          let mut trace_infos = mem::take(&mut self.heap.trace_infos);
@@ -1618,7 +1638,7 @@
          self.heap.trace_infos = trace_infos;
          result
      }
-@@ -1218,9 +1275,13 @@
+@@ -1218,9 +1281,13 @@
  
      #[test]
      fn vm_copying_header_size_align() {
@@ -1635,7 +1655,7 @@
          );
          // The struct's natural alignment must not exceed ALIGN, which is
          // enforced by the bump allocator.
-@@ -1233,7 +1294,7 @@
+@@ -1233,7 +1300,7 @@
      fn vm_copying_array_header_length_offset() {
          assert_eq!(
              wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
@@ -1644,7 +1664,7 @@
          );
      }
  
-@@ -1249,8 +1310,12 @@
+@@ -1249,8 +1316,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
          assert_eq!(
@@ -1677,9 +1697,45 @@
      pub fn matches_kind(&self, kind: VMGcKind) -> bool {
          self.kind().is_some_and(|k| k.matches(kind))
      }
+@@ -563,7 +565,10 @@
+                 let store = store.require_gc_store_mut()?;
+                 store.write_gc_ref(&mut gc_ref, e.as_ref())?;
+                 let data = store.gc_object_data(self)?;
+-                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))
++                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
++                // Ferroscript: the generational collector's write barrier.
++                store.gc_heap.reference_stored(self, offset);
++                Ok(())
+             }
+             Val::AnyRef(a) => {
+                 let raw = data.read_u32(offset)?;
+@@ -575,7 +580,10 @@
+                 let store = store.require_gc_store_mut()?;
+                 store.write_gc_ref(&mut gc_ref, a.as_ref())?;
+                 let data = store.gc_object_data(self)?;
+-                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))
++                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
++                // Ferroscript: the generational collector's write barrier.
++                store.gc_heap.reference_stored(self, offset);
++                Ok(())
+             }
+             Val::ExnRef(e) => {
+                 let raw = data.read_u32(offset)?;
+@@ -587,7 +595,10 @@
+                 let store = store.require_gc_store_mut()?;
+                 store.write_gc_ref(&mut gc_ref, e.as_ref())?;
+                 let data = store.gc_object_data(self)?;
+-                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))
++                data.write_u32(offset, gc_ref.map_or(0, |r| r.as_raw_u32()))?;
++                // Ferroscript: the generational collector's write barrier.
++                store.gc_heap.reference_stored(self, offset);
++                Ok(())
+             }
+ 
+             Val::FuncRef(f) => {
 --- a/src/runtime/vm/gc/gc_runtime.rs
 +++ b/src/runtime/vm/gc/gc_runtime.rs
-@@ -365,6 +365,34 @@
+@@ -365,6 +365,58 @@
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
  
@@ -1711,10 +1767,34 @@
 +        allocated_bytes
 +    }
 +
++    /// Ferroscript: the bytes the growth heuristics take as the heap's live set
++    /// after a collection. A generational heap reports the live set of its
++    /// last full collection, not what minor collections promoted since, which
++    /// includes old garbage that only a full collection frees.
++    fn post_gc_live_bytes(&self) -> usize {
++        self.allocated_bytes()
++    }
++
++    /// Ferroscript: the host stored a reference into the field at `offset` of
++    /// `object` (`write_val`). Compiled code marks the card itself; the
++    /// generational collector's host writes come through here.
++    fn reference_stored(&mut self, _object: &VMGcRef, _offset: u32) {}
++
++    /// Ferroscript: collector-specific event counters for diagnostics
++    /// (`Store::gc_heap_diagnostics`).
++    fn statistics(&self) -> Vec<(&'static str, u64)> {
++        Vec::new()
++    }
++
++    /// Ferroscript: make the next collection a full one. Called for explicit
++    /// collections (`Store::gc`), which are expected to find every
++    /// unreachable object; collectors without partial collections ignore it.
++    fn request_full_collection(&mut self) {}
++
      /// Whether a GC should be performed before the next heap growth.
      ///
      /// Some collectors (e.g. the copying collector) need to perform a GC before
-@@ -687,6 +715,16 @@
+@@ -687,6 +739,16 @@
      index: usize,
  }
  
@@ -1752,6 +1832,15 @@
      /// Asynchronously perform garbage collection within this heap.
      pub async fn gc(
          &mut self,
+@@ -152,7 +164,7 @@
+         let collection = self.gc_heap.gc(roots, &mut trace_state);
+         collect_async(collection, asyncness, yield_fn).await?;
+         self.last_post_gc_allocated_bytes = Some({
+-            let size = self.gc_heap.allocated_bytes();
++            let size = self.gc_heap.post_gc_live_bytes();
+             log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
+             size
+         });
 --- a/src/runtime/vm/memory.rs
 +++ b/src/runtime/vm/memory.rs
 @@ -427,6 +427,61 @@
@@ -2440,15 +2529,16 @@
      /// Configure whether wasmtime should compile a module using multiple
      /// threads.
      ///
-@@ -2818,6 +2860,7 @@
+@@ -2818,6 +2860,8 @@
                      Collector::DeferredReferenceCounting => EnvCollector::DeferredReferenceCounting,
                      Collector::Null => EnvCollector::Null,
                      Collector::Copying => EnvCollector::Copying,
 +                    Collector::MarkCompact => EnvCollector::MarkCompact,
++                    Collector::Generational => EnvCollector::Generational,
                      Collector::Auto => unreachable!(),
                  })
              }
-@@ -2991,6 +3034,13 @@
+@@ -2991,6 +3035,20 @@
                  #[cfg(not(feature = "gc-copying"))]
                  Collector::Copying => unreachable!(),
  
@@ -2459,10 +2549,17 @@
 +                #[cfg(not(feature = "gc-copying"))]
 +                Collector::MarkCompact => unreachable!(),
 +
++                #[cfg(feature = "gc-copying")]
++                Collector::Generational => try_new::<Arc<_>>(
++                    crate::runtime::vm::MarkCompactCollector::generational(),
++                )? as _,
++                #[cfg(not(feature = "gc-copying"))]
++                Collector::Generational => unreachable!(),
++
                  Collector::Auto => unreachable!(),
              }))
          }
-@@ -3162,6 +3212,41 @@
+@@ -3162,6 +3220,41 @@
          Ok((self, compiler.build()?))
      }
  
@@ -2504,7 +2601,7 @@
      /// Internal setting for whether adapter modules for components will have
      /// extra WebAssembly instructions inserted performing more debug checks
      /// then are necessary.
-@@ -3693,6 +3778,18 @@
+@@ -3693,6 +3786,30 @@
      /// Note that this collector is still under construction and is not yet
      /// functional.
      Copying,
@@ -2520,17 +2617,29 @@
 +    /// collection does more work per live byte (a trace, then a pass that
 +    /// updates and moves the live objects).
 +    MarkCompact,
++
++    /// Ferroscript: the generational collector.
++    ///
++    /// The mark-compact collector's heap with a nursery: objects are
++    /// bump-allocated in a region at the top of the heap (1 MiB, or a quarter
++    /// of a smaller heap), and a minor collection, when it fills, copies its
++    /// survivors to the end of the old space. Compiled code marks a card for
++    /// every reference it stores into an object, and a minor collection also
++    /// scans the old objects of marked cards. A major collection is the
++    /// mark-compact collection of the whole heap. Needs the `gc-copying`
++    /// feature.
++    Generational,
  }
  
  impl Default for Collector {
-@@ -3747,6 +3844,14 @@
+@@ -3747,6 +3864,14 @@
                   the `gc-copying` feature was not enabled at compile time",
              ),
  
 +            #[cfg(feature = "gc-copying")]
-+            Some(c @ Collector::MarkCompact) => Ok(c),
++            Some(c @ (Collector::MarkCompact | Collector::Generational)) => Ok(c),
 +            #[cfg(not(feature = "gc-copying"))]
-+            Some(Collector::MarkCompact) => bail!(
++            Some(Collector::MarkCompact | Collector::Generational) => bail!(
 +                "cannot create an engine using the mark-compact collector because \
 +                 the `gc-copying` feature was not enabled at compile time",
 +            ),
@@ -3082,7 +3191,7 @@
  #[derive(Default)]
 --- a/src/runtime/vm/gc/enabled/mark_compact.rs
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,1313 @@
+@@ -0,0 +1,2165 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -3126,6 +3235,7 @@
 +    EXTERNREF_FORWARDING_SLOTS, OBJECT_SIZE_OFFSET, TYPE_INDEX_OFFSET, VMCopyingExternRef,
 +    VMCopyingHeapDataCell, copying_ref, externref_to_copying,
 +};
++use crate::runtime::vm::SendSyncPtr;
 +use super::trace_infos::TraceInfos;
 +use crate::runtime::vm::{
 +    ExternRefHostDataId, GarbageCollection, GcHeap, GcProgress, GcRootsIter, GcRuntime,
@@ -3134,7 +3244,8 @@
 +use crate::{Engine, bail_bug, prelude::*};
 +use core::{alloc::Layout, any::Any, mem, num::NonZeroU32, ptr::NonNull, sync::atomic::AtomicUsize};
 +use wasmtime_environ::copying::{
-+    ALIGN, ARRAY_LENGTH_OFFSET, CopyingTypeLayouts, HEADER_SIZE, InlineTraceInfo, MIN_OBJECT_SIZE,
++    ALIGN, ARRAY_LENGTH_OFFSET, CARD_SHIFT, CARD_SIZE, CARD_TABLE_BYTES, CopyingTypeLayouts,
++    FORWARDING_REF_OFFSET, HEADER_COPIED_BIT, HEADER_SIZE, InlineTraceInfo, MIN_OBJECT_SIZE,
 +};
 +use wasmtime_environ::{
 +    GcArrayLayout, GcStructLayout, GcTypeLayouts, POISON, VMGcKind, VMSharedTypeIndex, gc_assert,
@@ -3165,10 +3276,59 @@
 +/// collection rather than kept for the next one.
 +const RETAINED_MARK_STACK_ENTRIES: usize = 64 * 1024;
 +
-+/// The mark-compact collector.
++/// The nursery's size, in a heap of at least four times as much; a smaller
++/// heap's nursery is a quarter of it. Measured against 1 and 2 MiB, 4 MiB
++/// promotes less of what the parsers, app-json and typescript allocate, for
++/// fewer collections and instructions (docs/gc-generational.md).
++const NURSERY_BYTES: u32 = 4 << 20;
++
++/// When the minor collections since the last full one have promoted more
++/// than this share (percent) of what they collected, after at least
++/// `SURVIVAL_MINIMUM_MINORS` of them, the heap stops collecting a nursery
++/// until the next full collection: copying what survives is wasted work when
++/// most of it does (splay promotes 78% of each 1 MiB, the parsers 30 to 46%).
++const SURVIVAL_LIMIT_PERCENT: u64 = 60;
++
++/// Minor collections that measure survival before it can stop the nursery.
++const SURVIVAL_MINIMUM_MINORS: u32 = 4;
++
++/// After a cycle that stopped the nursery, the nursery stays stopped for
++/// this many full collections, then is measured again.
++const PRETENURE_RETRY_CYCLES: u32 = 4;
++
++/// Allocations of more than this share of the nursery go to the old space.
++const LARGE_OBJECT_NURSERY_FRACTION: u32 = 4;
++
++/// After at least this many minor collections, and as many as the last full
++/// collection's live set has nursery-fulls, a full collection follows if
++/// `externref`s were promoted since the last one: those are the sentinels of
++/// weak collections, finalization registries and large ArrayBuffers, whose
++/// deaths only a full collection finds once they are old. The bound keeps such
++/// collections' cost proportional to allocation, like a regular collection's.
++const MIN_MINORS_BEFORE_SENTINEL_COLLECTION: u32 = 16;
++
++/// A full collection also follows once this many `externref`s were promoted
++/// since the last one, or one per this many bytes of its live set if that is
++/// more: each dead sentinel keeps a slot of the runtime's weak tables until a
++/// full collection reports it.
++const MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION: u32 = 4096;
++const LIVE_BYTES_PER_PROMOTED_SENTINEL: u32 = 256;
++
++/// The mark-compact collector, and with a nursery, the generational one.
 +#[derive(Default)]
 +pub struct MarkCompactCollector {
 +    layouts: CopyingTypeLayouts,
++    generational: bool,
++}
++
++impl MarkCompactCollector {
++    /// The generational collector: a nursery over the mark-compact heap.
++    pub fn generational() -> Self {
++        MarkCompactCollector {
++            layouts: CopyingTypeLayouts::default(),
++            generational: true,
++        }
++    }
 +}
 +
 +unsafe impl GcRuntime for MarkCompactCollector {
@@ -3177,8 +3337,167 @@
 +    }
 +
 +    fn new_gc_heap(&self, _engine: &Engine) -> Result<Box<dyn GcHeap>> {
-+        Ok(Box::new(MarkCompactHeap::new()) as _)
++        Ok(Box::new(MarkCompactHeap::new(self.generational)?) as _)
 +    }
++}
++
++/// The generational heap's card table: one byte per `CARD_SIZE` bytes of the
++/// 32-bit heap index space (8 MiB, committed only where compiled code or the
++/// collector touches it), so that every slot a store can reach has a card.
++/// Compiled code writes 1 to a card when it stores a reference into a slot in
++/// it; minor collections scan and clear the cards of the old space.
++struct CardTable {
++    table: SendSyncPtr<u8>,
++    #[cfg(has_virtual_memory)]
++    _mmap: crate::runtime::vm::Mmap<crate::runtime::vm::mmap::AlignedLength>,
++    #[cfg(not(has_virtual_memory))]
++    _bytes: Box<[u8]>,
++}
++
++/// Bytes beyond the 32-bit index space's cards (a field store may end there).
++const CARD_TABLE_SLACK: usize = 4096;
++
++impl CardTable {
++    fn new() -> Result<Self> {
++        let len = CARD_TABLE_BYTES + CARD_TABLE_SLACK;
++        #[cfg(has_virtual_memory)]
++        {
++            let mmap = crate::runtime::vm::Mmap::with_at_least(len)?;
++            Ok(CardTable {
++                table: SendSyncPtr::new(mmap.as_non_null()),
++                _mmap: mmap,
++            })
++        }
++        #[cfg(not(has_virtual_memory))]
++        {
++            let mut bytes = alloc::vec![0u8; len].into_boxed_slice();
++            Ok(CardTable {
++                table: SendSyncPtr::new(NonNull::new(bytes.as_mut_ptr()).unwrap()),
++                _bytes: bytes,
++            })
++        }
++    }
++
++    /// The cards `first .. end` as bytes, which compiled code also writes
++    /// (never while the collector runs: a store is single-threaded).
++    fn cards(&mut self, first: usize, end: usize) -> &mut [u8] {
++        assert!(first <= end && end <= CARD_TABLE_BYTES + CARD_TABLE_SLACK);
++        // Safety: in bounds (checked); the table lives as long as `self`.
++        unsafe { core::slice::from_raw_parts_mut(self.table.as_ptr().add(first), end - first) }
++    }
++
++    /// Mark the cards of the heap bytes `start .. end`.
++    fn mark_range(&mut self, start: u32, end: u32) {
++        if start < end {
++            let first = (start >> CARD_SHIFT) as usize;
++            let last = ((end - 1) >> CARD_SHIFT) as usize;
++            self.cards(first, last + 1).fill(1);
++        }
++    }
++
++    /// Clear the cards of the heap bytes `start .. end` (whole cards).
++    fn clear_range(&mut self, start: u32, end: u32) {
++        let first = (start >> CARD_SHIFT) as usize;
++        let end = (end as usize).div_ceil(CARD_SIZE as usize);
++        if first < end {
++            self.cards(first, end).fill(0);
++        }
++    }
++}
++
++/// The generational heap's nursery and remembered set
++/// (`Collector::Generational`). The old space is `ALIGN .. old_end`, dense
++/// (allocated in address order by promotion, large-object allocation and the
++/// mark-compact slide); the nursery is `start .. capacity` at the top of the
++/// heap, and the JIT-visible bump pointer allocates there.
++struct Nursery {
++    /// The start of the nursery.
++    start: u32,
++    /// The end of the old space's objects.
++    old_end: u32,
++    /// The live bytes after the last full collection (`post_gc_live_bytes`).
++    major_live: u32,
++    cards: CardTable,
++    /// For each card of the old space, the start of the object that covers
++    /// the card's first byte (card 0: the first object).
++    crossing: Vec<u32>,
++    /// The `externref`s allocated since the last collection.
++    young_extern_refs: Option<VMExternRef>,
++    /// The next collection is a full one (`request_full_collection`).
++    full_requested: bool,
++    minors_since_major: u32,
++    promoted_extern_refs: u32,
++    /// Bytes the minor collections since the last full one found in the
++    /// nursery, and promoted.
++    collected_since_major: u64,
++    promoted_since_major: u64,
++    /// Survival was high: until the next full collection, the nursery is all
++    /// the free space, so collections are full ones.
++    pretenure: bool,
++    /// Full collections since survival was last measured high.
++    pretenure_streak: u32,
++}
++
++impl Nursery {
++    fn new() -> Result<Self> {
++        Ok(Nursery {
++            start: 0,
++            old_end: ALIGN,
++            major_live: 0,
++            cards: CardTable::new()?,
++            crossing: Vec::new(),
++            young_extern_refs: None,
++            full_requested: false,
++            minors_since_major: 0,
++            promoted_extern_refs: 0,
++            collected_since_major: 0,
++            promoted_since_major: 0,
++            pretenure: false,
++            pretenure_streak: 0,
++        })
++    }
++}
++
++/// Record the old-space objects placed in address order in the crossing map.
++/// `next_card` is the first card start at or after the next object, so an
++/// object that covers no card start costs one comparison.
++struct CrossingWriter {
++    next_card: u32,
++}
++
++impl CrossingWriter {
++    /// For objects placed from `at` on.
++    fn new(at: u32) -> Self {
++        CrossingWriter {
++            next_card: at.checked_next_multiple_of(CARD_SIZE).unwrap_or(u32::MAX),
++        }
++    }
++
++    /// The object `at .. at + size`, the next one in address order.
++    #[inline(always)]
++    fn note(&mut self, crossing: &mut [u32], at: u32, size: u32) -> Result<()> {
++        let end = at + size;
++        if end > self.next_card {
++            note_old_object(crossing, at, size)?;
++            self.next_card = end.checked_next_multiple_of(CARD_SIZE).unwrap_or(u32::MAX);
++        }
++        Ok(())
++    }
++}
++
++/// Record, for each card whose first byte the old-space object `at .. at +
++/// size` covers, that the object starts at `at`.
++#[inline(always)]
++fn note_old_object(crossing: &mut [u32], at: u32, size: u32) -> Result<()> {
++    let first = at.div_ceil(CARD_SIZE) as usize;
++    let last = ((at + size - 1) >> CARD_SHIFT) as usize;
++    if first <= last {
++        match crossing.get_mut(first..=last) {
++            Some(cards) => cards.fill(at),
++            None => bail_bug!("old-space object {at:#x} outside the crossing map"),
++        }
++    }
++    Ok(())
 +}
 +
 +/// Round a raw GC-heap byte length down to a usable capacity.
@@ -3228,22 +3547,97 @@
 +
 +    /// Marked objects whose references are not traced yet.
 +    mark_stack: Vec<u32>,
++
++    /// The generational collector's nursery; `None` for plain mark-compact.
++    nursery: Option<Box<Nursery>>,
++
++    /// Event counters (`statistics`).
++    stats: Statistics,
++}
++
++/// Counters of full and minor collections, for diagnostics.
++#[derive(Default)]
++struct Statistics {
++    full_collections: u64,
++    full_nanoseconds: u64,
++    max_full_nanoseconds: u64,
++    minor_collections: u64,
++    minor_nanoseconds: u64,
++    max_minor_nanoseconds: u64,
++    promoted_bytes: u64,
++    cards_scanned: u64,
++}
++
++/// A clock for the statistics, where there is one.
++#[derive(Clone, Copy)]
++struct Clock(#[cfg(feature = "std")] std::time::Instant);
++
++impl Clock {
++    fn start() -> Self {
++        Clock(
++            #[cfg(feature = "std")]
++            std::time::Instant::now(),
++        )
++    }
++
++    fn nanoseconds(self) -> u64 {
++        #[cfg(feature = "std")]
++        return u64::try_from(self.0.elapsed().as_nanos()).unwrap_or(u64::MAX);
++        #[cfg(not(feature = "std"))]
++        return 0;
++    }
 +}
 +
 +impl MarkCompactHeap {
-+    fn new() -> Self {
-+        log::trace!("allocating new mark-compact heap");
-+        Self {
++    fn new(generational: bool) -> Result<Self> {
++        log::trace!("allocating new mark-compact heap (generational: {generational})");
++        let mut vmctx_data = VMCopyingHeapDataCell::default();
++        let nursery = if generational {
++            let nursery = Box::new(Nursery::new()?);
++            vmctx_data.set_card_table(nursery.cards.table.as_non_null());
++            Some(nursery)
++        } else {
++            None
++        };
++        Ok(Self {
 +            trace_infos: TraceInfos::new(),
 +            no_gc_count: 0,
 +            memory: None,
 +            vmmemory: None,
-+            vmctx_data: VMCopyingHeapDataCell::default(),
++            vmctx_data,
 +            extern_ref_head: None,
 +            live: Vec::new(),
 +            block_base: Vec::new(),
 +            mark_stack: Vec::new(),
-+        }
++            nursery,
++            stats: Statistics::default(),
++        })
++    }
++
++    /// Put an empty nursery at the top of the heap: `NURSERY_BYTES`, or a
++    /// quarter of a smaller heap, and never over the old space (where the
++    /// old space has grown into its place, the nursery is smaller, down to
++    /// nothing, and allocation fails until the heap grows).
++    fn place_nursery(&mut self) {
++        let capacity = self.capacity();
++        let n = self.nursery.as_deref_mut().unwrap();
++        let size = (capacity / 4).min(NURSERY_BYTES) & !(CARD_SIZE - 1);
++        let floor = n.old_end.checked_next_multiple_of(CARD_SIZE).unwrap_or(capacity);
++        let start = if n.pretenure {
++            floor.min(capacity)
++        } else {
++            capacity.saturating_sub(size).max(floor).min(capacity)
++        };
++        n.start = start;
++        n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
++        self.vmctx_data.set_active_space_end(capacity);
++        self.set_bump_ptr(start);
++    }
++
++    /// The nursery's bytes in use.
++    fn nursery_used(&self) -> u32 {
++        let n = self.nursery.as_deref().unwrap();
++        self.bump_ptr() - n.start
 +    }
 +
 +    fn bump_ptr(&self) -> u32 {
@@ -3267,6 +3661,19 @@
 +    fn resize_space(&mut self) {
 +        let capacity = self.capacity();
 +        debug_assert!(self.bump_ptr() <= capacity);
++        if let Some(n) = self.nursery.as_deref_mut() {
++            // A fresh heap, or an empty nursery: put it at the new top.
++            // Otherwise the nursery extends to the new capacity (a grown heap
++            // needs no collection first), and the next collection, minor if
++            // the old space has room for it, puts it back at the top.
++            if self.vmctx_data.bump_ptr() == n.start {
++                self.place_nursery();
++            } else {
++                n.crossing.resize((capacity >> CARD_SHIFT) as usize + 1, 0);
++                self.vmctx_data.set_active_space_end(capacity);
++            }
++            return;
++        }
 +        self.vmctx_data.set_active_space_end(capacity);
 +        if self.bump_ptr() == 0 && capacity >= ALIGN {
 +            // `VMGcRef` is a `NonZeroU32`: index 0 is never an object.
@@ -3290,6 +3697,24 @@
 +        }
 +    }
 +
++    /// Allocate `size` bytes at the end of a generational heap's old space,
++    /// if they fit below the nursery.
++    fn allocate_old(&mut self, size: u32) -> Result<Option<u32>> {
++        let n = self.nursery.as_deref_mut().unwrap();
++        let at = n.old_end;
++        match at.checked_add(size) {
++            Some(end) if end <= n.start => {
++                n.old_end = end;
++                note_old_object(&mut n.crossing, at, size)?;
++                // Compiled code initializes a new object without barriers,
++                // and its references may be young: its cards start marked.
++                n.cards.mark_range(at, end);
++                Ok(Some(at))
++            }
++            _ => Ok(None),
++        }
++    }
++
 +    /// Allocate `size` bytes from the bump pointer, if they fit.
 +    fn allocate(&mut self, size: u32) -> Option<u32> {
 +        debug_assert!(size.is_multiple_of(ALIGN));
@@ -3300,6 +3725,295 @@
 +        }
 +        self.set_bump_ptr(new_bump_ptr);
 +        Some(result)
++    }
++}
++
++impl MarkCompactHeap {
++    /// Whether a generational heap's next collection can be a minor one: no
++    /// full collection was requested, the old space has room for every
++    /// nursery object, and promoted sentinels have not waited long.
++    fn minor_collection_suffices(&self) -> bool {
++        let Some(n) = self.nursery.as_deref() else {
++            return false;
++        };
++        let used = self.nursery_used();
++        let room = n.start - n.old_end;
++        let nursery_bytes = (self.space_end() - n.start).max(1);
++        let sentinels_due = n.promoted_extern_refs > 0
++            && (n.minors_since_major
++                >= MIN_MINORS_BEFORE_SENTINEL_COLLECTION.max(n.major_live / nursery_bytes)
++                || n.promoted_extern_refs
++                    >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
++                        .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL));
++        !n.full_requested && used != 0 && used <= room && !sentinels_due
++    }
++
++    /// A minor collection: copy the nursery objects reachable from the roots
++    /// and from the old space's marked cards to the end of the old space,
++    /// Cheney-style, then empty the nursery.
++    fn collect_minor(
++        &mut self,
++        roots: &mut GcRootsIter<'_>,
++        trace_infos: &mut TraceInfos,
++        trace_state: &mut GcStoreTraceState<'_>,
++    ) -> Result<()> {
++        log::trace!("Begin minor collection");
++        let clock = Clock::start();
++        let young_end = self.bump_ptr();
++        let capacity = self.capacity();
++        let raw = self.raw_heap(young_end);
++        let next_offset = u32::try_from(mem::offset_of!(VMCopyingExternRef, next_extern_ref))?;
++        let host_data_offset = u32::try_from(mem::offset_of!(VMCopyingExternRef, host_data))?;
++        let n = self.nursery.as_deref_mut().unwrap();
++        let old_end = n.old_end;
++        let young_start = n.start;
++        if young_end - young_start > young_start - old_end {
++            bail_bug!("minor collection without room for the nursery");
++        }
++        let mut promoter = Promoter {
++            raw,
++            young_start,
++            young_end,
++            to: old_end,
++            crossing: &mut n.crossing,
++            crossing_writer: CrossingWriter::new(old_end),
++        };
++
++        // Roots.
++        for mut root in roots.by_ref() {
++            let gc_ref = root.get()?;
++            let raw_ref = gc_ref.as_raw_u32();
++            if promoter.is_young(raw_ref) {
++                let new = promoter.forward(raw_ref)?;
++                match NonZeroU32::new(new).and_then(VMGcRef::from_heap_index) {
++                    Some(r) => root.set(r),
++                    None => bail_bug!("invalid promoted root"),
++                }
++            }
++        }
++
++        // The old space's marked cards: the slots compiled code (or the host)
++        // stored references into since the last collection.
++        let old = RawHeap { end: old_end, ..raw };
++        let cards = (old_end as usize).div_ceil(CARD_SIZE as usize);
++        let mut card = 0;
++        while card < cards {
++            // Eight cards at a time; most are clean.
++            let chunk = (cards - card).min(8);
++            let marked = n.cards.cards(card, card + 8);
++            let word = u64::from_ne_bytes(marked[..8].try_into().unwrap());
++            let word = if chunk == 8 {
++                word
++            } else {
++                // Only the old space's cards; the rest of the word is the
++                // nursery's or free space's.
++                let mut mask = [0u8; 8];
++                mask[..chunk].fill(0xff);
++                word & u64::from_ne_bytes(mask)
++            };
++            if word == 0 {
++                card += chunk;
++                continue;
++            }
++            for index in card..card + chunk {
++                let marked = n.cards.cards(index, index + 1);
++                if marked[0] == 0 {
++                    continue;
++                }
++                marked[0] = 0;
++                self.stats.cards_scanned += 1;
++                let low = u32::try_from(index)? << CARD_SHIFT;
++                let high = (low + CARD_SIZE).min(old_end);
++                let mut at = if index == 0 {
++                    ALIGN
++                } else {
++                    match promoter.crossing.get(index) {
++                        Some(&at) if at != 0 && at <= low => at,
++                        _ => bail_bug!("no object start for card {index}"),
++                    }
++                };
++                while at < high {
++                    let header = old.object(at)?;
++                    let size = header.1;
++                    for_each_gc_ref_slot_between(
++                        &old,
++                        at,
++                        header,
++                        low,
++                        high,
++                        trace_infos,
++                        trace_state,
++                        &mut promoter,
++                    )?;
++                    at += size;
++                }
++            }
++            card += chunk;
++        }
++
++        // The promoted objects, which promote what they refer to in turn.
++        let mut scan = old_end;
++        while scan < promoter.to {
++            let view = RawHeap {
++                end: promoter.to,
++                ..raw
++            };
++            let header = view.object(scan)?;
++            for_each_gc_ref_slot(&view, scan, header, trace_infos, trace_state, &mut promoter)?;
++            scan += header.1;
++        }
++
++        // Young `externref`s are all promoted, reachable or not, and join the
++        // old list: the sentinels' deaths are found by full collections only,
++        // so that one collection reports every sentinel that died since the
++        // last, as the copying and mark-compact collectors do (the host orders
++        // a report by registration). `minor_collection_suffices` schedules a
++        // full collection while promoted sentinels wait.
++        let mut link = n.young_extern_refs.take().map(|e| e.as_gc_ref().as_raw_u32());
++        let mut old_head = self.extern_ref_head.take().map(|e| e.as_gc_ref().as_raw_u32());
++        while let Some(at) = link {
++            if at < young_start
++                || !at.is_multiple_of(ALIGN)
++                || at.saturating_add(host_data_offset + 4) > young_end
++            {
++                bail_bug!("young externref {at:#x} outside the nursery");
++            }
++            let next = raw.read_u32(at + next_offset)?;
++            // `externref`s have no references, so they need no scan.
++            let new = promoter.forward(at)?;
++            raw.write_u32(new + next_offset, old_head.unwrap_or(0))?;
++            old_head = Some(new);
++            n.promoted_extern_refs += 1;
++            link = (next != 0).then_some(next);
++        }
++        let promoted_end = promoter.to;
++        self.extern_ref_head = match old_head {
++            None => None,
++            Some(head) => match NonZeroU32::new(head).and_then(VMGcRef::from_heap_index) {
++                Some(r) => Some(r.into_externref_unchecked()),
++                None => bail_bug!("invalid externref list head"),
++            },
++        };
++
++        // Empty the nursery. Stores into its objects marked its cards.
++        n.old_end = promoted_end;
++        n.minors_since_major += 1;
++        n.collected_since_major += u64::from(young_end - young_start);
++        n.promoted_since_major += u64::from(promoted_end - old_end);
++        if n.minors_since_major >= SURVIVAL_MINIMUM_MINORS
++            && n.promoted_since_major * 100 > n.collected_since_major * SURVIVAL_LIMIT_PERCENT
++        {
++            n.pretenure = true;
++        }
++        n.cards.clear_range(young_start, capacity);
++        if cfg!(gc_zeal) {
++            self.heap_slice_mut()[young_start as usize..young_end as usize].fill(POISON);
++        }
++        self.set_bump_ptr(young_start);
++        self.place_nursery();
++        let s = &mut self.stats;
++        s.minor_collections += 1;
++        s.promoted_bytes += u64::from(promoted_end - old_end);
++        let nanoseconds = clock.nanoseconds();
++        s.minor_nanoseconds += nanoseconds;
++        s.max_minor_nanoseconds = s.max_minor_nanoseconds.max(nanoseconds);
++        log::trace!("End minor collection");
++        Ok(())
++    }
++}
++
++/// Copies nursery objects to the end of the old space.
++struct Promoter<'h> {
++    raw: RawHeap,
++    young_start: u32,
++    young_end: u32,
++    /// Where the next promoted object goes; the old space has room for the
++    /// whole nursery here (`collect_minor` checks).
++    to: u32,
++    crossing: &'h mut Vec<u32>,
++    crossing_writer: CrossingWriter,
++}
++
++impl Promoter<'_> {
++    #[inline(always)]
++    fn is_young(&self, r: u32) -> bool {
++        r >= self.young_start && r < self.young_end && r & VMGcRef::I31_REF_DISCRIMINANT == 0
++    }
++
++    /// The old-space address of the young object `r`, copying it there first
++    /// unless an earlier visit did (then the forwarding reference is in its
++    /// first field, as in the copying collector).
++    #[inline(always)]
++    fn forward(&mut self, r: u32) -> Result<u32> {
++        if !r.is_multiple_of(ALIGN) || u64::from(r) + u64::from(MIN_OBJECT_SIZE) > u64::from(self.young_end) {
++            bail_bug!("young GC reference {r:#x} outside the nursery's objects");
++        }
++        // Safety: `r + MIN_OBJECT_SIZE` is inside the nursery's objects,
++        // which are inside the heap; the header and the forwarding reference
++        // are within the minimum object size.
++        let word = unsafe { self.raw.read_in_object(r) };
++        if word & HEADER_COPIED_BIT != 0 {
++            let forwarded = unsafe { self.raw.read_in_object(r + FORWARDING_REF_OFFSET) };
++            if forwarded == 0 {
++                bail_bug!("copied nursery object without a forwarding reference");
++            }
++            return Ok(forwarded);
++        }
++        let size = unsafe { self.raw.read_in_object(r + OBJECT_SIZE_OFFSET) };
++        if size < MIN_OBJECT_SIZE || !size.is_multiple_of(ALIGN) || size > self.young_end - r {
++            bail_bug!("corrupt GC object size {size:#x} at {r:#x}");
++        }
++        let to = self.to;
++        if size > self.young_start - to {
++            bail_bug!("promotion past the nursery");
++        }
++        // Safety: both ranges are inside the heap (checked above), and they do
++        // not overlap: the destination is below the nursery.
++        unsafe {
++            let base = self.raw.base;
++            move_down(base.add(r as usize), base.add(to as usize), size as usize);
++            self.raw.write_in_object(r, word | HEADER_COPIED_BIT);
++            self.raw.write_in_object(r + FORWARDING_REF_OFFSET, to);
++        }
++        self.crossing_writer.note(self.crossing, to, size)?;
++        self.to = to + size;
++        Ok(to)
++    }
++}
++
++impl SlotVisitor for Promoter<'_> {
++    #[inline(always)]
++    fn visit(&mut self, field: u32) -> Result<()> {
++        // Safety: fields visited are inside a validated object's extent.
++        let value = unsafe { self.raw.read_in_object(field) };
++        if self.is_young(value) {
++            let new = self.forward(value)?;
++            unsafe { self.raw.write_in_object(field, new) };
++        }
++        Ok(())
++    }
++}
++
++/// A minor collection of a generational heap; it runs in one increment.
++struct MinorCollection<'a, 'b> {
++    roots: GcRootsIter<'a>,
++    trace_state: &'a mut GcStoreTraceState<'b>,
++    heap: &'a mut MarkCompactHeap,
++    done: bool,
++}
++
++impl GarbageCollection for MinorCollection<'_, '_> {
++    fn collect_increment(&mut self) -> Result<GcProgress> {
++        if !self.done {
++            self.done = true;
++            let mut trace_infos = mem::take(&mut self.heap.trace_infos);
++            let result = self
++                .heap
++                .collect_minor(&mut self.roots, &mut trace_infos, self.trace_state);
++            self.heap.trace_infos = trace_infos;
++            result?;
++        }
++        Ok(GcProgress::Complete)
 +    }
 +}
 +
@@ -3581,6 +4295,72 @@
 +    Ok(())
 +}
 +
++/// Visit the heap offset of each reference field of the object at `at` that
++/// lies in `low .. high` (one card): for an array, only the elements there.
++#[inline(always)]
++fn for_each_gc_ref_slot_between<V: SlotVisitor>(
++    heap: &RawHeap,
++    at: u32,
++    (word, size): (u32, u32),
++    low: u32,
++    high: u32,
++    trace_infos: &mut TraceInfos,
++    trace_state: &mut GcStoreTraceState<'_>,
++    visitor: &mut V,
++) -> Result<()> {
++    match InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
++        InlineTraceInfo::Array { elems_are_gc_refs } => {
++            if !elems_are_gc_refs {
++                return Ok(());
++            }
++            // Safety: the length is inside the minimum object size.
++            let len = unsafe { heap.read_in_object(at + ARRAY_LENGTH_OFFSET) };
++            let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
++            if bytes > u64::from(size) {
++                bail_bug!("array elements outside the array");
++            }
++            let first = at + GC_REF_ARRAY_ELEMS_OFFSET;
++            let end = (at + u32::try_from(bytes)?).min(high);
++            // The first element at or after `low`.
++            let mut field = if low > first {
++                first + (low - first).next_multiple_of(4)
++            } else {
++                first
++            };
++            while field < end {
++                visitor.visit(field)?;
++                field += 4;
++            }
++            Ok(())
++        }
++        _ => {
++            let mut filter = Between {
++                low,
++                high,
++                visitor,
++            };
++            for_each_gc_ref_slot(heap, at, (word, size), trace_infos, trace_state, &mut filter)
++        }
++    }
++}
++
++/// Visits only the fields in `low .. high`.
++struct Between<'v, V> {
++    low: u32,
++    high: u32,
++    visitor: &'v mut V,
++}
++
++impl<V: SlotVisitor> SlotVisitor for Between<'_, V> {
++    #[inline(always)]
++    fn visit(&mut self, field: u32) -> Result<()> {
++        if field >= self.low && field < self.high {
++            self.visitor.visit(field)?;
++        }
++        Ok(())
++    }
++}
++
 +/// New addresses, from the mark bitmap and the block table.
 +#[derive(Clone, Copy)]
 +struct Forwarding<'h> {
@@ -3750,6 +4530,22 @@
 +
 +    fn detach(&mut self) -> crate::vm::Memory {
 +        assert!(self.is_attached());
++        let capacity = self.capacity();
++        if let Some(n) = self.nursery.as_deref_mut() {
++            n.cards.clear_range(0, capacity);
++            n.start = 0;
++            n.old_end = ALIGN;
++            n.major_live = 0;
++            n.crossing = Vec::new();
++            n.young_extern_refs = None;
++            n.full_requested = false;
++            n.minors_since_major = 0;
++            n.promoted_extern_refs = 0;
++            n.collected_since_major = 0;
++            n.promoted_since_major = 0;
++            n.pretenure = false;
++            n.pretenure_streak = 0;
++        }
 +
 +        self.set_bump_ptr(0);
 +        self.vmctx_data.set_active_space_end(0);
@@ -3764,6 +4560,8 @@
 +            live,
 +            block_base,
 +            mark_stack,
++            nursery: _,
++            stats: _,
 +        } = self;
 +
 +        *no_gc_count = 0;
@@ -3823,13 +4621,27 @@
 +            Err(n) => return Ok(Err(n)),
 +            Ok(gc_ref) => gc_ref,
 +        };
-+        let old_head = self.extern_ref_head.take();
++        // A generational heap keeps the `externref`s allocated since the last
++        // collection on a list of their own, which minor collections sweep.
++        let young = self
++            .nursery
++            .as_deref()
++            .is_some_and(|n| gc_ref.as_raw_u32() >= n.start);
++        let old_head = if young {
++            self.nursery.as_deref_mut().unwrap().young_extern_refs.take()
++        } else {
++            self.extern_ref_head.take()
++        };
 +        let externref_obj = self.index_mut::<VMCopyingExternRef>(gc_ref.as_typed_unchecked())?;
 +        externref_obj.forwarding_ref = [0; EXTERNREF_FORWARDING_SLOTS];
 +        externref_obj.host_data = host_data.into_raw();
 +        externref_obj.next_extern_ref = old_head;
 +        let externref = gc_ref.into_externref_unchecked();
-+        self.extern_ref_head = Some(externref.unchecked_copy());
++        if young {
++            self.nursery.as_deref_mut().unwrap().young_extern_refs = Some(externref.unchecked_copy());
++        } else {
++            self.extern_ref_head = Some(externref.unchecked_copy());
++        }
 +        Ok(Ok(externref))
 +    }
 +
@@ -3875,7 +4687,21 @@
 +            .checked_next_multiple_of(ALIGN)
 +            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
 +
-+        let gc_ref = match self.allocate(size) {
++        let index = match self.nursery.as_deref() {
++            None => self.allocate(size),
++            // Generational: large objects (and every object while the heap
++            // has no room for a nursery) go to the old space, or where it has
++            // no room, to the nursery: a heap that grew while its nursery held
++            // objects extended the nursery, not the old space.
++            Some(n) if size > (self.space_end() - n.start) / LARGE_OBJECT_NURSERY_FRACTION => {
++                match self.allocate_old(size)? {
++                    Some(index) => Some(index),
++                    None => self.allocate(size),
++                }
++            }
++            Some(_) => self.allocate(size),
++        };
++        let gc_ref = match index {
 +            // No reserve: an object needs only its own size.
 +            None => return Ok(Err(u64::try_from(layout.size()).unwrap())),
 +            Some(index) => {
@@ -3951,13 +4777,61 @@
 +    }
 +
 +    fn allocated_bytes(&self) -> usize {
-+        usize::try_from(self.bump_ptr()).unwrap()
++        match self.nursery.as_deref() {
++            None => usize::try_from(self.bump_ptr()).unwrap(),
++            Some(n) => usize::try_from(n.old_end + (self.bump_ptr() - n.start)).unwrap(),
++        }
++    }
++
++    fn post_gc_live_bytes(&self) -> usize {
++        match self.nursery.as_deref() {
++            None => self.allocated_bytes(),
++            Some(n) => usize::try_from(n.major_live).unwrap(),
++        }
++    }
++
++    fn statistics(&self) -> Vec<(&'static str, u64)> {
++        let s = &self.stats;
++        let mut rows = vec![
++            ("full_collections", s.full_collections),
++            ("full_collection_nanoseconds", s.full_nanoseconds),
++            ("max_full_collection_nanoseconds", s.max_full_nanoseconds),
++        ];
++        if self.nursery.is_some() {
++            rows.extend([
++                ("minor_collections", s.minor_collections),
++                ("minor_collection_nanoseconds", s.minor_nanoseconds),
++                ("max_minor_collection_nanoseconds", s.max_minor_nanoseconds),
++                ("promoted_bytes", s.promoted_bytes),
++                ("cards_scanned", s.cards_scanned),
++            ]);
++        }
++        rows
++    }
++
++    fn request_full_collection(&mut self) {
++        if let Some(n) = self.nursery.as_deref_mut() {
++            n.full_requested = true;
++        }
++    }
++
++    fn reference_stored(&mut self, object: &VMGcRef, offset: u32) {
++        if let Some(n) = self.nursery.as_deref_mut()
++            && !object.is_i31()
++        {
++            let slot = object.as_raw_u32().saturating_add(offset);
++            n.cards.mark_range(slot, slot.saturating_add(4));
++        }
 +    }
 +
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
-+        // One space and no reserve.
 +        let end = self.space_end() as usize;
-+        Some([(0, end), (end, 0)])
++        match self.nursery.as_deref() {
++            // One space and no reserve.
++            None => Some([(0, end), (end, 0)]),
++            // The nursery, then the old space below it.
++            Some(n) => Some([(n.start as usize, end - n.start as usize), (0, n.start as usize)]),
++        }
 +    }
 +
 +    fn object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
@@ -3965,8 +4839,12 @@
 +        if !self.is_attached() {
 +            return Ok(Vec::new());
 +        }
-+        let end = self.bump_ptr();
-+        let mut at = ALIGN;
++        let ranges = match self.nursery.as_deref() {
++            None => [(ALIGN, self.bump_ptr()), (0, 0)],
++            Some(n) => [(ALIGN, n.old_end), (n.start, self.bump_ptr())],
++        };
++        for (start, end) in ranges {
++        let mut at = start;
 +        while at < end {
 +            let index =
 +                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
@@ -3983,6 +4861,7 @@
 +            entry.1 += u64::from(size);
 +            at += size;
 +        }
++        }
 +        let mut result: Vec<_> = counts
 +            .into_iter()
 +            .map(|(ty, (count, bytes))| (ty, count, bytes))
@@ -3998,10 +4877,18 @@
 +        }
 +        let end = self.space_end() as usize;
 +        let unused = (self.bump_ptr() as usize).saturating_add(keep_bytes).min(end)..end;
++        // A generational heap's old space also has free room below the nursery.
++        let old_free = self.nursery.as_deref().map(|n| {
++            (n.old_end as usize).saturating_add(keep_bytes).min(n.start as usize)..n.start as usize
++        });
 +        let Some(memory) = &mut self.memory else {
 +            return Ok(0);
 +        };
-+        memory.discard_unused_pages(unused)
++        let mut discarded = memory.discard_unused_pages(unused)?;
++        if let Some(range) = old_free {
++            discarded += memory.discard_unused_pages(range)?;
++        }
++        Ok(discarded)
 +    }
 +
 +    fn gc<'a, 'b>(
@@ -4013,6 +4900,14 @@
 +        'b: 'a,
 +    {
 +        assert_eq!(self.no_gc_count, 0, "Cannot GC inside a no-GC scope!");
++        if self.minor_collection_suffices() {
++            return Box::new(MinorCollection {
++                roots,
++                trace_state,
++                heap: self,
++                done: false,
++            });
++        }
 +        Box::new(MarkCompactCollection {
 +            roots,
 +            trace_state,
@@ -4022,6 +4917,8 @@
 +            new_end: 0,
 +            cursor: 0,
 +            destination: 0,
++            clock: Clock::start(),
++            crossing_writer: CrossingWriter::new(ALIGN),
 +        })
 +    }
 +
@@ -4074,6 +4971,10 @@
 +    cursor: u32,
 +    /// Where the slide moves the next object.
 +    destination: u32,
++    /// When the collection started.
++    clock: Clock,
++    /// The generational crossing map's progress during the slide.
++    crossing_writer: CrossingWriter,
 +}
 +
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -4163,9 +5064,16 @@
 +        };
 +        let next_offset = u32::try_from(mem::offset_of!(VMCopyingExternRef, next_extern_ref))?;
 +        let host_data_offset = u32::try_from(mem::offset_of!(VMCopyingExternRef, host_data))?;
-+        let mut link = heap.extern_ref_head.take().map(|e| e.as_gc_ref().as_raw_u32());
++        // A generational heap's young list joins the old one.
++        let young = heap
++            .nursery
++            .as_deref_mut()
++            .and_then(|n| n.young_extern_refs.take())
++            .map(|e| e.as_gc_ref().as_raw_u32());
++        let lists = [heap.extern_ref_head.take().map(|e| e.as_gc_ref().as_raw_u32()), young];
 +        let mut previous: Option<u32> = None;
 +        let mut head: Option<u32> = None;
++        for mut link in lists {
 +        while let Some(at) = link {
 +            if at < ALIGN || at >= self.end || !at.is_multiple_of(ALIGN) {
 +                bail_bug!("externref {at:#x} outside the heap's objects");
@@ -4189,6 +5097,7 @@
 +            }
 +            link = (next != 0).then_some(next);
 +        }
++        }
 +        if let Some(previous) = previous {
 +            raw.write_u32(previous + next_offset, 0)?;
 +        }
@@ -4210,7 +5119,16 @@
 +    /// address order from `cursor`.
 +    fn slide_increment(&mut self) -> Result<GcProgress> {
 +        let mut trace_infos = mem::take(&mut self.heap.trace_infos);
-+        let result = self.slide(&mut trace_infos);
++        // A generational heap's crossing map is rebuilt as objects move.
++        let mut crossing = self
++            .heap
++            .nursery
++            .as_deref_mut()
++            .map(|n| mem::take(&mut n.crossing));
++        let result = self.slide(&mut trace_infos, crossing.as_mut());
++        if let (Some(n), Some(crossing)) = (self.heap.nursery.as_deref_mut(), crossing) {
++            n.crossing = crossing;
++        }
 +        self.heap.trace_infos = trace_infos;
 +        if !result? {
 +            self.finish();
@@ -4222,23 +5140,35 @@
 +    /// Returns whether live objects remain. New addresses of references
 +    /// take a population count each, which baseline x86-64 lacks: use the
 +    /// `popcnt` instruction where the CPU has it.
-+    fn slide(&mut self, trace_infos: &mut TraceInfos) -> Result<bool> {
++    fn slide(
++        &mut self,
++        trace_infos: &mut TraceInfos,
++        crossing: Option<&mut Vec<u32>>,
++    ) -> Result<bool> {
 +        #[cfg(all(feature = "std", target_arch = "x86_64"))]
 +        if std::is_x86_feature_detected!("popcnt") {
 +            // Safety: the CPU has `popcnt`.
-+            return unsafe { self.slide_popcnt(trace_infos) };
++            return unsafe { self.slide_popcnt(trace_infos, crossing) };
 +        }
-+        self.slide_objects(trace_infos)
++        self.slide_objects(trace_infos, crossing)
 +    }
 +
 +    #[cfg(all(feature = "std", target_arch = "x86_64"))]
 +    #[target_feature(enable = "popcnt")]
-+    unsafe fn slide_popcnt(&mut self, trace_infos: &mut TraceInfos) -> Result<bool> {
-+        self.slide_objects(trace_infos)
++    unsafe fn slide_popcnt(
++        &mut self,
++        trace_infos: &mut TraceInfos,
++        crossing: Option<&mut Vec<u32>>,
++    ) -> Result<bool> {
++        self.slide_objects(trace_infos, crossing)
 +    }
 +
 +    #[inline(always)]
-+    fn slide_objects(&mut self, trace_infos: &mut TraceInfos) -> Result<bool> {
++    fn slide_objects(
++        &mut self,
++        trace_infos: &mut TraceInfos,
++        mut crossing: Option<&mut Vec<u32>>,
++    ) -> Result<bool> {
 +        let heap = &*self.heap;
 +        let raw = heap.raw_heap(self.end);
 +        let mut updater = Updater {
@@ -4291,6 +5221,9 @@
 +                    )
 +                };
 +            }
++            if let Some(crossing) = crossing.as_deref_mut() {
++                self.crossing_writer.note(crossing, to, size)?;
++            }
 +            to += size;
 +            at = object + size;
 +        }
@@ -4304,10 +5237,38 @@
 +        let old_end = self.end;
 +        let new_end = self.new_end;
 +        debug_assert!(new_end <= old_end);
-+        self.heap.set_bump_ptr(new_end.max(ALIGN));
++        let capacity = self.heap.capacity();
++        if let Some(n) = self.heap.nursery.as_deref_mut() {
++            // Everything live is now old, below `new_end`.
++            n.old_end = new_end.max(ALIGN);
++            n.major_live = new_end;
++            n.minors_since_major = 0;
++            n.promoted_extern_refs = 0;
++            n.full_requested = false;
++            n.collected_since_major = 0;
++            n.promoted_since_major = 0;
++            // After a cycle with high survival, keep allocating in the old
++            // space and measure the nursery again only every few cycles.
++            n.pretenure_streak = if n.pretenure { n.pretenure_streak + 1 } else { 0 };
++            n.pretenure = n.pretenure && n.pretenure_streak % PRETENURE_RETRY_CYCLES != 0;
++            n.cards.clear_range(0, capacity);
++            n.start = self.end;
++        }
++        if self.heap.nursery.is_some() {
++            // The nursery is empty: `place_nursery` puts it at the top.
++            self.heap.set_bump_ptr(self.end);
++            self.heap.place_nursery();
++        } else {
++            self.heap.set_bump_ptr(new_end.max(ALIGN));
++        }
 +        if cfg!(gc_zeal) && new_end < old_end {
 +            self.heap.heap_slice_mut()[new_end as usize..old_end as usize].fill(POISON);
 +        }
++        let s = &mut self.heap.stats;
++        s.full_collections += 1;
++        let nanoseconds = self.clock.nanoseconds();
++        s.full_nanoseconds += nanoseconds;
++        s.max_full_nanoseconds = s.max_full_nanoseconds.max(nanoseconds);
 +        self.phase = Phase::Done;
 +    }
 +}
@@ -4396,3 +5357,50 @@
 +        assert!(forwarding.forward(address(5)).is_err());
 +    }
 +}
+--- a/src/runtime/externals/global.rs
++++ b/src/runtime/externals/global.rs
+@@ -308,15 +308,20 @@
+ 
+     #[cfg(feature = "gc")]
+     pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
+-        if let Some(ref_ty) = self._ty(store).content().as_ref() {
+-            if !ref_ty.is_vmgcref_type_and_points_to_object() {
+-                return;
+-            }
+-
+-            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
+-                unsafe {
+-                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
+-                }
++        // Ferroscript: decide from the module's Wasm type. Building the public
++        // `GlobalType` (`_ty`) registers and roots the global's type, which
++        // cost every collection that much per global. A global of a bottom
++        // type only ever holds null, which `as_gc_ref_mut` skips, so the roots
++        // are the same.
++        let wasmtime_environ::WasmValType::Ref(ref_ty) = self.wasmtime_ty(store).wasm_ty else {
++            return;
++        };
++        if !ref_ty.is_vmgcref_type_and_not_i31() {
++            return;
++        }
++        if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
++            unsafe {
++                gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
+             }
+         }
+     }
+--- a/src/runtime/store/async_.rs
++++ b/src/runtime/store/async_.rs
+@@ -155,6 +155,12 @@
+         T: Send + 'static,
+     {
+         let (mut limiter, store) = self.0.resource_limiter_and_store_opaque();
++        // Ferroscript: an explicit collection is a full one.
++        if why.is_none()
++            && let Some(gc) = store.optional_gc_store_mut()
++        {
++            gc.gc_heap.request_full_collection();
++        }
+         store
+             .gc(
+                 limiter.as_mut(),

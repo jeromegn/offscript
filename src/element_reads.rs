@@ -14,7 +14,8 @@ pub(crate) fn split_name(original: &str) -> Option<&'static str> {
     match original {
         "$fs_get_numeric_index" => Some("$fs_element_split_index"),
         "$get_property_or_array_value" => Some("$fs_element_split_key"),
-        _ => None,
+        // A call-site intrinsic's split variant (src/intrinsics.rs).
+        _ => jawsm::intrinsics::split_name(original),
     }
 }
 

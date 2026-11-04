@@ -748,6 +748,14 @@ macro_rules! for_each_vm_type {
 
                 /// End of the active semi-space.
                 pub active_space_end: u32,
+
+                /// Ferroscript: the generational collector's card table, one
+                /// byte per `CARD_SIZE` bytes of the GC heap's whole 32-bit
+                /// index space (`CARD_TABLE_BYTES`), which compiled code sets
+                /// to 1 for every reference it stores into an object. Fixed
+                /// for the heap's life; null for the other collectors.
+                #[readonly]
+                pub card_table: Option<VmPtr<u8>>,
             }
 
             /// The null collector's JIT-accessible bump-allocation state.

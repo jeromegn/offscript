@@ -335,6 +335,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
             table.push(format!("${CALL_ENTRY}"));
             continue;
         }
+        if base.is_none() && name == "$Function_invoke" {
+            stats.fallback += 1;
+            table.push(format!("${INVOKE_ENTRY}"));
+            continue;
+        }
         let Some(read_count) = eligible else {
             stats.fallback += 1;
             table.push(FALLBACK.into());
@@ -498,6 +503,9 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     module.get_function_mut("fs_call_scalar").unwrap().replace(frontend);
     module.add_function(frontend_named("fs_call_scalar_this", false));
     module.add_function(call_entry());
+    if module.get_function("Function_invoke").is_some() {
+        module.add_function(invoke_entry());
+    }
     for (old, new, explicit) in [
         ("fs_call_explicit", "fs_call_scalar_explicit", true),
         // The cross-realm slow path of fs_call_explicit (docs/realms.md).
@@ -671,6 +679,53 @@ fn call_entry() -> WatFunction {
          i32.sub
          i32.const 0
          local.get $fs_scalar_count
+         select
+         ref.null any
+         call $fs_call_scalar_this
+         local.get $fs_call_level
+         call $fs_call_leave
+"
+        .into(),
+    ));
+    function
+}
+
+/// The preludes' `invoke(f, receiver, ...args)` (`Function_invoke`), as
+/// `fs_scalar_function_call` with the target and its receiver taken from the
+/// first two arguments: one counted call, the target's through the frontend.
+const INVOKE_ENTRY: &str = "fs_scalar_invoke";
+
+fn invoke_entry() -> WatFunction {
+    let mut function = WatFunction::new(INVOKE_ENTRY);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_local_exact("$fs_call_level", T::I32);
+    function.add_instruction(W::Identifier(
+        "call $fs_call_enter
+         local.set $fs_call_level
+         local.get $fs_scalar_arg0
+         ref.test (ref $Function)
+         i32.eqz
+         if
+           global.get $fs_call_target_not_callable_ref
+           return_call_ref $fs_throw_type
+         end
+         local.get $fs_scalar_arg0
+         local.get $fs_scalar_arg1
+         local.get $fs_scalar_arg2
+         local.get $fs_scalar_arg3
+         ref.null any
+         ref.null any
+         local.get $fs_scalar_count
+         i32.const 2
+         i32.sub
+         i32.const 0
+         local.get $fs_scalar_count
+         i32.const 2
+         i32.gt_s
          select
          ref.null any
          call $fs_call_scalar_this

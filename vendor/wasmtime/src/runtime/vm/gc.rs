@@ -164,7 +164,7 @@ impl GcStore {
         let collection = self.gc_heap.gc(roots, &mut trace_state);
         collect_async(collection, asyncness, yield_fn).await?;
         self.last_post_gc_allocated_bytes = Some({
-            let size = self.gc_heap.allocated_bytes();
+            let size = self.gc_heap.post_gc_live_bytes();
             log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
             size
         });

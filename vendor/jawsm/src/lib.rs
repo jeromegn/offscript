@@ -283,6 +283,7 @@ mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
+pub mod intrinsics;
 pub mod lazy;
 pub mod object_environments;
 pub mod tail_call_transformer;
@@ -4781,6 +4782,9 @@ impl WasmTranslator {
             // different property referring to the same Function object.
             let function_local = self.current_function().add_local("$function", WasmType::Anyref);
             let mut call_this = get_this;
+            // A method call through a constant name: its intrinsic, if any
+            // (intrinsics.rs), once the arguments are known.
+            let mut method_name: Option<String> = None;
             // `__fsLog(...)` (the preludes' print) always writes to stdout. A
             // call written `console.log(...)` is an ordinary call that writes
             // directly when its callee is the intrinsic console.log
@@ -4803,6 +4807,7 @@ impl WasmTranslator {
                                 let name = self.interner.resolve_expect(*symbol).to_string();
                                 let (offset, _) = self.insert_data_string(&name);
                                 instructions.extend([self.module.data_address(offset), W::call("$fs_get_call_property")]);
+                                method_name = Some(name);
                             }
                             PropertyAccessField::Expr(key) => {
                                 instructions.extend(self.translate_expression(key, true));
@@ -4887,6 +4892,18 @@ impl WasmTranslator {
                     fallback.extend([W::i32_const(arguments.len() as i32), new_target.clone(), W::call("$fs_call_scalar"), W::r#return()]);
                     instructions.extend([W::local_get(&function_local), W::call("$fs_is_current_function"), W::r#if(tail, Some(fallback))]);
                 } else {
+                    let intrinsic = method_name
+                        .as_deref()
+                        .filter(|_| additional_instructions.is_none() && new_target == W::ref_null_any())
+                        .and_then(|method| intrinsics::find(method, arguments.len()));
+                    if let Some(intrinsic) = intrinsic {
+                        // The same callee, receiver and arguments; the helper
+                        // makes the frontend's call unless the built-in's
+                        // fast path applies.
+                        instructions.extend([W::local_get(&function_local), call_this]);
+                        instructions.extend(arguments.iter().map(W::local_get));
+                        instructions.push(W::call(intrinsic.helper()));
+                    } else {
                     // Constructors still look up .prototype after arguments run.
                     if let Some(mut additional) = additional_instructions {
                         instructions.push(W::local_get(&function_local));
@@ -4897,6 +4914,7 @@ impl WasmTranslator {
                         instructions.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any));
                     }
                     instructions.extend([W::i32_const(arguments.len() as i32), new_target, W::call("$fs_call_scalar")]);
+                    }
                 }
             } else {
                 // Add a local for arguments to the current function
