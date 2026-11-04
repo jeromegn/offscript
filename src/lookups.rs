@@ -477,6 +477,22 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            local.get $property struct.get $Property $value return)
          local.set $shape";
     let reader = reader.replace("{dictionary}", dictionary);
+    let inherited = "local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.ne br_if $miss
+         local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u local.tee $entry
+         i32.const 4 i32.shl global.get $fs_holder_cache_offset i32.add local.set $key
+         local.get $key i32.load local.get $site i32.ne br_if $miss
+         local.get $key i32.load offset=4 global.get $fs_watch_epoch i32.ne br_if $miss
+         (block $first_case (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $first_case anyref (ref $Object)
+           drop br $miss)
+         struct.get $PropertyMap $identity i32.const 1073741823 i32.and
+         local.get $key i32.load offset=8 i32.ne br_if $miss
+         global.get $fs_holder_refs local.get $entry array.get $FSObjectArray
+         br_on_null $miss struct.get $PropertyMap $values
+         local.get $key i32.load offset=12 array.get $PropertyValuesArray return";
     // A store that adds `name` as the site recorded for this shape
     // (set_property_value_miss): an extensible receiver whose watched chain
     // holds (fs_watched_chain_holds) gets the shape's last transition, if it
@@ -541,12 +557,15 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
             format!(
                 "(block $miss
                    {reader}
-                   {}
+                   (block $inherited
+                     {}
+                   )
+                   {inherited}
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
                 own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return")
+                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited")
             ),
         ),
         (
@@ -615,38 +634,15 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                      return_call $fs_read_function_at)
                    local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
                    {dictionary}
-                   (block $own
-                     local.get $site i32.load offset=8
-                     local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-                     i32.ne br_if $own
-                     local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $own
-                     (block $holder_case (result (ref $Object))
-                       local.get $object struct.get $Object $own_prototype
-                       br_on_cast $holder_case anyref (ref $Object)
-                       drop br $own)
-                     local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $own
-                     local.get $holder local.tee $held
-                     struct.get $PropertyMap $size
-                     local.get $site i32.load offset=4 local.tee $hint
-                     i32.le_u br_if $own
-                     (block $dictionary
-                       local.get $held struct.get $PropertyMap $shape br_on_null $dictionary
-                       struct.get $PropertyShape $keys local.get $hint array.get $I32Array
-                       local.get $name i32.ne br_if $own
-                       local.get $held local.get $hint local.get $target
-                       return_call $fs_compact_value)
-                     local.get $held struct.get $PropertyMap $entries local.get $hint
-                     array.get $PropertyEntriesArray br_on_null $own local.tee $property
-                     struct.get $Property $key local.get $name i32.ne br_if $own
-                     ;; Accessors take the miss, which calls the getter.
-                     local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $own
-                     local.get $property struct.get $Property $value return)
-                   {}
+                   (block $inherited
+                     {}
+                   )
+                   {inherited}
                  )
                  local.get $target local.get $name local.get $site
                  return_call $fs_read_named_property_miss",
                 own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     array.get $PropertyValuesArray return")
+                     array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited")
             ),
         ),
     ];
@@ -665,6 +661,8 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
             ("$map", reference("$PropertyMap")),
             ("$shape", reference("$PropertyShape")),
             ("$slot", WasmType::I32),
+            ("$entry", WasmType::I32),
+            ("$key", WasmType::I32),
             ("$holder", reference("$Object")),
             ("$held", reference("$PropertyMap")),
             ("$hint", WasmType::I32),
@@ -752,7 +750,7 @@ const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 
 /// The holder cache's keys: 1,024 entries of (site, watch epoch, first
 /// prototype's identity), whose holders are a GC array (fs_holder_refs).
-const HOLDER_CACHE_BYTES: usize = 1024 * 12;
+const HOLDER_CACHE_BYTES: usize = 1024 * 16;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some((value, block)) = cursor.next_with(|instruction| {

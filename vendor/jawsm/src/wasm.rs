@@ -30020,8 +30020,8 @@ pub fn generate_module() -> WatModule {
                     // levels up is the same object: the cache skips the
                     // walk.
                     if len!(fs_holder_refs) == 0 { fs_holder_refs = [null; 1024]; }
-                    let entry: i32 = (site >> 3) & 1023;
-                    let key: i32 = fs_holder_cache_offset + entry * 12;
+                    let entry: i32 = ((site * -1640531535) >> 22) & 1023;
+                    let key: i32 = fs_holder_cache_offset + entry * 16;
                     let identity: i32 = memory::<i32>[site + 12];
                     if memory::<i32>[key] == site && memory::<i32>[key + 4] == fs_watch_epoch && memory::<i32>[key + 8] == identity {
                         let refs: FSObjectArray = fs_holder_refs;
@@ -30034,11 +30034,11 @@ pub fn generate_module() -> WatModule {
                             level += 1;
                         }
                         if ref_test!(current, Object) {
-                            let refs: FSObjectArray = fs_holder_refs;
-                            refs[entry] = current as Object;
-                            memory::<i32>[key] = site;
-                            memory::<i32>[key + 4] = fs_watch_epoch;
-                            memory::<i32>[key + 8] = identity;
+                            let walked: Object = current as Object;
+                            if !ref_test!(walked.shape, null) {
+                                let hint: i32 = memory::<i32>[site + 4];
+                                if hint < walked.size { fs_cache_compact_holder(object, walked, hint, site); }
+                            }
                         }
                     }
                 }
@@ -30091,6 +30091,30 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // A bounded direct-holder record, valid while the global prototype
+        // validity cell holds. No per-site GC root or chain dependency list.
+        // The key owns its slot: other receiver kinds may overwrite site + 4.
+        fn fs_cache_compact_holder(object: Object, holder: Object, slot: i32, site: i32) {
+            if fs_watch_epoch <= 0 { return; }
+            let shape: PropertyShape = holder.shape as PropertyShape;
+            if (fs_shape_flags(shape, slot) & 24) != 0 { return; }
+            let mode: i32 = memory::<i32>[site + 20];
+            if mode <= 0 { return; }
+            let first: anyref = object.own_prototype;
+            if !ref_test!(first, Object) { return; }
+            let identity: i32 = (first as Object).identity;
+            if (identity & FS_MAP_WATCHED) == 0 { return; }
+            if len!(fs_holder_refs) == 0 { fs_holder_refs = [null; 1024]; }
+            let entry: i32 = ((site * -1640531535) >> 22) & 1023;
+            let refs: FSObjectArray = fs_holder_refs;
+            let key: i32 = fs_holder_cache_offset + entry * 16;
+            refs[entry] = holder;
+            memory::<i32>[key] = site;
+            memory::<i32>[key + 4] = fs_watch_epoch;
+            memory::<i32>[key + 8] = identity & FS_MAP_ID_MASK;
+            memory::<i32>[key + 12] = slot;
+        }
+
         // Records the chain for a receiver whose shape lacks `name`: a plain
         // Object up to 64 prototypes up holding it (as data or accessor),
         // through plain Objects that lack it, or such a chain that lacks it
@@ -30120,6 +30144,7 @@ pub fn generate_module() -> WatModule {
                     if slot >= 0 {
                         memory::<i32>[site + 4] = slot;
                         fs_record_holder(object, level, compact_path, name, site);
+                        fs_cache_compact_holder(object, holder, slot, site);
                         let values: PropertyValuesArray = held.values;
                         return fs_compact_value(held, slot, object);
                     }
@@ -32741,6 +32766,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_materialize_propertymap(map: PropertyMap) {
             if ref_test!(map.shape, null) { return; }
+            if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
             let keys: I32Array = (map.shape as PropertyShape).keys;
             let values: PropertyValuesArray = map.values;
             let entries: PropertyEntriesArray = fs_empty_property_entries;
