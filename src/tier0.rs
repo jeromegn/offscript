@@ -108,7 +108,7 @@ pub(crate) struct Body {
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
     registers: u16,
-    parameters: u16,
+    parameters: u32,
 }
 
 enum Reference<'a> {

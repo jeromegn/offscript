@@ -174,3 +174,24 @@ impl Coverage {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scope_parameter_count_does_not_narrow_to_a_register_index() {
+        // The old register plan rejected these before the u16 count could
+        // overflow. Scope storage must keep the u32 header/JSArgs count.
+        let mut source = String::from("function many(");
+        for index in 0..65_536 {
+            if index != 0 { source.push(','); }
+            source.push_str(&format!("p{index}"));
+        }
+        source.push_str(") { return p65535; }");
+        let mut catalog = super::Catalog::parse(&source);
+        let body = catalog.take(0, source.len() as u32).expect("large Scope body");
+        assert!(body.own_scope);
+        assert_eq!(body.parameters, 65_536);
+        assert_eq!(body.scope_keys.len(), 65_536);
+        assert_eq!(body.registers, 0);
+    }
+}
