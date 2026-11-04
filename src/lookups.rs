@@ -442,6 +442,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
              i32.le_u br_if $miss
              local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
              local.get $name i32.ne br_if $miss
+             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
              {value}"
         )
     };
@@ -497,6 +498,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          i32.ne br_if $miss
          local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $next
          struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
+         local.get $next struct.get $PropertyShape $flags i32.const 7 i32.ne br_if $miss
          local.get $map struct.get $PropertyMap $values local.tee $values array.len
          local.get $map struct.get $PropertyMap $size local.tee $hint
          i32.le_u
@@ -559,6 +561,8 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                      i32.le_u br_if $add
                      local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
                      local.get $name i32.ne br_if $add
+                     local.get $shape local.get $slot call $fs_shape_flags i32.const 25 i32.and
+                     i32.const 1 i32.ne br_if $miss
                      local.get $map struct.get $PropertyMap $values local.get $slot
                      local.get $value array.set $PropertyValuesArray return)
                    {add}
@@ -632,8 +636,8 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                        local.get $held struct.get $PropertyMap $shape br_on_null $dictionary
                        struct.get $PropertyShape $keys local.get $hint array.get $I32Array
                        local.get $name i32.ne br_if $own
-                       local.get $held struct.get $PropertyMap $values local.get $hint
-                       array.get $PropertyValuesArray return)
+                       local.get $held local.get $hint local.get $target
+                       return_call $fs_compact_value)
                      local.get $held struct.get $PropertyMap $entries local.get $hint
                      array.get $PropertyEntriesArray br_on_null $own local.tee $property
                      struct.get $Property $key local.get $name i32.ne br_if $own
