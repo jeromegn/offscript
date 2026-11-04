@@ -48,6 +48,7 @@ enum Op {
     Rem,
     Equal,
     Throw,
+    Resolve,
 }
 
 pub(crate) struct Body {
@@ -154,8 +155,8 @@ impl<'a> Emitter<'a> {
                 let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left else {
                     return None;
                 };
-                self.expr(&a.right)?;
                 if let Some(&register) = self.bindings.get(id.name.as_str()) {
+                    self.expr(&a.right)?;
                     self.reg_op(Op::Store, register);
                 } else {
                     if id.name == "arguments"
@@ -164,7 +165,14 @@ impl<'a> Emitter<'a> {
                     {
                         return None;
                     }
+                    // A Reference fixes its environment before RHS effects.
+                    // The nullable Scope is itself a GC-visible register value.
+                    let reference = self.temp()?;
+                    self.name(Op::Resolve, id.name.as_str());
+                    self.reg_op(Op::Store, reference);
+                    self.expr(&a.right)?;
                     self.name(Op::Write, id.name.as_str());
+                    self.word(reference);
                 }
             }
             Expression::StaticMemberExpression(m) if !m.optional => {
@@ -335,7 +343,12 @@ pub(crate) fn place(
     }
     let mut directory = Vec::with_capacity(stubs.len() * 4);
     let mut bytes = 0;
+    let mut placed = HashMap::<u32, u32>::new();
     for stub in stubs {
+        if let Some(offset) = placed.get(&stub.candidate) {
+            directory.extend(offset.to_le_bytes());
+            continue;
+        }
         let mut body = bodies
             .remove(&stub.candidate)
             .context("tier0 stub without bytecode")?;
@@ -360,6 +373,7 @@ pub(crate) fn place(
         );
         module.data_offset = at;
         module.add_raw_data(body.code);
+        placed.insert(stub.candidate, at as u32);
         directory.extend((at as u32).to_le_bytes());
     }
     let module = &mut translator.module;
@@ -478,6 +492,14 @@ mod tests {
             .filter(|path| path.extension().is_some_and(|extension| extension == "js"))
             .collect();
         paths.sort();
+        if let Ok(filters) = std::env::var("FERROSCRIPT_TIER0_CORPUS_FILTER") {
+            paths.retain(|path| {
+                filters
+                    .split(',')
+                    .any(|filter| path.to_string_lossy().contains(filter))
+            });
+            assert!(!paths.is_empty(), "empty corpus filter");
+        }
         let mut cases = 0;
         let mut total_entries = 0;
         let mut total_compiles = 0;
@@ -501,7 +523,19 @@ mod tests {
                         continue;
                     }
                 };
-                let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+                let linked = testing::linked(Variant::Script, options);
+                let module = wasmtime::Module::new(testing::engine(), &artifact.wasm).unwrap();
+                let linker = crate::host::linker(testing::engine()).unwrap();
+                let mut store =
+                    wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+                let (instance, unit) =
+                    units::instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+                crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                crate::shared_memory::enable(&mut store, &instance).unwrap();
+                let run = unit
+                    .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                    .unwrap();
+                let result = run.call(&mut store, ());
                 let output = String::from_utf8_lossy(&store.data().stdout);
                 if !matches!(result, Ok(0)) {
                     failures.push(format!(

@@ -872,6 +872,8 @@ assignments, named reads with private 24-byte property cells, arithmetic
 (`+ - * / %`), strict equality, and calls with up to four arguments. Calls
 preserve method receivers, evaluation order and missing arguments. Captured
 bindings use the existing Scope name lookup, including its TDZ/const checks.
+Free-name assignments resolve a nullable Scope reference before RHS effects,
+then use the existing PutValue helper; that reference lives in a register.
 A flat var/parameter binder hoists locals; this is not an oxc semantic/scope
 analysis for arbitrary JavaScript.
 
@@ -915,6 +917,7 @@ second header/code buffer, intern mutable headers as strings, or retain oxc
 ASTs. Each candidate's parse arena and source wrapper die after emission.
 Unsupported candidate arenas/partially emitted code die immediately.
 
+Duplicate stubs for one parsed body share its bytecode/header and site cells.
 A header is 16 bytes, the directory 4 bytes per emitted stub, and registers
 use 4-byte table elements on this Wasmtime build. Opcodes have no record
 padding; register operands are u16 and addresses u32. Each named-read cell is

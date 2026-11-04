@@ -59,4 +59,14 @@ check(later(1) === 501 && later(1) === 502, 'new closure after descriptor instal
 function holdAcrossCall(value, callback) { return value === callback(value); }
 function allocate(value) { for (var j = 0; j < 5000; j++) ({ value: j }); return value; }
 check(holdAcrossCall(token, allocate), 'GC across tier boundary');
+// A nested call reuses temporary registers. Unused scalar slots must still be
+// undefined when the outer callee reads its formal parameters.
+function nestedKeys(value) { return Object.keys(value).join(); }
+for (var n = 0; n < 3; n++) check(nestedKeys({value: undefined, done: true}) === 'value,done', 'unused scalar slots');
+function assignInitiallyMissing(rhs) { 'use strict'; tier0InitiallyMissing = rhs(); }
+var referenceError = false;
+try { assignInitiallyMissing(function () { globalThis.tier0InitiallyMissing = 3; return 4; }); }
+catch (error) { referenceError = error instanceof ReferenceError; }
+check(referenceError && tier0InitiallyMissing === 3, 'reference resolved before RHS');
+delete globalThis.tier0InitiallyMissing;
 print('tier0 boundaries ok');

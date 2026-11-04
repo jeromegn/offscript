@@ -97,15 +97,17 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         format!("{} local.get $acc table.set $fs_tier0_registers", rd(1)),
         "local.get $this local.set $acc".into(),
         "local.get $scope local.get $pc i32.load offset=1 call $get_variable local.set $acc".into(),
-        "local.get $scope local.get $pc i32.load offset=1 local.get $acc call $assign_variable".into(),
+        format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference", get(5)),
         "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
         String::new(),
     ];
     let call = if scalar {
-        format!("{} {} {} table.get $fs_tier0_registers {} i32.const 1 i32.add table.get $fs_tier0_registers
+        format!("{} local.get $pc i32.load8_u offset=7 i32.add ref.null any
+                 i32.const 4 local.get $pc i32.load8_u offset=7 i32.sub table.fill $fs_tier0_registers
+                 {} {} {} table.get $fs_tier0_registers {} i32.const 1 i32.add table.get $fs_tier0_registers
                  {} i32.const 2 i32.add table.get $fs_tier0_registers {} i32.const 3 i32.add table.get $fs_tier0_registers
                  local.get $pc i32.load8_u offset=7 ref.null any call $fs_call_scalar local.set $acc",
-                 get(1), get(3), rd(5), rd(5), rd(5), rd(5))
+                 rd(5), get(1), get(3), rd(5), rd(5), rd(5), rd(5))
     } else {
         format!("local.get $pc i32.load8_u offset=7 local.set $count
                  ref.null any local.get $count array.new $JSArgs local.set $args
@@ -125,8 +127,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         ));
     }
     handlers.push("local.get $acc throw $JSException".into());
+    handlers.push(
+        "local.get $scope local.get $pc i32.load offset=1 call $fs_resolve_binding local.set $acc"
+            .into(),
+    );
     // Keep these byte lengths in lockstep with the compact emitter.
-    let lengths = [1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 5, 29, 8, 3, 3, 3, 3, 3, 3, 1];
+    let lengths = [
+        1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5,
+    ];
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
         (0..handlers.len())
