@@ -40,16 +40,18 @@ use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, ob
 /// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
 /// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
 /// the other layout must not load, so it has its own version byte.
+/// Versions 2/3 also require the non-collecting function flags and Store context
+/// depth field. Reject earlier ABIs before decoding their serialized metadata.
 #[cfg(feature = "gc-copying")]
-const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
+pub(crate) const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
     && wasmtime_environ::copying::ALIGN == 16
 {
-    0
+    2
 } else {
-    1
+    3
 };
 #[cfg(not(feature = "gc-copying"))]
-const VERSION: u8 = 0;
+pub(crate) const VERSION: u8 = 2;
 
 /// Verifies that the serialized engine in `mmap` is compatible with the
 /// `engine` provided.
@@ -362,6 +364,11 @@ impl Metadata<'_> {
             // Only affects cold-block layout; a compiled artifact loads into an
             // engine configured either way.
             branch_hinting: _,
+
+            // Effects are checked in the compiled module's own metadata; both
+            // forms are safe to load. Compilation caches still hash this knob.
+            ferroscript_non_collecting_calls: _,
+            ferroscript_non_collecting_max_live: _,
         } = self.tunables;
 
         Self::check_collector(collector, other.collector)?;

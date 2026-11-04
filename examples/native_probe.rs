@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `PROBE_CONFIG=bowser` (the default) matches Bowser's page engine
-//! (`wasm_compiler::page_compiler`): fuel and epoch interruption, the quick
+//! (`wasm_compiler::page_compiler`): epoch interruption without fuel, the quick
 //! tier (`OptLevel::None`, backtracking allocator) through
 //! `units::quick_module`. `PROBE_CONFIG=cli` is the CLI's program-unit
 //! compile: `runtime_config()`, full optimization with inlining.
@@ -157,7 +157,9 @@ fn main() -> Result<()> {
     };
     let mut config = ferroscript::runtime_config();
     config
-        .consume_fuel(flag("PROBE_FUEL", bowser))
+        .ferroscript_non_collecting_calls(flag("PROBE_NON_COLLECTING", true))
+        .ferroscript_non_collecting_max_live(std::env::var("PROBE_NON_COLLECTING_MAX_LIVE").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
+        .consume_fuel(flag("PROBE_FUEL", false))
         .epoch_interruption(flag("PROBE_EPOCH", bowser))
         .compiler_inlining(if flag("PROBE_INLINING", !bowser) {
             wasmtime::Inlining::Yes

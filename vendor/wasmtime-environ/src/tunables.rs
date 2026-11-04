@@ -99,6 +99,13 @@ define_tunables! {
         /// Whether or not we use epoch-based interruption.
         pub epoch_interruption: bool,
 
+        /// Infer bounded non-collecting calls with checked import effects.
+        pub ferroscript_non_collecting_calls: bool,
+
+        /// Keep ordinary GC spill placement above this live-reference count,
+        /// where call-clobbered register pressure can cost more to compile.
+        pub ferroscript_non_collecting_max_live: u32,
+
         /// Whether or not linear memories are allowed to be reallocated after
         /// initial allocation at runtime.
         pub memory_may_move: bool,
@@ -271,6 +278,8 @@ impl Tunables {
             consume_fuel: false,
             operator_cost: OperatorCostStrategy::Default,
             epoch_interruption: false,
+            ferroscript_non_collecting_calls: true,
+            ferroscript_non_collecting_max_live: 8,
             memory_may_move: true,
             guard_before_linear_memory: true,
             table_lazy_init: true,

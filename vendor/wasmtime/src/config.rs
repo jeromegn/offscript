@@ -2268,6 +2268,24 @@ impl Config {
         self
     }
 
+    /// Infer bounded non-collecting callees and omit their GC safepoints.
+    /// Import requirements are checked against actual linked functions.
+    /// Enabled by default for the copying, mark-compact and generational
+    /// collectors, without fuel, debugging or wmemcheck instrumentation.
+    /// Disabling this restores ordinary safepoints and entry epoch checks.
+    pub fn ferroscript_non_collecting_calls(&mut self, enable: bool) -> &mut Self {
+        self.tunables.ferroscript_non_collecting_calls = Some(enable);
+        self
+    }
+
+    /// Limit GC spill elision at non-collecting calls to this many live GC
+    /// references. Higher pressure keeps ordinary spill placement. Default: 8.
+    /// Use `u32::MAX` to elide at every proven call.
+    pub fn ferroscript_non_collecting_max_live(&mut self, max: u32) -> &mut Self {
+        self.tunables.ferroscript_non_collecting_max_live = Some(max);
+        self
+    }
+
     /// Ferroscript: give the engine a second Cranelift compiler, with this
     /// optimization level and register allocator and every other setting
     /// the engine's own, for modules compiled with

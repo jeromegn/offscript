@@ -872,6 +872,10 @@ impl std::hash::Hash for HashedEngineCompileEnv<'_> {
             compiler.isa_flags().hash(hasher);
         }
 
+        // Ferroscript's VM context and function-effect ABI also invalidate
+        // native caches independently of the upstream package version.
+        crate::engine::COMPILATION_ARTIFACT_VERSION.hash(hasher);
+
         // Hash configuration state read for compilation
         let config = self.0.config();
         self.0.tunables().hash(hasher);

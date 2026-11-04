@@ -1,7 +1,7 @@
 --- a/src/gc/copying.rs
 +++ b/src/gc/copying.rs
 @@ -5,15 +5,24 @@
- 
+
  /// The size of the `VMCopyingHeader` header for GC objects.
  ///
 -/// Note: This is 16 (not 12) because `VMGcHeader` has `align(8)`, so the
@@ -16,7 +16,7 @@
 +/// rather than the whole struct. Upstream uses 16, which leaves those 4
 +/// bytes unused in every object.
 +pub const HEADER_SIZE: u32 = 12;
- 
+
  /// The alignment of all GC objects in the copying collector.
  ///
  /// All objects and all layouts must be a multiple of this alignment.
@@ -27,13 +27,14 @@
 +/// the object (8 bytes at most, but `v128`, whose GC heap accesses are not
 +/// marked aligned).
 +pub const ALIGN: u32 = 8;
- 
+
  /// The offset of the length field in a `VMCopyingArrayHeader`.
  pub const ARRAY_LENGTH_OFFSET: u32 = HEADER_SIZE;
-@@ -38,6 +47,19 @@
+@@ -37,6 +46,19 @@
+ /// The minimum object size: every object must have enough room for the
  /// forwarding reference that the copying collector writes during collection.
  pub const MIN_OBJECT_SIZE: u32 = FORWARDING_REF_OFFSET + mem::size_of::<u32>() as u32;
- 
++
 +/// Ferroscript: log2 of the generational collector's card size. A card is the
 +/// unit of its remembered set: compiled code marks the card of every slot it
 +/// stores a reference into, and a minor collection scans the objects of the
@@ -46,12 +47,11 @@
 +/// Ferroscript: the size of a card table covering the 32-bit GC heap index
 +/// space, so that every slot a store can reach has a card.
 +pub const CARD_TABLE_BYTES: usize = (1usize << 32) >> CARD_SHIFT;
-+
+
  /// The layout of Wasm GC objects in the copying collector.
  #[derive(Default)]
- pub struct CopyingTypeLayouts;
 @@ -173,7 +195,7 @@
- 
+
      fn array_layout(&self, ty: &WasmArrayType) -> GcArrayLayout {
          let mut layout = common_array_layout(ty, HEADER_SIZE, ALIGN, ARRAY_LENGTH_OFFSET);
 -        debug_assert!(layout.align <= ALIGN);
@@ -77,7 +77,30 @@
          Ok(layout)
 --- a/src/tunables.rs
 +++ b/src/tunables.rs
-@@ -446,6 +446,13 @@
+@@ -98,6 +98,13 @@
+
+         /// Whether or not we use epoch-based interruption.
+         pub epoch_interruption: bool,
++
++        /// Infer bounded non-collecting calls with checked import effects.
++        pub ferroscript_non_collecting_calls: bool,
++
++        /// Keep ordinary GC spill placement above this live-reference count,
++        /// where call-clobbered register pressure can cost more to compile.
++        pub ferroscript_non_collecting_max_live: u32,
+
+         /// Whether or not linear memories are allowed to be reallocated after
+         /// initial allocation at runtime.
+@@ -271,6 +278,8 @@
+             consume_fuel: false,
+             operator_cost: OperatorCostStrategy::Default,
+             epoch_interruption: false,
++            ferroscript_non_collecting_calls: true,
++            ferroscript_non_collecting_max_live: 8,
+             memory_may_move: true,
+             guard_before_linear_memory: true,
+             table_lazy_init: true,
+@@ -446,6 +455,13 @@
      Null,
      /// The copying collector.
      Copying,
@@ -89,9 +112,9 @@
 +    /// code also marks a card for every reference stored into an object.
 +    Generational,
  }
- 
+
  impl fmt::Display for Collector {
-@@ -454,6 +461,8 @@
+@@ -454,6 +470,8 @@
              Collector::DeferredReferenceCounting => write!(f, "deferred reference-counting"),
              Collector::Null => write!(f, "null"),
              Collector::Copying => write!(f, "copying"),
@@ -102,8 +125,40 @@
  }
 --- a/src/vmtypes.rs
 +++ b/src/vmtypes.rs
-@@ -748,6 +748,17 @@
- 
+@@ -155,6 +155,10 @@
+                 #[readonly]
+                 pub type_index: VMSharedTypeIndex,
+
++                /// Checked bounded non-collecting effect (zero for host functions).
++                #[readonly]
++                pub non_collecting: u32,
++
+                 /// The VM state associated with this function.
+                 ///
+                 /// The actual definition of what this pointer points to depends on the
+@@ -194,6 +198,10 @@
+                 #[readonly]
+                 #[can_move]
+                 pub type_index: VMSharedTypeIndex,
++                /// Checked bounded non-collecting effect (zero for host functions).
++                #[readonly]
++                pub non_collecting: u32,
++
+
+                 /// Same as `VMFuncRef::vmctx`.
+                 #[readonly]
+@@ -328,6 +336,9 @@
+                 /// modified if wasm is configured to consume fuel.
+                 pub fuel_consumed: UnsafeCell<i64>,
+
++                /// Debug assertion guard around non-safepoint calls.
++                pub non_collecting_depth: UnsafeCell<u64>,
++
+                 /// Deadline epoch for interruption: if epoch-based interruption
+                 /// is enabled and the global (per engine) epoch counter is
+                 /// observed to reach or exceed this value, the guest code will
+@@ -748,6 +759,17 @@
+
                  /// End of the active semi-space.
                  pub active_space_end: u32,
 +
@@ -118,5 +173,192 @@
 +                /// the other collectors.
 +                pub card_table_biased: usize,
              }
- 
+
              /// The null collector's JIT-accessible bump-allocation state.
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -117,3 +117,8 @@
+     }
+     check
+ }
++
++#[cfg(feature = "compile")]
++mod non_collecting;
++#[cfg(feature = "compile")]
++pub use non_collecting::{non_collecting_functions, NON_COLLECTING_IMPORTS};
+--- a/src/module.rs
++++ b/src/module.rs
+@@ -584,6 +584,7 @@
+             .push(FunctionType {
+                 signature,
+                 func_ref: FuncRefIndex::reserved_value(),
++                non_collecting: false,
+             })
+             .panic_on_oom()
+     }
+@@ -767,6 +768,8 @@
+ /// Type information about functions in a wasm module.
+ #[derive(Debug, Serialize, Deserialize)]
+ pub struct FunctionType {
++    /// Proven bounded non-collecting definition, or a checked import requirement.
++    pub non_collecting: bool,
+     /// The type of this function, indexed into the module-wide type tables for
+     /// a module compilation.
+     pub signature: EngineOrModuleTypeIndex,
+--- /dev/null
++++ b/src/non_collecting.rs
+@@ -0,0 +1,140 @@
++//! Conservative, bounded non-collecting call graphs for Ferroscript.
++//!
++//! Import annotations are *requirements*, checked against the actual linked
++//! function before instantiation. They are not trusted assertions about host
++//! functions. Definitions are inferred from their operators. Only finite,
++//! acyclic graphs qualify, so their entry epoch checks can be omitted without
++//! making loops or recursive cycles uninterruptible. Fuel/debug instrumentation
++//! and collectors with reentrant drop barriers must disable this optimization.
++use crate::prelude::*;
++use wasmparser::{Operator as O, Parser, Payload, TypeRef};
++
++const MAX_WORK: usize = 1024;
++
++/// Custom section: packed little-endian u32 function-import indices.
++pub const NON_COLLECTING_IMPORTS: &str = "ferroscript.non-collecting-imports.v1";
++
++fn simple(op: &O<'_>) -> bool {
++    // All MVP arithmetic, loads/stores and structured forward branches are
++    // non-collecting. Explicitly exclude every MVP call/grow/backedge below.
++    macro_rules! classify {
++        ($( @$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
++            match op {
++                $( O::$op $( { $($arg: _),* } )? => classify!(@$proposal), )*
++                _ => false,
++            }
++        };
++        (@mvp) => { true };
++        (@sign_extension) => { true };
++        (@saturating_float_to_int) => { true };
++        (@$other:ident) => { false };
++    }
++    match op {
++        O::Loop { .. } | O::Call { .. } | O::CallIndirect { .. } | O::MemoryGrow { .. } => false,
++        O::RefNull { .. } | O::RefIsNull | O::RefEq | O::RefAsNonNull
++        | O::RefTestNonNull { .. } | O::RefTestNullable { .. }
++        | O::RefCastNonNull { .. } | O::RefCastNullable { .. }
++        | O::BrOnNull { .. } | O::BrOnNonNull { .. }
++        | O::BrOnCast { .. } | O::BrOnCastFail { .. }
++        | O::RefI31 | O::I31GetS | O::I31GetU
++        | O::StructGet { .. } | O::StructGetS { .. } | O::StructGetU { .. } | O::StructSet { .. }
++        | O::ArrayGet { .. } | O::ArrayGetS { .. } | O::ArrayGetU { .. } | O::ArraySet { .. } | O::ArrayLen
++        | O::TypedSelect { .. } => true,
++        _ => wasmparser::for_each_operator!(classify),
++    }
++}
++
++/// Infer non-collecting functions, indexed by module-wide function index.
++///
++/// The caller must still validate the entire binary before executing generated
++/// code: this analysis is not a Wasm validator. Unknown operators and unknown imports fail
++/// closed. Recursion is deliberately excluded, even allocation-free recursion.
++pub fn non_collecting_functions(wasm: &[u8]) -> Result<Vec<bool>> {
++    let mut imports = 0;
++    let mut bodies = Vec::new();
++    let mut requested = Vec::new();
++    let mut malformed = false;
++    for payload in Parser::new(0).parse_all(wasm) {
++        match payload? {
++            Payload::ImportSection(reader) => {
++                for import in reader.into_imports() {
++                    if matches!(import?.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) { imports += 1; }
++                }
++            }
++            Payload::CustomSection(section) if section.name() == NON_COLLECTING_IMPORTS => {
++                if section.data().len() % 4 != 0 { malformed = true; }
++                for bytes in section.data().chunks_exact(4) {
++                    requested.push(u32::from_le_bytes(bytes.try_into().unwrap()) as usize);
++                }
++            }
++            Payload::CodeSectionEntry(body) => bodies.push(body),
++            _ => {}
++        }
++    }
++    // UNKNOWN, ACTIVE and UNSAFE are separate from proven upper bounds. An
++    // imported requirement promises at most MAX_WORK, checked at linking.
++    const UNKNOWN: u16 = 0;
++    const ACTIVE: u16 = 1;
++    const UNSAFE: u16 = 2;
++    const SAFE: u16 = 3;
++    let mut state = vec![UNKNOWN; imports + bodies.len()];
++    state[..imports].fill(UNSAFE);
++    if requested.iter().any(|&index| index >= imports) { malformed = true; }
++    if !malformed { for index in requested { state[index] = SAFE + MAX_WORK as u16; } }
++
++    struct Frame<'a> {
++        index: usize,
++        ops: wasmparser::OperatorsReader<'a>,
++        work: usize,
++        pending: Option<usize>,
++    }
++    let mut stack: Vec<Frame<'_>> = Vec::new();
++    // Demand-driven, iterative DFS. A JavaScript body's budget helper cannot
++    // be proved safe, so stop at that first call instead of decoding the rest
++    // of every body. Each prefix is decoded once; there are no per-edge maps
++    // or vectors. Bound the explicit stack as well as the proven work.
++    for root in imports..state.len() {
++        if state[root] != UNKNOWN { continue; }
++        state[root] = ACTIVE;
++        stack.push(Frame { index: root, ops: bodies[root - imports].get_operators_reader()?, work: 0, pending: None });
++        while let Some(frame) = stack.last_mut() {
++            let index = frame.index;
++            let callee = if let Some(callee) = frame.pending.take() {
++                Some(callee)
++            } else if frame.ops.eof() {
++                state[index] = SAFE + frame.work as u16;
++                stack.pop();
++                continue;
++            } else {
++                frame.work += 1;
++                if frame.work > MAX_WORK {
++                    state[index] = UNSAFE;
++                    stack.pop();
++                    continue;
++                }
++                match frame.ops.read()? {
++                    O::Call { function_index } | O::ReturnCall { function_index } => Some(function_index as usize),
++                    op if simple(&op) => None,
++                    _ => { state[index] = UNSAFE; stack.pop(); continue; }
++                }
++            };
++            if let Some(callee) = callee {
++                let Some(&effect) = state.get(callee) else { bail!("non-collecting call index out of bounds"); };
++                if effect == UNKNOWN && stack.len() < MAX_WORK {
++                    stack.last_mut().unwrap().pending = Some(callee);
++                    state[callee] = ACTIVE;
++                    stack.push(Frame { index: callee, ops: bodies[callee - imports].get_operators_reader()?, work: 0, pending: None });
++                } else if effect >= SAFE {
++                    let frame = stack.last_mut().unwrap();
++                    frame.work += usize::from(effect - SAFE);
++                    if frame.work > MAX_WORK { state[index] = UNSAFE; stack.pop(); }
++                } else {
++                    // Includes recursive cycles and a bounded-stack refusal.
++                    state[index] = UNSAFE;
++                    stack.pop();
++                }
++            }
++        }
++    }
++    Ok(state.into_iter().map(|effect| effect >= SAFE).collect())
++}
+--- a/src/compile/mod.rs
++++ b/src/compile/mod.rs
+@@ -228,6 +228,11 @@
+ ///           +--------+
+ /// ```
+ pub trait Compiler: Send + Sync {
++    /// Whether this backend honors bounded non-collecting effects, including
++    /// omitting entry epoch checks in those helpers. Unpatched backends must
++    /// never advertise the effect on their exported functions.
++    fn supports_non_collecting_calls(&self) -> bool { false }
++
+     /// Get this compiler's inliner.
+     ///
+     /// Consumers of this trait **must** check for when when this method returns

@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -106,6 +106,9 @@ pub struct Manifest {
     /// Runtime functions that can observe the call protocol's state, whose
     /// bodies units do not see (src/call_protocol.rs).
     pub call_observers: BTreeSet<String>,
+    /// Runtime exports proven bounded and non-collecting from their final Wasm.
+    /// Units declare import requirements; Wasmtime verifies the actual links.
+    pub non_collecting: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -558,6 +561,21 @@ impl Runtime {
             },
         )?;
         let mut manifest = manifest.context("runtime manifest")?;
+        let effects = wasmtime::Module::ferroscript_non_collecting_functions(&artifact.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        for payload in wasmparser::Parser::new(0).parse_all(&artifact.wasm) {
+            if let wasmparser::Payload::ExportSection(exports) = payload? {
+                for export in exports {
+                    let export = export?;
+                    if export.kind == wasmparser::ExternalKind::Func
+                        && effects.get(export.index as usize) == Some(&true)
+                    {
+                        if let Some(name) = export.name.strip_prefix("func/") {
+                            manifest.non_collecting.insert(format!("${name}"));
+                        }
+                    }
+                }
+            }
+        }
         dump("runtime", &artifact.wat);
         manifest.id = format!("{:016x}", fnv(&artifact.wasm));
         manifest.wasm_check = wasm_check(&artifact.wasm);
@@ -789,6 +807,7 @@ fn describe(
     let call_observers = crate::call_protocol::runtime_observers(module);
     Ok(Manifest {
         call_observers,
+        non_collecting: BTreeSet::new(),
         version: VERSION,
         variant: variant.name().into(),
         options: option_bits(options),
@@ -2299,6 +2318,34 @@ fn emit_unit(
         }
         None => crate::timings::time("WAT to Wasm", || parse(&wat))?,
     };
+    let mut wasm = wasm;
+    // Requirements, not trusted effect assertions: the linker refuses any
+    // substitution whose actual native function lacks the independently proven
+    // effect. No host import is ever inferred safe by name.
+    let mut requirements = Vec::new();
+    let mut index = 0u32;
+    let namespace = manifest.namespace();
+    for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+        if let wasmparser::Payload::ImportSection(imports) = payload? {
+            for import in imports.into_imports() {
+                let import = import?;
+                if matches!(import.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)) {
+                    if import.module == namespace
+                        && import.name.strip_prefix("func/").is_some_and(|name| manifest.non_collecting.contains(&format!("${name}")))
+                    { requirements.extend_from_slice(&index.to_le_bytes()); }
+                    index += 1;
+                }
+            }
+        }
+    }
+    if !requirements.is_empty() {
+        use wasm_encoder::Encode as _;
+        wasm.push(0);
+        wasm_encoder::CustomSection {
+            name: "ferroscript.non-collecting-imports.v1".into(),
+            data: requirements.into(),
+        }.encode(&mut wasm);
+    }
     // Binary-only diagnostics avoid printing a large WAT tree, and preserve
     // invalid output for inspection before the embedder's validation rejects it.
     if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_WASM_DUMP") {
@@ -5549,5 +5596,118 @@ print(eval("var local = read(10); local * 2"));"#;
                 "EvalError\n",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod non_collecting_tests {
+    use super::*;
+
+    fn required(mut wasm: Vec<u8>, indices: &[u32]) -> Vec<u8> {
+        use wasm_encoder::Encode;
+        wasm.push(0);
+        wasm_encoder::CustomSection {
+            name: "ferroscript.non-collecting-imports.v1".into(),
+            data: indices.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<_>>().into(),
+        }.encode(&mut wasm);
+        wasm
+    }
+
+    #[test]
+    fn non_collecting_abi_rejects_legacy_artifacts() {
+        const MARKER: &str = "ferroscript-call-proof-test";
+        let mut config = crate::runtime_config();
+        config.module_version(wasmtime::ModuleVersionStrategy::Custom(MARKER.into())).unwrap();
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let module = wasmtime::Module::new(&engine, "(module (func (export \"leaf\")))").unwrap();
+        let mut bytes = module.serialize().unwrap();
+        // This unique version string locates the engine section's two-byte
+        // header without depending on ELF section order or private metadata.
+        let at = bytes.windows(MARKER.len() + 2).position(|w|
+            w[1] as usize == MARKER.len() && &w[2..] == MARKER.as_bytes()).unwrap();
+        assert!((2..=3).contains(&bytes[at]));
+        // SAFETY: this is this engine's own trusted artifact. Only its engine
+        // version tag is altered below; executable code and relocations stay
+        // intact even if rejection were accidentally broken.
+        assert!(unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.is_ok());
+        bytes[at] -= 2;
+        let error = unsafe { wasmtime::Module::deserialize(&engine, &bytes) }.err().unwrap();
+        assert!(format!("{error:#}").contains("mismatched version in engine section"));
+    }
+
+    #[test]
+    fn non_collecting_graph_fails_closed() {
+        let wasm = wat::parse_str(r#"(module
+          (type $s (struct (field i32)))
+          (import "h" "unknown" (func $host))
+          (func $leaf i32.const 1 drop)
+          (func $chain call $leaf)
+          (func $alloc i32.const 1 struct.new $s drop)
+          (func $alloc_chain return_call $alloc)
+          (func $recur call $recur)
+          (func $loop loop br 0 end)
+          (func $unknown call $host)
+          (func $grow i32.const 0 memory.grow drop)
+          (memory 1)
+        )"#).unwrap();
+        assert_eq!(wasmtime::Module::ferroscript_non_collecting_functions(&wasm).unwrap(),
+            [false, true, true, false, false, false, false, false, false]);
+        // Metadata cannot assert anything about a definition, nor partially
+        // apply a malformed requirement section.
+        assert_eq!(wasmtime::Module::ferroscript_non_collecting_functions(&required(wasm.clone(), &[0, 1])).unwrap(),
+            wasmtime::Module::ferroscript_non_collecting_functions(&wasm).unwrap());
+        let mut exponential = "(module (func $f0 nop)".to_owned();
+        for i in 1..20 { exponential.push_str(&format!("(func $f{i} call $f{} call $f{})", i-1, i-1)); }
+        exponential.push(')');
+        let facts = wasmtime::Module::ferroscript_non_collecting_functions(&wat::parse_str(exponential).unwrap()).unwrap();
+        assert!(facts[0] && !facts[19], "acyclic does not imply bounded work");
+    }
+
+    #[test]
+    fn non_collecting_imports_are_checked_for_every_collector() {
+        for collector in [wasmtime::Collector::Copying, wasmtime::Collector::MarkCompact, wasmtime::Collector::Generational] {
+            let mut config = crate::runtime_config();
+            config.collector(collector).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            let mut store = wasmtime::Store::new(&engine, ());
+            store.set_epoch_deadline(1);
+            let leaf = wasmtime::Module::new(&engine, "(module (func (export \"leaf\")))").unwrap();
+            let leaf = wasmtime::Instance::new(&mut store, &leaf, &[]).unwrap().get_func(&mut store, "leaf").unwrap();
+            let unit = required(wat::parse_str(r#"(module
+              (type $s (struct (field i32)))
+              (import "r" "leaf" (func $leaf))
+              (func (export "run") (result i32) (local $x (ref null $s))
+                i32.const 42 struct.new $s local.set $x
+                call $leaf
+                local.get $x struct.get $s 0)
+            )"#).unwrap(), &[0]);
+            let module = wasmtime::Module::new(&engine, &unit).unwrap();
+            let instance = wasmtime::Instance::new(&mut store, &module, &[leaf.into()]).unwrap();
+            let run = instance.get_typed_func::<(), i32>(&mut store, "run").unwrap();
+            for _ in 0..1000 { assert_eq!(run.call(&mut store, ()).unwrap(), 42); }
+            store.gc(None).unwrap();
+            assert_eq!(run.call(&mut store, ()).unwrap(), 42);
+            let alloc = wasmtime::Module::new(&engine, r#"(module (type $s (struct))
+                (func (export "alloc") struct.new $s drop))"#).unwrap();
+            let alloc = wasmtime::Instance::new(&mut store, &alloc, &[]).unwrap().get_func(&mut store, "alloc").unwrap();
+            assert!(wasmtime::Instance::new(&mut store, &module, &[alloc.into()]).is_err());
+            let host = wasmtime::Func::wrap(&mut store, || {});
+            assert!(wasmtime::Instance::new(&mut store, &module, &[host.into()]).is_err());
+            let mut linker = wasmtime::Linker::new(&engine);
+            linker.func_wrap("r", "leaf", || {}).unwrap();
+            // Also covers InstancePre's pre-typechecked fast path.
+            let pre = linker.instantiate_pre(&module).unwrap();
+            assert!(pre.instantiate(&mut store).is_err());
+            // A trap inside a non-collecting call must not poison a reused
+            // store's debug guard (nor hide a later actual collection).
+            let trap = wasmtime::Module::new(&engine, "(module (func (export \"leaf\") unreachable))").unwrap();
+            let trap = wasmtime::Instance::new(&mut store, &trap, &[]).unwrap().get_func(&mut store, "leaf").unwrap();
+            let trapped = wasmtime::Instance::new(&mut store, &module, &[trap.into()]).unwrap();
+            assert!(trapped.get_typed_func::<(), i32>(&mut store, "run").unwrap().call(&mut store, ()).is_err());
+            store.gc(None).unwrap();
+            // The caller's epoch check remains and interrupts the next entry.
+            engine.increment_epoch();
+            assert!(run.call(&mut store, ()).is_err());
+        }
     }
 }

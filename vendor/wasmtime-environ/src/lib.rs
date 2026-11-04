@@ -117,3 +117,8 @@ fn property_check() -> mutatis::check::Check {
     }
     check
 }
+
+#[cfg(feature = "compile")]
+mod non_collecting;
+#[cfg(feature = "compile")]
+pub use non_collecting::{non_collecting_functions, NON_COLLECTING_IMPORTS};

@@ -1068,6 +1068,8 @@ impl StoreOpaque {
     }
 
     async fn do_gc(&mut self, asyncness: Asyncness) -> Result<()> {
+        debug_assert_eq!(*self.vm_store_context.non_collecting_depth.get_mut(), 0,
+            "collection reached from a non-safepoint callee");
         // If the GC heap hasn't been initialized, there is nothing to collect.
         if self.gc_store.is_none() {
             return Ok(());

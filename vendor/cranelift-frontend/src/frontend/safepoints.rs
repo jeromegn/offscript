@@ -150,12 +150,14 @@ fn union_into(dst: &mut LiveSet, src: &[ir::Value], scratch: &mut LiveSet) {
 /// removed).
 #[derive(Default)]
 struct CurrentlyLive {
+    active: usize,
     bits: Vec<u64>,
     members: Vec<ir::Value>,
 }
 
 impl CurrentlyLive {
     fn reset(&mut self, num_values: usize) {
+        self.active = 0;
         for val in self.members.drain(..) {
             let index = val.as_u32() as usize;
             self.bits[index / 64] &= !(1 << (index % 64));
@@ -181,6 +183,7 @@ impl CurrentlyLive {
             return false;
         }
         *word |= bit;
+        self.active += 1;
         self.members.push(val);
         true
     }
@@ -193,6 +196,7 @@ impl CurrentlyLive {
         let bit = 1 << (index % 64);
         let present = *word & bit != 0;
         *word &= !bit;
+        if present { self.active -= 1; }
         present
     }
 
@@ -467,6 +471,8 @@ impl LivenessAnalysis {
         stack_map_values: &EntitySet<ir::Value>,
         block_index: usize,
         record_safepoints: RecordSafepoints,
+        non_safepoints: &EntitySet<Inst>,
+        reference_limit: u32,
     ) {
         let block = self.post_order[block_index];
         log::trace!("liveness: traversing {block:?}");
@@ -507,7 +513,7 @@ impl LivenessAnalysis {
             // 3. If this instruction is a safepoint and we've been
             // asked to record safepoints, then do so.
             let opcode = func.dfg.insts[inst].opcode();
-            if record_safepoints == RecordSafepoints::Yes && opcode.is_safepoint() {
+            if record_safepoints == RecordSafepoints::Yes && opcode.is_safepoint() && !(non_safepoints.contains(inst) && self.currently_live.active <= reference_limit as usize) {
                 self.record_safepoint(func, inst);
             }
 
@@ -548,7 +554,12 @@ impl LivenessAnalysis {
     }
 
     /// Run the liveness analysis on the given function.
+    #[cfg(test)]
     pub fn run(&mut self, func: &mut Function, stack_map_values: &EntitySet<ir::Value>) {
+        self.run_with_non_safepoints(func, stack_map_values, &EntitySet::new(), u32::MAX);
+    }
+
+    fn run_with_non_safepoints(&mut self, func: &mut Function, stack_map_values: &EntitySet<ir::Value>, non_safepoints: &EntitySet<Inst>, reference_limit: u32) {
         self.clear();
         self.post_order.extend(self.dfs.post_order_iter(func));
         self.reserve_capacity(func);
@@ -601,7 +612,7 @@ impl LivenessAnalysis {
                 // Process the block to compute its live-in set, but do not record
                 // safepoints yet, as we haven't yet processed loop back edges (see
                 // below).
-                self.process_block(func, stack_map_values, block_index, RecordSafepoints::No);
+                self.process_block(func, stack_map_values, block_index, RecordSafepoints::No, non_safepoints, reference_limit);
 
                 // The live-in set for a block is the set of values that are still
                 // live after the block's instructions have been processed.
@@ -627,7 +638,7 @@ impl LivenessAnalysis {
         // each safepoint instruction in each block, backwards from the block's
         // live-out set.
         for block_index in 0..self.post_order.len() {
-            self.process_block(func, stack_map_values, block_index, RecordSafepoints::Yes);
+            self.process_block(func, stack_map_values, block_index, RecordSafepoints::Yes, non_safepoints, reference_limit);
 
             debug_assert_eq!(
                 {
@@ -750,11 +761,23 @@ impl SafepointSpiller {
     /// Identify needs-stack-map values that are live across safepoints, and
     /// rewrite the function's instructions to spill and reload them as
     /// necessary.
+    #[cfg(test)]
     pub fn run(
         &mut self,
         func: &mut Function,
         stack_map_values: &EntitySet<ir::Value>,
         pointer_type: ir::Type,
+    ) {
+        self.run_with_non_safepoints(func, stack_map_values, pointer_type, &EntitySet::new(), u32::MAX);
+    }
+
+    pub fn run_with_non_safepoints(
+        &mut self,
+        func: &mut Function,
+        stack_map_values: &EntitySet<ir::Value>,
+        pointer_type: ir::Type,
+        non_safepoints: &EntitySet<Inst>,
+        reference_limit: u32,
     ) {
         log::trace!("values needing inclusion in stack maps: {stack_map_values:?}");
         log::trace!(
@@ -763,7 +786,7 @@ impl SafepointSpiller {
         );
 
         self.clear();
-        self.liveness.run(func, stack_map_values);
+        self.liveness.run_with_non_safepoints(func, stack_map_values, non_safepoints, reference_limit);
         self.rewrite(func, pointer_type);
 
         log::trace!(

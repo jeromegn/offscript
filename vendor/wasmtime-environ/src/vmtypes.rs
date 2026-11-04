@@ -155,6 +155,10 @@ macro_rules! for_each_vm_type {
                 #[readonly]
                 pub type_index: VMSharedTypeIndex,
 
+                /// Checked bounded non-collecting effect (zero for host functions).
+                #[readonly]
+                pub non_collecting: u32,
+
                 /// The VM state associated with this function.
                 ///
                 /// The actual definition of what this pointer points to depends on the
@@ -194,6 +198,10 @@ macro_rules! for_each_vm_type {
                 #[readonly]
                 #[can_move]
                 pub type_index: VMSharedTypeIndex,
+                /// Checked bounded non-collecting effect (zero for host functions).
+                #[readonly]
+                pub non_collecting: u32,
+
 
                 /// Same as `VMFuncRef::vmctx`.
                 #[readonly]
@@ -327,6 +335,9 @@ macro_rules! for_each_vm_type {
                 /// turning positive a wasm trap will be generated. This field is only
                 /// modified if wasm is configured to consume fuel.
                 pub fuel_consumed: UnsafeCell<i64>,
+
+                /// Debug assertion guard around non-safepoint calls.
+                pub non_collecting_depth: UnsafeCell<u64>,
 
                 /// Deadline epoch for interruption: if epoch-based interruption
                 /// is enabled and the global (per engine) epoch counter is

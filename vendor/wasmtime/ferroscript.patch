@@ -3,7 +3,7 @@
 @@ -595,6 +595,34 @@
          ))
      }
- 
+
 +    /// Synchronously allocate an `i8` array from concatenated byte slices.
 +    ///
 +    /// Each slice is copied directly into its final position, without an
@@ -56,10 +56,10 @@
 @@ -670,7 +709,6 @@
              "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
          );
- 
+
 -        let len = u32::try_from(elems.len())?;
          let layout = allocator.layout();
- 
+
          let arrayref = store
 @@ -683,7 +721,16 @@
          let data = store
@@ -76,13 +76,15 @@
 +            debug_assert!(destination.is_empty());
 +            Ok(())
 +        })();
- 
+
          // If the copy failed then the array is not fully initialized, so we
          // must eagerly deallocate it before the next GC.
-@@ -748,6 +795,45 @@
+@@ -746,6 +793,45 @@
+         let bytes = data.slice(layout.base_size, len)?;
+         dst.copy_from_slice(bytes);
          Ok(())
-     }
- 
++    }
++
 +    /// Copy this `i8` array into a newly allocated host vector, without first
 +    /// zero-filling a destination that will immediately be overwritten.
 +    ///
@@ -120,11 +122,9 @@
 +            .require_gc_store_mut()?
 +            .gc_object_data(arrayref.as_gc_ref())?;
 +        Ok(data.slice(start, range.end - range.start)?.to_vec())
-+    }
-+
+     }
+
      #[inline]
-     pub(crate) fn comes_from_same_store(&self, store: &StoreOpaque) -> bool {
-         self.inner.comes_from_same_store(store)
 --- a/src/runtime/store/gc.rs
 +++ b/src/runtime/store/gc.rs
 @@ -16,6 +16,7 @@
@@ -136,7 +136,7 @@
  use core::mem::ManuallyDrop;
  use core::num::NonZeroU32;
 @@ -26,6 +27,13 @@
- 
+
  #[derive(Default)]
  pub(crate) struct StoreGcData {
 +    diagnostics: Option<GcDiagnostics>,
@@ -152,7 +152,7 @@
 @@ -67,7 +75,170 @@
      subtype_check_cache: HashMap<u64, bool, NopHasher>,
  }
- 
+
 +// Event-level accounting only: no instrumentation in the allocation fast path.
 +#[derive(Default)]
 +struct GcDiagnostics {
@@ -320,10 +320,12 @@
      /// Perform garbage collection.
      ///
      /// Note that it is not required to actively call this function. GC will
-@@ -95,6 +266,103 @@
+@@ -93,6 +264,103 @@
+     /// heap has not been initialized yet.
+     pub fn gc_heap_capacity(&self) -> usize {
          self.inner.gc_heap_capacity()
-     }
- 
++    }
++
 +    /// Base virtual address for diagnostic attribution of resident GC pages.
 +    /// This does not grant access to the memory. The address can change on growth.
 +    pub fn gc_heap_base_address(&self) -> usize {
@@ -419,11 +421,9 @@
 +    #[cfg(feature = "std")]
 +    pub fn set_gc_trace_context(&mut self, context: Option<(usize, usize)>) {
 +        self.inner.gc_data.trace_context = context;
-+    }
-+
+     }
+
      /// Manually grow the GC heap by at least `bytes` bytes.
-     ///
-     /// This method will attempt to increase the size of the GC heap used for GC
 @@ -187,6 +455,12 @@
      /// Same as [`Store::gc`].
      pub fn gc(&mut self, why: Option<&GcHeapOutOfMemory<()>>) -> Result<()> {
@@ -449,14 +449,14 @@
 @@ -323,6 +597,7 @@
              return Ok(());
          }
- 
+
 +        self.trace_gc_event("grow-start", bytes_needed, self.gc_heap_capacity());
          // If the GC heap needs a collection before growth (e.g. the copying
          // collector's active space is the second half), do a GC first.
          if self
 @@ -344,6 +619,31 @@
          self.ensure_gc_store(limiter.as_deref_mut()).await?;
- 
+
          let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
 +        // Ferroscript: the capacity at which the last live set (with collector
 +        // reserves) would use the configured growth target, if any, or the
@@ -483,7 +483,7 @@
 +            .diagnostics
 +            .as_ref()
 +            .map(|_| std::time::Instant::now());
- 
+
          // Take the GC heap's underlying memory out of the GC heap, attempt to
          // grow it, then replace it.
 @@ -355,7 +655,16 @@
@@ -501,7 +501,7 @@
 +                .max(current_size_in_pages / 4)
 +                .max(1);
 +        }
- 
+
          // When doubling our size, saturate at the maximum memory size in pages.
          //
 @@ -375,8 +684,19 @@
@@ -522,7 +522,7 @@
 +            }
 +            delta_pages_for_alloc = delta_pages_for_alloc.min(room);
 +        }
- 
+
          // Safety: we pair growing the GC heap with updating its associated
          // `VMMemoryDefinition` in the `VMStoreContext` immediately
 @@ -403,6 +723,16 @@
@@ -540,7 +540,7 @@
 +        }
 +        self.trace_gc_event("grow-end", bytes_needed, current_size_in_bytes as usize);
          return Ok(());
- 
+
          struct TakenGcHeap<'a> {
 @@ -453,10 +783,12 @@
      /// grow-or-collect heuristic and retry.
@@ -564,6 +564,8 @@
 -                    let last_gc_heap_usage = store.gc_store.as_ref().map_or(0, |gc_store| {
 -                        gc_store.last_post_gc_allocated_bytes.unwrap_or(0)
 -                    });
+-
+-                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
 +                    let mut last_gc_heap_usage = store
 +                        .gc_store
 +                        .as_ref()
@@ -611,8 +613,7 @@
 +                            .map_or(0, |gc| gc.last_post_gc_capacity_required());
 +                        store.trace_gc_event("growth-recheck", bytes_needed, gc_heap_capacity);
 +                    }
- 
--                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
++
 +                    if collect_first(&store, last_gc_heap_usage) {
                          log::trace!(
                              "Collecting first, then retrying; growing GC heap if collecting didn't \
@@ -626,13 +627,13 @@
 +                                .gc(limiter.as_deref_mut(), None, None, asyncness)
 +                                .await?;
 +                        }
- 
+
                          match alloc_func(&mut store, value) {
                              Ok(x) => Ok(x),
-@@ -659,11 +1037,48 @@
+@@ -659,11 +1037,50 @@
          }
      }
- 
+
 +    fn trace_gc_event(&self, event: &str, requested: u64, old_capacity: usize) {
 +        #[cfg(feature = "std")]
 +        if let Some((requests, fetches)) = self.gc_data.trace_context {
@@ -664,6 +665,8 @@
 +    }
 +
      async fn do_gc(&mut self, asyncness: Asyncness) -> Result<()> {
++        debug_assert_eq!(*self.vm_store_context.non_collecting_depth.get_mut(), 0,
++            "collection reached from a non-safepoint callee");
          // If the GC heap hasn't been initialized, there is nothing to collect.
          if self.gc_store.is_none() {
              return Ok(());
@@ -675,10 +678,10 @@
 +            .map(|_| self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64);
 +        #[cfg(feature = "std")]
 +        let diagnostic_start = diagnostic_before.map(|_| std::time::Instant::now());
- 
+
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -702,6 +1117,20 @@
+@@ -702,6 +1119,20 @@
          // Restore the GC roots for the next GC.
          roots.clear();
          self.gc_data.gc_roots_list = roots;
@@ -696,21 +699,21 @@
 +                d.max_collection_ns = d.max_collection_ns.max(ns);
 +            }
 +        }
- 
+
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -715,6 +1144,7 @@
+@@ -715,6 +1146,7 @@
                   \t  GC heap utilization = {utilization:.02}%",
              );
          }
 +        self.trace_gc_event("gc", 0, self.gc_heap_capacity());
          Ok(())
      }
- 
-@@ -966,6 +1396,19 @@
+
+@@ -966,6 +1398,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
- 
+
 +    /// Ferroscript: keep the type `index` registered, with its tracing
 +    /// information, for the rest of this store's life, as a module's types
 +    /// are while the module is registered (`release_instances`).
@@ -727,16 +730,16 @@
      /// Performs a lazy allocation of the `GcStore` within this store, returning
      /// the previous allocation if it's already present.
      ///
-@@ -1153,6 +1596,7 @@
+@@ -1153,6 +1598,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
 +    target_percent: u8,
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
- 
-@@ -1194,14 +1638,57 @@
- 
+
+@@ -1194,14 +1640,57 @@
+
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
 -    // predicted GC heap utilization is greater than half the GC heap's
@@ -787,7 +790,7 @@
 +        assert!(policy(4 * MIB).collect_first(4096, 8192, 4 * MIB, MIB, 2 * MIB));
 +    }
  }
- 
+
  #[cfg(test)]
  mod tests {
 -    use super::should_collect_first;
@@ -795,11 +798,11 @@
 +        super::should_collect_first(bytes, capacity, live, 50)
 +    }
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
- 
+
      #[test]
 --- a/src/runtime/vm/gc/enabled/copying.rs
 +++ b/src/runtime/vm/gc/enabled/copying.rs
-@@ -22,15 +22,34 @@
+@@ -22,14 +22,33 @@
      alloc::Layout, any::Any, mem, num::NonZeroU32, ptr::NonNull, sync::atomic::AtomicUsize,
  };
  use wasmtime_environ::copying::{
@@ -812,10 +815,10 @@
 +    GcArrayLayout, GcStructLayout, GcTypeLayouts, POISON, VM_GC_HEADER_KIND_OFFSET,
 +    VM_GC_HEADER_SIZE, VM_GC_HEADER_TYPE_INDEX_OFFSET, VMGcKind, VMSharedTypeIndex, gc_assert,
  };
- 
+
  #[expect(clippy::cast_possible_truncation, reason = "known to not overflow")]
  const GC_REF_ARRAY_ELEMS_OFFSET: u32 = ARRAY_LENGTH_OFFSET + (mem::size_of::<u32>() as u32);
- 
++
 +/// Offsets within a `VMCopyingHeader` that the collection loops read directly.
 +pub(super) const OBJECT_SIZE_OFFSET: u32 = VM_GC_HEADER_SIZE;
 +pub(super) const TYPE_INDEX_OFFSET: u32 = VM_GC_HEADER_TYPE_INDEX_OFFSET;
@@ -832,10 +835,9 @@
 +    assert!(ARRAY_LENGTH_OFFSET + 4 <= MIN_OBJECT_SIZE);
 +    assert!(ALIGN.is_multiple_of(8) && MIN_OBJECT_SIZE.is_multiple_of(8));
 +};
-+
+
  /// The copying collector.
  #[derive(Default)]
- pub struct CopyingCollector {
 @@ -69,76 +88,14 @@
      fn copied(&self) -> bool {
          self.header.reserved_u26() & HEADER_COPIED_BIT != 0
@@ -853,8 +855,8 @@
 -    fn inline_trace_info(&self) -> InlineTraceInfo {
 -        InlineTraceInfo::decode(self.header.reserved_u26())
 -    }
- }
- 
+-}
+-
 -/// A copying collector header together with a forwarding reference.
 -///
 -/// During collection, after an object has been copied to the new semi-space,
@@ -906,6 +908,8 @@
 -}
 -
 -/// The header for an array in the copying collector.
++}
++
 +/// The header for an array in the copying collector. The length is the
 +/// `u32` at `ARRAY_LENGTH_OFFSET`, which can be inside the Rust struct's
 +/// trailing padding (see `HEADER_SIZE`), so it is read and written by offset.
@@ -914,12 +918,12 @@
      header: VMCopyingHeader,
 -    length: u32,
  }
- 
+
  unsafe impl GcHeapObject for VMCopyingArrayHeader {
 @@ -148,19 +105,27 @@
      }
  }
- 
+
 +/// The `u32` slots, after the Rust header struct, that the forwarding
 +/// reference at `FORWARDING_REF_OFFSET` needs: none when it falls in the
 +/// struct's padding (a 12-byte header), one with upstream's 16-byte header.
@@ -936,29 +940,29 @@
      /// fields aren't overwritten after copying to the new semi-space.
 -    header: VMCopyingHeaderAndForwardingRef,
 +    pub(super) forwarding_ref: [u32; EXTERNREF_FORWARDING_SLOTS],
- 
+
      /// The raw encoding of this ref's `ExternRefHostDataId`; the ID type does
      /// not accept every bit pattern, and heap bytes are untrusted.
 -    host_data: u32,
 +    pub(super) host_data: u32,
- 
+
      /// Link to the next `externref` in this semi-space.
 -    next_extern_ref: Option<VMExternRef>,
 +    pub(super) next_extern_ref: Option<VMExternRef>,
  }
- 
+
  unsafe impl GcHeapObject for VMCopyingExternRef {
-@@ -170,6 +135,10 @@
+@@ -169,6 +134,10 @@
+         header.kind() == Some(VMGcKind::ExternRef)
      }
  }
- 
++
 +const _: () = assert!(
 +    mem::offset_of!(VMCopyingExternRef, host_data) >= FORWARDING_REF_OFFSET as usize + 4
 +);
-+
+
  /// A [`VMCopyingHeapData`] as this heap owns it.
  ///
- /// Compiled Wasm holds a pointer to the inner `VMCopyingHeapData` and bumps its
 @@ -179,43 +148,44 @@
  /// generated one.
  #[derive(Default)]
@@ -967,35 +971,30 @@
 +pub(super) struct VMCopyingHeapDataCell {
      inner: SendSyncUnsafeCell<VMCopyingHeapData>,
  }
- 
+
  impl VMCopyingHeapDataCell {
 -    fn bump_ptr(&self) -> u32 {
 +    pub(super) fn bump_ptr(&self) -> u32 {
          // Safety: `inner` is valid to read from.
          unsafe { (*self.inner.get()).bump_ptr }
      }
- 
+
 -    fn set_bump_ptr(&mut self, val: u32) {
 +    pub(super) fn set_bump_ptr(&mut self, val: u32) {
          self.inner.get_mut().bump_ptr = val;
      }
- 
+
 -    fn active_space_end(&self) -> u32 {
 +    pub(super) fn active_space_end(&self) -> u32 {
          // Safety: `inner` is valid to read from.
          unsafe { (*self.inner.get()).active_space_end }
      }
- 
+
 -    fn set_active_space_end(&mut self, val: u32) {
 +    pub(super) fn set_active_space_end(&mut self, val: u32) {
          self.inner.get_mut().active_space_end = val;
      }
--}
- 
--/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
--fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
--    debug_assert!(!gc_ref.is_i31());
--    gc_ref.as_typed_unchecked()
++
 +    /// Ferroscript: the generational collector's card table, biased by the
 +    /// heap's base (see `VMCopyingHeapData::card_table_biased`), which
 +    /// compiled code reads from here.
@@ -1003,15 +1002,20 @@
 +        self.inner.get_mut().card_table_biased = biased;
 +    }
  }
- 
--/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
--fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
-+/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
+
+ /// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
+-fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
 +pub(super) fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
  }
- 
+
+-/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
+-fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
+-    debug_assert!(!gc_ref.is_i31());
+-    gc_ref.as_typed_unchecked()
+-}
+-
 -fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
 +pub(super) fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
      let gc_ref = externref.as_gc_ref();
@@ -1020,7 +1024,7 @@
 @@ -412,11 +382,6 @@
          Some(result)
      }
- 
+
 -    /// Check whether an index is within the active semi-space.
 -    fn is_in_active_space(&self, index: u32) -> bool {
 -        index >= self.active_space_start && index < self.active_space_end()
@@ -1032,7 +1036,7 @@
 @@ -446,189 +411,219 @@
          self.worklist_ptr = self.bump_ptr();
      }
- 
+
 -    /// Pop the next item off the worklist, or return `None` if the worklist is
 -    /// empty.
 -    fn worklist_pop(&mut self) -> Result<Option<VMGcRef>> {
@@ -1047,18 +1051,7 @@
 -
 -        if self.worklist_ptr == self.bump_ptr() {
 -            return Ok(None);
-+    /// The heap's bytes and the collection's space bounds, for the scan and
-+    /// copy loops below. Ferroscript: read once per collection increment
-+    /// rather than once per access; see `RawSpaces`.
-+    fn raw_spaces(&self) -> RawSpaces {
-+        let vmmemory = self.vmmemory.as_ref().unwrap();
-+        RawSpaces {
-+            base: vmmemory.base.as_ptr(),
-+            len: vmmemory.current_length(),
-+            idle_start: self.idle_space_start,
-+            idle_size: self.idle_space_end - self.idle_space_start,
-+            active_end: self.active_space_end(),
-         }
+-        }
 -
 -        let result = self.worklist_ptr;
 -        let result = match NonZeroU32::new(result) {
@@ -1076,8 +1069,8 @@
 -        debug_assert!(self.worklist_ptr <= self.bump_ptr());
 -
 -        Ok(Some(result))
-     }
- 
+-    }
+-
 -    /// Insert `gc_ref`, which points to a grey object, into the worklist.
 -    fn worklist_insert(&self, gc_ref: &VMGcRef) -> Result<()> {
 -        // This is a no-op: insertion happens implicitly in `copy` when
@@ -1086,6 +1079,39 @@
 -        // debug assertions.
 -        if !cfg!(debug_assertions) {
 -            return Ok(());
+-        }
+-
+-        let index = gc_ref.heap_index()?.get();
+-        debug_assert!(self.is_in_active_space(index));
+-        let obj_size = self.index(copying_ref(gc_ref))?.object_size();
+-        debug_assert_eq!(index + obj_size, self.bump_ptr());
+-        debug_assert!(self.worklist_ptr <= index);
+-        Ok(())
+-    }
+-
+-    /// Get-or-create the location of this idle-space ref in the new active
+-    /// semi-space.
+-    fn forward(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
+-        debug_assert!(!from_ref.is_i31());
+-        debug_assert!(self.is_in_idle_space(from_ref.heap_index()?.get()));
+-
+-        if let Some(to_ref) = self
+-            .index(header_and_forwarding_ref(from_ref))?
+-            .forwarding_ref()?
++    /// The heap's bytes and the collection's space bounds, for the scan and
++    /// copy loops below. Ferroscript: read once per collection increment
++    /// rather than once per access; see `RawSpaces`.
++    fn raw_spaces(&self) -> RawSpaces {
++        let vmmemory = self.vmmemory.as_ref().unwrap();
++        RawSpaces {
++            base: vmmemory.base.as_ptr(),
++            len: vmmemory.current_length(),
++            idle_start: self.idle_space_start,
++            idle_size: self.idle_space_end - self.idle_space_start,
++            active_end: self.active_space_end(),
++        }
++    }
++
 +    /// Get-or-create the location of the idle-space object `from` in the new
 +    /// active semi-space. `bump` is the active space's allocation pointer.
 +    #[inline(always)]
@@ -1100,26 +1126,10 @@
 +                bail_bug!("should always have a forwarding ref if the copied bit is set");
 +            }
 +            return Ok(forwarded);
-         }
--
--        let index = gc_ref.heap_index()?.get();
--        debug_assert!(self.is_in_active_space(index));
--        let obj_size = self.index(copying_ref(gc_ref))?.object_size();
--        debug_assert_eq!(index + obj_size, self.bump_ptr());
--        debug_assert!(self.worklist_ptr <= index);
--        Ok(())
++        }
 +        self.copy_raw(spaces, bump, from, word)
-     }
- 
--    /// Get-or-create the location of this idle-space ref in the new active
--    /// semi-space.
--    fn forward(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
--        debug_assert!(!from_ref.is_i31());
--        debug_assert!(self.is_in_idle_space(from_ref.heap_index()?.get()));
--
--        if let Some(to_ref) = self
--            .index(header_and_forwarding_ref(from_ref))?
--            .forwarding_ref()?
++    }
++
 +    /// Copy the idle-space object `from`, whose header word is `word`, into
 +    /// the active semi-space and leave a forwarding reference behind.
 +    #[inline(always)]
@@ -1137,8 +1147,7 @@
 +            || end > spaces.active_end
          {
 -            return Ok(to_ref);
-+            bail_bug!("corrupt GC object size {size:#x} at {from:#x}");
-         }
+-        }
 -        self.copy(from_ref)
 -    }
 -
@@ -1159,6 +1168,8 @@
 -there should always be enough room in the active semi-space for objects that \
 -survived collection, since the active space is the same size as the idle space",
 -                )
++            bail_bug!("corrupt GC object size {size:#x} at {from:#x}");
++        }
 +        let source = spaces.check(from, size)?;
 +        let destination = spaces.check(to, size)?;
 +        // Safety: both ranges are inside the heap (checked above), and they
@@ -1210,16 +1221,17 @@
 -                .is_none()
 -        {
 -            bail_bug!("corrupt gc heap");
-         }
+-        }
 -        heap.copy_within(from_start..from_start + size_usize, to_start);
 -
 -        // Set the forwarding ref in the old (idle-space) object.
 -        self.index_mut(header_and_forwarding_ref(from_ref))?
 -            .set_forwarding_ref(to_ref.unchecked_copy());
++        }
 +        *bump = end;
 +        spaces.write_u32(from, word | HEADER_COPIED_BIT)?;
 +        spaces.write_u32(from + FORWARDING_REF_OFFSET, to)?;
- 
+
          // If this is an externref, insert it into the active externref list.
 -        if self
 -            .index(copying_ref(&to_ref))?
@@ -1236,13 +1248,21 @@
                  .next_extern_ref = old_head;
 -            self.active_extern_ref_set_head =
 -                Some(to_ref.unchecked_copy().into_externref_unchecked());
-+            self.active_extern_ref_set_head = Some(to_ref.into_externref_unchecked());
-         }
-+        Ok(to)
-+    }
- 
+-        }
+-
 -        self.worklist_insert(&to_ref)?;
 -        Ok(to_ref)
+-    }
+-
+-    /// Trace a grey object's outgoing edges, copying their referents into the
+-    /// new semi-space if necessary, and updating the object's references with
+-    /// their forwarded locations in the new semi-space.
+-    fn scan(
++            self.active_extern_ref_set_head = Some(to_ref.into_externref_unchecked());
++        }
++        Ok(to)
++    }
++
 +    /// Forward the reference stored at heap offset `field`, if it is one.
 +    #[inline(always)]
 +    fn scan_slot(&mut self, spaces: &RawSpaces, bump: &mut u32, field: u32) -> Result<()> {
@@ -1264,12 +1284,8 @@
 +            Some(r) => Ok(r),
 +            None => bail_bug!("invalid forwarded root"),
 +        }
-     }
- 
--    /// Trace a grey object's outgoing edges, copying their referents into the
--    /// new semi-space if necessary, and updating the object's references with
--    /// their forwarded locations in the new semi-space.
--    fn scan(
++    }
++
 +    /// Scan up to `budget` grey objects, the objects between `worklist_ptr`
 +    /// and the bump pointer, forwarding (copying) their referents. Returns
 +    /// whether grey objects remain.
@@ -1293,6 +1309,8 @@
 -
 -        let inline_info = self.index(copying_ref(gc_ref))?.inline_trace_info();
 -        let object_start = usize::try_from(index)?;
+-
+-        match inline_info {
 +    ) -> Result<bool> {
 +        let spaces = self.raw_spaces();
 +        let mut bump = self.bump_ptr();
@@ -1315,8 +1333,7 @@
 +        self.set_bump_ptr(bump);
 +        result
 +    }
- 
--        match inline_info {
++
 +    /// Scan the grey object at `at`; returns its size.
 +    #[inline(always)]
 +    fn scan_object(
@@ -1398,10 +1415,8 @@
              }
          }
 -        Ok(())
-+        Ok(size)
-     }
-+}
- 
+-    }
+-
 -    #[inline]
 -    fn scan_field(&mut self, object_start: usize, offset: u32) -> Result<()> {
 -        let offset = usize::try_from(offset)?;
@@ -1431,6 +1446,10 @@
 -            self.heap_slice_mut()[field_start..field_end].copy_from_slice(&new_raw);
 -        }
 -
++        Ok(size)
++    }
++}
++
 +/// A raw view of the GC heap for one collection increment: the memory's base
 +/// and length (which cannot change while the collector runs) and the space
 +/// bounds. Every read and write is bounds-checked against `len`.
@@ -1481,7 +1500,7 @@
 @@ -869,11 +873,11 @@
              );
          }
- 
+
 -        let object_size = size;
 -        *self.index_mut(copying_ref(&gc_ref))? = VMCopyingHeader {
 -            header,
@@ -1494,20 +1513,20 @@
 +        object.object_size = size;
          Ok(Ok(gc_ref))
      }
- 
+
 @@ -920,8 +924,8 @@
              Ok(gc_ref) => gc_ref,
          };
- 
+
 -        self.index_mut(gc_ref.as_typed_unchecked::<VMCopyingArrayHeader>())?
 -            .length = length;
 +        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
 +        self.raw_spaces().write_u32(at, length)?;
- 
+
          Ok(Ok(gc_ref.into_arrayref_unchecked()))
      }
-@@ -934,15 +938,117 @@
- 
+@@ -934,13 +938,115 @@
+
      fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
          debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
 -        Ok(self
@@ -1516,11 +1535,11 @@
 +        let at = arrayref.as_gc_ref().heap_index()?.get() + ARRAY_LENGTH_OFFSET;
 +        self.raw_spaces().read_u32(at)
      }
- 
+
      fn allocated_bytes(&self) -> usize {
          usize::try_from(self.bump_ptr() - self.active_space_start).unwrap()
-     }
- 
++    }
++
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        Some([
 +            (
@@ -1622,14 +1641,12 @@
 +        // Every live byte also needs room in the other semi-space. Match the
 +        // units used by alloc_raw's bytes_needed and the physical heap capacity.
 +        allocated_bytes.saturating_mul(2)
-+    }
-+
+     }
+
      fn gc<'a, 'b>(
-         &'a mut self,
-         roots: GcRootsIter<'a>,
 @@ -1003,9 +1109,11 @@
      }
- 
+
      #[inline]
 +    // `attach` and `replace_memory` check that the memory is not shared; with
 +    // the threads feature that check is a match on every heap access.
@@ -1660,7 +1677,13 @@
 -            let has_more = loop {
 -                if count >= OBJECTS_PER_INCREMENT {
 -                    break true;
--                }
++        let result = self
++            .heap
++            .scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)
++            .map(|has_more| {
++                if !has_more {
++                    self.phase = CopyingCollectionPhase::SweepExternRefs;
+                 }
 -                match self.heap.worklist_pop()? {
 -                    Some(gc_ref) => {
 -                        debug_assert!(self.heap.is_in_active_space(gc_ref.heap_index()?.get()));
@@ -1669,13 +1692,7 @@
 -                        count += 1;
 -                    }
 -                    None => break false,
-+        let result = self
-+            .heap
-+            .scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)
-+            .map(|has_more| {
-+                if !has_more {
-+                    self.phase = CopyingCollectionPhase::SweepExternRefs;
-                 }
+-                }
 -            };
 -            if !has_more {
 -                self.phase = CopyingCollectionPhase::SweepExternRefs;
@@ -1690,7 +1707,7 @@
          result
      }
 @@ -1218,9 +1312,13 @@
- 
+
      #[test]
      fn vm_copying_header_size_align() {
 -        assert_eq!(
@@ -1714,7 +1731,7 @@
 +            wasmtime_environ::copying::HEADER_SIZE,
          );
      }
- 
+
 @@ -1249,8 +1347,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
@@ -1729,7 +1746,7 @@
 +                >= wasmtime_environ::copying::FORWARDING_REF_OFFSET as usize + 4
          );
      }
- 
+
 --- a/src/runtime/vm/gc/gc_ref.rs
 +++ b/src/runtime/vm/gc/gc_ref.rs
 @@ -44,6 +44,7 @@
@@ -1782,14 +1799,15 @@
 +                store.gc_heap.reference_stored(self, offset);
 +                Ok(())
              }
- 
+
              Val::FuncRef(f) => {
 --- a/src/runtime/vm/gc/gc_runtime.rs
 +++ b/src/runtime/vm/gc/gc_runtime.rs
-@@ -365,6 +365,77 @@
+@@ -364,6 +364,77 @@
+     ///
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
- 
++
 +    /// Optional active/reserve semi-space offsets and capacities for diagnostics.
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        None
@@ -1860,14 +1878,13 @@
 +    /// collections (`Store::gc`), which are expected to find every
 +    /// unreachable object; collectors without partial collections ignore it.
 +    fn request_full_collection(&mut self) {}
-+
+
      /// Whether a GC should be performed before the next heap growth.
      ///
-     /// Some collectors (e.g. the copying collector) need to perform a GC before
 @@ -687,6 +758,16 @@
      index: usize,
  }
- 
+
 +impl GcRootsIter<'_> {
 +    /// Ferroscript: start over from the first root, for collectors that
 +    /// visit the roots twice (the mark-compact collector marks from them,
@@ -1880,13 +1897,15 @@
 +
  impl<'a> Iterator for GcRootsIter<'a> {
      type Item = GcRoot<'a>;
- 
+
 --- a/src/runtime/vm/gc.rs
 +++ b/src/runtime/vm/gc.rs
-@@ -135,6 +135,18 @@
+@@ -133,6 +133,18 @@
+     /// Get the current capacity (in bytes) of this GC heap.
+     pub fn gc_heap_capacity(&self) -> usize {
          self.gc_heap.heap_slice().len()
-     }
- 
++    }
++
 +    /// Capacity needed by the last live set, including collector reserves.
 +    pub fn last_post_gc_capacity_required(&self) -> usize {
 +        self.gc_heap
@@ -1897,11 +1916,9 @@
 +    /// with the collector's reserve (both semi-spaces for a copying heap).
 +    pub fn capacity_required_for_bytes(&self, bytes: usize) -> usize {
 +        self.gc_heap.capacity_required_for_live_bytes(bytes)
-+    }
-+
+     }
+
      /// Asynchronously perform garbage collection within this heap.
-     pub async fn gc(
-         &mut self,
 @@ -152,7 +164,7 @@
          let collection = self.gc_heap.gc(roots, &mut trace_state);
          collect_async(collection, asyncness, yield_fn).await?;
@@ -1916,7 +1933,7 @@
 @@ -427,6 +427,61 @@
          }
      }
- 
+
 +    /// Discard whole unused pages without changing the mapping or logical size.
 +    /// Returns bytes submitted for discard, not a measurement of resident pages.
 +    /// Raw/custom allocations and unsupported platforms are left untouched.
@@ -2002,12 +2019,26 @@
 +    let quick = quick && engine.ferroscript_has_quick_compiler();
 +    let compiler = engine.try_compiler_for(quick)?;
      let tunables = engine.tunables();
- 
+
      // First a `ModuleEnvironment` is created which records type information
-@@ -88,8 +91,13 @@
+@@ -85,11 +88,27 @@
+     )
+     .translate(parser, wasm)
+     .context("failed to parse WebAssembly module")?;
++    // Infer effects on the parsed core module; ordinary function validation
++    // must still succeed before exposing it. Instrumented code and DRC's reentrant
++    // drop barriers do not satisfy the operator-level proof.
++    if compiler.supports_non_collecting_calls() && tunables.ferroscript_non_collecting_calls && !tunables.consume_fuel && !tunables.debug_guest && !engine.config().wmemcheck
++        && matches!(tunables.collector, Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::MarkCompact | wasmtime_environ::Collector::Generational))
++    {
++        let effects = wasmtime_environ::non_collecting_functions(wasm)?;
++        for (index, function) in translation.module.functions.iter_mut() {
++            function.non_collecting = effects.get(index.as_u32() as usize).copied().unwrap_or(false);
++        }
++    }
      prepare_translation(engine, compiler, &mut translation, &mut types);
      let functions = mem::take(&mut translation.function_body_inputs);
- 
+
 -    let compile_inputs = CompileInputs::for_module(&types, &translation, functions);
 -    let unlinked_compile_outputs = compile_inputs.compile(engine, &types)?;
 +    let compile_inputs = CompileInputs::for_module(
@@ -2020,7 +2051,7 @@
      let PreLinkOutput {
          needs_gc_heap,
          compiled_funcs,
-@@ -115,6 +123,7 @@
+@@ -115,6 +134,7 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -2028,17 +2059,17 @@
          compiled_funcs,
          std::iter::once(translation).collect(),
          dwarf_package,
-@@ -186,7 +195,8 @@
+@@ -186,7 +206,8 @@
              (i, &*translation, functions)
          }),
      );
 -    let unlinked_compile_outputs = compile_inputs.compile(&engine, types.module_types_builder())?;
 +    let unlinked_compile_outputs =
 +        compile_inputs.compile(&engine, compiler, false, types.module_types_builder())?;
- 
+
      let PreLinkOutput {
          needs_gc_heap,
-@@ -214,6 +224,7 @@
+@@ -214,6 +235,7 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -2046,8 +2077,8 @@
          compiled_funcs,
          module_translations,
          None, // TODO: Support dwarf packages for components.
-@@ -277,6 +288,10 @@
- 
+@@ -277,6 +299,10 @@
+
      // Only present when `self.key` is a `FuncKey::DefinedWasmFunction(..)`.
      func_body: Option<wasmparser::FunctionBody<'a>>,
 +
@@ -2055,16 +2086,16 @@
 +    // `func_body` and `translation`), for a `FuncKey::DefinedWasmFunction`.
 +    validator: Option<wasmparser::FuncToValidate<wasmparser::ValidatorResources>>,
  }
- 
+
  /// Inputs to our inlining heuristics.
-@@ -309,11 +324,16 @@
+@@ -309,11 +335,16 @@
          types: &'a ModuleTypesBuilder,
          translation: &'a ModuleTranslation<'a>,
          functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
 +        host_entries_for_exports_only: bool,
      ) -> Self {
          let mut ret = CompileInputs { inputs: vec![] };
- 
+
          let module_index = StaticModuleIndex::from_u32(0);
 -        ret.collect_inputs_in_translations(types, [(module_index, translation, functions)]);
 +        ret.collect_inputs_in_translations(
@@ -2072,19 +2103,19 @@
 +            [(module_index, translation, functions)],
 +            host_entries_for_exports_only,
 +        );
- 
+
          ret
      }
-@@ -337,7 +357,7 @@
- 
+@@ -337,7 +368,7 @@
+
          let mut ret = CompileInputs { inputs: vec![] };
- 
+
 -        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations);
 +        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false);
          let tunables = engine.tunables();
- 
+
          for i in component
-@@ -370,6 +390,7 @@
+@@ -370,6 +401,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -2092,7 +2123,7 @@
                      })
                  });
              }
-@@ -400,6 +421,7 @@
+@@ -400,6 +432,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -2100,7 +2131,7 @@
                      })
                  });
              }
-@@ -430,6 +452,7 @@
+@@ -430,6 +463,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -2108,7 +2139,7 @@
                      })
                  });
              }
-@@ -478,8 +501,21 @@
+@@ -478,8 +512,21 @@
                  PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
              ),
          >,
@@ -2130,7 +2161,7 @@
              for (def_func_index, func_body_data) in functions {
                  self.push_input(move |compiler| {
                      let key = FuncKey::DefinedWasmFunction(module, def_func_index);
-@@ -506,6 +542,7 @@
+@@ -506,6 +553,7 @@
                      let data = func_body.get_binary_reader();
                      let offset = data.original_position();
                      let start_srcloc = FilePos::new(u32::try_from(offset).unwrap());
@@ -2138,14 +2169,14 @@
                      let function = compiler
                          .compile_function(translation, key, func_body_data, types, &symbol)
                          .with_context(|| format!("failed to compile: {symbol}"))?;
-@@ -517,11 +554,14 @@
+@@ -517,11 +565,14 @@
                          start_srcloc,
                          translation: Some(translation),
                          func_body: Some(func_body),
 +                        validator,
                      })
                  });
- 
+
                  let func_index = translation.module.func_index(def_func_index);
 -                if translation.module.functions[func_index].is_escaping() {
 +                if translation.module.functions[func_index].is_escaping()
@@ -2154,7 +2185,7 @@
                      self.push_input(move |compiler| {
                          let key = FuncKey::ArrayToWasmTrampoline(module, def_func_index);
                          let func_index = translation.module.func_index(def_func_index);
-@@ -540,6 +580,7 @@
+@@ -540,6 +591,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -2162,7 +2193,7 @@
                          })
                      });
                  }
-@@ -560,6 +601,7 @@
+@@ -560,6 +612,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -2170,7 +2201,7 @@
                          })
                      });
                  }
-@@ -588,6 +630,7 @@
+@@ -588,6 +641,7 @@
                      start_srcloc: FilePos::default(),
                      translation: None,
                      func_body: None,
@@ -2178,7 +2209,7 @@
                  })
              });
          }
-@@ -598,9 +641,10 @@
+@@ -598,9 +652,10 @@
      fn compile(
          self,
          engine: &Engine,
@@ -2187,12 +2218,12 @@
          types: &'a ModuleTypesBuilder,
      ) -> Result<UnlinkedCompileOutputs<'a>> {
 -        let compiler = engine.try_compiler()?;
- 
+
          if self.inputs.len() > 0 && cfg!(miri) {
              bail!(
-@@ -621,8 +665,8 @@
+@@ -621,8 +676,8 @@
          }
- 
+
          let mut raw_outputs = if let Some(inlining_compiler) = compiler.inlining_compiler() {
 -            if engine.tunables().inlining != Inlining::No {
 -                self.compile_with_inlining(engine, compiler, inlining_compiler)?
@@ -2201,16 +2232,16 @@
              } else {
                  // Inlining compiler but inlining is disabled: compile each
                  // input and immediately finish its output in parallel, skipping
-@@ -657,7 +701,7 @@
+@@ -657,7 +712,7 @@
          // wasmtime-builtin functions are necessary. If so those need to be
          // collected and then those trampolines additionally need to be
          // compiled.
 -        compile_required_builtins(engine, types, &mut raw_outputs)?;
 +        compile_required_builtins(engine, compiler, types, &mut raw_outputs)?;
- 
+
          // Sort the outputs by their `FuncKey` which enables deterministically
          // linking this output by function kind.
-@@ -672,11 +716,72 @@
+@@ -672,11 +727,72 @@
          engine: &Engine,
          compiler: &dyn Compiler,
          inlining_compiler: &dyn InliningCompiler,
@@ -2283,11 +2314,11 @@
 +            early.values().map(|early| early.as_ref().is_some_and(|(_, finished)| *finished)).collect();
 +        let dropped: PrimaryMap<OutputIndex, bool> =
 +            early.values().map(|early| early.as_ref().is_some_and(|(_, finished)| !*finished)).collect();
- 
+
          // A map from a `FuncKey` to its index in our unlinked outputs.
          //
-@@ -707,7 +812,10 @@
- 
+@@ -707,7 +823,10 @@
+
                  // Get this function's call graph edges as `FuncKey`s.
                  func_keys.clear();
 -                inlining_compiler.calls(&output.function, &mut func_keys)?;
@@ -2295,10 +2326,10 @@
 +                    Some((calls, _)) => func_keys.extend(calls.iter().copied()),
 +                    None => inlining_compiler.calls(&output.function, &mut func_keys)?,
 +                }
- 
+
                  // Translate each of those to keys to output indices, which is
                  // what we actually need.
-@@ -738,6 +846,7 @@
+@@ -738,6 +857,7 @@
              is_inlining_function(key)
          }));
          let mut layer_outputs = vec![];
@@ -2306,7 +2337,7 @@
          for layer in strata.layers() {
              // Temporarily take this layer's outputs out of our unlinked outputs
              // list so that we can mutate these outputs (by inlining callee
-@@ -745,15 +854,29 @@
+@@ -745,14 +865,28 @@
              // unlinked outputs list (finding the callee functions we will
              // inline).
              debug_assert!(layer_outputs.is_empty());
@@ -2314,7 +2345,7 @@
 +            debug_assert!(taken.is_empty());
 +            taken.extend(layer.iter().copied().filter(|f| !finished[*f]));
 +            layer_outputs.extend(taken.iter().map(|f| (outputs[*f].take().unwrap(), false)));
- 
+
              // Process this layer's members in parallel.
              engine.run_maybe_parallel_mut(
                  &mut layer_outputs,
@@ -2322,7 +2353,7 @@
 +                |(output, done): &mut (CompileOutput<'_>, bool)| {
                      log::trace!("processing inlining for {:?}", output.key);
                      debug_assert!(is_inlining_function(output.key));
- 
++
 +                    // Ferroscript: translate a dropped function again.
 +                    if output.function.code.is::<Dropped>() {
 +                        let data = FunctionBodyData {
@@ -2334,11 +2365,10 @@
 +                            .compile_function(output.translation.unwrap(), output.key, data, types, symbol)
 +                            .with_context(|| format!("failed to compile: {symbol}"))?;
 +                    }
-+
+
                      let caller_key = output.key;
                      let caller_needs_gc_heap =
-                         output.translation.is_some_and(|t| t.module.needs_gc_heap);
-@@ -764,6 +887,12 @@
+@@ -764,6 +898,12 @@
                      inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
                          log::trace!("  --> considering call to {callee_key:?}");
                          let callee_output_index: OutputIndex = key_to_output[&callee_key];
@@ -2348,10 +2378,10 @@
 +                        if finished[callee_output_index] || dropped[callee_output_index] {
 +                            return None;
 +                        }
- 
+
                          // NB: If the callee is not inside `outputs`, then it is
                          // in the same `Strata` layer as the caller (and
-@@ -796,24 +925,44 @@
+@@ -796,24 +936,44 @@
                          } else {
                              None
                          }
@@ -2373,7 +2403,7 @@
 +                    crate::error::Ok(())
                  },
              )?;
- 
+
 -            for (f, func) in layer.iter().zip(layer_outputs.drain(..)) {
 -                debug_assert!(outputs[*f].is_none());
 -                outputs[*f] = Some(func);
@@ -2383,7 +2413,7 @@
 +                finished[f] = done;
              }
          }
- 
+
          // Fan out in parallel again and finish compiling each function.
 -        engine.run_maybe_parallel(outputs.into(), |output| {
 +        let outputs: Vec<_> = outputs.into();
@@ -2406,10 +2436,10 @@
              Ok(output)
          })
      }
-@@ -938,8 +1087,31 @@
+@@ -938,8 +1098,31 @@
              return true;
          }
- 
+
 -        log::trace!("  --> inlining: did not find a reason we should not");
 -        true
 +        // Ferroscript: a combined caller/callee budget alone can duplicate
@@ -2439,9 +2469,9 @@
 +        features: validator.features,
      }
  }
- 
-@@ -994,10 +1166,10 @@
- 
+
+@@ -994,10 +1177,10 @@
+
  fn compile_required_builtins<'a>(
      engine: &Engine,
 +    compiler: &dyn Compiler,
@@ -2451,8 +2481,8 @@
 -    let compiler = engine.try_compiler()?;
      let mut builtins = HashSet::new();
      let mut new_inputs: Vec<CompileInput<'_>> = Vec::new();
- 
-@@ -1025,6 +1197,7 @@
+
+@@ -1025,6 +1208,7 @@
                  start_srcloc: FilePos::default(),
                  translation: None,
                  func_body: None,
@@ -2460,7 +2490,7 @@
              })
          })
      };
-@@ -1129,6 +1302,7 @@
+@@ -1129,6 +1313,7 @@
          self,
          mut obj: object::write::Object<'static>,
          engine: &'a Engine,
@@ -2468,7 +2498,7 @@
          compiled_funcs: Vec<(String, FuncKey, Box<dyn Any + Send + Sync>)>,
          translations: PrimaryMap<StaticModuleIndex, ModuleTranslation<'_>>,
          dwarf_package_bytes: Option<&[u8]>,
-@@ -1138,7 +1312,6 @@
+@@ -1138,7 +1323,6 @@
          // The result is a vector parallel to `compiled_funcs` where
          // `symbol_ids_and_locs[i]` is the symbol ID and function location of
          // `compiled_funcs[i]`.
@@ -2481,14 +2511,14 @@
 @@ -48,6 +48,9 @@
      dwarf_package_path: Option<Cow<'a, Path>>,
      unsafe_intrinsics_import: Option<String>,
- 
+
 +    /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
 +    pub(super) quick: bool,
 +
      /// A map from import name to the Wasm bytes of the associated compile-time
      /// builtin and its file path, if any.
      //
-@@ -79,11 +82,21 @@
+@@ -79,9 +82,19 @@
              dwarf_package: None,
              dwarf_package_path: None,
              unsafe_intrinsics_import: None,
@@ -2496,8 +2526,8 @@
              #[cfg(feature = "compile-time-builtins")]
              compile_time_builtins: HashMap::default(),
          }
-     }
- 
++    }
++
 +    /// Ferroscript: compile this module with the engine's quick compiler
 +    /// ([`Config::ferroscript_quick_compiler`](crate::Config::ferroscript_quick_compiler)),
 +    /// when it has one, and without inlining: for code compiled while a user
@@ -2505,13 +2535,11 @@
 +    pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
 +        self.quick = quick;
 +        self
-+    }
-+
+     }
+
      /// Configures the WebAssembly binary that is being compiled.
-     ///
-     /// The `wasm_bytes` parameter must be a binary WebAssembly file.
 @@ -811,8 +824,13 @@
- 
+
          let wasm = self.get_wasm()?;
          let dwarf_package = self.get_dwarf_package();
 -        let (v, _) =
@@ -2525,13 +2553,22 @@
 +        )?;
          Ok(v)
      }
- 
-@@ -859,6 +877,7 @@
+
+@@ -854,11 +872,16 @@
+             compiler.isa_flags().hash(hasher);
+         }
+
++        // Ferroscript's VM context and function-effect ABI also invalidate
++        // native caches independently of the upstream package version.
++        crate::engine::COMPILATION_ARTIFACT_VERSION.hash(hasher);
++
+         // Hash configuration state read for compilation
+         let config = self.0.config();
          self.0.tunables().hash(hasher);
          self.0.features().hash(hasher);
          config.wmemcheck.hash(hasher);
 +        config.host_entries_for_exports_only.hash(hasher);
- 
+
          // Catch accidental bugs of reusing across crate versions.
          config.module_version.hash(hasher);
 --- a/src/config.rs
@@ -2554,10 +2591,12 @@
              #[cfg(feature = "coredump")]
              coredump_on_trap: false,
              macos_use_mach_ports: !cfg!(miri),
-@@ -2248,6 +2252,44 @@
+@@ -2246,6 +2250,62 @@
+         }
+         self.module_version = strategy;
          Ok(self)
-     }
- 
++    }
++
 +    /// Ferroscript: compile the host entry (array-to-wasm trampoline) only of
 +    /// a module's exported functions.
 +    ///
@@ -2571,6 +2610,24 @@
 +    /// has no such stub. The default is `false`.
 +    pub fn ferroscript_host_entries_for_exports_only(&mut self, enable: bool) -> &mut Self {
 +        self.host_entries_for_exports_only = enable;
++        self
++    }
++
++    /// Infer bounded non-collecting callees and omit their GC safepoints.
++    /// Import requirements are checked against actual linked functions.
++    /// Enabled by default for the copying, mark-compact and generational
++    /// collectors, without fuel, debugging or wmemcheck instrumentation.
++    /// Disabling this restores ordinary safepoints and entry epoch checks.
++    pub fn ferroscript_non_collecting_calls(&mut self, enable: bool) -> &mut Self {
++        self.tunables.ferroscript_non_collecting_calls = Some(enable);
++        self
++    }
++
++    /// Limit GC spill elision at non-collecting calls to this many live GC
++    /// references. Higher pressure keeps ordinary spill placement. Default: 8.
++    /// Use `u32::MAX` to elide at every proven call.
++    pub fn ferroscript_non_collecting_max_live(&mut self, max: u32) -> &mut Self {
++        self.tunables.ferroscript_non_collecting_max_live = Some(max);
 +        self
 +    }
 +
@@ -2594,12 +2651,10 @@
 +    ) -> &mut Self {
 +        self.quick_compiler = settings;
 +        self
-+    }
-+
+     }
+
      /// Configure whether wasmtime should compile a module using multiple
-     /// threads.
-     ///
-@@ -2818,6 +2860,8 @@
+@@ -2818,6 +2878,8 @@
                      Collector::DeferredReferenceCounting => EnvCollector::DeferredReferenceCounting,
                      Collector::Null => EnvCollector::Null,
                      Collector::Copying => EnvCollector::Copying,
@@ -2608,10 +2663,10 @@
                      Collector::Auto => unreachable!(),
                  })
              }
-@@ -2991,6 +3035,20 @@
+@@ -2991,6 +3053,20 @@
                  #[cfg(not(feature = "gc-copying"))]
                  Collector::Copying => unreachable!(),
- 
+
 +                #[cfg(feature = "gc-copying")]
 +                Collector::MarkCompact => {
 +                    try_new::<Arc<_>>(crate::runtime::vm::MarkCompactCollector::default())? as _
@@ -2629,10 +2684,12 @@
                  Collector::Auto => unreachable!(),
              }))
          }
-@@ -3162,6 +3220,41 @@
+@@ -3160,6 +3236,41 @@
+         compiler.wmemcheck(self.compiler_config_mut().wmemcheck);
+
          Ok((self, compiler.build()?))
-     }
- 
++    }
++
 +    /// Ferroscript: the quick compiler (`Config::ferroscript_quick_compiler`)
 +    /// of an engine whose compiler `build_compiler` returned with this
 +    /// configuration and these tunables, or `None`.
@@ -2666,12 +2723,10 @@
 +            "the quick compiler's tunables differ from the engine's"
 +        );
 +        Ok(Some(compiler))
-+    }
-+
+     }
+
      /// Internal setting for whether adapter modules for components will have
-     /// extra WebAssembly instructions inserted performing more debug checks
-     /// then are necessary.
-@@ -3693,6 +3786,30 @@
+@@ -3693,6 +3804,30 @@
      /// Note that this collector is still under construction and is not yet
      /// functional.
      Copying,
@@ -2700,28 +2755,28 @@
 +    /// feature.
 +    Generational,
  }
- 
+
  impl Default for Collector {
-@@ -3747,6 +3864,14 @@
-                  the `gc-copying` feature was not enabled at compile time",
-             ),
- 
+@@ -3744,6 +3879,14 @@
+             #[cfg(not(feature = "gc-copying"))]
+             Some(Collector::Copying) => bail!(
+                 "cannot create an engine using the copying collector because \
++                 the `gc-copying` feature was not enabled at compile time",
++            ),
++
 +            #[cfg(feature = "gc-copying")]
 +            Some(c @ (Collector::MarkCompact | Collector::Generational)) => Ok(c),
 +            #[cfg(not(feature = "gc-copying"))]
 +            Some(Collector::MarkCompact | Collector::Generational) => bail!(
 +                "cannot create an engine using the mark-compact collector because \
-+                 the `gc-copying` feature was not enabled at compile time",
-+            ),
-+
-             Some(Collector::Auto) => unreachable!(),
- 
-             None => bail!(
+                  the `gc-copying` feature was not enabled at compile time",
+             ),
+
 --- a/src/runtime/code.rs
 +++ b/src/runtime/code.rs
 @@ -324,6 +324,21 @@
  }
- 
+
  impl StoreCode {
 +    /// Whether this engine requires a store-specific copy of executable code.
 +    /// Keep code selection for existing instances tied to allocation's policy.
@@ -2750,10 +2805,10 @@
              // TODO(#12104): we should be able to clone only `.text`;
              // this clones the whole image.
              let mut private_copy = engine_code.original_code.deep_clone(engine)?;
-@@ -401,13 +416,20 @@
+@@ -401,12 +416,19 @@
      }
  }
- 
+
 -/// A wrapper for a Module together with a StoreCode. Allows fetching
 -/// code pointers, ready to call.
 +/// A wrapper for a Module together with its selected code memory. Allows
@@ -2761,19 +2816,19 @@
  pub struct ModuleWithCode<'a> {
      module: &'a Module,
 -    store_code: &'a StoreCode,
+-}
 +    code_memory: &'a CodeMemory,
- }
- 
++}
++
 +// Keep this transient view (and its nullable return value) at the original
 +// two-pointer layout rather than returning a three-word module/text-slice pair.
 +const _: () = {
 +    assert!(core::mem::size_of::<ModuleWithCode<'_>>() == 2 * core::mem::size_of::<usize>());
 +    assert!(core::mem::size_of::<Option<ModuleWithCode<'_>>>() == 2 * core::mem::size_of::<usize>());
 +};
-+
+
  impl<'a> ModuleWithCode<'a> {
      /// Find the StoreCode in a given store for a module and wrap it
-     /// up with that module, ready to compute code pointers.
 @@ -416,11 +438,39 @@
          module: &'a Module,
      ) -> Option<ModuleWithCode<'a>> {
@@ -2781,7 +2836,7 @@
 -        Some(ModuleWithCode { module, store_code })
 +        Some(Self::from_raw(module, store_code))
      }
- 
+
      pub(crate) fn from_raw(module: &'a Module, store_code: &'a StoreCode) -> ModuleWithCode<'a> {
 -        ModuleWithCode { module, store_code }
 +        ModuleWithCode {
@@ -2814,13 +2869,15 @@
 +        );
 +        Some(ModuleWithCode { module, code_memory })
      }
- 
+
      /// Provide the Module wrapped in this tuple.
 @@ -433,6 +483,13 @@
      #[inline]
      pub fn function(&self, key: FuncKey) -> &[u8] {
          let range = self.module.compiled_module().function_range(key);
 -        &self.store_code.text()[range]
+-    }
+-}
 +        &self.code_memory.text()[range]
 +    }
 +
@@ -2829,14 +2886,16 @@
 +    pub fn try_function(&self, key: FuncKey) -> Option<&[u8]> {
 +        let range = self.module.compiled_module().try_function_range(key)?;
 +        Some(&self.code_memory.text()[range])
-     }
- }
++    }
++}
 --- a/src/runtime/instantiate.rs
 +++ b/src/runtime/instantiate.rs
-@@ -131,6 +131,15 @@
+@@ -129,6 +129,15 @@
+         let start = usize::try_from(loc.start).unwrap();
+         let end = usize::try_from(loc.start + loc.length).unwrap();
          start..end
-     }
- 
++    }
++
 +    /// `function_range`, for a key that may have no compiled function.
 +    #[inline]
 +    pub fn try_function_range(&self, key: FuncKey) -> Option<Range<usize>> {
@@ -2844,11 +2903,9 @@
 +        let start = usize::try_from(loc.start).unwrap();
 +        let end = usize::try_from(loc.start + loc.length).unwrap();
 +        Some(start..end)
-+    }
-+
+     }
+
      /// Get the Wasm-to-array trampoline for the given signature, as a
-     /// range in the text segment.
-     ///
 --- a/src/runtime/vm/instance.rs
 +++ b/src/runtime/vm/instance.rs
 @@ -19,6 +19,7 @@
@@ -2862,7 +2919,7 @@
 @@ -416,6 +417,13 @@
          self.runtime_info.offsets()
      }
- 
+
 +    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
 +    /// the `VMFuncRef`s of its functions.
 +    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
@@ -2876,7 +2933,7 @@
 @@ -946,15 +954,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
- 
+
 -        let module_with_code = ModuleWithCode::in_store(
 +        let module_with_code = ModuleWithCode::for_instance(
              registry,
@@ -2884,7 +2941,7 @@
                  .expect("funcref impossible in fake module"),
          )
          .expect("module not in store");
- 
+
 -        let array_call =
 -            VmPtr::from(NonNull::from(module_with_code.function(array_to_wasm_key)).cast());
 +        // Ferroscript: a module compiled with
@@ -2898,10 +2955,32 @@
 +                    .cast::<VMArrayCallFunction>(),
 +            ),
 +        };
- 
+
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -1887,3 +1904,18 @@
+@@ -967,6 +984,13 @@
+             .unwrap(),
+         ));
+
++        let non_collecting = match wasm_key {
++            FuncKey::DefinedWasmFunction(_, index) => {
++                let module = self.env_module();
++                u32::from(module.functions[module.func_index(index)].non_collecting)
++            }
++            _ => 0,
++        };
+         let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
+
+         // SAFETY: the offset calculated here should be correct with
+@@ -981,6 +1005,7 @@
+                 wasm_call,
+                 vmctx,
+                 type_index,
++                non_collecting,
+             });
+         }
+
+@@ -1887,3 +1912,18 @@
          &mut self.elements
      }
  }
@@ -2922,7 +3001,15 @@
 +}
 --- a/src/engine.rs
 +++ b/src/engine.rs
-@@ -70,6 +70,9 @@
+@@ -18,6 +18,7 @@
+ use wasmtime_environ::{FlagValue, ObjectKind, TripleExt, Tunables};
+
+ mod serialization;
++pub(crate) const COMPILATION_ARTIFACT_VERSION: u8 = serialization::VERSION;
+
+ /// An `Engine` which is a global context for compilation and management of wasm
+ /// modules.
+@@ -70,6 +71,9 @@
      tunables: Tunables,
      #[cfg(any(feature = "cranelift", feature = "winch"))]
      compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
@@ -2932,7 +3019,7 @@
      #[cfg(feature = "runtime")]
      allocator: Box<dyn crate::runtime::vm::InstanceAllocator + Send + Sync>,
      #[cfg(feature = "runtime")]
-@@ -147,6 +150,12 @@
+@@ -147,6 +151,12 @@
          } else {
              (config.clone(), None)
          };
@@ -2944,8 +3031,8 @@
 +        };
          #[cfg(not(any(feature = "cranelift", feature = "winch")))]
          let _ = &mut tunables;
- 
-@@ -159,6 +168,8 @@
+
+@@ -159,6 +169,8 @@
              inner: try_new::<Arc<_>>(EngineInner {
                  #[cfg(any(feature = "cranelift", feature = "winch"))]
                  compiler,
@@ -2954,10 +3041,10 @@
                  #[cfg(feature = "runtime")]
                  allocator: {
                      let allocator = config.build_allocator(&tunables)?;
-@@ -701,6 +712,31 @@
+@@ -701,6 +713,31 @@
              .ok_or_else(|| format_err!("Engine was not configured with a compiler"))
      }
- 
+
 +    /// Ferroscript: the compiler for a module, its quick one when `quick`
 +    /// and the engine has one (`Config::ferroscript_quick_compiler`).
 +    pub(crate) fn try_compiler_for(&self, quick: bool) -> Result<&dyn wasmtime_environ::Compiler> {
@@ -3021,7 +3108,7 @@
                              } else {
 @@ -121,13 +124,20 @@
          );
- 
+
          let custom_alignment = self.custom_alignment();
 -        let (code, info_and_types) = self.compile_cached(
 +        // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
@@ -3044,29 +3131,45 @@
 +        let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;
          Module::from_parts(self.engine, code, info_and_types)
      }
- 
+
 --- a/src/engine/serialization.rs
 +++ b/src/engine/serialization.rs
-@@ -36,6 +36,19 @@
+@@ -36,7 +36,22 @@
  use serde_derive::{Deserialize, Serialize};
  use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, obj};
- 
+
+-const VERSION: u8 = 0;
 +/// Ferroscript: compiled code embeds the copying collector's object layout
 +/// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
 +/// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
 +/// the other layout must not load, so it has its own version byte.
++/// Versions 2/3 also require the non-collecting function flags and Store context
++/// depth field. Reject earlier ABIs before decoding their serialized metadata.
 +#[cfg(feature = "gc-copying")]
-+const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
++pub(crate) const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
 +    && wasmtime_environ::copying::ALIGN == 16
 +{
-+    0
++    2
 +} else {
-+    1
++    3
 +};
 +#[cfg(not(feature = "gc-copying"))]
- const VERSION: u8 = 0;
- 
++pub(crate) const VERSION: u8 = 2;
+
  /// Verifies that the serialized engine in `mmap` is compatible with the
+ /// `engine` provided.
+@@ -349,6 +364,11 @@
+             // Only affects cold-block layout; a compiled artifact loads into an
+             // engine configured either way.
+             branch_hinting: _,
++
++            // Effects are checked in the compiled module's own metadata; both
++            // forms are safe to load. Compilation caches still hash this knob.
++            ferroscript_non_collecting_calls: _,
++            ferroscript_non_collecting_max_live: _,
+         } = self.tunables;
+
+         Self::check_collector(collector, other.collector)?;
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -555,3 +555,7 @@
@@ -3082,7 +3185,7 @@
 @@ -589,6 +589,15 @@
      }
  }
- 
+
 +impl Borrow<[WasmSubType]> for RecGroupEntry {
 +    #[inline]
 +    fn borrow(&self) -> &[WasmSubType] {
@@ -3097,7 +3200,7 @@
      ///
 @@ -796,11 +805,19 @@
          trace_info.reserve(types.wasm_types().len())?;
- 
+
          for (_rec_group_index, module_group) in types.rec_groups() {
 +            let original_singleton = (iter_entity_range(module_group.clone()).len() == 1)
 +                .then(|| &types[module_group.start]);
@@ -3113,7 +3216,7 @@
 +                        .try_collect()
 +                },
              )?;
- 
+
              // Update the module-to-engine map with this rec group's
 @@ -847,8 +864,14 @@
      ///   group. This is used to determine which type references inside this rec
@@ -3144,7 +3247,7 @@
          log::trace!("registering rec group of length {}", types.len());
          debug_assert_eq!(iter_entity_range(range.clone()).len(), types.len());
 +        debug_assert!(original_singleton.is_none() || types.len() == 1);
- 
+
          // We need two different canonicalization of this rec group: one for
          // hash-consing and another for runtime usage within this
          // engine. However, we only need the latter if this is a new rec group
@@ -3208,7 +3311,7 @@
 +            Key::Singleton(ty) => core::slice::from_ref(ty),
 +            Key::Multiple(types) => types,
          };
- 
+
          // Any references in the hash-consing key to types outside of this rec
          // group may only be to fully-registered types.
          if cfg!(debug_assertions) {
@@ -3220,7 +3323,7 @@
 +                    .unwrap();
 +            }
          }
- 
+
          // If we've already registered this rec group before, reuse it.
 -        if let Some(entry) = self.hash_consing_map.get(&hash_consing_key) {
 +        if let Some(entry) = self.hash_consing_map.get(key_types) {
@@ -3249,31 +3352,31 @@
 @@ -1465,7 +1524,9 @@
          let range = ModuleInternedTypeIndex::from_bits(u32::MAX - 1)
              ..ModuleInternedTypeIndex::from_bits(u32::MAX);
- 
+
 -        self.register_rec_group(gc_runtime, &map, range, iter::once(Ok(ty)))
 +        self.register_rec_group(gc_runtime, &map, range.clone(), None, iter::once(ty.try_clone()), || {
 +            iter::once(Ok((range.start, ty))).try_collect()
 +        })
      }
- 
+
      /// Unregister all of a type collection's rec groups.
 --- a/src/runtime/vm/gc/enabled.rs
 +++ b/src/runtime/vm/gc/enabled.rs
-@@ -29,6 +29,13 @@
+@@ -28,6 +28,13 @@
+ mod copying;
  #[cfg(feature = "gc-copying")]
  pub use copying::*;
- 
++
 +// Ferroscript: the mark-compact collector shares the copying collector's
 +// object layout and compiled code, so it comes with the same feature.
 +#[cfg(feature = "gc-copying")]
 +mod mark_compact;
 +#[cfg(feature = "gc-copying")]
 +pub use mark_compact::*;
-+
+
  /// A hasher that doesn't hash, for use in the trace-info hash map, where we are
  /// just using scalar keys and aren't overly concerned with collision-based DoS.
- #[derive(Default)]
---- a/src/runtime/vm/gc/enabled/mark_compact.rs
+--- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
 @@ -0,0 +1,2271 @@
 +//! The mark-compact collector (Ferroscript).
@@ -5550,12 +5653,19 @@
 --- a/src/runtime/externals/global.rs
 +++ b/src/runtime/externals/global.rs
 @@ -308,16 +308,41 @@
- 
+
      #[cfg(feature = "gc")]
      pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
 -        if let Some(ref_ty) = self._ty(store).content().as_ref() {
 -            if !ref_ty.is_vmgcref_type_and_points_to_object() {
 -                return;
+-            }
+-
+-            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
+-                unsafe {
+-                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
+-                }
+-            }
 +        // Ferroscript: decide from the module's Wasm type. Building the public
 +        // `GlobalType` (`_ty`) registers and roots the global's type, which
 +        // cost every collection that much per global. A global of a bottom
@@ -5570,14 +5680,10 @@
 +        if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
 +            unsafe {
 +                gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
-             }
++            }
 +        }
 +    }
- 
--            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
--                unsafe {
--                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
--                }
++
 +    /// Ferroscript: the address of the `VMFuncRef` a function-reference
 +    /// global holds, or `None` for a null or non-function global.
 +    pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
@@ -5585,7 +5691,7 @@
 +            ValType::Ref(ref_ty) if ref_ty.heap_type().top() == crate::HeapTopType::Func => {
 +                let address = unsafe { self.definition(store).as_ref().as_func_ref() } as usize;
 +                (address != 0).then_some(address)
-             }
++            }
 +            _ => None,
 +        }
 +    }
@@ -5597,7 +5703,7 @@
 +            _ => None,
          }
      }
- 
+
 --- a/src/runtime/store/async_.rs
 +++ b/src/runtime/store/async_.rs
 @@ -155,6 +155,12 @@
@@ -5618,7 +5724,7 @@
 @@ -86,6 +86,8 @@
      }
  }
- 
+
 +#[cfg(feature = "gc")]
 +pub mod ferroscript;
  pub use bug::WasmtimeBug;
@@ -5629,7 +5735,7 @@
 @@ -515,6 +515,24 @@
          }
      }
- 
+
 +    /// Ferroscript: this function-reference table's elements, or `None` for
 +    /// a table of another element type. Elements that a lazily initialized
 +    /// table has not initialized yet are not materialized.
@@ -5653,10 +5759,12 @@
      }
 --- a/src/runtime/module/registry.rs
 +++ b/src/runtime/module/registry.rs
-@@ -225,6 +225,33 @@
+@@ -223,6 +223,33 @@
+     #[cfg(any(feature = "coredump", feature = "debug", feature = "gc"))]
+     pub fn all_modules(&self) -> impl Iterator<Item = (RegisteredModuleId, &'_ Module)> + '_ {
          self.modules.iter()
-     }
- 
++    }
++
 +    /// Ferroscript: forget the module `id`, and its code once no other
 +    /// registered module shares it. The caller guarantees that nothing in
 +    /// the store refers to the module's code or instances any more
@@ -5682,29 +5790,27 @@
 +            self.loaded_code.remove(store_code_pc);
 +            self.store_code.remove(key);
 +        }
-+    }
-+
+     }
+
      /// Registers a new module with the registry.
-     ///
-     /// Returns an error if `module` was not compiled by `engine`.
 --- a/src/runtime/store.rs
 +++ b/src/runtime/store.rs
 @@ -126,6 +126,8 @@
- 
+
  #[cfg(feature = "gc")]
  mod gc;
 +#[cfg(feature = "gc")]
 +mod release;
  #[cfg(not(feature = "gc"))]
  mod gc_disabled;
- 
+
 @@ -469,6 +471,8 @@
      continuations: Vec<Box<VMContRef>>,
- 
+
      instances: TryPrimaryMap<InstanceId, StoreInstance>,
 +    /// Ferroscript: slots of released instances, which new instances reuse.
 +    released_instances: TryVec<InstanceId>,
- 
+
      signal_handler: Option<SignalHandler>,
      modules: ModuleRegistry,
 @@ -693,6 +697,11 @@
@@ -5717,7 +5823,7 @@
 +    /// dummy) until a new instance reuses the slot.
 +    Released,
  }
- 
+
  impl<T> Store<T> {
 @@ -731,6 +740,7 @@
              #[cfg(feature = "stack-switching")]
@@ -5748,19 +5854,19 @@
 @@ -2196,7 +2206,10 @@
      ) -> Result<InstanceId> {
          self.instances.reserve(1)?;
- 
+
 -        let id = self.instances.next_key();
 +        // Ferroscript: a released instance's slot is reused before the map
 +        // grows (`release_instances`).
 +        let reuse = self.released_instances.last().copied();
 +        let id = reuse.unwrap_or_else(|| self.instances.next_key());
- 
+
          let allocator = match kind {
              AllocateInstanceKind::Module(_) => self.engine().allocator(),
 @@ -2216,31 +2229,47 @@
                  .await?
          };
- 
+
 -        let actual = match kind {
 +        let instance = match kind {
              AllocateInstanceKind::Module(module_id) => {
@@ -5794,7 +5900,7 @@
 +                    handle,
 +                    kind: StoreInstanceKind::Dummy,
 +                }
-+            }
+             }
 +        };
 +
 +        let actual = match reuse {
@@ -5810,18 +5916,20 @@
 +                    ondemand.deallocate_module(&mut placeholder.handle);
 +                }
 +                reused
-             }
++            }
 +            None => self
 +                .instances
 +                .push(instance)
 +                .expect("capacity was reserved above"),
          };
- 
+
          // double-check we didn't accidentally allocate two instances and our
-@@ -2250,6 +2279,33 @@
+@@ -2248,6 +2277,33 @@
+         assert_eq!(id, actual);
+
          Ok(id)
-     }
- 
++    }
++
 +    /// Ferroscript: an instance of the empty module for slot `id`, which
 +    /// `release_instances` puts in place of a released instance.
 +    #[cfg(feature = "gc")]
@@ -5847,11 +5955,9 @@
 +            handle,
 +            kind: StoreInstanceKind::Released,
 +        })
-+    }
-+
+     }
+
      #[cfg(target_has_atomic = "64")]
-     pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
-         // Set a new deadline based on the "epoch deadline delta".
 @@ -2478,7 +2534,7 @@
              for (id, instance) in self.instances.iter_mut() {
                  log::trace!("store {store_id:?} is deallocating {id:?}");
@@ -5863,10 +5969,11 @@
                  allocator.deallocate_module(&mut instance.handle);
 --- a/src/runtime/store/func_refs.rs
 +++ b/src/runtime/store/func_refs.rs
-@@ -25,6 +25,14 @@
+@@ -24,6 +24,14 @@
+     /// Pointers into `self.bump` for entries that need `wasm_call` field filled
      /// in.
      with_holes: TryVec<SendSyncPtr<VMFuncRef>>,
- 
++
 +    /// Ferroscript: pointers into `self.bump` for entries whose `wasm_call`
 +    /// was filled in from a registered module's trampolines, so that a module
 +    /// whose code they point into is not unregistered while they do.
@@ -5874,10 +5981,9 @@
 +
 +    /// Ferroscript: `filled` missed an entry (an allocation failed).
 +    filled_incomplete: bool,
-+
+
      /// General-purpose storage of "function things" that need to live as long
      /// as the entire store.
-     storage: TryVec<Storage>,
 @@ -104,14 +112,34 @@
          let unpatched = SendSyncPtr::from(func_ref);
          if has_hole {
@@ -5887,7 +5993,7 @@
          }
          Ok(unpatched.as_non_null())
      }
- 
+
      /// Patch any `VMFuncRef::wasm_call`s that need filling in.
      pub fn fill(&mut self, modules: &ModuleRegistry) {
 -        self.with_holes
@@ -5913,14 +6019,14 @@
 +                    .is_some_and(|call| text.contains(&(call.as_ptr() as usize)))
 +            })
      }
- 
+
      /// Reserves `amt` space for extra items in "storage" for this store.
 --- a/src/runtime/vm/gc/func_ref.rs
 +++ b/src/runtime/vm/gc/func_ref.rs
 @@ -63,6 +63,15 @@
          })
      }
- 
+
 +    /// Ferroscript: the addresses of every `VMFuncRef` this table has
 +    /// interned. Entries are never removed, so this is every function
 +    /// reference the GC heap has ever held.
@@ -5933,7 +6039,7 @@
      /// Get the `VMFuncRef` associated with the given ID.
      ///
      /// Checks that the `VMFuncRef` is a subtype of the expected type.
---- a/src/runtime/ferroscript.rs
+--- /dev/null
 +++ b/src/runtime/ferroscript.rs
 @@ -0,0 +1,65 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
@@ -6001,7 +6107,7 @@
 +) -> Result<usize> {
 +    store.as_context_mut().0.ferroscript_clear_struct_globals(instance, ty)
 +}
---- a/src/runtime/store/release.rs
+--- /dev/null
 +++ b/src/runtime/store/release.rs
 @@ -0,0 +1,327 @@
 +//! Ferroscript: releasing instances before their store is dropped, and the
@@ -6331,3 +6437,158 @@
 +        Ok(candidates.iter().map(|c| !c.keep).collect())
 +    }
 +}
+--- a/src/runtime/instance.rs
++++ b/src/runtime/instance.rs
+@@ -224,6 +224,14 @@
+             cx.definition(ty, &item)
+         })?;
+
++        let mut function_index = 0;
++        for import in imports {
++            if let Extern::Func(function) = import {
++                check_non_collecting_import(store, module, function_index, function)?;
++                function_index += 1;
++            }
++        }
++
+         // When pushing functions into `OwnedImports` it's required that their
+         // `wasm_call` fields are all filled out. This `module` is guaranteed
+         // to have any trampolines necessary for functions so register the
+@@ -298,6 +306,16 @@
+     ) -> Result<(Instance, bool)> {
+         if !Engine::same(store.engine(), module.engine()) {
+             bail!("cross-`Engine` instantiation is not currently supported");
++        }
++        // An annotation is an import requirement, never an assertion trusted
++        // from the input binary. Check even InstancePre's fast path, before
++        // allocating an instance or executing its start function.
++        for (index, import) in imports.functions.iter().enumerate() {
++            if module.env_module().functions[FuncIndex::from_u32(index as u32)].non_collecting
++                && import.non_collecting == 0
++            {
++                bail!("function import {index} requires a proven non-collecting callee");
++            }
+         }
+         store.bump_resource_counts(module)?;
+
+@@ -969,6 +987,27 @@
+     func_refs: &Arc<TryVec<VMFuncRef>>,
+     asyncness: Asyncness,
+ ) -> Result<OwnedImports> {
++    let mut function_index = 0;
++    for item in items.iter() {
++        match item {
++            Definition::HostFunc(_) => {
++                if module.env_module().functions[FuncIndex::from_u32(function_index)].non_collecting {
++                    bail!("function import {function_index} requires a proven non-collecting callee");
++                }
++                function_index += 1;
++            }
++            Definition::Extern { item, .. } => {
++                if !item.comes_from_same_store(store) {
++                    bail!("cross-`Store` instantiation is not currently supported");
++                }
++                if let Extern::Func(function) = item {
++                    check_non_collecting_import(store, module, function_index, function)?;
++                    function_index += 1;
++                }
++            }
++        }
++    }
++
+     // Register this module and use it to fill out any funcref wasm_call holes
+     // we can. For more comments on this see `typecheck_externs`.
+     let (modules, engine, breakpoints) = store.modules_and_engine_and_breakpoints_mut();
+@@ -1101,3 +1140,15 @@
+     }
+     Ok(())
+ }
++
++// Must run while borrowing the owning Store and after ordinary import type
++// validation. Never dereference a Func stored in a Linker without that borrow:
++// its original store may already have been dropped.
++fn check_non_collecting_import(store: &StoreOpaque, module: &Module, index: u32, function: &crate::Func) -> Result<()> {
++    if module.env_module().functions[FuncIndex::from_u32(index)].non_collecting {
++        // The store ownership and lifetime were checked by the caller.
++        let effect = unsafe { function.vm_func_ref(store).as_ref().non_collecting };
++        if effect == 0 { bail!("function import {index} requires a proven non-collecting callee"); }
++    }
++    Ok(())
++}
+--- a/src/runtime/module.rs
++++ b/src/runtime/module.rs
+@@ -192,6 +192,14 @@
+ }
+
+ impl Module {
++    /// Ferroscript: infer bounded non-collecting function bodies. An import
++    /// effect in the binary is a requirement checked during instantiation.
++    /// Code generation independently repeats this analysis after validation.
++    #[cfg(any(feature = "cranelift", feature = "winch"))]
++    pub fn ferroscript_non_collecting_functions(wasm: &[u8]) -> Result<Vec<bool>> {
++        wasmtime_environ::non_collecting_functions(wasm)
++    }
++
+     /// Creates a new WebAssembly `Module` from the given in-memory `bytes`.
+     ///
+     /// The `bytes` provided must be in one of the following formats:
+--- a/src/runtime/vm/component.rs
++++ b/src/runtime/vm/component.rs
+@@ -621,6 +621,7 @@
+                 wasm_call: Some(wasm_call.into()),
+                 array_call: array_call.into(),
+                 type_index,
++                non_collecting: 0,
+                 vmctx: vmctx.into(),
+             };
+         }
+@@ -642,6 +643,7 @@
+                 wasm_call: Some(wasm_call.into()),
+                 array_call: array_call.into(),
+                 type_index,
++                non_collecting: 0,
+                 vmctx: vmctx.into(),
+             };
+         }
+--- a/src/runtime/vm/traphandlers.rs
++++ b/src/runtime/vm/traphandlers.rs
+@@ -463,6 +463,10 @@
+     F: FnMut(NonNull<VMContext>, Option<InterpreterRef<'_>>) -> bool,
+ {
+     let caller = store.0.default_caller();
++    // A trap abandons generated-code normal returns. Restore this debug
++    // guard at the host boundary, including nested entries and panic unwinds.
++    #[cfg(debug_assertions)]
++    let non_collecting_depth = *store.0.vm_store_context_mut().non_collecting_depth.get_mut();
+
+     let result = CallThreadState::new(store.0, old_state).with(|_cx| match store.0.executor() {
+         ExecutorRef::Interpreter(r) => closure(caller, Some(r)),
+@@ -470,6 +474,8 @@
+         ExecutorRef::Native => closure(caller, None),
+     });
+
++    #[cfg(debug_assertions)]
++    { *store.0.vm_store_context_mut().non_collecting_depth.get_mut() = non_collecting_depth; }
+     match result {
+         Ok(x) => Ok(x),
+         Err(UnwindReason::Trap(reason)) => Err(crate::trap::from_runtime_box(store.0, reason?)),
+--- a/src/runtime/vm/vmcontext.rs
++++ b/src/runtime/vm/vmcontext.rs
+@@ -822,6 +822,7 @@
+     fn default() -> VMStoreContext {
+         VMStoreContext {
+             fuel_consumed: UnsafeCell::new(0),
++            non_collecting_depth: UnsafeCell::new(0),
+             epoch_deadline: UnsafeCell::new(0),
+             execution_version: 0,
+             stack_limit: UnsafeCell::new(usize::MAX),
+--- a/src/runtime/vm/vmcontext/vm_host_func_context.rs
++++ b/src/runtime/vm/vmcontext/vm_host_func_context.rs
+@@ -41,6 +41,7 @@
+             func_ref: VMFuncRef {
+                 array_call: NonNull::new(host_func as *mut u8).unwrap().cast().into(),
+                 type_index,
++                non_collecting: 0,
+                 wasm_call: None,
+                 vmctx: NonNull::dangling().into(),
+             },

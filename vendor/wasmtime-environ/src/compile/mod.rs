@@ -228,6 +228,11 @@ pub struct CompiledFunctionBody {
 ///           +--------+
 /// ```
 pub trait Compiler: Send + Sync {
+    /// Whether this backend honors bounded non-collecting effects, including
+    /// omitting entry epoch checks in those helpers. Unpatched backends must
+    /// never advertise the effect on their exported functions.
+    fn supports_non_collecting_calls(&self) -> bool { false }
+
     /// Get this compiler's inliner.
     ///
     /// Consumers of this trait **must** check for when when this method returns
