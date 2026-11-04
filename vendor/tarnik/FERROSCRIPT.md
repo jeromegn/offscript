@@ -14,3 +14,7 @@ Local changes:
 - Lower `!=` between references to `ref.eq` followed by `i32.eqz`. It was
   lowered to `ref.eq` alone, so every such comparison in the runtime tested
   equality (`tests/reference_comparisons.rs`).
+
+- Quote shared `tarnik_ast::Name` operands and declaration names as string
+  literals, using the AST's host-only `tokens` feature; construct concrete
+  names directly without intermediate owned Strings.
