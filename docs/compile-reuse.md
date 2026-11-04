@@ -11,7 +11,8 @@ updates allow, why almost none happened, and makes a unit's numbering stable
 across versions so that it does.
 
 Measurements: Ryzen 9 7950X, shared with other agents; release builds
-(`scripts/cargo.sh build --release`) of base `07f64d67` and of this branch;
+(`scripts/cargo.sh build --release`) of base `07f64d67` and of this branch
+before its merge of trunk `be4c284f`;
 Wasmtime's cache kept in memory by `examples/unit_reuse_probe.rs` (`cache`),
 8 Rayon threads unless noted. CPU times are process CPU of one `Module::new`
 on a loaded host (±20% between series); hit rates are exact.
@@ -108,7 +109,7 @@ changed with:
   change in the number of types moves every `throw` and `catch`.
 
 `unit_reuse_probe diff OLD NEW` compares two units' functions with more and
-more immediates abstracted. For `11a45ffb`'s units compiled by base:
+more immediates abstracted. For units compiled by base:
 
 | Pair | Identical bodies | + calls (Cranelift's view) | + every `i32.const` | + every immediate |
 | --- | ---: | ---: | ---: | ---: |
@@ -161,9 +162,11 @@ renames.
      keep the previous order of their bindings, new ones last (only when the
      previous order covers 90% of them, so another function's never
      applies);
-   - imports, defined globals and functions referenced as values keep their
-     order; a removed one leaves a hole (a duplicate import, an unused
-     global, a placeholder function), so later indices stay;
+   - imports, defined globals, code-table indices and functions referenced
+     as values keep their order; a removed one's place goes to a new one
+     first, and otherwise stays a hole (a duplicate import, an unused
+     global, a null table entry, an empty placeholder function), so later
+     indices stay;
    - the unit defines every runtime type, and its type section is padded
      (distinct `i8` structs at its end) until Wasmtime's count of interned
      types, which `units::pad_type_section` reproduces including trampoline
@@ -181,7 +184,55 @@ renames.
 
 ## Results
 
-RESULTS_TABLE
+Wasmtime's incremental cache, kept in memory (`unit_reuse_probe cache`): the
+second version's hits, and its CPU time as a share of the first version's
+in the same run (each pair in its own process, 8 threads; the first
+version's cold compile took 11-18 CPU-seconds on the quick tier and 17-22 on
+the full one, depending on load).
+
+Quick tier (`OptLevel::None`, what Bowser uses for page units):
+
+| Second version | Base | + Cranelift fix | + padding | Layout records |
+| --- | ---: | ---: | ---: | ---: |
+| identical | 3.8% | 100%, 0.34 | | 100% (same) |
+| `edit5` | 3.9% | 100%, 0.34 | | 100%, 0.29 |
+| `edit5-strings` | 3.6% | 61.0%, 0.89 | | 100%, 0.34 |
+| `insert-top` | 3.6% | 35.2%, 0.98 | | 99.7%, 0.40 |
+| `append-end` | 3.5% | 38.1%, 0.94 | | 99.7%, 0.39 |
+| `11a45ffb` → `ef321720` | 3.5% | 8.9%, 1.06 | 16.4% | 50.3%, 0.87 |
+| `ef321720` → `4a1e575f` | 3.9% | 34.4%, 0.96 | 34.4% | 57.1%, 0.85 |
+| `cbcfbf2f` → `11a45ffb` | not measured | 8.6%, 1.05 | 15.1% | 40.8%, 0.93 |
+
+Full tier (the engine's own optimization, which the CLI caches and the
+runtime uses; the context bug did not affect it):
+
+| Second version | Base | Layout records |
+| --- | ---: | ---: |
+| identical | 100%, 0.38 | |
+| `edit5` | 100%, 0.33 | 100%, 0.33 |
+| `edit5-strings` | 59.9%, 0.81 | 100%, 0.33 |
+| `insert-top` | 33.6%, 0.90 | 99.7%, 0.39 |
+| `append-end` | 36.0%, 0.92 | 99.7%, 0.39 |
+| `11a45ffb` → `ef321720` | 6.5%, 0.98 | 48.5%, 0.86 |
+| `ef321720` → `4a1e575f` | 32.8%, 0.95 | 56.2%, 0.95 |
+| `cbcfbf2f` → `11a45ffb` | 6.4%, 1.06 | 38.3%, 0.92 |
+
+Hit rates count functions and trampolines (about 36,000); CPU shares are
+noisy to about ±0.05. When nearly every function hits, Wasmtime still spends
+about a third of a cold compile translating each function to CLIF to compute
+its key, deserializing and linking. Between real YouTube releases the
+functions that hit are mostly small ones (the large ones are the renamed
+ones), so 40-57% of the functions save 5-15% of the time.
+
+Sizes, for `base.js`: the incremental cache holds 86 MB after the first
+version on the quick tier (81 MB on the full one); a second version adds
+0-12 MB after edits or insertions and 65-77 MB between real releases. A
+layout record is 1.9-2.0 MB (postcard; strings and literals by a 64-bit hash
+and length, functions by identity). A recorded unit is 0.27% larger than
+before (12,557,453 bytes for `11a45ffb`: every runtime type and the type
+padding); a unit following a record 0.3-1.9% (placeholders, kept holes,
+several data segments). Compiled without a record, a unit grows only by
+the import padding (7.2 KB, 0.06%, for `4a1e575f`).
 
 ## Our own compile
 
@@ -201,7 +252,11 @@ save about 1-2 s of 12 s. That does not justify a cache now. For bundles
 like Vue's (70-80% unchanged) it would, and the identities and stable
 numbering here are what such a cache would key on.
 
-The layout session itself costs COMPILE_COST.
+The layout session itself costs 5% of our compile: compiling `4a1e575f`
+took 66.9 G instructions on base, 66.7 G on this branch without a record,
+70.3 G recording one and 70.5 G following `ef321720`'s (`perf stat -e
+instructions:u`, release builds). Most of it is hashing every function's
+code (0.26-0.39 s); peak memory moved from 834 to 850 MiB.
 
 ## What Bowser needs
 
@@ -219,7 +274,7 @@ The layout session itself costs COMPILE_COST.
   would hold them.
 - **Keep layout records.** Call `browser::page::compile_eager_layout`
   (or `units::compile_script_layout`) with the record of the previous
-  version of the page's scripts, and store the new record (about RECORD_SIZE
+  version of the page's scripts, and store the new record (about 2 MB
   for `base.js`, postcard) next to the cached unit. A record only helps the
   next version of the same scripts; YouTube's player URL contains its
   version (`/s/player/<id>/...`), so the key should be the page or the
@@ -240,8 +295,8 @@ The layout session itself costs COMPILE_COST.
   85% of the player's functions reusable (the "+ every `i32.const`" column),
   at the cost of a JavaScript-level function matcher in the compiler.
 - **Floors.** Even with every function hit, Wasmtime still translates each
-  function to CLIF to compute its key: the quick tier's 15-18 CPU-seconds for
-  `base.js` go down to 5-6, not to zero. Skipping translation would need a
+  function to CLIF to compute its key: the quick tier's 11-12 CPU-seconds for
+  `base.js` go down to 3.5-4.6, not to zero. Skipping translation would need a
   key of the function's Wasm bytes and the module context it depends on.
 
 ## Tools
@@ -255,3 +310,18 @@ The layout session itself costs COMPILE_COST.
   immediates that differ; `sections` and `types` the index spaces.
 - `FERROSCRIPT_LAYOUT_DEBUG=1` prints what a layout session kept;
   `FERROSCRIPT_LAYOUT_DUMP=FILE` lists every function's identity.
+
+## Gates
+
+At the merge of trunk `be4c284f` (`d8ce620b`): `scripts/agent-cargo.sh test
+--lib --test js_regressions --test pipeline --test retained --test buffers
+--test modules --test cli --test benchmark` with both JavaScript
+configurations passes (262 library tests, 570 regressions); the stratified
+Test262 sample passes 559 of 559 variants in the shipping configuration and
+without the optional passes, as recorded for trunk; `scripts/agents.py
+check` passes. The performance gate against a release build of `be4c284f`:
+every workload's instructions, compile instructions and output bytes are
+unchanged (whole modules are byte-identical; only units change). The first
+run failed only `navier-stokes.score` (-36%, with deltablue +36% and richards
++27% in the same run: the host's noise); the rerun passed every metric
+(scores -5.5% to +0.6%).
