@@ -1,4 +1,4 @@
-//! Owned instruction trees for compiler workers. No Rc/RefCell crosses threads.
+//! Compiler-worker transfers: portable owned trees, or checked exclusive Rc trees.
 //! Consuming a unique tree moves strings and vectors; shared lists are detached.
 use super::{InstructionsList, InstructionsListWrapped, WatInstruction as W, WasmType, Signature};
 use std::{rc::Rc, cell::RefCell};
@@ -652,3 +652,191 @@ impl<N: Operand> OwnedInstruction<N> {
 
 const _: () = assert!(std::mem::size_of::<OwnedInstruction<String>>() <= 56);
 const _: () = assert!(std::mem::size_of::<OwnedInstruction<Symbol>>() <= 48);
+
+/// A function detached from the module for a local compiler pass. Signatures
+/// stay in the source module while locals and the instruction tree move.
+pub struct OwnedFunction {
+    pub name: String,
+    params: Vec<(Option<String>, WasmType)>,
+    results: Vec<WasmType>,
+    locals: super::Locals,
+    counters: std::collections::HashMap<String, u32>,
+    body: OwnedInstructions,
+}
+impl OwnedFunction {
+    pub fn take(function: &mut super::WatFunction) -> Self {
+        Self { name: function.name.clone(), params: function.params.clone(), results: function.results.clone(),
+            locals: std::mem::take(&mut function.locals), counters: std::mem::take(&mut function.locals_counters),
+            body: OwnedInstructions::take(std::mem::replace(&mut function.body, Rc::new(RefCell::new(Vec::new())))) }
+    }
+    pub fn into_function(self) -> super::WatFunction {
+        super::WatFunction { name: self.name, params: self.params, results: self.results,
+            locals: self.locals, locals_counters: self.counters, body: self.body.into_wrapped() }
+    }
+}
+
+/// A compiler tree with exclusive ownership of every Rc allocation. Unlike
+/// `OwnedInstructions`, this preserves the representation while moving it.
+/// Sharing is detached at the boundary, including Weak handles. The worker
+/// releases this wrapper before inspecting the tree and rechecks ownership
+/// before returning it; ordinary Rc trees remain neither Send nor Sync.
+pub struct ExclusiveInstructions(InstructionsListWrapped);
+
+// SAFETY: constructors recursively establish strong_count == 1 and weak_count
+// == 0 for every Rc in the instruction graph. No reference to those allocations
+// remains outside this wrapper, so their non-atomic counts and RefCells are
+// accessed on only one thread at a time. All other instruction operands are
+// owned Send values (strings, WasmType/Signature, numbers). Do not add an Rc or
+// another non-Send operand to WatInstruction without updating this boundary.
+// This type intentionally does not implement Clone, Deref, or Sync.
+unsafe impl Send for ExclusiveInstructions {}
+
+fn send_operand<T: Send>(_: &T) {}
+
+fn make_exclusive(list: &mut InstructionsListWrapped) {
+    if Rc::get_mut(list).is_none() {
+        // Deep cloning makes fresh allocations even for aliases inside the
+        // same tree. A Weak reference also prevents get_mut from succeeding.
+        let detached = super::deep_clone_instructions(&list.borrow());
+        *list = Rc::new(RefCell::new(detached));
+        return;
+    }
+    for instruction in Rc::get_mut(list).unwrap().get_mut() {
+        match instruction {
+            W::Block { label, signature, instructions } => {
+                send_operand(label); send_operand(signature); make_exclusive(instructions);
+            }
+            W::Loop { label, instructions } => { send_operand(label); make_exclusive(instructions); }
+            W::If { then, r#else } => {
+                make_exclusive(then);
+                if let Some(body) = r#else { make_exclusive(body); }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                make_exclusive(try_block);
+                for (tag, body) in catches { send_operand(tag); make_exclusive(body); }
+                if let Some(body) = catch_all { make_exclusive(body); }
+            }
+            W::Local { name, ty } => { send_operand(name); send_operand(ty); }
+            W::GlobalGet(v0) => { send_operand(v0); }
+            W::GlobalSet(v0) => { send_operand(v0); }
+            W::LocalGet(v0) => { send_operand(v0); }
+            W::LocalSet(v0) => { send_operand(v0); }
+            W::LocalGetSlot(v0) => { send_operand(v0); }
+            W::LocalSetSlot(v0) => { send_operand(v0); }
+            W::LocalTeeSlot(v0) => { send_operand(v0); }
+            W::Call(v0) => { send_operand(v0); }
+            W::CallRef(v0) => { send_operand(v0); }
+            W::CallIndirect { table, signature } => { send_operand(table); send_operand(signature); }
+            W::I32Const(v0) => { send_operand(v0); }
+            W::I64Const(v0) => { send_operand(v0); }
+            W::F32Const(v0) => { send_operand(v0); }
+            W::F64Const(v0) => { send_operand(v0); }
+            W::I32Store(v0) => { send_operand(v0); }
+            W::I64Store(v0) => { send_operand(v0); }
+            W::F32Store(v0) => { send_operand(v0); }
+            W::F64Store(v0) => { send_operand(v0); }
+            W::I32Store8(v0) => { send_operand(v0); }
+            W::I32Store16(v0) => { send_operand(v0); }
+            W::I64Store8(v0) => { send_operand(v0); }
+            W::I64Store16(v0) => { send_operand(v0); }
+            W::I64Store32(v0) => { send_operand(v0); }
+            W::I32Load(v0) => { send_operand(v0); }
+            W::I64Load(v0) => { send_operand(v0); }
+            W::F32Load(v0) => { send_operand(v0); }
+            W::F64Load(v0) => { send_operand(v0); }
+            W::I32Load8S(v0) => { send_operand(v0); }
+            W::I32Load8U(v0) => { send_operand(v0); }
+            W::I32Load16S(v0) => { send_operand(v0); }
+            W::I32Load16U(v0) => { send_operand(v0); }
+            W::I64Load8S(v0) => { send_operand(v0); }
+            W::I64Load8U(v0) => { send_operand(v0); }
+            W::I64Load16S(v0) => { send_operand(v0); }
+            W::I64Load16U(v0) => { send_operand(v0); }
+            W::I64Load32S(v0) => { send_operand(v0); }
+            W::I64Load32U(v0) => { send_operand(v0); }
+            W::StructNew(v0) => { send_operand(v0); }
+            W::StructGet(v0, v1) => { send_operand(v0); send_operand(v1); }
+            W::StructSet(v0, v1) => { send_operand(v0); send_operand(v1); }
+            W::ArrayNew(v0) => { send_operand(v0); }
+            W::ArrayNewFixed(v0, v1) => { send_operand(v0); send_operand(v1); }
+            W::ArrayGet(v0) => { send_operand(v0); }
+            W::ArrayGetU(v0) => { send_operand(v0); }
+            W::ArraySet(v0) => { send_operand(v0); }
+            W::ArrayCopy(v0, v1) => { send_operand(v0); send_operand(v1); }
+            W::ArrayFill(v0) => { send_operand(v0); }
+            W::RefNull(v0) => { send_operand(v0); }
+            W::RefCast(v0) => { send_operand(v0); }
+            W::RefTest(v0) => { send_operand(v0); }
+            W::Ref(v0) => { send_operand(v0); }
+            W::RefFunc(v0) => { send_operand(v0); }
+            W::Type(v0) => { send_operand(v0); }
+            W::ReturnCall(v0) => { send_operand(v0); }
+            W::BrIf(v0) => { send_operand(v0); }
+            W::Br(v0) => { send_operand(v0); }
+            W::Identifier(v0) => { send_operand(v0); }
+            W::LocalTee(v0) => { send_operand(v0); }
+            W::Throw(v0) => { send_operand(v0); }
+            W::Nop | W::F64Inf | W::F64NegInf | W::F64Nan | W::F32Floor
+            | W::F64Floor | W::F32Trunc | W::F64Trunc | W::F32Neg | W::F64Neg
+            | W::I32Eqz | W::I64Eqz | W::F32Eqz | W::F64Eqz | W::I32Eq
+            | W::I64Eq | W::F32Eq | W::F64Eq | W::I32Ne | W::I64Ne
+            | W::F32Ne | W::F64Ne | W::I32Add | W::I64Add | W::F32Add
+            | W::F64Add | W::I32Sub | W::I64Sub | W::F32Sub | W::F64Sub
+            | W::I32Mul | W::I64Mul | W::F32Mul | W::F64Mul | W::I32DivS
+            | W::I64DivS | W::I32DivU | W::I64DivU | W::F32Div | W::F64Div
+            | W::I32RemS | W::I64RemS | W::I32RemU | W::I64RemU | W::I32And
+            | W::I64And | W::I32Or | W::I64Or | W::I32Xor | W::I64Xor
+            | W::I32LtS | W::I64LtS | W::I32LtU | W::I64LtU | W::F32Lt
+            | W::F64Lt | W::I32LeS | W::I64LeS | W::I32LeU | W::I64LeU
+            | W::F32Le | W::F64Le | W::I32GeS | W::I64GeS | W::I32GeU
+            | W::I64GeU | W::F32Ge | W::F64Ge | W::I32GtS | W::I64GtS
+            | W::I32GtU | W::I64GtU | W::F32Gt | W::F64Gt | W::I32Shl
+            | W::I64Shl | W::I32ShrS | W::I64ShrS | W::I32ShrU | W::I64ShrU
+            | W::I64ExtendI32S | W::I32WrapI64 | W::F64PromoteF32 | W::F32DemoteF64 | W::F32ConvertI32S
+            | W::F32ConvertI32U | W::F32ConvertI64S | W::F32ConvertI64U | W::F64ConvertI32S | W::F64ConvertI32U
+            | W::F64ConvertI64S | W::F64ConvertI64U | W::I32TruncF32S | W::I32TruncF32U | W::I32TruncF64S
+            | W::I32TruncF64U | W::I64TruncF32S | W::I64TruncF32U | W::I64TruncF64S | W::I64TruncF64U
+            | W::I32ReinterpretF32 | W::F32ReinterpretI32 | W::I64ReinterpretF64 | W::F64ReinterpretI64 | W::I31GetS
+            | W::I31GetU | W::ArrayLen | W::RefAsNonNull | W::Return | W::Empty
+            | W::Log | W::Drop | W::RefI31 | W::RefEq => {}
+        }
+    }
+}
+impl ExclusiveInstructions {
+    pub fn take(mut list: InstructionsListWrapped) -> Self {
+        make_exclusive(&mut list);
+        Self(list)
+    }
+    pub fn from_list(list: InstructionsList) -> Self { Self::take(Rc::new(RefCell::new(list))) }
+    pub fn into_wrapped(self) -> InstructionsListWrapped { self.0 }
+    pub fn into_list(self) -> InstructionsList { Rc::try_unwrap(self.0).expect("exclusive compiler tree").into_inner() }
+}
+
+/// A function whose sole non-Send member has been checked by
+/// ExclusiveInstructions. All other fields are owned Send metadata.
+pub struct ExclusiveFunction {
+    header: FunctionHeader,
+    body: ExclusiveInstructions,
+}
+struct FunctionHeader {
+    name: String,
+    params: Vec<(Option<String>, WasmType)>,
+    results: Vec<WasmType>,
+    locals: super::Locals,
+    counters: std::collections::HashMap<String, u32>,
+}
+impl ExclusiveFunction {
+    pub fn take(function: &mut super::WatFunction) -> Self {
+        Self {
+            header: FunctionHeader { name: function.name.clone(), params: function.params.clone(), results: function.results.clone(),
+                locals: std::mem::take(&mut function.locals), counters: std::mem::take(&mut function.locals_counters) },
+            body: ExclusiveInstructions::take(std::mem::replace(&mut function.body, Rc::new(RefCell::new(Vec::new())))),
+        }
+    }
+    pub fn into_function(self) -> super::WatFunction {
+        let header = self.header;
+        super::WatFunction { name: header.name, params: header.params, results: header.results,
+            locals: header.locals, locals_counters: header.counters, body: self.body.into_wrapped() }
+    }
+    pub fn name(&self) -> &str { &self.header.name }
+}

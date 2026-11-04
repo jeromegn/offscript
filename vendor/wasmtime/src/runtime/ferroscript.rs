@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 /// Call `visit` with the value of the `i32` field `field` of every object in
 /// the GC heap's active space whose type is `ty` or one of its subtypes, and
 /// return `true`; return `false` without visiting anything when the
-/// configured collector cannot walk its heap (only the copying collector
-/// can). Immediately after `gc` the objects visited are exactly the live
+/// configured collector cannot walk its heap (the copying, mark-compact and
+/// generational collectors can). Immediately after `gc` the objects visited are exactly the live
 /// ones; at any other time they include garbage allocated since.
 pub fn gc_heap_struct_i32_values(
     store: impl AsContext,

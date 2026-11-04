@@ -1,0 +1,33 @@
+{
+  "id": "0fa398bdb3a3a8ae5760b39cd5a9cb1af7110e5cc4716985494003c436b8d54e",
+  "label": "runtime leftovers: touched built-ins and call/property/class language paths",
+  "reference_only": false,
+  "source_revision": "5672ce696c42d9c0aade4c1b1f3ed9e0dfed4bb5",
+  "recorded_utc": "2026-11-04T02:53:00.136032+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "32af05aaa474826d10344df3ab1ae55cf4ff9a73c138145436a949bd016ea1d3",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/runtime-leftovers/t262-paths-loopguard-optimized",
+  "binary_sha256": "2041cbf638779bacc2b1b7d3ba3d7f583cdb589b3857a9728cd1309fdd1c0bb7",
+  "result_integrity": "sha256",
+  "files": 19086,
+  "variants": 37684,
+  "statuses": {
+    "pass": 37612,
+    "runtime-failure": 64,
+    "runtime-crash": 4,
+    "unsupported-compiler": 4
+  },
+  "positive": {
+    "pass": 34872,
+    "runtime-crash": 4,
+    "runtime-failure": 64,
+    "unsupported-compiler": 4
+  },
+  "files_all_variants_pass": 19048
+}

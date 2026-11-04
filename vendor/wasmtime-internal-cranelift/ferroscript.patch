@@ -44,7 +44,60 @@
      env: &mut FuncEnvironment<'_>,
 --- a/src/func_environ.rs
 +++ b/src/func_environ.rs
-@@ -4631,6 +4631,84 @@
+@@ -12,7 +12,7 @@
+     BuiltinFunctionSignatures, Reachability, TRAP_ARRAY_OUT_OF_BOUNDS, TRAP_GC_HEAP_CORRUPT,
+     TRAP_TABLE_OUT_OF_BOUNDS,
+ };
+-use cranelift_codegen::cursor::FuncCursor;
++use cranelift_codegen::cursor::{Cursor as _, FuncCursor};
+ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+ use cranelift_codegen::ir::immediates::{Ieee32, Ieee64, Imm64, V128Imm};
+ use cranelift_codegen::ir::{
+@@ -231,6 +231,14 @@
+     /// spill, and this isn't any worse than reloading each time.
+     epoch_ptr_var: cranelift_frontend::Variable,
+ 
++    /// Ferroscript: the `*mut VMStoreContext`, loaded once at the top of the
++    /// entry block of functions compiled without optimization (which has no
++    /// GVN to merge the reloads). Fuel saves and reloads around every call,
++    /// epoch checks and GC heap accesses each reloaded it from the vmctx:
++    /// about half the CLIF of a call-dense GC unit with fuel. As with
++    /// `epoch_ptr_var`, keeping it is no worse than reloading it.
++    vmstore_context_ptr: Option<ir::Value>,
++
+     fuel_consumed: i64,
+ 
+     /// A stack limit for when signals-based traps are disabled.
+@@ -314,6 +322,7 @@
+             fuel_var: Variable::reserved_value(),
+             epoch_deadline_var: Variable::reserved_value(),
+             epoch_ptr_var: Variable::reserved_value(),
++            vmstore_context_ptr: None,
+ 
+             // Start with at least one fuel being consumed because even empty
+             // functions should consume at least some fuel.
+@@ -578,6 +587,20 @@
+ 
+     /// Get the `*mut VMStoreContext` value for our `VMContext`.
+     fn get_vmstore_context_ptr(&mut self, builder: &mut FunctionBuilder) -> ir::Value {
++        if let Some(ptr) = self.vmstore_context_ptr {
++            return ptr;
++        }
++        // Ferroscript: without optimization, load it once, at the top of
++        // the entry block, where it dominates every use.
++        if self.isa.flags().opt_level() == cranelift_codegen::settings::OptLevel::None
++            && let Some(entry) = builder.func.layout.entry_block()
++        {
++            let vmctx = self.vmctx_val(&mut builder.cursor());
++            let mut pos = FuncCursor::new(builder.func).at_first_insertion_point(entry);
++            let ptr = self.alias_regions.vmctx().store_context().load(&mut pos, vmctx);
++            self.vmstore_context_ptr = Some(ptr);
++            return ptr;
++        }
+         let vmctx = self.vmctx_val(&mut builder.cursor());
+         self.alias_regions
+             .vmctx()
+@@ -4631,6 +4654,84 @@
              );
          }
  
@@ -129,7 +182,7 @@
          // For other copies, this is a per-element loop. Use the helper to
          // setup the general structure, and then the per-element closures is
          // used to dispatch `other` further.
-@@ -4723,6 +4801,11 @@
+@@ -4723,6 +4824,11 @@
              },
          )?;
  
@@ -159,37 +212,44 @@
  
          None => Err(wasm_unsupported!(
              "support for GC types disabled at configuration time"
-@@ -537,6 +544,103 @@
+@@ -537,6 +544,98 @@
      Ok(())
  }
  
-+/// Ferroscript: the generational collector's write barrier. Mark the card of
-+/// the GC heap slot at the native address `field_addr`, into which a reference
-+/// was just stored: `card_table[(field_addr - heap_base) >> CARD_SHIFT] = 1`.
-+/// The store came first, so the slot is inside the heap, whose indices are
-+/// 32-bit, and the card table covers that whole index space. No branch; the
-+/// table's address is read-only for the heap's life.
-+fn emit_card_mark(
++/// Ferroscript: the generational collector's biased card table
++/// (`VMCopyingHeapData::card_table_biased`).
++fn load_biased_card_table(
 +    func_env: &mut FuncEnvironment<'_>,
 +    builder: &mut FunctionBuilder<'_>,
-+    field_addr: ir::Value,
-+) -> WasmResult<()> {
-+    let heap_base = func_env.get_gc_heap_base(builder)?;
-+    let index = builder.ins().isub(field_addr, heap_base);
-+    let card = builder
-+        .ins()
-+        .ushr_imm_u(index, i64::from(wasmtime_environ::copying::CARD_SHIFT));
++) -> ir::Value {
 +    let vmctx = func_env.vmctx_val(&mut builder.cursor());
 +    let heap_data = func_env
 +        .alias_regions
 +        .vmctx()
 +        .gc_heap_data()
 +        .load(&mut builder.cursor(), vmctx);
-+    let table = func_env
++    func_env
 +        .alias_regions
 +        .vm_copying_heap_data()
-+        .card_table()
-+        .load(&mut builder.cursor(), heap_data);
++        .card_table_biased()
++        .load(&mut builder.cursor(), heap_data)
++}
++
++/// Ferroscript: the generational collector's write barrier. Mark the card of
++/// the GC heap slot at the native address `field_addr`, into which a reference
++/// was just stored: `card_table_biased[field_addr >> CARD_SHIFT] = 1`, which
++/// is the card table's entry for the slot's heap index. The store came first,
++/// so the slot is inside the heap, whose indices are 32-bit, and the card
++/// table covers that whole index space. No branch.
++fn emit_card_mark(
++    func_env: &mut FuncEnvironment<'_>,
++    builder: &mut FunctionBuilder<'_>,
++    field_addr: ir::Value,
++) -> WasmResult<()> {
++    let card = builder
++        .ins()
++        .ushr_imm_u(field_addr, i64::from(wasmtime_environ::copying::CARD_SHIFT));
++    let table = load_biased_card_table(func_env, builder);
 +    let address = builder.ins().iadd(table, card);
 +    let dirty = builder.ins().iconst(ir::types::I8, 1);
 +    let region = func_env.alias_regions.gc_card_table_region(builder.func);
@@ -213,23 +273,11 @@
 +) -> WasmResult<()> {
 +    use wasmtime_environ::copying::{CARD_SHIFT, CARD_SIZE};
 +    let pointer_type = func_env.pointer_type();
-+    let heap_base = func_env.get_gc_heap_base(builder)?;
-+    let start = builder.ins().isub(addr, heap_base);
-+    let end = builder.ins().iadd(start, len);
-+    let first = builder.ins().ushr_imm_u(start, i64::from(CARD_SHIFT));
++    let end = builder.ins().iadd(addr, len);
++    let first = builder.ins().ushr_imm_u(addr, i64::from(CARD_SHIFT));
 +    let end = builder.ins().iadd_imm(end, i64::from(CARD_SIZE - 1));
 +    let end_card = builder.ins().ushr_imm_u(end, i64::from(CARD_SHIFT));
-+    let vmctx = func_env.vmctx_val(&mut builder.cursor());
-+    let heap_data = func_env
-+        .alias_regions
-+        .vmctx()
-+        .gc_heap_data()
-+        .load(&mut builder.cursor(), vmctx);
-+    let table = func_env
-+        .alias_regions
-+        .vm_copying_heap_data()
-+        .card_table()
-+        .load(&mut builder.cursor(), heap_data);
++    let table = load_biased_card_table(func_env, builder);
 +    let region = func_env.alias_regions.gc_card_table_region(builder.func);
 +
 +    let head = builder.create_block();
@@ -263,7 +311,7 @@
  pub fn init_field_at_addr(
      func_env: &mut FuncEnvironment<'_>,
      builder: &mut FunctionBuilder<'_>,
-@@ -576,6 +680,9 @@
+@@ -576,6 +675,9 @@
                  gc_compiler(func_env)?.translate_write_gc_reference(
                      func_env, builder, r, field_addr, new_val, flags,
                  )?;
@@ -273,7 +321,7 @@
              }
              WasmHeapTopType::Cont => {
                  write_cont_ref_at_addr(func_env, builder, r, flags, field_addr, new_val)
-@@ -661,10 +768,9 @@
+@@ -661,10 +763,9 @@
          "translate_struct_get({struct_type_index:?}, {field_index:?}, {struct_ref:?}, {extension:?})"
      );
  
@@ -287,7 +335,7 @@
  
      emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
  
-@@ -716,8 +822,8 @@
+@@ -716,8 +817,8 @@
          "translate_struct_set({struct_type_index:?}, {field_index:?}, struct_ref: {struct_ref:?}, new_val: {new_val:?})"
      );
  
@@ -298,7 +346,7 @@
  
      emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
  
-@@ -1029,7 +1135,8 @@
+@@ -1029,7 +1130,8 @@
  ) -> WasmResult<ir::Value> {
      log::trace!("translate_array_len({array_ref:?})");
  
@@ -308,7 +356,7 @@
  
      let len_offset = gc_compiler(func_env)?.layouts().array_length_field_offset();
      let len_field = func_env.prepare_gc_ref_access(
-@@ -1135,6 +1242,58 @@
+@@ -1135,6 +1237,58 @@
      let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
      func_env.trapz(builder, in_bounds, TRAP_ARRAY_OUT_OF_BOUNDS);
  
@@ -367,7 +415,7 @@
      // Compute the size (in bytes) of the whole array object.
      let ArraySizeInfo {
          obj_size,
-@@ -1421,7 +1580,12 @@
+@@ -1421,7 +1575,12 @@
              // `any.convert_extern`, and such an object's header holds the
              // reserved type index rather than a real one, so check the object's
              // kind before reading it.
@@ -381,7 +429,7 @@
                  let expected_kind = match test_ty.heap_type {
                      WasmHeapType::ConcreteArray(_) => VMGcKind::ArrayRef,
                      WasmHeapType::ConcreteStruct(_) => VMGcKind::StructRef,
-@@ -1508,6 +1672,18 @@
+@@ -1508,6 +1667,18 @@
      Ok(result)
  }
  

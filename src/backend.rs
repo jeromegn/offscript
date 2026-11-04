@@ -872,7 +872,7 @@ fn finish_partition(
     let call_argument_stats = (options.optimize_call_arguments
         && options.optimize_function_tables
         && module.get_function("fs_call_scalar").is_some())
-    .then(|| crate::call_arguments::lower(&mut module, None))
+    .then(|| crate::call_arguments::lower(&mut module, None, Some(&translator.program_functions.map(|start| translator.translated_functions[start..].iter().cloned().collect()).unwrap_or_default())))
     .transpose()?;
     if call_argument_stats.is_some() {
         time("intrinsics", || crate::intrinsics::lower(&mut module))?;

@@ -85,6 +85,7 @@ The modules need Wasmtime 50.0.0 (the Cargo pin is `=50.0.0`) with:
 | multi-memory and bulk memory (Wasmtime's defaults) | the runtime exports two memories, `memory` and `ferroscript.temporal.memory` (the Temporal engine's); units copy data with `memory.init` |
 | `shared_memory(true)` | only for a host that supports `SharedArrayBuffer` |
 | `gc_heap_initial_size`: 8 MiB in `runtime_config()` | optional; `run` passes `--gc-heap-mib` (default 2 MiB) |
+| `collector(Collector::Generational)` in `runtime_config()` | optional: any of the vendored Wasmtime's collectors runs the modules (`Copying`, `MarkCompact`, `Generational`; not `DeferredReferenceCounting`, which leaks cyclic garbage). Generational is Ferroscript's default (docs/gc-generational.md); `FERROSCRIPT_GC=copying` or `mark-compact` selects another for `runtime_config()`. Native code compiled for one collector is refused by an engine using another |
 | `max_wasm_stack`: 2 MiB in `runtime_config()` | the runtime throws a `RangeError` after `ferroscript.max_call_depth` nested calls (default 1,000), and a call can cost up to about 1.2 KiB of Wasm stack; with Wasmtime's default 512 KiB, set the depth to about 250. The native stack under it must be larger: see "The call depth limit and the native stack" |
 
 `ferroscript::runtime_config()` returns this configuration (without the heap
@@ -1073,7 +1074,9 @@ names the feature as the engine's `Spec` does; not run).
 ## Checklist for a browser, in order
 
 1. **Engine.** Wasmtime 50.0.0 with GC, function references and exceptions (the
-   Bowser build has WasmGC). Add `shared_memory(true)` only if workers and
+   Bowser build has WasmGC), and the vendored generational collector
+   (`Config::collector(Collector::Generational)`, the vendored `wasmtime`,
+   `wasmtime-environ` and `wasmtime-internal-cranelift` crates). Add `shared_memory(true)` only if workers and
    `SharedArrayBuffer` are wanted. Give the guest `max_wasm_stack` of 2 MiB (or
    lower `ferroscript.max_call_depth` to match) and run it on a thread with at
    least 2 MiB more native stack than that.
@@ -1159,3 +1162,58 @@ names the feature as the engine's `Spec` does; not run).
 - Not run: the pending branches (read, not built; the error stack prototype was
   built and measured by its own lane), a stock Wasmtime, and the WASI timer
   protocol (no host in the repository drives it).
+
+### Indexed initial-script selection and returning-visit promotion
+
+`browser::page::compile_with_options(&scripts, &lazy)` preserves the ordered
+script slice and its entries. `LazyOptions::eager_scripts` is an optional
+`Arc<BTreeSet<usize>>` of zero-based indexes in **that slice**, combined with
+`eager_prefix`. It selects arbitrary initial scripts' bodies for eager
+compilation within the single initial unit/realm; top-level execution order and
+page entry indexes do not change. Out-of-range indexes do nothing. Shared
+`configure_bindings` scripts are runtime code and do not occupy these indexes.
+Include any bootstrap explicitly passed in `scripts` when numbering them.
+
+For functions, prefer the source-bound `LazyOptions::eager_profile` over the
+legacy `eager` line/column set (which remains supported and applies to all
+scripts). `lazy::EagerProfile` contains script indexes, SHA-256 of each exact
+UTF-8 source, and byte ranges of compiled functions. Changed/reordered source
+ignores mismatching hints; it cannot reuse old function code or bindings.
+Promotion includes nested bodies and neighboring functions loaded in the same
+batch. It describes loaded code, not an exact call trace. Eval/Function bodies
+remain dynamic, and `toString`, closure bindings and release rules are unchanged.
+
+```rust,ignore
+use std::{collections::BTreeSet, sync::Arc};
+let mut options = ferroscript::lazy::LazyOptions::default();
+options.eager_scripts = Some(Arc::new(BTreeSet::from([0, 2])));
+options.eager_profile = Some(Arc::new(previous_profile.clone()));
+let compiled = ferroscript::browser::page::compile_with_options(&scripts, &options)?;
+// Before executing any initial page entries:
+store.data_mut().ferroscript_mut().enable_lazy_promotion(true);
+// At a host-chosen checkpoint, before dropping the visit's Store:
+let learned = store.data_mut().ferroscript_mut().take_lazy_eager_profile();
+previous_profile.merge(&learned);
+```
+
+Import `embedding::Host` to use `ferroscript_mut()`. Recording is opt-in and
+independent of `enable_lazy_profiling`'s 128-compilation telemetry cap. It uses
+one bit per descriptor batch, records successful translations **and native
+cache hits**, retains no additional Program/guest roots, and is dropped when
+disabled or when the Store drops. Taking hints clears the bits and returns
+metadata with no source text. `Program::eager_profile(batch_ids)` also converts
+host-recorded batch IDs without enabling recording. Merge with older hints:
+previously promoted functions no longer enter the lazy hook. A different source
+hash at an index replaces that index's old ranges when profiles merge.
+
+`EagerProfile` supports serde for transport/persistence; hosts bound profile
+bytes, script count and age, partition by origin, and key the **initial unit and
+native artifacts** by all lazy options (including indexed selection and the
+profile). The compiler's lazy identity includes these inputs; descriptors carry
+that identity and the resulting deferred set. Host page caches must add them to
+their own request keys. Source-only page cache keys are insufficient. This is
+an opt-in policy: promotion moves translation/native work into preparation of a
+new initial unit and saves subsequent fresh visits; keep the promoted unit's
+native artifact to obtain that saving. It does not eliminate preparation cost,
+novel execution paths, or eval/Function translation. No global frontend cache
+or automatic eager/lazy size threshold is enabled.

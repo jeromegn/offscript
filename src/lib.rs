@@ -63,6 +63,8 @@ mod musl_math_tables;
 pub mod native_allocator;
 mod numeric_helpers;
 mod numeric_locals;
+mod numeric_returns;
+mod wide_calls;
 mod parallel;
 mod quickjs;
 mod realms;
@@ -107,6 +109,7 @@ pub use host::{
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
 pub use stateful::{StateSnapshot, capture_state};
 pub use type_hints::TypeHints;
+pub use parallel::{set_compiler_threads, compiler_threads};
 
 use anyhow::{Context, Result};
 

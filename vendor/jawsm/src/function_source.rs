@@ -516,9 +516,11 @@ fn creations(list: &[W], found: &mut impl FnMut(i32)) {
 }
 
 fn patch(cursor: &mut InstructionsCursor<'_>, addresses: &[i32], relocation_base:Option<usize>) -> Result<(), String> {
-    while let Some(instruction) = cursor.next() {
+    while let Some((site, block)) = cursor.next_with(|instruction| {
+        (matches!(instruction, W::Call(name) if name == SITE_CALL), instruction.is_block_type())
+    }) {
         let position = cursor.current_position();
-        if matches!(&instruction, W::Call(name) if name == SITE_CALL) {
+        if site {
             let list = cursor.current_instructions_list();
             let operand = position.checked_sub(1).map(|at| list.borrow()[at].clone());
             match operand {
@@ -531,7 +533,7 @@ fn patch(cursor: &mut InstructionsCursor<'_>, addresses: &[i32], relocation_base
                 _ => return Err("a function source site lost its placeholder".into()),
             }
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().map_err(|error| error.to_string())?;
             while arms.next(cursor) {
                 patch(cursor, addresses, relocation_base)?;

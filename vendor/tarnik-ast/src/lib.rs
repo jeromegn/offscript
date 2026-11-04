@@ -6,6 +6,10 @@ use std::rc::Rc;
 use std::str::FromStr;
 
 pub use indexmap::IndexMap;
+/// A function's locals by name, in declaration order. Looked up for every
+/// local an instruction names, so hashed with foldhash rather than SipHash
+/// (the order is the insertion order either way).
+pub type Locals = IndexMap<String, WasmType, foldhash::fast::RandomState>;
 use slotmap::SlotMap;
 
 slotmap::new_key_type! {
@@ -1189,7 +1193,7 @@ pub struct WatFunction {
     pub name: String,
     pub params: Vec<(Option<String>, WasmType)>,
     pub results: Vec<WasmType>,
-    pub locals: IndexMap<String, WasmType>,
+    pub locals: Locals,
     pub locals_counters: HashMap<String, u32>,
     pub body: InstructionsListWrapped,
 }
@@ -1210,7 +1214,7 @@ impl WatFunction {
             name: name.into(),
             params: Vec::new(),
             results: vec![],
-            locals: IndexMap::new(),
+            locals: Locals::default(),
             locals_counters: HashMap::new(),
             body: Rc::new(RefCell::new(Vec::new())),
         }
@@ -1362,11 +1366,12 @@ pub struct WatModule {
     function_keys: Vec<FunctionKey>,
     /// Name (without `$`) to key. Functions are renamed only before insertion
     /// or by `WatFunction::replace` with a function of the same name.
-    function_names: HashMap<String, FunctionKey>,
+    /// By name; looked up for every call a pass inspects, never iterated.
+    function_names: HashMap<String, FunctionKey, foldhash::fast::RandomState>,
     /// The first `frozen` functions belong to a separately compiled unit: they
     /// can be inspected by name, but are neither walked nor emitted.
     frozen: usize,
-    frozen_keys: std::collections::HashSet<FunctionKey>,
+    frozen_keys: std::collections::HashSet<FunctionKey, foldhash::fast::RandomState>,
     // TODO: changet it to a struct
     pub exports: Vec<(String, String, String)>,
     pub globals: HashMap<String, Global>,
@@ -1446,7 +1451,7 @@ impl WatModule {
             data_hints_taken: Default::default(),
             unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(),
             function_keys: Default::default(),
-            function_names: HashMap::new(),
+            function_names: HashMap::default(),
             frozen: 0,
             frozen_keys: Default::default(),
         }

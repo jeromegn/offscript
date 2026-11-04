@@ -638,7 +638,7 @@ pub(crate) fn encode_consuming_stream(
 }
 
 fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], release: bool, consume_stream: bool) -> Result<Vec<u8>> {
-    if functions.len() >= 16_384 && !check() && !crate::wasm_names::keep_all()
+    if (functions.len() >= 16_384 || crate::parallel::eligible(functions.len()) && functions.len() >= 4096) && !check() && !crate::wasm_names::keep_all()
         && std::env::var_os("FERROSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
     {
         return streaming(declarations, functions, data, consume_stream);

@@ -3,10 +3,22 @@
 Lane: perf-gc. Status: implemented (collector loop, lazy builtin metadata,
 proportional heap growth); measured against trunk `3662c9d`.
 
-Ferroscript runs on Wasmtime 50's copying (Cheney semi-space) collector, the
-only one compiled in. Every collection copies the whole live set, including
-the runtime's own built-in objects, into the other half of the heap. This note
-covers what that cost, what changed, and what is left.
+This note describes Wasmtime 50's copying (Cheney semi-space) collector, which
+was Ferroscript's only collector when it was written. Every collection copies
+the whole live set, including the runtime's own built-in objects, into the
+other half of the heap. This note covers what that cost, what changed, and
+what is left.
+
+**Since then** the default collector is the generational one: a 4 MiB nursery
+(a quarter of smaller heaps) with card marking over a mark-compact old space
+without a copy reserve (`Collector::Generational`; docs/gc-generational.md,
+which also measures all three collectors). The copying collector (this note)
+and the mark-compact collector alone stay selectable: `FERROSCRIPT_GC=copying`
+or `FERROSCRIPT_GC=mark-compact` for `runtime_config()` and the CLI, or
+`Config::collector`. The collector loop, the object layout, proportional
+growth and the reference-array `memmove` below apply to all three (the
+generational collector marks the destination's cards after the `memmove`);
+the measurements here are the copying collector's.
 
 ## Measuring
 

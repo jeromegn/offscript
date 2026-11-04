@@ -80,7 +80,7 @@ fn replace_returns(cursor: &mut InstructionsCursor) {
 // transformations).
 fn transform_generator_function(
     constructor_local: String,
-    locals: IndexMap<String, WasmType>,
+    locals: tarnik_ast::Locals,
     cursor: &mut InstructionsCursor,
     translator: &mut WasmTranslator,
     asynchronous: bool,

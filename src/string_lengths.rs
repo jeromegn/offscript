@@ -28,23 +28,30 @@ fn raw_constructors(body: &str) -> String {
 }
 
 fn constructors(cursor: &mut InstructionsCursor<'_>) {
-    while let Some(instruction) = cursor.next() {
+    while let Some((found, block)) = cursor.next_with(|instruction| {
+        let found = match instruction {
+            W::StructNew(name) if name == "$String" => Some(instruction.clone()),
+            W::Identifier(body) => Some(W::Identifier(raw_constructors(body))),
+            _ => None,
+        };
+        (found, instruction.is_block_type())
+    }) {
         let at = cursor.current_position();
-        match &instruction {
-            W::StructNew(name) if name == "$String" => {
+        match found {
+            Some(instruction @ W::StructNew(_)) => {
                 cursor.replace_range(
                     at,
                     at,
-                    vec![W::ref_null(T::ref_null("$Number")), instruction.clone()],
+                    vec![W::ref_null(T::ref_null("$Number")), instruction],
                 );
                 cursor.set_position(at + 1);
             }
-            W::Identifier(body) => {
-                cursor.replace_range(at, at, vec![W::Identifier(raw_constructors(body))]);
+            Some(raw) => {
+                cursor.replace_range(at, at, vec![raw]);
             }
-            _ => {}
+            None => {}
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
                 constructors(cursor);

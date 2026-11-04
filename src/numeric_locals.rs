@@ -121,7 +121,7 @@ fn pair_companion(name: &str) -> String {
 /// `$`), computed once and shared by the units compiled against it
 /// (`optimize`).
 #[derive(Default)]
-pub(crate) struct RuntimeArities(HashMap<String, (usize, usize)>);
+pub(crate) struct RuntimeArities(HashMap<String, (usize, usize), foldhash::fast::RandomState>);
 
 impl RuntimeArities {
     pub(crate) fn new(module: &WatModule) -> Self {
@@ -139,7 +139,7 @@ impl RuntimeArities {
 /// started, by `$name`: the shared runtime's, when the module still has
 /// every one of them with the same counts, and the others.
 struct Calls<'a> {
-    shared: Option<&'a HashMap<String, (usize, usize)>>,
+    shared: Option<&'a HashMap<String, (usize, usize), foldhash::fast::RandomState>>,
     own: HashMap<String, (usize, usize), foldhash::fast::RandomState>,
 }
 
@@ -257,7 +257,7 @@ struct Pass<'a> {
     /// processed; None when its end is unreachable.
     end: Option<Assigned>,
     /// The function's locals, whose indices `Assigned` holds.
-    locals: Option<&'a tarnik_ast::IndexMap<String, T>>,
+    locals: Option<&'a tarnik_ast::Locals>,
 }
 
 /// Definitely assigned locals, by their index in the function's locals: a
@@ -930,7 +930,9 @@ impl Pass<'_> {
                 && matches!(groups[args[0].producer].as_slice(), [W::F64Const(_)]);
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
-                || jawsm::intrinsics::split_name(name).is_some());
+                || jawsm::intrinsics::split_name(name).is_some()
+                || (name == "$fs_call_scalar" && args[0].callee.is_some()
+                    && self.calls.get(crate::numeric_returns::CALL).is_some()));
             match w {
                 W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
                     known_true = true;
@@ -1442,7 +1444,7 @@ impl Pass<'_> {
             }
             // Only typed callers need to know which name a callee came from.
             let callee = match w {
-                _ if !self.typed_calls => None,
+                _ if !self.typed_calls && self.calls.get(crate::numeric_returns::CALL).is_none() => None,
                 W::Call(name) if matches!(name.as_str(), "$get_variable" | "$fs_get_call_property") => {
                     match groups[args[1].producer].as_slice() {
                         [W::I32Const(id)] => Some(*id),
@@ -1501,6 +1503,11 @@ impl Pass<'_> {
         }
         ensure!(stack.is_empty(), "implicit result");
         self.end = reachable.then_some(assigned);
+        // Analysis rounds read only the facts they gather; their output is
+        // dropped (`Context::analyze`), so do not assemble it.
+        if !self.rewrite {
+            return Ok(Vec::new());
+        }
         Ok(groups.into_iter().flatten().collect())
     }
 }
@@ -1962,7 +1969,7 @@ impl Context<'_> {
     /// incoming box, so generic uses need no new allocation.
     fn analyze(
         &self,
-        locals: &tarnik_ast::IndexMap<String, T>,
+        locals: &tarnik_ast::Locals,
         returns: usize,
         input: &[W],
         boxed: Option<&BTreeSet<String>>,
@@ -2414,12 +2421,17 @@ pub(crate) fn optimize(
     };
     // Ordinary JavaScript has no typed-entry decisions. Each function can
     // analyze against the same immutable arities and struct facts. Detach
-    // ownership first: Rc trees must never be sent to another thread.
+    // ownership first: only recursively exclusive trees may cross threads.
     let mut parallel_outcomes = HashMap::new();
-    if hints.is_empty() && names.len() >= 4096 && crate::parallel::threads() > 1
+    // A linked unit already shares the runtime arities. Large generated
+    // functions (Mandreel has fewer than 4096 functions) can dominate this
+    // pass even with a smaller function count. Keep small whole-runtime
+    // builds on the original threshold.
+    let enough_functions = names.len() >= 4096 || (runtime.is_some() && names.len() >= 512);
+    if hints.is_empty() && enough_functions && crate::parallel::threads() > 1
         && names.iter().collect::<BTreeSet<_>>().len() == names.len()
     {
-        use tarnik_ast::owned::OwnedInstructions as Owned;
+        use tarnik_ast::owned::ExclusiveInstructions as Owned;
         let mut jobs = Vec::new();
         for name in names {
             if let Some(function) = module.get_function_mut(name) {
@@ -2816,7 +2828,7 @@ fn tag_fields() -> Vec<tarnik_ast::StructField> {
 
 /// Install the number tag and the tagged-pair helpers. Returns false when
 /// the tag's type would not be unique, which disables typed calls.
-fn install_tagged_helpers(module: &mut WatModule) -> bool {
+pub(crate) fn install_tagged_helpers(module: &mut WatModule) -> bool {
     if module.get_function(TAG_VALUE.trim_start_matches('$')).is_some() {
         return true;
     }

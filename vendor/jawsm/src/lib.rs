@@ -4012,8 +4012,11 @@ impl WasmTranslator {
             // body, and so that `function_splitting` can move runs of them
             // into functions of their own (docs/large-scripts.md). Suspending
             // and derived-constructor bodies are transformed as a whole.
-            let split = ordinary
-                && !async_boundary
+            // Arrow functions (`ordinary` is false only for them here) split
+            // too: their `this`, `arguments` and `new.target` are a
+            // parameter and scope reads like any other, and bundles wrap
+            // whole libraries in one (`((module) => { ... })(...)`).
+            let split = !async_boundary
                 && !generator_boundary
                 && !is_derived_constructor
                 && resource_stack.is_none()
@@ -4867,9 +4870,11 @@ impl WasmTranslator {
                 }
                 instructions.push(W::local_set(&function_local));
             }
-            if self.optimize_scalar_arguments && !has_spread && call.args().len() <= 4 && !direct_log && !console_log {
+            if self.optimize_scalar_arguments && !has_spread && call.args().len() <= 6 && !direct_log && !console_log {
                 // Preserve callee/receiver and left-to-right argument evaluation.
                 // Locals keep values rooted across nested calls and allocation.
+                let width = if call.args().len() > 4 { 6 } else { 4 };
+                let frontend = if width == 6 { "$fs_call_wide" } else { "$fs_call_scalar" };
                 let mut arguments = Vec::new();
                 for argument in call.args() {
                     let local = self.current_function().add_local("$scalar_call_arg", WasmType::Anyref);
@@ -4892,8 +4897,8 @@ impl WasmTranslator {
                     }
                     tail.extend([W::local_get("$parentScope"), call_this.clone(), W::local_get(&args_buffer), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function))]);
                     let mut fallback = vec![W::local_get(&function_local), call_this.clone()];
-                    for i in 0..4 { fallback.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any)); }
-                    fallback.extend([W::i32_const(arguments.len() as i32), new_target.clone(), W::call("$fs_call_scalar"), W::r#return()]);
+                    for i in 0..width { fallback.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any)); }
+                    fallback.extend([W::i32_const(arguments.len() as i32), new_target.clone(), W::call(frontend), W::r#return()]);
                     instructions.extend([W::local_get(&function_local), W::call("$fs_is_current_function"), W::r#if(tail, Some(fallback))]);
                 } else {
                     let intrinsic = method_name
@@ -4914,10 +4919,10 @@ impl WasmTranslator {
                         instructions.append(&mut additional);
                     }
                     instructions.extend([W::local_get(&function_local), call_this]);
-                    for i in 0..4 {
+                    for i in 0..width {
                         instructions.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any));
                     }
-                    instructions.extend([W::i32_const(arguments.len() as i32), new_target, W::call("$fs_call_scalar")]);
+                    instructions.extend([W::i32_const(arguments.len() as i32), new_target, W::call(frontend)]);
                     }
                 }
             } else {

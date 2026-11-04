@@ -102,23 +102,34 @@ pub(crate) fn install_stub(module: &mut WatModule) {
     ]);
     function.set_body(body);
     module.add_function(function);
+    crate::numeric_returns::install(module);
+    crate::wide_calls::install_stub(module);
 }
 
 /// Prove every use of the argument parameter is a recognized read. Writes,
 /// aliases, raw instruction fragments and passing the array elsewhere reject
 /// specialization. This includes observable arguments and suspension frames.
-fn reads(
+pub(crate) fn reads(
     cursor: &mut InstructionsCursor<'_>,
     parameter: &str,
     apply: bool,
     used: &mut u8,
+    width: usize,
 ) -> Option<usize> {
     let mut count = 0;
-    while let Some(instruction) = cursor.next() {
-        match &instruction {
-            W::LocalSet(name) | W::LocalTee(name) if name == parameter => return None,
-            W::Identifier(_) => return None,
-            W::LocalGet(name) if name == parameter => {
+    // 0: other, 1: a read of the parameter, 2: a write or raw code.
+    while let Some((found, block)) = cursor.next_with(|instruction| {
+        let found = match instruction {
+            W::LocalSet(name) | W::LocalTee(name) if name == parameter => 2,
+            W::Identifier(_) => 2,
+            W::LocalGet(name) if name == parameter => 1,
+            _ => 0,
+        };
+        (found, instruction.is_block_type())
+    }) {
+        match found {
+            2 => return None,
+            1 => {
                 let position = cursor.current_position();
                 let list = cursor.current_instructions_list();
                 let list = list.borrow();
@@ -133,12 +144,12 @@ fn reads(
                     }
                     [W::I32Const(index), W::Call(name), ..]
                         if name == "$get_arguments_element"
-                            && (0..WIDTH as i32).contains(index) =>
+                            && (0..width as i32).contains(index) =>
                     {
                         (position + 2, vec![W::local_get(arg(*index as usize))])
                     }
                     [W::I32Const(index), W::ArrayGet(name), ..]
-                        if name == "$JSArgs" && (0..WIDTH as i32).contains(index) =>
+                        if name == "$JSArgs" && (0..width as i32).contains(index) =>
                     {
                         // Raw array.get traps when missing; do not turn it
                         // into the undefined-producing JS parameter helper.
@@ -155,7 +166,7 @@ fn reads(
                     }
                     _ => return None,
                 };
-                for i in 0..WIDTH {
+                for i in 0..width {
                     if code
                         .iter()
                         .any(|instruction| *instruction == W::local_get(arg(i)))
@@ -177,10 +188,10 @@ fn reads(
             }
             _ => {}
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                count += reads(cursor, parameter, apply, used)?;
+                count += reads(cursor, parameter, apply, used, width)?;
             }
             cursor.exit_block();
         }
@@ -233,7 +244,7 @@ fn change_params(function: &mut WatFunction) {
     function.params.push(meta);
 }
 
-fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
+pub(crate) fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
     body.iter().any(|instruction| match instruction {
         W::ReturnCall(target) => target == function_name,
         W::Block { instructions, .. } | W::Loop { instructions, .. } => {
@@ -265,7 +276,7 @@ fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
 /// For a script unit (docs/runtime-split.md), `base` is the runtime tables'
 /// length: the unit's entries follow the runtime's, whose fallback, signature
 /// and dispatchers it imports.
-pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats> {
+pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option<&std::collections::BTreeSet<String>>) -> Result<Stats> {
     let entries = module
         .function_tables
         .get("$fs_js_code_table")
@@ -276,27 +287,23 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         module.get_function("fs_call_scalar").is_some(),
         "missing scalar frontend stub"
     );
-    let mut candidates = Vec::new();
     let mut stats = Stats::default();
-    for name in &entries {
-        // A hole of a unit numbered like an earlier version (src/layout.rs):
-        // no function has its index, and its scalar entry is the fallback.
-        if name.is_empty() {
-            candidates.push((name.clone(), String::new(), None, 0));
-            continue;
-        }
+    // A hole of a unit numbered like an earlier version (src/layout.rs) is
+    // an empty name: no function has its index, and its scalar entry is
+    // the fallback.
+    let names: Vec<_> = entries.iter().map(String::as_str).filter(|name| !name.is_empty()).collect();
+    let computed = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an
         // adapter that adds another call frame.
         if contains_self_return_call(&function.body.borrow(), name) {
-            candidates.push((
-                name.clone(),
+            return Ok((
+                name.to_owned(),
                 function.params[2].0.clone().unwrap(),
                 None,
                 0,
             ));
-            continue;
         }
         let parameter = function.params[2].0.clone().unwrap();
         let reserved = [
@@ -321,10 +328,16 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         let eligible = {
             let mut cursor = module.cursor();
             cursor.set_current_function(name)?;
-            reads(&mut cursor, &parameter, false, &mut used)
+            reads(&mut cursor, &parameter, false, &mut used, WIDTH)
         };
-        candidates.push((name.clone(), parameter, eligible, used));
-    }
+        Ok((name.to_owned(), parameter, eligible, used))
+    }).into_iter().collect::<Result<Vec<_>>>()?;
+    let mut computed = computed.into_iter();
+    let candidates: Vec<_> = entries
+        .iter()
+        .map(|name| if name.is_empty() { (String::new(), String::new(), None, 0) } else { computed.next().unwrap() })
+        .collect();
+    let mut scalar_proofs = Vec::new();
     let mut table = Vec::new();
     for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
         let index = index + base.unwrap_or(0);
@@ -383,18 +396,25 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         original.locals.clear();
         original.locals_counters.clear();
         module.add_function(scalar);
-        let mut cursor = module.cursor();
-        cursor.set_current_function(&scalar_name)?;
-        let mut actual_used = 0;
-        ensure!(
-            reads(&mut cursor, &parameter, true, &mut actual_used) == Some(read_count)
-                && actual_used == used,
-            "scalar argument proof changed"
-        );
+        scalar_proofs.push((scalar_name.clone(), parameter, read_count, used));
         stats.eligible += 1;
         stats.reads += read_count;
         table.push(format!("${scalar_name}"));
     }
+    // Scalar signatures and table order are fixed above. Body rewriting is
+    // independent; verify each proof against the same immutable interface.
+    let proofs: std::collections::BTreeMap<_, _> = scalar_proofs.into_iter()
+        .map(|(name, parameter, count, used)| (name, (parameter, count, used))).collect();
+    let names: Vec<_> = proofs.keys().map(String::as_str).collect();
+    for result in crate::parallel::local_functions(module, &names, |module, name| -> Result<()> {
+        let (parameter, read_count, used) = &proofs[name];
+        let mut cursor = module.cursor();
+        cursor.set_current_function(name)?;
+        let mut actual_used = 0;
+        ensure!(reads(&mut cursor, parameter, true, &mut actual_used, WIDTH) == Some(*read_count)
+            && actual_used == *used, "scalar argument proof changed");
+        Ok(())
+    }) { result?; }
     if base.is_some() {
         module.function_tables.insert(
             TABLE.into(),
@@ -403,6 +423,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
                 functions: table,
             },
         );
+        crate::wide_calls::lower(module, base, program)?;
         return Ok(stats);
     }
     let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
@@ -526,6 +547,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         replace_dispatch(&mut cursor, explicit);
     }
     scalar_callback_calls(module)?;
+    crate::wide_calls::lower(module, base, program)?;
     Ok(stats)
 }
 
@@ -900,7 +922,7 @@ mod tests {
             module.add_function(function);
             let mut cursor = module.cursor();
             cursor.set_current_function("probe").unwrap();
-            assert_eq!(reads(&mut cursor, "$args", false, &mut 0), None);
+            assert_eq!(reads(&mut cursor, "$args", false, &mut 0, WIDTH), None);
         }
     }
 
