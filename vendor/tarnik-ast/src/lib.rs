@@ -1651,7 +1651,11 @@ impl WatModule {
     }
     fn unit_constant(&mut self,kind:&str,id:i32,value:i32)->WatInstruction {
         let name=format!("$fs_unit_{kind}_{id}");
-        self.globals.entry(name.clone()).or_insert_with(||Global{name:name.clone(),ty:WasmType::I32,mutable:false,init:vec![WatInstruction::I32Const(value)]});
+        // Most uses repeat a name already referenced by this unit. Borrow the
+        // lookup key rather than allocate another owned key on every hit.
+        if !self.globals.contains_key(&name) {
+            self.globals.insert(name.clone(),Global{name:name.clone(),ty:WasmType::I32,mutable:false,init:vec![WatInstruction::I32Const(value)]});
+        }
         WatInstruction::GlobalGet(name)
     }
     pub fn add_data(&mut self, content: Vec<u8>) -> (usize, usize) {
