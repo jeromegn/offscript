@@ -626,7 +626,12 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          local.get $held_shape struct.get $PropertyShape $keys local.get $hint array.get $I32Array
          local.get $name i32.ne br_if $direct_miss
          local.get $holder struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray
-         local.tee $compact_value ref.test (ref $AccessorMethod) br_if $direct_miss
+         local.tee $compact_value ref.test (ref $AccessorMethod)
+         if
+           ;; The live key already validated this accessor slot. Dispatch it
+           ;; with the original receiver instead of repeating the whole lookup.
+           local.get $holder local.get $hint local.get $target return_call $fs_compact_value
+         end
          local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
          local.get $compact_value return)";
     let compact_string = compact_string_holder("$string_miss");
@@ -650,6 +655,22 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
         function.add_instruction(W::Identifier(body));
         module.add_function(function);
     }
+    // A shared slot is cheaper than a secondary-cache dispatch when layouts
+    // keep the same field position. The null attributes pointer proves data.
+    // Warm the primary in place on a cold hint hit: calling a fill helper here
+    // would add a GC frame to every hot read.
+    let own_hint = "(block $hint_miss
+         local.get $map struct.get $PropertyMap $size
+         local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
+         local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+         local.get $name i32.ne br_if $hint_miss
+         local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
+         local.get $site i32.load offset=24 i32.eqz
+         if
+           local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
+           local.get $site local.get $slot i32.store offset=28
+         end
+         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
     let secondary_read = "local.get $site i32.load offset=8
         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne
         if
@@ -669,6 +690,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $inherited
                      {}
                    )
+                   {own_hint}
                    {direct_holder}
                    {secondary_read}
                    {inherited}

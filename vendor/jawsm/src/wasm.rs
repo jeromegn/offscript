@@ -1007,7 +1007,10 @@ pub fn generate_module() -> WatModule {
         // of every shape's keys) and their keys per shape are bounded
         // (docs/object-model.md). A layout beyond these is a dictionary.
         static mut fs_property_shape_words: i32 = 0;
-        static FS_SHAPE_LIMIT: i32 = 16384;
+        // Reserve no additional storage for existing runtimes. The table
+        // grows only beyond the previous 16K limit; metadata words retain
+        // their independent budget. At most 32K non-root shapes stay live.
+        static FS_SHAPE_LIMIT: i32 = 32768;
         static FS_SHAPE_WORDS: i32 = 262144;
         static FS_SHAPE_KEYS: i32 = 64;
         // A dictionary map of at least this many entries gets a hash index
@@ -29642,10 +29645,16 @@ pub fn generate_module() -> WatModule {
                                             if hint < held.size {
                                                 let held_shape: Nullable<PropertyShape> = held.shape;
                                                 if !ref_test!(held_shape, null) {
-                                                    let keys: I32Array = (held_shape as PropertyShape).keys;
+                                                    let shape: PropertyShape = held_shape as PropertyShape;
+                                                    let values: PropertyValuesArray = held.values;
+                                                    if memory::<i32>[site + 16] == shape.id + 1 { return values[hint]; }
+                                                    let keys: I32Array = shape.keys;
                                                     if keys[hint] == name {
-                                                        let values: PropertyValuesArray = held.values;
-                                                        fs_cache_compact_holder(object, holder, hint, site);
+                                                        let value: anyref = values[hint];
+                                                        if !ref_test!(value, AccessorMethod) {
+                                                            memory::<i32>[site + 16] = shape.id + 1;
+                                                            return value;
+                                                        }
                                                         return fs_compact_value(held, hint, target);
                                                     }
                                                 } else {
@@ -32947,11 +32956,16 @@ pub fn generate_module() -> WatModule {
 
         fn fs_compact_property_names(target: anyref, map: PropertyMap, own: i32, flags: i32) -> StringArray {
             let shape: PropertyShape = map.shape as PropertyShape;
-            let own_count: i32 = 0;
+            let all: i32 = flags == 0;
+            if ref_test!(shape.attributes, null) && (flags & 7) != 0 { all = 1; }
+            let own_count: i32 = map.size;
             let i: i32 = 0;
-            while i < map.size {
-                if flags == 0 || (fs_shape_flags(shape, i) & flags) != 0 { own_count += 1; }
-                i += 1;
+            if !all {
+                own_count = 0;
+                while i < map.size {
+                    if (fs_shape_flags(shape, i) & flags) != 0 { own_count += 1; }
+                    i += 1;
+                }
             }
             let parent: anyref = get_own_prototype(target);
             let inherited: StringArray = [];
@@ -32960,9 +32974,13 @@ pub fn generate_module() -> WatModule {
             let keys: I32Array = shape.keys;
             i = 0;
             let at: i32 = 0;
-            while i < map.size {
-                if flags == 0 || (fs_shape_flags(shape, i) & flags) != 0 { names[at] = get_property_name(map, keys[i]); at += 1; }
-                i += 1;
+            if all {
+                while i < map.size { names[at] = get_property_name(map, keys[i]); at += 1; i += 1; }
+            } else {
+                while i < map.size {
+                    if (fs_shape_flags(shape, i) & flags) != 0 { names[at] = get_property_name(map, keys[i]); at += 1; }
+                    i += 1;
+                }
             }
             let j: i32 = 0;
             while j < len!(inherited) { names[at] = inherited[j]; at += 1; j += 1; }

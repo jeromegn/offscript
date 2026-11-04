@@ -1260,6 +1260,32 @@ mod gc_census_probe {
                 let global = instance.get_global(&mut store, &format!("global/{name}")).unwrap();
                 println!("{name}: {}", global.get(&mut store).i32().unwrap());
             }
+            if std::env::var_os("FERROSCRIPT_CENSUS_SHAPES").is_some() {
+                let global = instance.get_global(&mut store, "global/fs_property_shape_hints").unwrap();
+                let hints = global.get(&mut store).unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
+                let mut classes = std::collections::BTreeMap::new();
+                let mut keys = std::collections::BTreeMap::new();
+                for i in 0..hints.len(&store).unwrap() {
+                    let mut scope = wasmtime::RootScope::new(&mut store);
+                    let entry = hints.get(&mut scope, i).unwrap();
+                    let Some(value) = entry.unwrap_anyref() else { continue; };
+                    let shape = value.as_struct(&scope).unwrap().unwrap();
+                    let count = shape.field(&mut scope, 3).unwrap().unwrap_i32();
+                    let modern = matches!(shape.field(&mut scope, 6).unwrap(), wasmtime::Val::AnyRef(_));
+                    let flags = if modern { count >> 7 } else { 7 };
+                    let parent = shape.field(&mut scope, 0).unwrap().unwrap_anyref().unwrap().as_struct(&scope).unwrap().unwrap();
+                    let parent_attributes = modern && matches!(parent.field(&mut scope, 6).unwrap(), wasmtime::Val::AnyRef(Some(_)));
+                    *classes.entry((flags, parent_attributes)).or_insert(0usize) += 1;
+                    if modern && (flags != 7 || parent_attributes) {
+                        let key = shape.field(&mut scope, 1).unwrap().unwrap_i32();
+                        *keys.entry((key, flags)).or_insert(0usize) += 1;
+                    }
+                }
+                println!("shape transition classes (last flags, attributed parent): {classes:?}");
+                let mut keys: Vec<_> = keys.into_iter().collect();
+                keys.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+                println!("top attributed transition keys: {:?}", &keys[..keys.len().min(30)]);
+            }
             store.gc(None).unwrap();
             let rows = store.gc_heap_object_statistics().unwrap();
             println!("live heap: {}", store.gc_heap_allocated_bytes());
