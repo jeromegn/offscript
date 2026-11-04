@@ -2239,7 +2239,7 @@ impl WasmTranslator {
         // Class field initializers (and arrows in them) see undefined too.
         if in_static_initializer
             || self.in_field_initializer
-            || !self.current_function().locals.contains_key("$new_target")
+            || !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$new_target"))
         {
             W::ref_null_any()
         } else {
@@ -2355,7 +2355,7 @@ impl WasmTranslator {
         if self.parameter_context.is_some() {
             return vec![W::local_get("$scope")];
         }
-        if self.current_function().locals.contains_key("$annex_b_var_scope") {
+        if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$annex_b_var_scope")) {
             return vec![W::local_get("$annex_b_var_scope")];
         }
         if self.current_function().name == "init" {
@@ -2428,7 +2428,7 @@ impl WasmTranslator {
             || self.derived_lexical_context_frames.last() == Some(&true);
         // new.target is available where the function has its own; at top
         // level of direct eval code, the eval's caller's is passed on.
-        let new_target = (self.current_function().locals.contains_key("$new_target")
+        let new_target = (self.current_function().locals.contains_key(tarnik_ast::NameText::new("$new_target"))
             || self.in_field_initializer
             || self.in_static_initialization)
             .then(|| vec![self.new_target_value()]);
@@ -6693,7 +6693,7 @@ impl WasmTranslator {
                         .current_function()
                         .add_local("$static-field-value", WasmType::Anyref);
                     if self.current_function().name == "init"
-                        && !self.current_function().locals.contains_key("$this")
+                        && !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$this"))
                     {
                         self.current_function()
                             .add_local_exact("$this", WasmType::Anyref);
@@ -6779,7 +6779,7 @@ impl WasmTranslator {
                         .current_function()
                         .add_local("$private-static-field-value", WasmType::Anyref);
                     if self.current_function().name == "init"
-                        && !self.current_function().locals.contains_key("$this")
+                        && !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$this"))
                     {
                         self.current_function()
                             .add_local_exact("$this", WasmType::Anyref);
@@ -6826,7 +6826,7 @@ impl WasmTranslator {
                         .current_function()
                         .add_local("$original-scope", WasmType::r#ref("$Scope"));
                     if self.current_function().name == "init"
-                        && !self.current_function().locals.contains_key("$this")
+                        && !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$this"))
                     {
                         self.current_function()
                             .add_local_exact("$this", WasmType::Anyref);

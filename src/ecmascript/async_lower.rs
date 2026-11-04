@@ -228,7 +228,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             if confined {
-                self.fields.shift_remove(name.as_str());
+                self.fields.shift_remove(name);
             }
         }
         self.module.add_type(
@@ -497,17 +497,17 @@ impl<'a> Compiler<'a> {
         Ok(id)
     }
     fn get(&self, name: &str) -> Vec<W> {
-        if !self.fields.contains_key(name) {
+        if !self.fields.contains_key(tarnik_ast::NameText::new(name)) {
             return vec![W::local_get(name)];
         }
         let mut code = vec![W::local_get("$frame"), W::struct_get(&self.frame, name)];
-        if matches!(self.fields[name], T::Ref(_, Nullable::False)) {
-            code.push(W::ref_cast(self.fields[name].clone()));
+        if matches!(self.fields[tarnik_ast::NameText::new(name)], T::Ref(_, Nullable::False)) {
+            code.push(W::ref_cast(self.fields[tarnik_ast::NameText::new(name)].clone()));
         }
         code
     }
     fn clear(&self, name: &str) -> Vec<W> {
-        let ty = stored(&self.fields[name]);
+        let ty = stored(&self.fields[tarnik_ast::NameText::new(name)]);
         if !matches!(ty, T::Anyref | T::Ref(..)) {
             return vec![];
         }
@@ -579,7 +579,7 @@ impl<'a> Compiler<'a> {
         }
         let mut code = Vec::new();
         for name in self.fields.keys() {
-            let original = self.original.locals.contains_key(name.as_str())
+            let original = self.original.locals.contains_key(name)
                 || self
                     .original
                     .params
@@ -714,8 +714,8 @@ impl<'a> Compiler<'a> {
             .collect();
         for op in code {
             if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = &op {
-                if !self.fields.contains_key(name.as_str()) {
-                    f.add_local_exact(name, self.original.locals[name.as_str()].clone());
+                if !self.fields.contains_key(name) {
+                    f.add_local_exact(name, self.original.locals[name].clone());
                     body.push(op);
                     continue;
                 }
@@ -724,7 +724,7 @@ impl<'a> Compiler<'a> {
                 W::LocalGet(name) => body.extend(self.get(&name)),
                 W::LocalSet(ref name) | W::LocalTee(ref name) => {
                     let tmp = format!("$tmp{name}");
-                    f.add_local_exact(&tmp, self.fields[name.as_str()].clone());
+                    f.add_local_exact(&tmp, self.fields[name].clone());
                     body.extend([
                         W::local_set(&tmp),
                         W::local_get("$frame"),
@@ -867,7 +867,7 @@ impl<'a> Compiler<'a> {
     fn effect(&self, op: &W, stack: &mut Vec<T>) -> Result<()> {
         let (count, result): (usize, Option<T>) = match op {
             W::Nop | W::Empty => (0, None),
-            W::LocalGet(n) => (0, Some(self.fields[n.as_str()].clone())),
+            W::LocalGet(n) => (0, Some(self.fields[n].clone())),
             W::LocalSet(_) | W::GlobalSet(_) | W::Drop => (1, None),
             W::LocalTee(_) => return Ok(()),
             W::GlobalGet(n) => (

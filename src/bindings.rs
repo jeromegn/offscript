@@ -15,6 +15,8 @@
 //! their owning Scope; descendants load that owner's entries at entry, one
 //! local per distance (`resolve_outer`). Optimized and unoptimized descendants share the
 //! same packed storage. Globals keep their dynamic lookup semantics.
+use crate::name_collections::{NameMap, NameSet};
+use tarnik_ast::Name;
 use std::collections::{BTreeMap, BTreeSet};
 
 use tarnik_ast::{
@@ -36,7 +38,7 @@ struct Function {
     needs_arguments: bool,
     root_bindings: BTreeSet<i32>,
     shadowed: BTreeSet<i32>,
-    scope_snapshots: BTreeSet<String>,
+    scope_snapshots: NameSet,
     declarations: BTreeMap<i32, i32>,
     uses: BTreeSet<i32>,
     /// Bindings whose address is materialized by `$fs_resolve_binding`. The
@@ -45,8 +47,8 @@ struct Function {
     /// fallback keeps them in Scope storage: compound assignments can read and
     /// write the reference without passing through the ordinary helpers.
     resolved_bindings: BTreeSet<i32>,
-    children: BTreeSet<String>,
-    parents: BTreeSet<String>,
+    children: NameSet,
+    parents: NameSet,
     free: BTreeSet<i32>,
     opaque: bool,
     captures: BTreeMap<i32, usize>,
@@ -156,9 +158,9 @@ fn identifier<A: AsRef<[W]>>(args: &[A]) -> Option<i32> {
 /// Exception and loop lowering save/restore a scope in a dedicated local.
 /// Accept only snapshots whose every use is a save, restore or catch-scope
 /// creation; an unfamiliar escape still disables binding optimization.
-fn scope_snapshots(cursor: &ReadCursor<'_>) -> BTreeSet<String> {
-    let mut snapshots = BTreeSet::new();
-    let mut invalid = BTreeSet::new();
+fn scope_snapshots(cursor: &ReadCursor<'_>) -> NameSet {
+    let mut snapshots = NameSet::new();
+    let mut invalid = NameSet::new();
     read_walk(cursor.module, cursor.list, 0, &mut |cursor, instruction| {
         let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = instruction else {
             return;
@@ -196,7 +198,7 @@ fn scope_snapshots(cursor: &ReadCursor<'_>) -> BTreeSet<String> {
             invalid.insert(name.clone());
         }
     });
-    snapshots.difference(&invalid).map(ToString::to_string).collect()
+    snapshots.difference(&invalid).cloned().collect()
 }
 
 fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
@@ -207,7 +209,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
             if let Some(W::LocalSet(local) | W::LocalTee(local)) =
                 list.get(cursor.current_position() + 1)
             {
-                if info.scope_snapshots.contains(local.as_str()) {
+                if info.scope_snapshots.contains(local) {
                     info.known_scope_gets += 1;
                 } else if crate::binding_report::enabled() {
                     let base = local.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
@@ -222,7 +224,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                 .current_position()
                 .checked_sub(1)
                 .and_then(|at| list.get(at))
-                && info.scope_snapshots.contains(local.as_str())
+                && info.scope_snapshots.contains(local)
             {
                 info.known_scope_sets += 1;
             }
@@ -326,14 +328,14 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                     name == "$new_scope" && args.as_slice() == [&[W::local_get("$parentScope")][..]];
                 let snapshot_scope = name == "$new_scope"
                     && matches!(args.as_slice(), [arg] if matches!(*arg,
-                        [W::LocalGet(local)] if info.scope_snapshots.contains(local.as_str())));
+                        [W::LocalGet(local)] if info.scope_snapshots.contains(local)));
                 // A block saves its outer scope while creating its own; the
                 // `local.get $scope` was already counted with the snapshot.
                 // (The cursor lists an argument's instructions in either order.)
                 let block_scope = name == "$new_scope"
                     && matches!(args.as_slice(), [arg] if matches!(*arg,
                         [W::LocalGet(scope), W::LocalTee(local)] | [W::LocalTee(local), W::LocalGet(scope)]
-                            if scope == "$scope" && info.scope_snapshots.contains(local.as_str())));
+                            if scope == "$scope" && info.scope_snapshots.contains(local)));
                 if block_scope {
                     info.ineligible("block scope");
                 } else if snapshot_scope {
@@ -387,7 +389,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
 
 /// A var, parameter or function binding of an enclosing function, which a
 /// cached access may read and write without checks: (depth, slot).
-fn outer_slot(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> Option<(usize, usize)> {
+fn outer_slot(name: &str, id: i32, functions: &NameMap<Function>) -> Option<(usize, usize)> {
     match resolve_outer(name, id, functions) {
         OuterBinding::Slot { depth, slot, binding, .. }
             if !binding.tdz && binding.flags & (crate::environments::VARIABLE_CONST | crate::environments::VARIABLE_LET) == 0 =>
@@ -403,8 +405,9 @@ fn outer_slot(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> Op
 /// rewrite gives it (one environment of captured bindings for a fully
 /// rewritten function, one per created node for one that keeps its
 /// environments), counting from `name`'s `$parentScope`.
-fn resolve_outer(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> OuterBinding {
-    let mut current = name;
+fn resolve_outer(name: &str, id: i32, functions: &NameMap<Function>) -> OuterBinding {
+    let start = Name::from(name);
+    let mut current = &start;
     let mut depth = 0;
     let mut visited = BTreeSet::new();
     loop {
@@ -443,7 +446,7 @@ fn resolve_outer(name: &str, id: i32, functions: &BTreeMap<String, Function>) ->
             }
             depth += usize::from(!outer.captures.is_empty());
         } else if let Some(env) = &outer.env {
-            let Some(value) = env.children.get(current) else {
+            let Some(value) = env.children.get(current.as_str()) else {
                 return OuterBinding::Dynamic { depth };
             };
             match env.resolve(value, id) {
@@ -469,9 +472,9 @@ fn resolve_outer(name: &str, id: i32, functions: &BTreeMap<String, Function>) ->
 /// (as the full rewrite's: not needed by a closure, not reachable by name),
 /// which environments are left without bindings and so not created, and
 /// which references are static.
-fn plan_environments(functions: &mut BTreeMap<String, Function>, arguments_id: Option<i32>) {
+fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32>) {
     use crate::environments::{Kind, VARIABLE_FUNC, VARIABLE_PARAM, VARIABLE_VAR};
-    let names: Vec<String> = functions.iter().filter(|(_, info)| info.env.is_some()).map(|(name, _)| name.clone()).collect();
+    let names: Vec<Name> = functions.iter().filter(|(_, info)| info.env.is_some()).map(|(name, _)| name.clone()).collect();
     for name in &names {
         let needed: BTreeSet<i32> = functions[name]
             .children
@@ -697,7 +700,7 @@ pub(crate) fn optimize_lazy(
     // of detaching it for a second pass. The uncommon newly-ineligible parent
     // cases are handled after graph construction below.
     let environments = std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0");
-    let mut functions = BTreeMap::<String, Function>::new();
+    let mut functions = NameMap::<Function>::new();
     let top = crate::backend::top_level(module);
     {
         let names: Vec<_> = names.iter().chain(&top).map(String::as_str).collect();
@@ -761,7 +764,7 @@ pub(crate) fn optimize_lazy(
             }
             info
         });
-        functions.extend(names.into_iter().map(str::to_owned).zip(analyzed));
+        functions.extend(names.into_iter().map(Name::from).zip(analyzed));
     }
     let edges: Vec<_> = functions
         .iter()
@@ -786,7 +789,7 @@ pub(crate) fn optimize_lazy(
     // FERROSCRIPT_ENVIRONMENTS=0 leaves them as before, for comparisons.
     let analysis_phase = crate::timings::phase("environments: analysis");
     for (name, info) in &mut functions {
-        if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name)
+        if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name.as_str())
             && info.env.is_none() && info.env_failure.is_none()
         {
             analyze_environments(module, name, info);
@@ -1151,7 +1154,7 @@ pub(crate) fn optimize_lazy(
             } else {
                 format!("kept: {}", info.why.unwrap_or("?"))
             };
-            crate::binding_report::record_function(name, info.parents.iter().next(), status);
+            crate::binding_report::record_function(name, info.parents.iter().next().map(Name::as_str), status);
         }
     }
     (stats, lazy_resolved)
@@ -1166,7 +1169,7 @@ pub(crate) fn optimize_lazy(
 /// continue to share the same mutable values through the owning Scope.
 fn cache_fallback_bindings(
     module: &mut WatModule,
-    functions: &BTreeMap<String, Function>,
+    functions: &NameMap<Function>,
     arguments_id: Option<i32>,
     stats: &mut Stats,
 ) {

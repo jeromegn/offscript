@@ -1,6 +1,6 @@
 pub mod owned;
 mod name;
-pub use name::Name;
+pub use name::{Name, NameText};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{self, Formatter, Write as _};
@@ -1559,7 +1559,7 @@ impl WatModule {
             .ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
         let to: Name = to.strip_prefix('$').unwrap_or(to).into();
         Rc::make_mut(&mut self.functions[key]).name = to.clone();
-        self.function_names.remove(from.strip_prefix('$').unwrap_or(from));
+        self.function_names.remove(crate::NameText::new(from.strip_prefix('$').unwrap_or(from)));
         self.function_names.insert(to, key);
         Ok(())
     }
@@ -1589,7 +1589,7 @@ impl WatModule {
     /// Look up a function by name with or without `$`.
     fn get_function_key_any(&self, name: &str) -> Option<FunctionKey> {
         let name = name.strip_prefix('$').unwrap_or(name);
-        if let Some(key) = self.function_names.get(name) {
+        if let Some(key) = self.function_names.get(crate::NameText::new(name)) {
             if self.functions.get(*key).is_some_and(|f| f.name == name) {
                 return Some(*key);
             }

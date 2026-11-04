@@ -830,7 +830,7 @@ fn describe(
         names: Vec::new(),
         name_bytes: String::new(),
         data_end: u32::try_from(data_end)?,
-        memory_pages: u32::try_from(module.memories["$memory"].0)?,
+        memory_pages: u32::try_from(module.memories[tarnik_ast::NameText::new("$memory")].0)?,
     })
 }
 
@@ -1510,7 +1510,7 @@ fn lazy_program(
     // A stub heals the closure it was called for when the closure's code is
     // still the stub's: its own code index, known now.
     if runtime.options.optimize_function_tables && !shared_stubs {
-        let table = module.function_tables.get("$fs_js_code_table").context("lazy stubs without a code table")?;
+        let table = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")).context("lazy stubs without a code table")?;
         let positions: HashMap<&str, usize> = table
             .functions
             .iter()

@@ -32,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::Result;
-use tarnik_ast::{WatInstruction as W, WatModule};
+use tarnik_ast::{Name, NameText, WatInstruction as W, WatModule};
 
 use crate::type_hints::PROTOCOL_GLOBALS;
 
@@ -132,7 +132,7 @@ struct CreationSite {
 /// scan of every body; names map to indices without per-edge allocations.
 struct Graph {
     scalar_functions: Vec<tarnik_ast::Name>,
-    index: HashMap<String, usize>,
+    index: HashMap<Name, usize>,
     facts: Vec<Facts>,
     /// Whether each function can observe the protocol's state for its caller.
     observer: Vec<bool>,
@@ -152,10 +152,10 @@ impl Graph {
         // transitive observer facts are already in its manifest, so a unit's
         // graph needs only its own functions and edges to imported observers.
         let functions = if unit { module.functions() } else { module.all_functions() };
-        let index: HashMap<String, usize> = functions
+        let index: HashMap<Name, usize> = functions
             .iter()
             .enumerate()
-            .map(|(i, f)| (format!("${}", f.name), i))
+            .map(|(i, f)| (format!("${}", f.name).into(), i))
             .collect();
         let mut facts: Vec<Facts> = functions
             .iter()
@@ -185,7 +185,7 @@ impl Graph {
             }
         }
         for name in imported {
-            if let Some(&i) = index.get(name) {
+            if let Some(&i) = index.get(tarnik_ast::NameText::new(name)) {
                 strictness[i] = true;
             }
         }
@@ -212,7 +212,7 @@ impl Graph {
             }
         }
         for name in imported {
-            if let Some(&i) = index.get(name) {
+            if let Some(&i) = index.get(tarnik_ast::NameText::new(name)) {
                 observer[i] = true;
             }
         }
@@ -233,18 +233,18 @@ impl Graph {
     /// Whether running `body` (a function name without `$`) can observe the
     /// protocol: its own facts, or a direct callee that observes it.
     fn called(&self, body: &str) -> bool {
-        self.index.get(&format!("${body}")).is_none_or(|&i| self.called[i])
+        self.index.get(tarnik_ast::NameText::new(&format!("${body}"))).is_none_or(|&i| self.called[i])
     }
 
-    fn own(&self, body: &str) -> Option<&Facts> { self.index.get(&format!("${body}")).map(|&i| &self.facts[i]) }
+    fn own(&self, body: &str) -> Option<&Facts> { self.index.get(tarnik_ast::NameText::new(&format!("${body}"))).map(|&i| &self.facts[i]) }
 
     /// Whether running `body` can read its caller's strictness.
     fn reads_strictness(&self, body: &str) -> bool {
-        self.index.get(&format!("${body}")).is_none_or(|&i| self.strictness[i])
+        self.index.get(tarnik_ast::NameText::new(&format!("${body}"))).is_none_or(|&i| self.strictness[i])
     }
 
     fn observes(&self, body: &str) -> bool {
-        let Some(&i) = self.index.get(&format!("${body}")) else {
+        let Some(&i) = self.index.get(tarnik_ast::NameText::new(&format!("${body}"))) else {
             return true;
         };
         let facts = &self.facts[i];
@@ -252,7 +252,7 @@ impl Graph {
     }
 }
 
-fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, facts: &mut Facts) {
+fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, facts: &mut Facts) {
     let list = body.borrow();
     for (at, w) in list.iter().enumerate() {
         if let Some((code, strict)) = creation(&list[at..]) {
@@ -275,7 +275,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usiz
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
                 facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
-                if let Some(&callee) = index.get(name.as_str()) {
+                if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
                 } else if imported.contains(name.as_str()) {
                     facts.observes = true;
@@ -307,7 +307,7 @@ fn enters_code(name: &str) -> bool {
 }
 
 /// Raw instruction text (`ecmascript::raw` bodies and fragments).
-fn raw(text: &str, index: &HashMap<String, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
+fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, facts: &mut Facts) {
     let mut tokens = text
         .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
         .filter(|t| !t.is_empty())
@@ -315,7 +315,7 @@ fn raw(text: &str, index: &HashMap<String, usize>, imported: &BTreeSet<String>, 
     while let Some(token) = tokens.next() {
         match token {
             "call" | "return_call" => {
-                if let Some(&callee) = tokens.peek().and_then(|name| index.get(*name)) {
+                if let Some(&callee) = tokens.peek().and_then(|name| index.get(NameText::new(name))) {
                     facts.callees.push(callee);
                 } else if tokens.peek().is_some_and(|name| imported.contains(*name)) {
                     facts.observes = true;
@@ -360,7 +360,7 @@ pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
         .index
         .iter()
         .filter(|(_, i)| graph.observer[**i])
-        .map(|(name, _)| name.clone())
+        .map(|(name, _)| name.to_string())
         .collect()
 }
 
@@ -370,10 +370,10 @@ pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
 fn executed(graph: &Graph, name: &str) -> Option<String> {
     let bare = name.trim_start_matches('$');
     let scalar = format!("fs_scalar_body_{bare}");
-    if graph.index.contains_key(&format!("${scalar}")) {
+    if graph.index.contains_key(tarnik_ast::NameText::new(&format!("${scalar}"))) {
         Some(scalar)
     } else {
-        graph.index.contains_key(&format!("${bare}")).then(||bare.to_owned())
+        graph.index.contains_key(tarnik_ast::NameText::new(&format!("${bare}"))).then(||bare.to_owned())
     }
 }
 
@@ -391,7 +391,7 @@ pub(crate) fn mark(
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
 ) -> Result<Stats> {
-    let Some(table) = module.function_tables.get("$fs_js_code_table") else {
+    let Some(table) = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")) else {
         return Ok(Stats::default());
     };
     let entries = table.functions.clone();
@@ -468,7 +468,7 @@ pub(crate) fn mark(
         marks.insert(*code, PLAIN);
     }
     // The conversion runs in the callee's prologue instead of the protocol.
-    if imported.contains("$fs_sloppy_receiver") || graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
+    if imported.contains("$fs_sloppy_receiver") || graph.index.get(tarnik_ast::NameText::new("$fs_sloppy_receiver")).is_some_and(|&i| graph.observer[i]) {
         anyhow::bail!("the sloppy receiver conversion observes the call protocol");
     }
     let mut agnostic = BTreeSet::new();
@@ -793,7 +793,7 @@ fn countable(module: &WatModule, graph: &Graph, body: &str) -> bool {
     !graph.called(body)
         && function.results.len() == 1
         && !function.params.iter().any(|(name, _)| name.as_deref() == Some(LEVEL))
-        && !function.locals.contains_key(LEVEL)
+        && !function.locals.contains_key(tarnik_ast::NameText::new(LEVEL))
         && graph.own(body).is_some_and(|facts| !facts.raw_returns)
 }
 
@@ -1025,7 +1025,7 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
         .iter()
         .filter(|function| !module.is_frozen(&function.name))
         .filter(|function| {
-            function.locals.contains_key(LEVEL)
+            function.locals.contains_key(tarnik_ast::NameText::new(LEVEL))
                 || exports.contains(function.name.as_str())
                 || has_try(&function.body.borrow())
         })
@@ -1034,7 +1034,7 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
     for name in names {
         let function = module.get_function_mut(&name).unwrap();
         // Marked by `mark`: its level's local, and not counting yet.
-        if function.locals.contains_key(LEVEL)
+        if function.locals.contains_key(tarnik_ast::NameText::new(LEVEL))
             && !matches!(function.body.borrow().first(), Some(W::Call(name)) if name == "$fs_call_enter")
         {
             count(function);
@@ -1048,7 +1048,7 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
             wrap_entry(function);
             stats.exports += 1;
         }
-        let held = function.locals.contains_key(LEVEL)
+        let held = function.locals.contains_key(tarnik_ast::NameText::new(LEVEL))
             || function.params.iter().any(|(param, _)| param.as_deref() == Some(LEVEL));
         if !held {
             function.add_local_exact(LEVEL, tarnik_ast::WasmType::I32);

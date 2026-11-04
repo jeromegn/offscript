@@ -405,7 +405,7 @@ fn compile_cell(
     let mut tags = vec![];
     let artifact =
         crate::backend::finish_with_module(translator, options(), |module: &mut WatModule| {
-            minimum = module.memories["$memory"].0;
+            minimum = module.memories[tarnik_ast::NameText::new("$memory")].0;
             for (name, out) in [
                 ("$free_memory_offset", &mut scratch),
                 ("$data_offsets_offset", &mut index),

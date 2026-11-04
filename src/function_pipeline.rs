@@ -17,7 +17,7 @@ pub(crate) fn run(module: &mut WatModule, empty: bool, bindings: bool) -> Result
     for key in module.function_keys() {
         let function = module.get_function_by_key_unchecked(key);
         let body = function.body.clone();
-        let next = function.locals_counters.get("$fs_numeric_update").copied().unwrap_or(0) + 1;
+        let next = function.locals_counters.get(tarnik_ast::NameText::new("$fs_numeric_update")).copied().unwrap_or(0) + 1;
         let mut temp = None;
         rewrite(module, &body, empty, bindings, &constants, next, &mut temp, &mut sites, &mut stats);
         if let Some(expected) = temp {

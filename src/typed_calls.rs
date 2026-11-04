@@ -76,7 +76,7 @@ pub(crate) fn install(
     {
         return Ok(None);
     }
-    let Some(code) = module.function_tables.get("$fs_js_code_table") else {
+    let Some(code) = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")) else {
         return Ok(None);
     };
     if !code_is_index(module) {

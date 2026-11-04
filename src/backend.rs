@@ -940,13 +940,13 @@ fn finish_partition(
     )?;
     // Intl's runtime half exists only where the analysis allowed it
     // (src/intl.rs), and it always declares the engine.
-    let intl = module.memories.contains_key("$fs_intl_memory");
+    let intl = module.memories.contains_key(tarnik_ast::NameText::new("$fs_intl_memory"));
     // Temporal's runtime half exists only where the analysis allowed it
     // (src/temporal.rs), and it always declares the engine. Source compiled
     // at run time may name Temporal; the only modules that compile it are
     // runtimes for script units, which always include Temporal
     // (`units::baseline`).
-    let temporal = module.memories.contains_key("$fs_temporal_memory");
+    let temporal = module.memories.contains_key(tarnik_ast::NameText::new("$fs_temporal_memory"));
     // Without an engine's placeholder memory and stub exports,
     // regex_engine::link returns the module unchanged; the stubs throw an
     // internal error if the engine is entered anyway.
