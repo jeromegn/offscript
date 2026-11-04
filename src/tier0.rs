@@ -1035,7 +1035,9 @@ pub(crate) fn place(
         body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
         body.code[4..8].copy_from_slice(&u32::from(body.parameters).to_le_bytes());
         body.code[12..16].copy_from_slice(&threshold.to_le_bytes());
-        body.code[16..20].copy_from_slice(&stub.id.to_le_bytes());
+        // Source-body identity is shared by duplicate stubs; runtime tier
+        // transfers carry the actual function descriptor ID separately.
+        body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
         body.code[20..24].copy_from_slice(&u32::from(body.own_scope).to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         bytes += body.code.len() + body.scope_keys.len() * 4;
@@ -1091,6 +1093,10 @@ mod tests {
     fn tier_boundaries_execute_and_tier_up() {
         // Test the JS regression sources through real units, asserting guest
         // entry counts and actual host compilation rather than fallback output.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             for threshold in [0, u32::MAX, 2] {
                 for source in [
@@ -1099,6 +1105,7 @@ mod tests {
                     include_str!("../tests/js/tier0-control.js"),
                     include_str!("../tests/js/tier0-objects.js"),
                     include_str!("../tests/js/tier0-arguments.js"),
+                    include_str!("../tests/js/tier0-shared-tail.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",
@@ -1109,9 +1116,12 @@ mod tests {
                         batch_bytes: 1,
                         ..Default::default()
                     };
+                    // A concurrent corpus/replay run must not prewarm this
+                    // focused cold-compilation proof's native body cache.
+                    let source = format!("// focused tier0 {nonce}\n{source}");
                     let artifact = units::on_compiler_thread(|| {
                         units::runtime(Variant::Script, options)?
-                            .compile_lazy_program(&[source, "__fsDrain();"], &policy)
+                            .compile_lazy_program(&[&source, "__fsDrain();"], &policy)
                     })
                     .unwrap();
                     let program = artifact.lazy_program.as_ref().unwrap();

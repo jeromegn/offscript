@@ -1475,7 +1475,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-scopes-v4\0");
+        digest.update(b" tier0-full-hot-v5\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -1627,7 +1627,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), coalesced,
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -5134,7 +5134,7 @@ mod tests {
                     key: program_key.wrapping_add(number), scripts: Vec::new(),
                     tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
                         functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
-                    }), coalesced: false, input_identity: None, native_digest: Default::default(),
+                    }), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
                 });
             }
             assert!(weak.upgrade().is_some(), "Store pin survives recent-cache eviction");

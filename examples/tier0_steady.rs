@@ -34,7 +34,15 @@ fn run() -> Result<()> {
     config.gc_heap_initial_size(8 << 20);
     let engine = Engine::new(&config).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;
-    let base = Module::new(&engine, &runtime.wasm).map_err(error)?;
+    // Reuse the same trusted private runtime cache as CLI units. Compilation
+    // and deserialization both stay outside the acknowledged perf window.
+    let base = units::runtime_module(
+        &engine,
+        Variant::Script,
+        Default::default(),
+        &runtime.manifest.id,
+        || Ok(runtime.wasm.clone()),
+    )?;
     let sources = [&*source, "__fsDrain();"];
     let artifact = match policy {
         Some(ref policy) => runtime.compile_lazy_program(&sources, policy)?,

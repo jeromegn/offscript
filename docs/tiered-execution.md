@@ -1200,3 +1200,29 @@ completion probes found no hot batch for the control-flow piece and one
 46-source-byte hot function (3,143 total unit Wasm bytes) in each later piece.
 The initial native byte counts above exclude that small late batch; the final
 receipt adds its code bytes and adjusts the source-function count at load end.
+
+Expanded coverage exposed a steady-state policy error: tier-ups still used
+ordinary lazy compilation's quick native tier. Three-repeat setup-subtracted
+instruction deltas were RayTrace +0.60%, Richards +7.92%, Navier-Stokes
++14.76%, DeltaBlue +6.00%, Splay +3.71% and Crypto +18.50%. This violates the
+5% tiered gate. Full native probes reduce Richards to +4.32% and Navier-Stokes
+to -0.10% (three repeats); exploratory single-repeat DeltaBlue/Crypto are
++1.95%/+0.06%. The tiered Program now explicitly selects full native
+optimization for hot functions. Ordinary lazy compilation and threshold zero
+keep their policies. `FSLAZY03` records this executable policy, including in
+native-cache identity; legacy/default descriptor bytes remain unchanged, and
+the large retained-buffer view handles the new equal-layout record too.
+
+Back edges and strict self-tail transfers now carry the active descriptor ID
+from `fs_lazy_enter`, rather than the first stub ID in shared bytecode. This
+preserves each descriptor's binding placements when a source body has more
+than one stub. The new fixture uses shared captured scopes and separate
+parameter/body environments across tail calls and healed entries.
+
+The focused cold-compilation proof has a per-test source nonce, preventing a
+concurrent corpus or replay test from prewarming its native cache. This keeps
+its assertion of real compiler work; native replay remains independently
+tested. The steady probe now reuses `units::runtime_module`'s trusted private
+native runtime cache, outside the perf window, instead of recompiling the
+same runtime in every fresh process. Stores, warmups and measured guest work
+are unchanged. Final gates are rerun after these changes.

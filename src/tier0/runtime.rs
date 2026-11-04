@@ -101,7 +101,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     crate::ecmascript::raw(
         module,
         "fs_tier0_backedge",
-        &[("$record", T::I32)],
+        &[("$record", T::I32), ("$identity", T::I32)],
         None,
         &[("$count", T::I32), ("$threshold", T::I32)],
         "local.get $record i32.load offset=12 local.tee $threshold i32.const -1 i32.ne
@@ -111,7 +111,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
              local.get $count i32.const 1 i32.add local.set $count
              local.get $record local.get $count i32.store offset=8
              local.get $count local.get $threshold i32.eq
-             if local.get $record i32.load offset=16 call $fs_lazy_compile end
+             if local.get $identity call $fs_lazy_compile end
            end
          end",
     );
@@ -173,7 +173,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     );
     // Keep these byte lengths in lockstep with the compact emitter.
     let branch = "local.get $pc i32.load offset=1 local.get $pc i32.lt_u
-                  if local.get $record call $fs_tier0_backedge end
+                  if local.get $record local.get $identity call $fs_tier0_backedge end
                   local.get $pc i32.load offset=1 local.set $pc br $dispatch";
     handlers.extend([
         branch.into(),
@@ -273,6 +273,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         &[
             ("$pc", T::I32),
             ("$record", T::I32),
+            ("$identity", T::I32),
             ("$function", T::Anyref),
             ("$base", T::I32),
             ("$scope", T::r#ref("$Scope")),
@@ -289,7 +290,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     );
     let cleanup = "local.get $base local.get $size call $fs_tier0_pop";
     crate::ecmascript::raw(module, "fs_tier0_run",
-        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs"))], Some(T::Anyref),
+        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32)], Some(T::Anyref),
         &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref)],
         &format!(
         "global.get $current_function local.set $function
@@ -339,7 +340,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.const 32 i32.add local.get $record local.get $function local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
+        "local.get $record i32.const 32 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
@@ -363,7 +364,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
            ref.null $JSArgs global.set $fs_tier0_tail_args
            ref.null any global.set $fs_tier0_tail_this
            local.get $parent local.get $tail_this local.get $tail_args ref.as_non_null
-           ref.null any local.get $function local.get $record i32.load offset=16 i32.const -1
+           ref.null any local.get $function local.get $identity i32.const -1
            return_call $fs_lazy_enter
          end
          local.get $result"

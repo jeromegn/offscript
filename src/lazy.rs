@@ -127,7 +127,7 @@ pub struct LazyOptions {
 
 impl Default for LazyOptions {
     fn default() -> Self {
-                Self { tier_threshold: None, batch_bytes: DEFAULT_BATCH_BYTES, batch_policy: BatchPolicy::default(), batch_profile: None, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
+        Self { tier_threshold: None, batch_bytes: DEFAULT_BATCH_BYTES, batch_policy: BatchPolicy::default(), batch_profile: None, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
     }
 }
 
@@ -912,6 +912,8 @@ pub struct Program {
     pub(crate) tables: Tables,
     /// Validated once when compiled/decoded, never rescanned on a batch call.
     pub(crate) coalesced: bool,
+    /// Hot tier-0 functions use the ordinary optimized native tier.
+    pub(crate) tiered: bool,
     /// Exact load input, only when the retained scripts were verified
     /// against it. Descriptor-only recovery keeps the full-text fallback.
     pub(crate) input_identity: Option<crate::units::LazyIdentity>,
@@ -938,17 +940,18 @@ impl Program {
         let native_digest = OnceLock::new();
         let _ = native_digest.set(digest.finalize().into());
         Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }),
-            coalesced: self.coalesced, input_identity: None, native_digest }))
+            coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest }))
     }
     pub(crate) fn full_tier(&self) -> bool {
-        self.coalesced || full_tier()
+        self.tiered || self.coalesced || full_tier()
     }
 
     /// Full-input cache loading knows the caller's actual options. Legacy
     /// records remain usable for ordinary/ineligible programs; an eligible
     /// policy request cannot silently recover an unselected legacy record.
     pub(crate) fn matches_policy(&self, options: &LazyOptions) -> bool {
-        self.matches_coalescing(options.coalescing())
+        self.tiered == options.tier_threshold.is_some_and(|threshold| threshold != 0)
+            && self.matches_coalescing(options.coalescing())
     }
 
     fn matches_coalescing(&self, enabled: bool) -> bool {
@@ -961,7 +964,7 @@ impl Program {
     }
 
     fn same_definition(&self, other: &Self) -> bool {
-        if self.coalesced != other.coalesced { return false; }
+        if self.coalesced != other.coalesced || self.tiered != other.tiered { return false; }
         if matches!((self.input_identity, other.input_identity), (Some(left), Some(right)) if left != right) {
             return false;
         }
@@ -1307,13 +1310,17 @@ pub(crate) fn lookup(key: u64) -> Option<Arc<Program>> {
 
 const MAGIC: &[u8; 8] = b"FSLAZY01";
 const COALESCED_MAGIC: &[u8; 8] = b"FSLAZY02";
+const TIERED_MAGIC: &[u8; 8] = b"FSLAZY03";
 
 /// A program's descriptors as bytes (`decode`), for the cache: everything
 /// but its scripts' text, which a visit registers itself.
 pub(crate) fn encode(program: &Program) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + program.functions() * 40 + program.all_free().len() * 12);
     let u32s = |out: &mut Vec<u8>, values: &[u32]| values.iter().for_each(|value| out.extend(value.to_le_bytes()));
-    if program.coalesced {
+    if program.tiered {
+        debug_assert!(!program.coalesced);
+        out.extend(TIERED_MAGIC); // same packed layout; Full hot native bodies
+    } else if program.coalesced {
         out.extend(COALESCED_MAGIC);
         out.push(1); // bounded coalescing, hence Full native batches
     } else {
@@ -1378,10 +1385,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
     }
     let mut reader = Reader(bytes);
     let magic = reader.take::<8>()?;
+    let tiered = &magic == TIERED_MAGIC;
     let coalesced = if &magic == COALESCED_MAGIC {
         if reader.u8()? != 1 { return None; }
         true
-    } else if &magic == MAGIC { false } else { return None; };
+    } else if &magic == MAGIC || tiered { false } else { return None; };
     let key = reader.u64()?;
     let mut scripts = Vec::new();
     for _ in 0..reader.u32()? {
@@ -1441,7 +1449,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
     if !valid || (coalesced && !valid_coalesced(&functions, &batches)) { return None; }
-    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }), coalesced, input_identity: None, native_digest: OnceLock::new() })
+    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }), coalesced, tiered, input_identity: None, native_digest: OnceLock::new() })
 }
 
 fn scripts_match_sources(scripts: &[ProgramScript], sources: &[&str]) -> bool {
@@ -1462,7 +1470,7 @@ fn decode_owned_input(bytes: &[u8], input: Option<(crate::units::LazyIdentity, &
 // Small/flagged records keep the existing Owned decoder. The retained-buffer
 // specialization is deliberately outside the coalescing eligibility envelope.
 fn large_legacy(bytes: &Vec<u8>) -> bool {
-    if bytes.capacity() as u64 > crate::units::LAZY_DESCRIPTOR_LIMIT || bytes.get(..8) != Some(MAGIC) { return false; }
+    if bytes.capacity() as u64 > crate::units::LAZY_DESCRIPTOR_LIMIT || !matches!(bytes.get(..8), Some(magic) if magic == MAGIC || magic == TIERED_MAGIC) { return false; }
     let Some(scripts) = word_at(bytes, 16) else { return false; };
     let Some(at) = (scripts as usize).checked_mul(13).and_then(|n| n.checked_add(20)) else { return false; };
     word_at(bytes, at).is_some_and(|n| n as usize > 512 && n as usize > COALESCE_FUNCTIONS)
@@ -1538,10 +1546,11 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
         let _ = native_digest.set(identity.native_digest(&bytes));
         Some(identity)
     } else { None };
+    let tiered = bytes.get(..8) == Some(TIERED_MAGIC);
     Some(Program { key, scripts, tables: Tables::Encoded(EncodedTables {
         bytes, functions_start: u32::try_from(functions_start).ok()?, functions_count,
         free_start: u32::try_from(free_start).ok()?, free_count, batch_headers,
-    }), coalesced: false, input_identity, native_digest })
+    }), coalesced: false, tiered, input_identity, native_digest })
 }
 
 /// Transfer the already-read buffer only when large legacy records benefit.
@@ -1951,7 +1960,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  if
                    local.get $record call $fs_tier0_cold
                    if
-                     local.get $record local.get $scope local.get $this local.get $arguments
+                     local.get $record local.get $scope local.get $this local.get $arguments local.get $id
                      return_call $fs_tier0_run
                    end
                  end
@@ -2110,7 +2119,7 @@ mod tests {
             super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
                 undefined_constant: false, nested: false }
         }).collect();
-        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, input_identity: Some(identity), native_digest: Default::default() }
+        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default() }
     }
 
     #[test]
@@ -2216,6 +2225,15 @@ mod tests {
 
     #[test]
     fn cached_descriptor_views_boundary_layout_and_canonical_identity() {
+        let mut tiered = descriptor_view_fixture(513, 513, 3);
+        tiered.tiered = true;
+        let bytes = super::encode(&tiered);
+        descriptor_view_oracle(&bytes);
+        let cached = super::decode_cached(bytes).unwrap();
+        assert!(cached.tiered && cached.full_tier());
+        assert!(matches!(cached.tables, super::Tables::Encoded(_)));
+        tiered.tiered = false;
+        assert!(!cached.same_definition(&tiered), "native-tier policy is executable identity");
         for count in [0, 512, 513, 11_468] {
             let groups = if count == 0 { 0 } else if count == 11_468 { 29 } else { 3 };
             let free = if count == 11_468 { 19_943 } else { count };
@@ -2513,6 +2531,15 @@ mod tests {
     #[test]
     fn native_identity_reuses_verified_inputs_and_actual_descriptor_bytes() {
         let sources = ["var lazyIdentityAlpha = '\u{1f9ca}';", "var lazyIdentityBeta = 2;"];
+        let mut tiered = identity_program(&sources);
+        tiered.tiered = true;
+        let bytes = super::encode(&tiered);
+        assert_eq!(&bytes[..8], b"FSLAZY03");
+        let restored = super::decode(&bytes).unwrap();
+        assert!(restored.tiered && restored.full_tier() && !restored.coalesced);
+        assert_eq!(super::encode(&restored), bytes);
+        assert!(restored.matches_policy(&super::LazyOptions { tier_threshold: Some(2), ..Default::default() }));
+        assert!(!restored.matches_policy(&super::LazyOptions::default()));
         let program = identity_program(&sources);
         let identity = program.input_identity.unwrap();
         let bytes = super::encode(&program);
@@ -3027,7 +3054,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, input_identity: None, native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));
