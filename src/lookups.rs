@@ -457,8 +457,15 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
     // Keep its slot separate from the legacy hint used by other receiver kinds.
     let own = |value: &str| {
         format!(
-            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-             local.get $site i32.load offset=24 i32.ne br_if $miss
+            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $shape_word
+             local.get $site i32.load offset=24 i32.ne
+             if
+               ;; A negative identity denotes an own accessor, not raw data.
+               i32.const 0 local.get $shape_word i32.sub
+               local.get $site i32.load offset=24 i32.ne br_if $miss
+               local.get $map local.get $site i32.load offset=28 local.get $target
+               return_call $fs_compact_value
+             end
              local.get $site i32.load offset=28 local.set $slot
              {value}"
         )

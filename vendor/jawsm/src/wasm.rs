@@ -29676,9 +29676,11 @@ pub fn generate_module() -> WatModule {
                                     }
                                     if (fs_shape_flags(shape, slot) & 24) == 0 {
                                         fs_cache_own_shape(site, shape.id + 1, slot);
+                                    } else if memory::<i32>[site + 24] == 0 {
+                                        memory::<i32>[site + 24] = 0 - (shape.id + 1);
+                                        memory::<i32>[site + 28] = slot;
                                     }
                                     let values: PropertyValuesArray = map.values;
-                                    if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
                                     return fs_compact_value(map, slot, target);
                                 }
                                 // Inherited: another site may have recorded
