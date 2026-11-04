@@ -7,6 +7,7 @@ pub struct State {
     pub(crate) weak_limit: usize,
     pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
     pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
+    lazy_promotion: Option<Vec<u64>>,
 }
 
 /// Opt-in first-use compiler telemetry. No source or guest values are retained.
@@ -27,7 +28,7 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_promotion: None }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
@@ -38,6 +39,39 @@ impl State {
 
     pub fn take_lazy_profiles(&mut self) -> Vec<LazyCompilation> {
         self.lazy_profiles.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Record successfully loaded lazy batches for promotion. Disabled by
+    /// default; one bit per batch, independent of telemetry's 128-entry limit.
+    /// Disabling drops the bitset. No guest values or extra Program are rooted.
+    pub fn enable_lazy_promotion(&mut self, enabled: bool) {
+        self.lazy_promotion = enabled.then(Vec::new);
+    }
+
+    /// Drain hints since the last call. Merge with the previous visit's hints
+    /// before compiling the next visit, since eager functions no longer enter
+    /// the lazy hook. The retained bitset is bounded by this realm's Program.
+    pub fn take_lazy_eager_profile(&mut self) -> crate::lazy::EagerProfile {
+        let Some(bits) = self.lazy_promotion.as_mut() else { return Default::default() };
+        let Some(program) = self.dynamic.as_ref().and_then(|state| state.lazy.as_ref()) else { return Default::default() };
+        let profile = program.eager_profile(bits.iter().enumerate().flat_map(|(word, &bits)| {
+            let mut pending = bits;
+            std::iter::from_fn(move || {
+                if pending == 0 { return None; }
+                let bit = pending.trailing_zeros();
+                pending &= pending - 1;
+                Some(word as u32 * 64 + bit)
+            })
+        }));
+        bits.fill(0);
+        profile
+    }
+
+    pub(crate) fn record_lazy_batch(&mut self, batch: u32, batches: usize) {
+        if let Some(bits) = &mut self.lazy_promotion {
+            bits.resize(batches.div_ceil(64), 0);
+            bits[batch as usize / 64] |= 1 << (batch % 64);
+        }
     }
 
     pub(crate) fn weak(&self) -> &std::sync::Arc<crate::host::WeakDeaths> {
@@ -199,3 +233,23 @@ pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<
     crate::intl::link_host(linker)
 }
 pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot, ScriptCacheIdentity};
+
+#[cfg(test)]
+mod lazy_promotion_tests {
+    #[test]
+    fn promotion_bits_are_opt_in_bounded_and_not_telemetry_capped() {
+        let mut state = super::State::default();
+        state.record_lazy_batch(129, 130);
+        assert!(state.lazy_promotion.is_none());
+        state.enable_lazy_promotion(true);
+        for batch in 0..130 { state.record_lazy_batch(batch, 130); }
+        let bits = state.lazy_promotion.as_ref().unwrap().clone();
+        assert_eq!(bits.len(), 3);
+        assert_eq!(bits.iter().map(|bits| bits.count_ones()).sum::<u32>(), 130);
+        state.record_lazy_batch(0, 130);
+        assert_eq!(state.lazy_promotion.as_ref().unwrap(), &bits);
+        state.enable_lazy_promotion(false);
+        assert!(state.lazy_promotion.is_none());
+        assert!(state.take_lazy_eager_profile().is_empty());
+    }
+}

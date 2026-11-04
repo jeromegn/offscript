@@ -1366,6 +1366,14 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }
+    if let Some(scripts) = &lazy.eager_scripts {
+        if !scripts.is_empty() {
+            digest.update(b" indexed-eager-scripts-v1\0");
+            digest.update((scripts.len() as u64).to_le_bytes());
+            for script in scripts.iter() { digest.update((*script as u64).to_le_bytes()); }
+        }
+    }
+    if let Some(profile) = &lazy.eager_profile { profile.hash(&mut digest); }
     if coalescing {
         // A distinct policy family even when this input is ineligible: cache
         // lookup must not reparse source to decide eligibility. The actual
