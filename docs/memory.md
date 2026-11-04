@@ -173,6 +173,14 @@ YouTube's 1.3 GB was the compile: the uncached run peaks at 1,064 MiB here.
 
 ### The GC heap of large live sets
 
+Since this section was written the default collector is the generational one
+(docs/gc-generational.md), which has no copy reserve: with the same policy its
+heap is three times the live set instead of six (splay 256 MiB against 513,
+esprima 105 against 209, typescript 69 against 263 on trunk `07f64d67`), and
+`GcHeapPolicy`'s ratios apply to the live set itself rather than to both
+semi-spaces. The measurements below are the copying collector's
+(`FERROSCRIPT_GC=copying`).
+
 Splay and box2d hold their memory in the copying collector's heap: both
 semi-spaces end up touched, so the heap's capacity is resident. Each
 semi-space grows to three times the last live set

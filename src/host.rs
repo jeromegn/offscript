@@ -627,10 +627,11 @@ pub fn with_guest_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
 }
 
 /// The share of the GC heap that the last collection's live set, with the
-/// copying collector's reserve (twice the live bytes), uses right after the
-/// heap grows (`Store::set_gc_heap_growth_target`): 33% makes each semi-space
-/// three times the live set, at every heap size. Wasmtime's default doubles
-/// the heap instead, which leaves it four to eight times the live set
+/// collector's reserve, uses right after the heap grows
+/// (`Store::set_gc_heap_growth_target`): 33% makes the heap three times the
+/// live set with the generational and mark-compact collectors, and each
+/// semi-space three times it with the copying collector (whose reserve is
+/// twice the live bytes). Wasmtime's default doubles the heap instead
 /// (docs/gc-heap.md).
 pub const GC_HEAP_GROWTH_TARGET_PERCENT: u8 = 33;
 
@@ -648,23 +649,24 @@ pub const MARK_COMPACT_TARGET_UTILIZATION_PERCENT: u8 = 40;
 
 /// A GC heap sized by its live set L (the bytes the last collection kept), for
 /// embedders that want a tighter heap for large live sets or a hard cap
-/// ([`configure_gc_heap_policy`]): each copying semi-space becomes
-/// `small_ratio_percent` percent of L while L is at most `small_live_bytes`,
+/// ([`configure_gc_heap_policy`]): the heap becomes `small_ratio_percent`
+/// percent of the capacity L requires while L is at most `small_live_bytes`,
 /// `large_ratio_percent` percent from `large_live_bytes`, and in between a
 /// ratio falling linearly in log(L). The heap collects rather than grows while
-/// each semi-space keeps half of that headroom after the allocation, grows by
-/// at least a quarter of its size, and never grows past `max_capacity_bytes`
-/// (`None`: only the store's resource limiter bounds it), collecting instead.
-/// A copying collector keeps both semi-spaces resident, so the heap's resident
-/// size is about twice the ratio times L. The mark-compact collector has one
-/// space: its heap is the ratio times L, and the same cap holds twice the
-/// live data.
+/// it keeps half of that headroom after the allocation, grows by at least a
+/// quarter of its size, and never grows past `max_capacity_bytes` (`None`: only
+/// the store's resource limiter bounds it), collecting instead. With the
+/// generational collector (the default) and the mark-compact one, the capacity
+/// L requires is L, so a ratio of 300% makes the heap three times the live set
+/// (the generational collector's L is that of its last full collection, and
+/// its nursery is inside the heap). With the copying collector it is 2L (both
+/// semi-spaces, both resident), so the same ratio makes the heap six times L,
+/// and a cap holds half the live data.
 ///
-/// The default is three times the live set at every size, the proportion of
-/// [`configure_gc_heap`]. Ferroscript's own stores keep that: tighter large
-/// ratios save memory on large live sets for more collection work, and the
-/// user chose no collection cost (docs/memory.md has the measurements; 200%
-/// from 64 MiB live cuts splay's peak by a third for 11% more instructions).
+/// The default is three times the live set's requirement at every size, the
+/// proportion of [`configure_gc_heap`]. Ferroscript's own stores keep that:
+/// tighter large ratios save memory on large live sets for more collection
+/// work (docs/memory.md has the measurements, with the copying collector).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GcHeapPolicy {
     pub small_ratio_percent: u32,
@@ -761,17 +763,18 @@ pub fn runtime_config() -> Config {
     config
 }
 
-/// The collector `runtime_config` selects: Wasmtime's copying collector
-/// unless `FERROSCRIPT_GC=mark-compact` selects the mark-compact collector or
-/// `FERROSCRIPT_GC=generational` the generational one, a nursery over
-/// mark-compact (docs/gc-generational.md). Both compile the same code, but an artifact
-/// compiled for one is refused by an engine using the other. Embedders select
-/// one with `Config::collector`.
+/// The collector `runtime_config` selects: the generational collector (a
+/// nursery over the mark-compact old space, docs/gc-generational.md) unless
+/// `FERROSCRIPT_GC=copying` selects Wasmtime's copying collector or
+/// `FERROSCRIPT_GC=mark-compact` the mark-compact one alone. An artifact
+/// compiled for one collector is refused by an engine using another, and the
+/// engine's compatibility hash, which keys the native-code caches, differs.
+/// Embedders select one with `Config::collector`.
 pub fn collector_from_environment() -> wasmtime::Collector {
     match std::env::var("FERROSCRIPT_GC").as_deref() {
+        Ok("copying") => wasmtime::Collector::Copying,
         Ok("mark-compact") => wasmtime::Collector::MarkCompact,
-        Ok("generational") => wasmtime::Collector::Generational,
-        _ => wasmtime::Collector::Copying,
+        _ => wasmtime::Collector::Generational,
     }
 }
 

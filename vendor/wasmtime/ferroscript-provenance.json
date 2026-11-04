@@ -286,7 +286,9 @@
     "Mark-compact collector (Collector::MarkCompact, src/runtime/vm/gc/enabled/mark_compact.rs, under the gc-copying feature): one space with the copying collector's object layout, JIT allocation state and compiled code, no reserve semi-space. A collection marks live objects in a side bitmap (a bit per 8-byte granule of every live object), computes new addresses from a per-512-byte-block prefix sum plus a population count (popcnt where the CPU has it), updates roots and the externref list (freeing dead externrefs' host data), then slides live objects down in address order, updating their references; references into the dense prefix need no update. Every heap access is bounds-checked or inside an object whose extent was validated. GcRootsIter::rewind lets a collector visit the roots twice; the copying collector's externref layout and JIT-state cell are shared with it",
     "Record changes that were in the vendored tree but not in this patch: src/lib.rs re-exports wasmtime_cranelift::compilation_progress (host compilation telemetry); src/runtime/type_registry.rs looks up an existing rec group by the module's types borrowed as a slice (Borrow<[WasmSubType]> for RecGroupEntry) and clones them only for a new group; and the current src/engine.rs, src/runtime/code.rs and src/runtime/vm/instance.rs, whose recorded hashes were stale",
     "Generational collector (Collector::Generational, the mark-compact heap with a nursery): a nursery at the top of the heap (4 MiB, or a quarter of a smaller heap) where compiled code bump-allocates; minor collections copy what the roots and the old space's marked cards reach to the end of the old space, Cheney-style, keeping a per-card object-start map; full collections are the mark-compact collection of the whole heap. An 8 MiB lazily committed card table covers the 32-bit index space; VMCopyingHeapData carries its address for compiled code. Young externrefs are all promoted, so sentinel deaths are reported by full collections, which run once externrefs were promoted and either 16 minor collections (or as many as the live set has nurseries) or 4,096 promoted externrefs (or one per 256 live bytes) have passed. When minor collections promote more than 60% of what they collect, the nursery stops until the next full collection, and is measured again every fourth. Large objects go to the old space. GcHeap hooks: reference_stored (host write barrier, called by GcRef::write_val), request_full_collection (Store::gc and gc_async without an out-of-memory reason), post_gc_live_bytes (the growth heuristics see the last full collection's live set), statistics (full and minor collection counters in Store::gc_heap_diagnostics)",
-    "Global::trace_root decides from the module's Wasm type whether a global holds a GC reference instead of building its public GlobalType, which registered and rooted the type for every global at every collection (about 400,000 instructions per collection of Ferroscript's runtime); the roots are unchanged"
+    "Global::trace_root decides from the module's Wasm type whether a global holds a GC reference instead of building its public GlobalType, which registered and rooted the type for every global at every collection (about 400,000 instructions per collection of Ferroscript's runtime); the roots are unchanged",
+    "Generational collector follow-up: the card start map stores 16-bit granule distances (a far marker chains back 1,023 cards) and full collections rebuild it only when minor collections follow; VMCopyingHeapData::card_table_biased replaces card_table, a card table pointer biased by the heap's base (updated whenever the heap's memory is attached or replaced), so compiled code marks card_table_biased[address >> 9]; the mark-compact heap implements visit_objects and forget_trace_infos",
+    "Record changes that were in the vendored tree but not in this patch (the instance-release and GC-census embedding API of agent/builtin-fast-paths): src/runtime/ferroscript.rs and src/runtime/store/release.rs (releasing instances before their store is dropped, and a census of an i32 field across a type's objects), with their hooks in src/runtime.rs, src/runtime/store.rs, src/runtime/store/gc.rs, src/runtime/store/func_refs.rs, src/runtime/externals/global.rs and table.rs, src/runtime/module/registry.rs, src/runtime/vm/gc/func_ref.rs, src/runtime/vm/gc/gc_runtime.rs (GcHeap::visit_objects, forget_trace_infos), src/runtime/vm/gc/enabled/copying.rs and src/runtime/vm/instance.rs"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -311,15 +313,23 @@
     "src/runtime/vm/gc/enabled.rs",
     "src/runtime/vm/gc/enabled/mark_compact.rs",
     "src/runtime/externals/global.rs",
-    "src/runtime/store/async_.rs"
+    "src/runtime/store/async_.rs",
+    "src/runtime.rs",
+    "src/runtime/externals/table.rs",
+    "src/runtime/module/registry.rs",
+    "src/runtime/store.rs",
+    "src/runtime/store/func_refs.rs",
+    "src/runtime/vm/gc/func_ref.rs",
+    "src/runtime/ferroscript.rs",
+    "src/runtime/store/release.rs"
   ],
-  "patch_sha256": "4da29eeb55e512365cddbb52c8d20d4e792d5bdbbe657e30854d41256fc3bc9e",
+  "patch_sha256": "18dba42ab4026c48fa7945723d4ccdfe7f97408a4aa491b11accd7b9aa84ca8e",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
-    "src/runtime/store/gc.rs": "9db1e677b4ea7de0924d52be0706a226d9dd48640473572d8665c5b9bd262a7c",
-    "src/runtime/vm/gc/enabled/copying.rs": "90b45859ebd996a181e463cf4b519047afd20405b3d5ff47b14fa93d442537d9",
+    "src/runtime/store/gc.rs": "8915cb636ad41be8ce1226b0a42aef2e7ba5078484df570aa8d0b8a34f409610",
+    "src/runtime/vm/gc/enabled/copying.rs": "94229527766c74d7a5de93a88b6674aae94f23bab89e0b45343d9924ef22ccef",
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
-    "src/runtime/vm/gc/gc_runtime.rs": "063a6d439221b6cdecb912b56bfc577254e31494c47173846d6871ff85fed17e",
+    "src/runtime/vm/gc/gc_runtime.rs": "4122e5624861496f8f09934d2c8cdd36725cd46cd337eb2b7a720851dab9fd43",
     "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
     "src/compile.rs": "7e89435b57bd708d4a772e6e9594110c0ac6f198be94030bbb40130d87035a62",
@@ -327,18 +337,28 @@
     "src/config.rs": "cb98d3fc8e51ab044bd93668e3405cfe52a2bea63dbe873be41a52cf357f6c53",
     "src/runtime/code.rs": "037ac382461ebe870d134ced3e4964b6c08afcd88c4356dbdfa13f0cd56b31a6",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
-    "src/runtime/vm/instance.rs": "1312d18511086717bb2ad51ec5c1fbb87ae0a1d3f28100310d85e31b3fa6a0fa",
+    "src/runtime/vm/instance.rs": "fdf6bfbadc68e28829eff4c6e808d25fb4f81448de0b5a6af57325783f0fd1a8",
     "src/engine.rs": "c67d264dba3d9d82c903ca517f8abe84ddc530179ca019ea8ced6654dc6c7537",
     "src/compile/runtime.rs": "af94b80251f901707abf46dc219705bd053e94c3712ddf22145af4f9bc109974",
     "src/engine/serialization.rs": "64235b65a17df4a31ca7ff91e4bd57e735a0653ab40d20473a02c90321f0705b",
     "src/lib.rs": "ec1c83c786f4309d8b00b7af7dc7d579bd1da5232a6732cef91cdfee096eacd8",
     "src/runtime/type_registry.rs": "daabc6cdf3e5a42f666408b50f432902097bd69807d0e3d4cfe4e8722090e0d4",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "b570647d7ca819dd767a95a79e9dc463cbc8eb82903c9b8e91f30c30cbfc7064",
-    "src/runtime/externals/global.rs": "66114c2731215047104ba1fb83434a0a803ae7953d7cb224814a1f860001f499",
-    "src/runtime/store/async_.rs": "9d0dfb3f30cc1157f8a6ecef50cd71b6dde0a764c182f55a8f8eda3d90deb2b9"
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "0fd0e104534c24d3c95481a2df9093ee7fc3e8693bd4b0817c6ce5ab832f18ed",
+    "src/runtime/externals/global.rs": "029c648e26584bf184bc82e55b6277c96244c4a842bec168d5534541e1b2bcd6",
+    "src/runtime/store/async_.rs": "9d0dfb3f30cc1157f8a6ecef50cd71b6dde0a764c182f55a8f8eda3d90deb2b9",
+    "src/runtime.rs": "44685683e80a02033865a4222c846b6b31ed027ffea793069af6ce432e42606c",
+    "src/runtime/externals/table.rs": "f38dd9a9941b459ce6ae067f7810c4273aa41aef9594b97541162fd3f30602ae",
+    "src/runtime/module/registry.rs": "c5065e9a97df78389a9965d7d73a249e090f1cc806b52f905cf767543105dcc4",
+    "src/runtime/store.rs": "ccde87b87b259477f761d3b2d106533508ab234f0664d2e61dde716d694e37e0",
+    "src/runtime/store/func_refs.rs": "d3fbee312bea77b6987069eb49d355ae936b54f461400459dec5d38e2c4a1a9c",
+    "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
+    "src/runtime/ferroscript.rs": "156987a760e215867fd8479c09ecfafb11a264859616a95629c8c606b9e6a871",
+    "src/runtime/store/release.rs": "299ff5866b6d05cce8b578ab3238d10f7d2566e40ed9f6622c1125e4ecdd4087"
   },
   "added_files": [
+    "src/runtime/ferroscript.rs",
+    "src/runtime/store/release.rs",
     "src/runtime/vm/gc/enabled/mark_compact.rs"
   ]
 }

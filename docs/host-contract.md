@@ -85,6 +85,7 @@ The modules need Wasmtime 50.0.0 (the Cargo pin is `=50.0.0`) with:
 | multi-memory and bulk memory (Wasmtime's defaults) | the runtime exports two memories, `memory` and `ferroscript.temporal.memory` (the Temporal engine's); units copy data with `memory.init` |
 | `shared_memory(true)` | only for a host that supports `SharedArrayBuffer` |
 | `gc_heap_initial_size`: 8 MiB in `runtime_config()` | optional; `run` passes `--gc-heap-mib` (default 2 MiB) |
+| `collector(Collector::Generational)` in `runtime_config()` | optional: any of the vendored Wasmtime's collectors runs the modules (`Copying`, `MarkCompact`, `Generational`; not `DeferredReferenceCounting`, which leaks cyclic garbage). Generational is Ferroscript's default (docs/gc-generational.md); `FERROSCRIPT_GC=copying` or `mark-compact` selects another for `runtime_config()`. Native code compiled for one collector is refused by an engine using another |
 | `max_wasm_stack`: 2 MiB in `runtime_config()` | the runtime throws a `RangeError` after `ferroscript.max_call_depth` nested calls (default 1,000), and a call can cost up to about 1.2 KiB of Wasm stack; with Wasmtime's default 512 KiB, set the depth to about 250. The native stack under it must be larger: see "The call depth limit and the native stack" |
 
 `ferroscript::runtime_config()` returns this configuration (without the heap
@@ -1073,7 +1074,9 @@ names the feature as the engine's `Spec` does; not run).
 ## Checklist for a browser, in order
 
 1. **Engine.** Wasmtime 50.0.0 with GC, function references and exceptions (the
-   Bowser build has WasmGC). Add `shared_memory(true)` only if workers and
+   Bowser build has WasmGC), and the vendored generational collector
+   (`Config::collector(Collector::Generational)`, the vendored `wasmtime`,
+   `wasmtime-environ` and `wasmtime-internal-cranelift` crates). Add `shared_memory(true)` only if workers and
    `SharedArrayBuffer` are wanted. Give the guest `max_wasm_stack` of 2 MiB (or
    lower `ferroscript.max_call_depth` to match) and run it on a thread with at
    least 2 MiB more native stack than that.
