@@ -1,9 +1,12 @@
 --- a/src/bounds_checks.rs
 +++ b/src/bounds_checks.rs
-@@ -164,6 +164,41 @@
-     }
- }
- 
+@@ -161,6 +161,41 @@
+             let field_ptr = builder.ins().isub(ptr_just_after_obj, backwards_offset);
+             Reachable(field_ptr)
+         }
++    }
++}
++
 +/// Ferroscript: when every access at a 32-bit index into `heap` needs no
 +/// explicit bounds check (the condition under which
 +/// `bounds_check_field_access` elides one), how far past 4 GiB the
@@ -36,12 +39,9 @@
 +            imm,
 +        } => u32::try_from(imm.zero_extend_from_width(32).bits().cast_unsigned()).ok(),
 +        _ => None,
-+    }
-+}
-+
- fn bounds_check_field_access(
-     builder: &mut FunctionBuilder,
-     env: &mut FuncEnvironment<'_>,
+     }
+ }
+
 --- a/src/func_environ.rs
 +++ b/src/func_environ.rs
 @@ -12,7 +12,7 @@
@@ -56,7 +56,7 @@
 @@ -231,6 +231,14 @@
      /// spill, and this isn't any worse than reloading each time.
      epoch_ptr_var: cranelift_frontend::Variable,
- 
+
 +    /// Ferroscript: the `*mut VMStoreContext`, loaded once at the top of the
 +    /// entry block of functions compiled without optimization (which has no
 +    /// GVN to merge the reloads). Fuel saves and reloads around every call,
@@ -66,18 +66,36 @@
 +    vmstore_context_ptr: Option<ir::Value>,
 +
      fuel_consumed: i64,
- 
+
      /// A stack limit for when signals-based traps are disabled.
-@@ -314,6 +322,7 @@
+@@ -261,6 +269,9 @@
+     branch_hints: Option<Peekable<SectionLimitedIntoIter<'module_environment, BranchHint>>>,
+     /// Module-relative byte offset of the current function body's start.
+     func_body_offset: u64,
++
++    /// Validated bounded helper; no entry epoch callback can collect.
++    non_collecting_function: bool,
+
+     /// Cached alias regions for alias analysis.
+     pub(crate) alias_regions: AliasRegions<VMOffsets<u8>>,
+@@ -292,6 +303,7 @@
+         let isa = compiler.isa();
+         let offsets = VMOffsets::new(isa.pointer_bytes(), &translation.module);
+         Self {
++            non_collecting_function: func_index.is_some_and(|i| translation.module.functions[i].non_collecting),
+             key,
+             isa,
+             module: &translation.module,
+@@ -314,6 +326,7 @@
              fuel_var: Variable::reserved_value(),
              epoch_deadline_var: Variable::reserved_value(),
              epoch_ptr_var: Variable::reserved_value(),
 +            vmstore_context_ptr: None,
- 
+
              // Start with at least one fuel being consumed because even empty
              // functions should consume at least some fuel.
-@@ -578,6 +587,20 @@
- 
+@@ -578,6 +591,20 @@
+
      /// Get the `*mut VMStoreContext` value for our `VMContext`.
      fn get_vmstore_context_ptr(&mut self, builder: &mut FunctionBuilder) -> ir::Value {
 +        if let Some(ptr) = self.vmstore_context_ptr {
@@ -97,10 +115,112 @@
          let vmctx = self.vmctx_val(&mut builder.cursor());
          self.alias_regions
              .vmctx()
-@@ -4631,6 +4654,84 @@
-             );
+@@ -1922,6 +1949,7 @@
+     env: &'a mut FuncEnvironment<'module_env>,
+     srcloc: ir::SourceLoc,
+     tail: bool,
++    non_collecting: bool,
+ }
+
+ enum CheckIndirectCallTypeSignature {
+@@ -1948,6 +1976,7 @@
+             env,
+             srcloc,
+             tail: false,
++            non_collecting: false,
          }
- 
+     }
+
+@@ -1962,6 +1991,7 @@
+             env,
+             srcloc,
+             tail: true,
++            non_collecting: false,
+         }
+     }
+
+@@ -1972,6 +2002,7 @@
+         sig_ref: ir::SigRef,
+         wasm_call_args: &[ir::Value],
+     ) -> WasmResult<Reachability<CallRets>> {
++        self.non_collecting = self.env.module.functions[callee_index].non_collecting;
+         let mut real_call_args = Vec::with_capacity(wasm_call_args.len() + 2);
+         let caller_vmctx = self
+             .builder
+@@ -2555,7 +2586,29 @@
+         }
+     }
+
++    // Debug-build executable assertion: collection must fail before moving any
++    // object if an inference bug reaches it while a caller omitted its roots.
++    fn begin_non_collecting_call(&mut self) -> Option<(ir::Value, ir::Value)> {
++        if !cfg!(debug_assertions) || !self.non_collecting || self.tail { return None; }
++        let ptr = self.env.get_vmstore_context_ptr(self.builder);
++        let depth = self.env.alias_regions.vm_store_context().non_collecting_depth()
++            .load(&mut self.builder.cursor(), ptr);
++        let next = self.builder.ins().iadd_imm(depth, 1);
++        self.env.alias_regions.vm_store_context().non_collecting_depth()
++            .store(&mut self.builder.cursor(), ptr, next);
++        Some((ptr, depth))
++    }
++
++    fn finish_non_collecting_call(&mut self, inst: ir::Inst, guard: Option<(ir::Value, ir::Value)>) {
++        if self.non_collecting { self.builder.declare_call_non_collecting(inst); }
++        if let Some((ptr, depth)) = guard {
++            self.env.alias_regions.vm_store_context().non_collecting_depth()
++                .store(&mut self.builder.cursor(), ptr, depth);
++        }
++    }
++
+     fn direct_call_inst(&mut self, callee: ir::FuncRef, args: &[ir::Value]) -> CallRets {
++        let guard = self.begin_non_collecting_call();
+         let sig_ref = self.builder.func.dfg.ext_funcs[callee].signature;
+         if self.tail {
+             self.builder.ins().return_call(callee, args);
+@@ -2568,12 +2621,14 @@
+             self.builder.switch_to_block(continuation_block);
+             self.builder.seal_block(continuation_block);
+             self.attach_tags(inst);
++            self.finish_non_collecting_call(inst, guard);
+             results
+         } else {
+             let inst = self.builder.ins().call(callee, args);
+             let results = self.results_from_call_inst(inst);
+             self.handle_call_result_stackmap(&results, sig_ref);
+             self.attach_tags(inst);
++            self.finish_non_collecting_call(inst, guard);
+             results
+         }
+     }
+@@ -2584,6 +2639,7 @@
+         func_addr: ir::Value,
+         args: &[ir::Value],
+     ) -> CallRets {
++        let guard = self.begin_non_collecting_call();
+         if self.tail {
+             self.builder
+                 .ins()
+@@ -2600,12 +2656,14 @@
+             self.builder.switch_to_block(continuation_block);
+             self.builder.seal_block(continuation_block);
+             self.attach_tags(inst);
++            self.finish_non_collecting_call(inst, guard);
+             results
+         } else {
+             let inst = self.builder.ins().call_indirect(sig_ref, func_addr, args);
+             let results = self.results_from_call_inst(inst);
+             self.handle_call_result_stackmap(&results, sig_ref);
+             self.attach_tags(inst);
++            self.finish_non_collecting_call(inst, guard);
+             results
+         }
+     }
+@@ -4629,6 +4687,84 @@
+                     dst_entity,
+                 },
+             );
++        }
++
 +        // Ferroscript: the copying and null collectors read and write GC
 +        // references in the GC heap as plain 32-bit loads and stores, with no
 +        // barriers (`gc::copying`, `gc::null`), and nothing in a copy can
@@ -177,15 +297,13 @@
 +            builder.ins().jump(join, &[]);
 +            builder.switch_to_block(loop_block);
 +            join_block = Some(join);
-+        }
-+
+         }
+
          // For other copies, this is a per-element loop. Use the helper to
-         // setup the general structure, and then the per-element closures is
-         // used to dispatch `other` further.
-@@ -4723,6 +4824,11 @@
+@@ -4723,6 +4859,11 @@
              },
          )?;
- 
+
 +        if let Some(join) = join_block {
 +            builder.ins().jump(join, &[]);
 +            builder.seal_block(join);
@@ -193,13 +311,34 @@
 +        }
          Ok(())
      }
- 
+
+@@ -5347,6 +5488,7 @@
+     }
+
+     pub fn before_translate_function(&mut self, builder: &mut FunctionBuilder) -> WasmResult<()> {
++        builder.set_non_collecting_reference_limit(self.tunables.ferroscript_non_collecting_max_live);
+         // If an explicit stack limit is requested, emit one here at the start
+         // of the function.
+         if let Some(limit) = self.stack_limit_at_function_entry.take() {
+@@ -5364,8 +5506,10 @@
+             self.fuel_function_entry(builder);
+         }
+
+-        // Initialize `epoch_var` with the current epoch.
+-        if self.tunables.epoch_interruption {
++        // Proven bounded helpers have neither loops nor recursive call cycles,
++        // nor effects that invoke host code. Omitting their entry check makes
++        // the proof hold with epochs too. All unbounded paths retain checks.
++        if self.tunables.epoch_interruption && !self.non_collecting_function {
+             self.epoch_function_entry(builder);
+         }
+
 --- a/src/func_environ/gc.rs
 +++ b/src/func_environ/gc.rs
 @@ -200,7 +200,14 @@
- 
+
          Some(Collector::Null) => Ok(Box::new(null::NullCompiler::default())),
- 
+
 -        Some(Collector::Copying) => Ok(Box::new(copying::CopyingCompiler::default())),
 +        // Ferroscript: the mark-compact collector allocates and lays out
 +        // objects as the copying collector does, without barriers.
@@ -209,13 +348,13 @@
 +        Some(Collector::Copying | Collector::MarkCompact | Collector::Generational) => {
 +            Ok(Box::new(copying::CopyingCompiler::default()))
 +        }
- 
+
          None => Err(wasm_unsupported!(
              "support for GC types disabled at configuration time"
 @@ -537,6 +544,98 @@
      Ok(())
  }
- 
+
 +/// Ferroscript: the generational collector's biased card table
 +/// (`VMCopyingHeapData::card_table_biased`).
 +fn load_biased_card_table(
@@ -324,7 +463,7 @@
 @@ -661,10 +763,9 @@
          "translate_struct_get({struct_type_index:?}, {field_index:?}, {struct_ref:?}, {extension:?})"
      );
- 
+
 -    // TODO: If we know we have a `(ref $my_struct)` here, instead of maybe a
 -    // `(ref null $my_struct)`, we could omit the `trapz`. But plumbing that
 -    // type info from `wasmparser` and through to here is a bit funky.
@@ -332,34 +471,35 @@
 +    // Ferroscript: no `trapz` when the reference is known not to be null
 +    // (`ferroscript_gc_access`).
 +    trap_null_access(func_env, builder, struct_ref);
- 
+
      emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
- 
+
 @@ -716,8 +817,8 @@
          "translate_struct_set({struct_type_index:?}, {field_index:?}, struct_ref: {struct_ref:?}, new_val: {new_val:?})"
      );
- 
+
 -    // TODO: See comment in `translate_struct_get` about the `trapz`.
 -    func_env.trapz(builder, struct_ref, crate::TRAP_NULL_REFERENCE);
 +    // Ferroscript: see `translate_struct_get` about the `trapz`.
 +    trap_null_access(func_env, builder, struct_ref);
- 
+
      emit_gc_kind_assert(func_env, builder, struct_ref, VMGcKind::StructRef);
- 
+
 @@ -1029,7 +1130,8 @@
  ) -> WasmResult<ir::Value> {
      log::trace!("translate_array_len({array_ref:?})");
- 
+
 -    func_env.trapz(builder, array_ref, crate::TRAP_NULL_REFERENCE);
 +    // Ferroscript: see `translate_struct_get` about the `trapz`.
 +    trap_null_access(func_env, builder, array_ref);
- 
+
      let len_offset = gc_compiler(func_env)?.layouts().array_length_field_offset();
      let len_field = func_env.prepare_gc_ref_access(
-@@ -1135,6 +1237,58 @@
+@@ -1134,6 +1236,58 @@
+
      let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
      func_env.trapz(builder, in_bounds, TRAP_ARRAY_OUT_OF_BOUNDS);
- 
++
 +    // Ferroscript: when the GC heap's reservation and guard region cover the
 +    // whole 32-bit index space (so that field accesses need no bounds check),
 +    // the implementation-internal check below only has to keep the element
@@ -411,10 +551,9 @@
 +            address_offset,
 +        ));
 +    }
-+
+
      // Compute the size (in bytes) of the whole array object.
      let ArraySizeInfo {
-         obj_size,
 @@ -1421,7 +1575,12 @@
              // `any.convert_extern`, and such an object's header holds the
              // reserved type index rather than a real one, so check the object's
@@ -429,10 +568,12 @@
                  let expected_kind = match test_ty.heap_type {
                      WasmHeapType::ConcreteArray(_) => VMGcKind::ArrayRef,
                      WasmHeapType::ConcreteStruct(_) => VMGcKind::StructRef,
-@@ -1508,6 +1667,18 @@
+@@ -1506,6 +1665,18 @@
+     builder.seal_block(continue_block);
+
      Ok(result)
- }
- 
++}
++
 +/// Ferroscript: trap if a struct or array access's reference is null, unless
 +/// it is known not to be (`ferroscript_gc_access` in `code_translator.rs`).
 +fn trap_null_access(
@@ -443,12 +584,10 @@
 +    if func_env.stacks.cast_facts.non_null_access != Some(gc_ref) {
 +        func_env.trapz(builder, gc_ref, crate::TRAP_NULL_REFERENCE);
 +    }
-+}
-+
+ }
+
  fn uextend_i32_to_pointer_type(
-     builder: &mut FunctionBuilder,
-     pointer_type: ir::Type,
---- a/src/translate/cast_facts.rs
+--- /dev/null
 +++ b/src/translate/cast_facts.rs
 @@ -0,0 +1,287 @@
 +//! Ferroscript: what a function's earlier type tests and casts already proved
@@ -748,15 +887,15 @@
  use crate::translate::environ::StructFieldsVec;
  use crate::translate::stack::{ControlStackFrame, ElseData};
  use crate::translate::translation_utils::{
-@@ -152,6 +153,8 @@
+@@ -151,6 +152,8 @@
+     let operand_types = operand_types.unwrap_or_else(|| {
          panic!("should always have operand types available for valid, reachable ops; op = {op:?}")
      });
- 
-+    ferroscript_gc_access(validator, op, operand_types, environ);
 +
++    ferroscript_gc_access(validator, op, operand_types, environ);
+
      // This big match treats all Wasm code operators.
      match op {
-         /********************************** Locals ****************************************
 @@ -386,6 +389,8 @@
                  *blockty,
                  else_is_cold,
@@ -777,7 +916,7 @@
 +            ferroscript_leave_frame(environ, &frame, true)?;
              let next_block = frame.following_code();
              let return_count = frame.num_return_values();
- 
+
 @@ -551,7 +558,11 @@
              environ.stacks.popn(return_count);
              environ.stacks.reachable = false;
@@ -820,7 +959,7 @@
 +            }
              environ.stacks.push1(r);
          }
- 
+
 @@ -3008,74 +3029,62 @@
              let eq = builder.ins().uextend(ir::types::I32, eq);
              environ.stacks.push1(eq);
@@ -835,30 +974,13 @@
 +            let target = ferroscript_cast_target(validator, nullable, *hty);
              let heap_type = environ.convert_heap_type(*hty)?;
 -            let result = environ.translate_ref_test(
--                builder,
--                WasmRefType {
--                    heap_type,
--                    nullable: false,
--                },
--                r,
--                *r_ty,
--            )?;
--            environ.stacks.push1(result);
--        }
--        Operator::RefTestNullable { hty } => {
--            let r = environ.stacks.pop1();
--            let [.., WasmValType::Ref(r_ty)] = operand_types else {
--                unreachable!("validation")
--            };
--            let heap_type = environ.convert_heap_type(*hty)?;
--            let result = environ.translate_ref_test(
 +            let result = ferroscript_ref_test(
 +                validator,
                  builder,
 +                environ,
                  WasmRefType {
                      heap_type,
--                    nullable: true,
+-                    nullable: false,
 +                    nullable,
                  },
 +                target,
@@ -870,6 +992,25 @@
 +            }
              environ.stacks.push1(result);
          }
+-        Operator::RefTestNullable { hty } => {
++        Operator::RefCastNonNull { hty } | Operator::RefCastNullable { hty } => {
++            let nullable = matches!(op, Operator::RefCastNullable { .. });
+             let r = environ.stacks.pop1();
+             let [.., WasmValType::Ref(r_ty)] = operand_types else {
+                 unreachable!("validation")
+             };
+-            let heap_type = environ.convert_heap_type(*hty)?;
+-            let result = environ.translate_ref_test(
+-                builder,
+-                WasmRefType {
+-                    heap_type,
+-                    nullable: true,
+-                },
+-                r,
+-                *r_ty,
+-            )?;
+-            environ.stacks.push1(result);
+-        }
 -        Operator::RefCastNonNull { hty } => {
 -            let r = environ.stacks.pop1();
 -            let [.., WasmValType::Ref(r_ty)] = operand_types else {
@@ -889,12 +1030,10 @@
 -            environ.stacks.push1(r);
 -        }
 -        Operator::RefCastNullable { hty } => {
-+        Operator::RefCastNonNull { hty } | Operator::RefCastNullable { hty } => {
-+            let nullable = matches!(op, Operator::RefCastNullable { .. });
-             let r = environ.stacks.pop1();
-             let [.., WasmValType::Ref(r_ty)] = operand_types else {
-                 unreachable!("validation")
-             };
+-            let r = environ.stacks.pop1();
+-            let [.., WasmValType::Ref(r_ty)] = operand_types else {
+-                unreachable!("validation")
+-            };
 -            let heap_type = environ.convert_heap_type(*hty)?;
 -            let cast_okay = environ.translate_ref_test(
 -                builder,
@@ -937,7 +1076,7 @@
 @@ -3088,8 +3097,12 @@
                  unreachable!("validation")
              };
- 
+
 +            let target =
 +                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
              let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
@@ -945,13 +1084,13 @@
 +            let cast_is_okay = ferroscript_ref_test(
 +                validator, builder, environ, to_ref_type, target, r, *r_ty,
 +            )?;
- 
+
              let (cast_succeeds_block, inputs) = translate_br_if_args(*relative_depth, environ);
              let cast_fails_block = builder.create_block();
 @@ -3123,8 +3136,12 @@
                  unreachable!("validation")
              };
- 
+
 +            let target =
 +                ferroscript_cast_target(validator, to_ref_type.is_nullable(), to_ref_type.heap_type());
              let to_ref_type = environ.convert_ref_type(*to_ref_type)?;
@@ -959,7 +1098,7 @@
 +            let cast_is_okay = ferroscript_ref_test(
 +                validator, builder, environ, to_ref_type, target, r, *r_ty,
 +            )?;
- 
+
              let (cast_fails_block, inputs) = translate_br_if_args(*relative_depth, environ);
              let cast_succeeds_block = builder.create_block();
 @@ -3147,6 +3164,9 @@
@@ -970,7 +1109,7 @@
 +                environ.stacks.cast_facts.add(r, target);
 +            }
          }
- 
+
          Operator::AnyConvertExtern => {
 @@ -3539,9 +3559,11 @@
                  }
@@ -981,13 +1120,13 @@
          Operator::End => {
              let frame = environ.stacks.control_stack.pop().unwrap();
 +            ferroscript_leave_frame(environ, &frame, false)?;
- 
+
              frame.restore_catch_handlers(&mut environ.stacks.handlers, builder);
- 
+
 @@ -4112,6 +4134,194 @@
          .push1(builder.ins().fcmp(cc, bitcast_a, bitcast_b))
  }
- 
+
 +/// Ferroscript: the validator's canonical form of a cast's target type.
 +fn ferroscript_cast_target(
 +    validator: &FuncValidator<impl WasmModuleResources>,
@@ -1184,7 +1323,7 @@
 @@ -373,6 +373,24 @@
          Some(&operand_types[..])
      });
- 
+
 +    // Ferroscript: casts compare their operand's validated type with the
 +    // target in the validator's canonical form (`cast_facts.rs`).
 +    if matches!(
@@ -1204,14 +1343,14 @@
 +    }
 +
      validator.op(pos, &op)?;
- 
+
      Ok(operand_types)
 --- a/src/translate/mod.rs
 +++ b/src/translate/mod.rs
 @@ -10,6 +10,7 @@
  //! it's in a transitionary period of being slurped up into
  //! `wasmtime-cranelift`.
- 
+
 +mod cast_facts;
  mod code_translator;
  mod environ;
@@ -1226,7 +1365,7 @@
 +    /// with one scope per control frame (`cast_facts.rs`).
 +    pub(crate) cast_facts: super::cast_facts::CastFacts,
  }
- 
+
  // Public methods that are exposed to non- API consumers.
 @@ -314,6 +317,7 @@
              block_param_vars: SecondaryMap::new(),
@@ -1235,14 +1374,14 @@
 +            cast_facts: Default::default(),
          }
      }
- 
+
 @@ -324,6 +328,7 @@
          debug_assert!(self.handlers.is_empty());
          self.block_param_vars.clear();
          self.reachable = true;
 +        self.cast_facts.clear();
      }
- 
+
      /// Initialize the state for compiling a function with the given signature.
 @@ -462,6 +467,7 @@
          try_table_info: Option<(HandlerStateCheckpoint, Vec<Block>)>,
@@ -1263,30 +1402,39 @@
 @@ -550,6 +557,7 @@
              }
          }
- 
+
 +        self.cast_facts.push_scope(super::cast_facts::FrameKind::If);
          self.control_stack.push(ControlStackFrame::If {
              destination,
              else_data,
 --- a/src/compiler.rs
 +++ b/src/compiler.rs
-@@ -1091,6 +1091,7 @@
+@@ -481,6 +481,8 @@
+ }
+
+ impl wasmtime_environ::Compiler for Compiler {
++    fn supports_non_collecting_calls(&self) -> bool { true }
++
+     fn inlining_compiler(&self) -> Option<&dyn wasmtime_environ::InliningCompiler> {
+         Some(self)
+     }
+@@ -1091,6 +1093,7 @@
              Some(Abi::Patchable) => Cow::Owned(format!("{symbol}_patchable_call")),
          };
- 
+
 +        let progress_bytes = input.as_ref().map(|body| body.get_binary_reader().bytes_remaining());
          let compiled_func = if let Some(input) = input {
              compiler.finish_with_info(Some((&input, &self.tunables)), &symbol)?
          } else {
-@@ -1102,6 +1103,7 @@
+@@ -1102,6 +1105,7 @@
          log::trace!("`{symbol}` timing info\n{timing}");
- 
+
          func_body.code = box_dyn_any_compiled_function(compiled_func);
 +        if let Some(bytes) = progress_bytes { crate::compilation_progress::finished(bytes); }
          Ok(())
      }
  }
-@@ -1305,6 +1307,13 @@
+@@ -1305,6 +1309,13 @@
              cx: saved_context
                  .map(|mut ctx| {
                      ctx.codegen_context.clear();
@@ -1309,8 +1457,8 @@
 +pub mod compilation_progress;
  mod compiled_function;
  pub use compiled_function::*;
- 
---- a/src/compilation_progress.rs
+
+--- /dev/null
 +++ b/src/compilation_progress.rs
 @@ -0,0 +1,19 @@
 +//! Optional embedding telemetry. The observer is process-wide and must be
@@ -1335,7 +1483,7 @@
 --- a/src/alias_region.rs
 +++ b/src/alias_region.rs
 @@ -189,6 +189,10 @@
- 
+
      /// An access of an exception object's tag-defined word.
      GcExnTagDefined,
 +
@@ -1343,12 +1491,12 @@
 +    /// only the write barrier's stores touch.
 +    GcCardTable,
  }
- 
+
  impl AliasRegionKey {
 @@ -1284,6 +1288,12 @@
          introducer
      }
- 
+
 +    /// Ferroscript: the alias region of the generational collector's card
 +    /// table.
 +    pub fn gc_card_table_region(&mut self, func: &mut ir::Function) -> ir::AliasRegion {

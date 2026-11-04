@@ -481,6 +481,8 @@ fn box_dyn_any(x: impl Any + Send + Sync) -> Box<dyn Any + Send + Sync> {
 }
 
 impl wasmtime_environ::Compiler for Compiler {
+    fn supports_non_collecting_calls(&self) -> bool { true }
+
     fn inlining_compiler(&self) -> Option<&dyn wasmtime_environ::InliningCompiler> {
         Some(self)
     }

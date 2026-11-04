@@ -224,6 +224,14 @@ impl Instance {
             cx.definition(ty, &item)
         })?;
 
+        let mut function_index = 0;
+        for import in imports {
+            if let Extern::Func(function) = import {
+                check_non_collecting_import(store, module, function_index, function)?;
+                function_index += 1;
+            }
+        }
+
         // When pushing functions into `OwnedImports` it's required that their
         // `wasm_call` fields are all filled out. This `module` is guaranteed
         // to have any trampolines necessary for functions so register the
@@ -298,6 +306,16 @@ impl Instance {
     ) -> Result<(Instance, bool)> {
         if !Engine::same(store.engine(), module.engine()) {
             bail!("cross-`Engine` instantiation is not currently supported");
+        }
+        // An annotation is an import requirement, never an assertion trusted
+        // from the input binary. Check even InstancePre's fast path, before
+        // allocating an instance or executing its start function.
+        for (index, import) in imports.functions.iter().enumerate() {
+            if module.env_module().functions[FuncIndex::from_u32(index as u32)].non_collecting
+                && import.non_collecting == 0
+            {
+                bail!("function import {index} requires a proven non-collecting callee");
+            }
         }
         store.bump_resource_counts(module)?;
 
@@ -969,6 +987,27 @@ fn pre_instantiate_raw(
     func_refs: &Arc<TryVec<VMFuncRef>>,
     asyncness: Asyncness,
 ) -> Result<OwnedImports> {
+    let mut function_index = 0;
+    for item in items.iter() {
+        match item {
+            Definition::HostFunc(_) => {
+                if module.env_module().functions[FuncIndex::from_u32(function_index)].non_collecting {
+                    bail!("function import {function_index} requires a proven non-collecting callee");
+                }
+                function_index += 1;
+            }
+            Definition::Extern { item, .. } => {
+                if !item.comes_from_same_store(store) {
+                    bail!("cross-`Store` instantiation is not currently supported");
+                }
+                if let Extern::Func(function) = item {
+                    check_non_collecting_import(store, module, function_index, function)?;
+                    function_index += 1;
+                }
+            }
+        }
+    }
+
     // Register this module and use it to fill out any funcref wasm_call holes
     // we can. For more comments on this see `typecheck_externs`.
     let (modules, engine, breakpoints) = store.modules_and_engine_and_breakpoints_mut();
@@ -1098,6 +1137,18 @@ where
         }
         check(&cx, &expected_ty, actual)
             .with_context(|| format!("incompatible import type for `{name}::{field}`"))?;
+    }
+    Ok(())
+}
+
+// Must run while borrowing the owning Store and after ordinary import type
+// validation. Never dereference a Func stored in a Linker without that borrow:
+// its original store may already have been dropped.
+fn check_non_collecting_import(store: &StoreOpaque, module: &Module, index: u32, function: &crate::Func) -> Result<()> {
+    if module.env_module().functions[FuncIndex::from_u32(index)].non_collecting {
+        // The store ownership and lifetime were checked by the caller.
+        let effect = unsafe { function.vm_func_ref(store).as_ref().non_collecting };
+        if effect == 0 { bail!("function import {index} requires a proven non-collecting callee"); }
     }
     Ok(())
 }

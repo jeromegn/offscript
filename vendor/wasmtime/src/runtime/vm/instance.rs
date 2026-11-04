@@ -984,6 +984,13 @@ impl Instance {
             .unwrap(),
         ));
 
+        let non_collecting = match wasm_key {
+            FuncKey::DefinedWasmFunction(_, index) => {
+                let module = self.env_module();
+                u32::from(module.functions[module.func_index(index)].non_collecting)
+            }
+            _ => 0,
+        };
         let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
 
         // SAFETY: the offset calculated here should be correct with
@@ -998,6 +1005,7 @@ impl Instance {
                 wasm_call,
                 vmctx,
                 type_index,
+                non_collecting,
             });
         }
 

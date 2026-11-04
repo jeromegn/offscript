@@ -88,17 +88,28 @@
     "Copying collector object layout: a 12-byte header (VMGcHeader plus object_size, without the Rust struct's 4 bytes of trailing padding, which become the first field, the array length or the forwarding reference) and 8-byte object alignment instead of 16 and 16; fields keep their natural alignment within the object. Structs, arrays and exception objects shrink by 4 to 12 bytes each (a Number box, String, Object or Property from 32 to 24 bytes)",
     "Collector::MarkCompact (Ferroscript's mark-compact collector): the copying collector's object layout and compiled code, one space without a reserve",
     "Collector::Generational; VMCopyingHeapData::card_table (read-only, null except for the generational collector) and the card constants CARD_SHIFT, CARD_SIZE, CARD_TABLE_BYTES",
-    "VMCopyingHeapData::card_table_biased (a usize, zero except for the generational collector) replaces card_table"
+    "VMCopyingHeapData::card_table_biased (a usize, zero except for the generational collector) replaces card_table",
+    "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)"
   ],
   "modified_files": [
+    "src/compile/mod.rs",
     "src/gc/copying.rs",
+    "src/lib.rs",
+    "src/module.rs",
     "src/tunables.rs",
     "src/vmtypes.rs"
   ],
-  "patch_sha256": "3a1ca39573c3c9ffbd41150284c406adb3812868be8ff6784c9c6dbbd601d8f3",
+  "patch_sha256": "07900ff36584708d64999aef3c8c6b1540edcbd5cdc3489b2a4511f8bd2f54df",
   "patched_sha256": {
+    "src/compile/mod.rs": "7eec857570e288241bd27a318dee07f42119e9f53e130d1184b8a4a961a00d70",
     "src/gc/copying.rs": "ce888d9c8874864726cffc88b4a7e9aca033c3b6472f0fab7bb962adf953ab53",
-    "src/tunables.rs": "b81e342ea185554c0782e7722cd82568c06fb7ae89a74de43bdeb01d6fc7db3b",
-    "src/vmtypes.rs": "12fba0f3d8008c87eae708c5e102381c55ba78e14d9fb33b3d9a1122d0e9f934"
-  }
+    "src/lib.rs": "0b1ee3bdfbc32d0e2207066af423733f60c38889f817121653da1ae3e2953672",
+    "src/module.rs": "c9a0cd2a74ad90c9571a2ae0fd758dc54c795b72cbddee2a2b1b31f8f53501ec",
+    "src/non_collecting.rs": "7c2a5575d219f3dbe7d68b32efc9d1a4fb7530f4413b863ceffa9e014d5493d0",
+    "src/tunables.rs": "11bfa4408c996db279f4431dd66c39d3928eeaa83dbfc20eb1262adb977cdbbf",
+    "src/vmtypes.rs": "9f927e3e91ea5402b8692209b545ada2963f346d6dbf78e4360ceab61d4fc14a"
+  },
+  "added_files": [
+    "src/non_collecting.rs"
+  ]
 }

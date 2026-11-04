@@ -192,6 +192,14 @@ impl fmt::Debug for ModuleInner {
 }
 
 impl Module {
+    /// Ferroscript: infer bounded non-collecting function bodies. An import
+    /// effect in the binary is a requirement checked during instantiation.
+    /// Code generation independently repeats this analysis after validation.
+    #[cfg(any(feature = "cranelift", feature = "winch"))]
+    pub fn ferroscript_non_collecting_functions(wasm: &[u8]) -> Result<Vec<bool>> {
+        wasmtime_environ::non_collecting_functions(wasm)
+    }
+
     /// Creates a new WebAssembly `Module` from the given in-memory `bytes`.
     ///
     /// The `bytes` provided must be in one of the following formats:

@@ -463,6 +463,10 @@ where
     F: FnMut(NonNull<VMContext>, Option<InterpreterRef<'_>>) -> bool,
 {
     let caller = store.0.default_caller();
+    // A trap abandons generated-code normal returns. Restore this debug
+    // guard at the host boundary, including nested entries and panic unwinds.
+    #[cfg(debug_assertions)]
+    let non_collecting_depth = *store.0.vm_store_context_mut().non_collecting_depth.get_mut();
 
     let result = CallThreadState::new(store.0, old_state).with(|_cx| match store.0.executor() {
         ExecutorRef::Interpreter(r) => closure(caller, Some(r)),
@@ -470,6 +474,8 @@ where
         ExecutorRef::Native => closure(caller, None),
     });
 
+    #[cfg(debug_assertions)]
+    { *store.0.vm_store_context_mut().non_collecting_depth.get_mut() = non_collecting_depth; }
     match result {
         Ok(x) => Ok(x),
         Err(UnwindReason::Trap(reason)) => Err(crate::trap::from_runtime_box(store.0, reason?)),

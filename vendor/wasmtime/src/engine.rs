@@ -18,6 +18,7 @@ use wasmparser::WasmFeatures;
 use wasmtime_environ::{FlagValue, ObjectKind, TripleExt, Tunables};
 
 mod serialization;
+pub(crate) const COMPILATION_ARTIFACT_VERSION: u8 = serialization::VERSION;
 
 /// An `Engine` which is a global context for compilation and management of wasm
 /// modules.

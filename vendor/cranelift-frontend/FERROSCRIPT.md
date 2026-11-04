@@ -4,7 +4,7 @@ Source: crates.io `cranelift-frontend` 0.137.0 (Cargo.lock checksum
 `b929f09b82a270e2aae062945cf86cd9db39c59ad9bead6986ea6b09fcf8a969`),
 selected through `[patch.crates-io]` in the root `Cargo.toml`.
 
-Compile-time changes only; the generated CLIF is unchanged (identical native
+The original compile-time changes preserve generated code; the generated CLIF is unchanged (identical native
 code for the YouTube `base.js` unit, docs/compile-time.md):
 
 - `src/lib.rs`: the crate's `HashMap`/`HashSet` hash with an FxHash-style
@@ -20,3 +20,11 @@ code for the YouTube `base.js` unit, docs/compile-time.md):
     which in a 1 MB function (10,623 blocks) took 1.6 M block visits; the
     least fixed point, and so every live set, does not depend on the order;
   - per-block sets keep their allocations between functions.
+
+- `FunctionBuilder::declare_call_non_collecting` allows a translator with a
+  checked effect proof to exclude an individual call from GC stack maps and
+  spilling. A configurable live-reference limit retains ordinary safepoints
+  at high-pressure calls, where removing GC spills increases register-allocation
+  work. Liveness still propagates all of the call's ordinary uses/defs.
+  The transient bitset is cleared between functions and retains at most 16 KiB.
+  Ferroscript's proof and linking checks are described in docs/compile-calls.md.

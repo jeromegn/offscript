@@ -233,7 +233,7 @@ fn comparison(name: &str) -> Option<Option<&'static str>> {
 /// Whether `w` leaves an i32 that is 0 or 1.
 fn boolean_i32(w: &W) -> bool {
     match w {
-        W::I32Eqz | W::I32Eq | W::I32Ne | W::RefTest(_) => true,
+        W::I32Eqz | W::I32Eq | W::I32Ne | W::RefEq | W::RefTest(_) => true,
         W::Call(name) => matches!(name.as_str(), "$fs_typeof_is" | "$fs_is_immediate" | "$fs_loose_nullish"),
         _ => false,
     }
@@ -248,24 +248,53 @@ fn boolean_tests(list: &mut InstructionsList) -> usize {
     for instruction in std::mem::take(list) {
         for_each_list(&instruction, |child| count += boolean_tests(child));
         if matches!(&instruction, W::Call(name) if name == TRUTHINESS) {
+            // ToBoolean and logical_not already return canonical booleans.
+            // Branches can consume the original value's truthiness directly,
+            // with the parity of any number of ! wrappers. No coercion runs
+            // user code, and no input expression is evaluated twice.
+            let mut negate = false;
+            while let Some(W::Call(name)) = output.last() {
+                match name.as_str() {
+                    "$logical_not" => negate = !negate,
+                    "$ToBoolean" => {}
+                    _ => break,
+                }
+                output.pop();
+                count += 1;
+            }
             match output.as_slice() {
                 [.., W::Call(name)] if comparison(name).is_some() => {
                     if let Some(Some(positive)) = comparison(name) {
                         *output.last_mut().unwrap() = W::call(positive);
-                        output.extend([W::I31GetU, W::I32Eqz]);
-                    } else {
-                        output.push(W::I31GetU);
+                        negate = !negate;
                     }
+                    output.push(W::I31GetU);
                     count += 1;
-                    continue;
                 }
                 [.., boolean, W::RefI31] if boolean_i32(boolean) => {
                     output.pop();
                     count += 1;
-                    continue;
                 }
-                _ => {}
+                _ => output.push(instruction),
             }
+            if negate { output.push(W::I32Eqz); }
+            continue;
+        }
+        // Strict tests of the three JS immediates need just reference
+        // equality when the operand is already proven an i31/eqref. An
+        // arbitrary anyref is not an eqref (internalized host references are
+        // possible), so unknown operands retain the general helper.
+        if matches!(&instruction, W::Call(name) if name == "$fs_is_immediate")
+            && matches!(output.last(), Some(W::I32Const(0..=2)))
+            && output.get(output.len().wrapping_sub(2)).is_some_and(|value| match value {
+                W::RefI31 => true,
+                W::Call(name) => matches!(name.as_str(), "$ToBoolean" | "$logical_not") || comparison(name).is_some(),
+                _ => false,
+            })
+        {
+            output.extend([W::RefI31, W::RefEq]);
+            count += 1;
+            continue;
         }
         output.push(instruction);
     }

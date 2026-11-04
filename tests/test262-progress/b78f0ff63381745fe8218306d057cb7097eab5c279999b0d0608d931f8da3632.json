@@ -1,0 +1,29 @@
+{
+  "id": "b78f0ff63381745fe8218306d057cb7097eab5c279999b0d0608d931f8da3632",
+  "label": "Compile calls final shipping paths",
+  "reference_only": false,
+  "source_revision": "3c0e5a41ca3c9dd8fb5af28ae1ce3c697759f8e9",
+  "recorded_utc": "2026-11-04T08:19:46.303601+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "21db98644af2d7507d513942b8390cbbe0422cb5b4f7c218cb5081abad74a793",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261104T081546.365549059Z",
+  "binary_sha256": "3c5311402199eaad6ea2171a65085e92700dc8ee7c73059e328276ba76d0f3ac",
+  "result_integrity": "sha256",
+  "files": 708,
+  "variants": 1367,
+  "statuses": {
+    "pass": 1363,
+    "runtime-failure": 4
+  },
+  "positive": {
+    "pass": 1284,
+    "runtime-failure": 4
+  },
+  "files_all_variants_pass": 704
+}

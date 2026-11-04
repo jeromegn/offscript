@@ -270,6 +270,9 @@ pub struct FuncEnvironment<'module_environment> {
     /// Module-relative byte offset of the current function body's start.
     func_body_offset: u64,
 
+    /// Validated bounded helper; no entry epoch callback can collect.
+    non_collecting_function: bool,
+
     /// Cached alias regions for alias analysis.
     pub(crate) alias_regions: AliasRegions<VMOffsets<u8>>,
 }
@@ -300,6 +303,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
         let isa = compiler.isa();
         let offsets = VMOffsets::new(isa.pointer_bytes(), &translation.module);
         Self {
+            non_collecting_function: func_index.is_some_and(|i| translation.module.functions[i].non_collecting),
             key,
             isa,
             module: &translation.module,
@@ -1945,6 +1949,7 @@ struct Call<'a, 'func, 'module_env> {
     env: &'a mut FuncEnvironment<'module_env>,
     srcloc: ir::SourceLoc,
     tail: bool,
+    non_collecting: bool,
 }
 
 enum CheckIndirectCallTypeSignature {
@@ -1971,6 +1976,7 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
             env,
             srcloc,
             tail: false,
+            non_collecting: false,
         }
     }
 
@@ -1985,6 +1991,7 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
             env,
             srcloc,
             tail: true,
+            non_collecting: false,
         }
     }
 
@@ -1995,6 +2002,7 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
         sig_ref: ir::SigRef,
         wasm_call_args: &[ir::Value],
     ) -> WasmResult<Reachability<CallRets>> {
+        self.non_collecting = self.env.module.functions[callee_index].non_collecting;
         let mut real_call_args = Vec::with_capacity(wasm_call_args.len() + 2);
         let caller_vmctx = self
             .builder
@@ -2578,7 +2586,29 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
         }
     }
 
+    // Debug-build executable assertion: collection must fail before moving any
+    // object if an inference bug reaches it while a caller omitted its roots.
+    fn begin_non_collecting_call(&mut self) -> Option<(ir::Value, ir::Value)> {
+        if !cfg!(debug_assertions) || !self.non_collecting || self.tail { return None; }
+        let ptr = self.env.get_vmstore_context_ptr(self.builder);
+        let depth = self.env.alias_regions.vm_store_context().non_collecting_depth()
+            .load(&mut self.builder.cursor(), ptr);
+        let next = self.builder.ins().iadd_imm(depth, 1);
+        self.env.alias_regions.vm_store_context().non_collecting_depth()
+            .store(&mut self.builder.cursor(), ptr, next);
+        Some((ptr, depth))
+    }
+
+    fn finish_non_collecting_call(&mut self, inst: ir::Inst, guard: Option<(ir::Value, ir::Value)>) {
+        if self.non_collecting { self.builder.declare_call_non_collecting(inst); }
+        if let Some((ptr, depth)) = guard {
+            self.env.alias_regions.vm_store_context().non_collecting_depth()
+                .store(&mut self.builder.cursor(), ptr, depth);
+        }
+    }
+
     fn direct_call_inst(&mut self, callee: ir::FuncRef, args: &[ir::Value]) -> CallRets {
+        let guard = self.begin_non_collecting_call();
         let sig_ref = self.builder.func.dfg.ext_funcs[callee].signature;
         if self.tail {
             self.builder.ins().return_call(callee, args);
@@ -2591,12 +2621,14 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
             self.builder.switch_to_block(continuation_block);
             self.builder.seal_block(continuation_block);
             self.attach_tags(inst);
+            self.finish_non_collecting_call(inst, guard);
             results
         } else {
             let inst = self.builder.ins().call(callee, args);
             let results = self.results_from_call_inst(inst);
             self.handle_call_result_stackmap(&results, sig_ref);
             self.attach_tags(inst);
+            self.finish_non_collecting_call(inst, guard);
             results
         }
     }
@@ -2607,6 +2639,7 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
         func_addr: ir::Value,
         args: &[ir::Value],
     ) -> CallRets {
+        let guard = self.begin_non_collecting_call();
         if self.tail {
             self.builder
                 .ins()
@@ -2623,12 +2656,14 @@ impl<'a, 'func, 'module_env> Call<'a, 'func, 'module_env> {
             self.builder.switch_to_block(continuation_block);
             self.builder.seal_block(continuation_block);
             self.attach_tags(inst);
+            self.finish_non_collecting_call(inst, guard);
             results
         } else {
             let inst = self.builder.ins().call_indirect(sig_ref, func_addr, args);
             let results = self.results_from_call_inst(inst);
             self.handle_call_result_stackmap(&results, sig_ref);
             self.attach_tags(inst);
+            self.finish_non_collecting_call(inst, guard);
             results
         }
     }
@@ -5453,6 +5488,7 @@ impl FuncEnvironment<'_> {
     }
 
     pub fn before_translate_function(&mut self, builder: &mut FunctionBuilder) -> WasmResult<()> {
+        builder.set_non_collecting_reference_limit(self.tunables.ferroscript_non_collecting_max_live);
         // If an explicit stack limit is requested, emit one here at the start
         // of the function.
         if let Some(limit) = self.stack_limit_at_function_entry.take() {
@@ -5470,8 +5506,10 @@ impl FuncEnvironment<'_> {
             self.fuel_function_entry(builder);
         }
 
-        // Initialize `epoch_var` with the current epoch.
-        if self.tunables.epoch_interruption {
+        // Proven bounded helpers have neither loops nor recursive call cycles,
+        // nor effects that invoke host code. Omitting their entry check makes
+        // the proof hold with epochs too. All unbounded paths retain checks.
+        if self.tunables.epoch_interruption && !self.non_collecting_function {
             self.epoch_function_entry(builder);
         }
 
