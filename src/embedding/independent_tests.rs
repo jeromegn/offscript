@@ -193,6 +193,9 @@ fn lazy_linked_native_reuse_and_stale_state() {
         let initial = testing::units(Variant::Script, Default::default(), &[prefix]).remove(0);
         let (mut store, _, result) = testing::start(Default::default(), &initial, true);
         assert_eq!(result.unwrap(), 0);
+        let live_snapshot = snapshot_independent_lazy_script_unit(&mut store, source, 7, &Default::default()).unwrap();
+        assert_eq!(live_snapshot.cache_key_material().unwrap(), snapshot.cache_key_material().unwrap(),
+            "independent lazy cache identity excludes live names and placement");
         let stale = compile_lazy_script_unit(&mut store, "function staleLinked() { return 1; }", 8, &Default::default()).unwrap();
         let stale_native = crate::units::quick_module(testing::engine(), &stale.unit.wasm).unwrap();
         link_lazy_script_unit(&mut store, &unit, &module).unwrap().call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();

@@ -837,3 +837,8 @@ and ordered complete classic scripts from `prepare-independent-corpus.py`.
 records source spans, order and lexical enclosure; it changes code and is
 excluded from timing comparisons. The inert DOM shim cannot establish live
 YouTube startup, event-dispatch, layout, network or playback behavior.
+
+Compatibility note: the existing eager independent snapshot still reports its
+live Store's placement for diagnostics. The new lazy worker cache material
+excludes that placement and the live name digest for independent snapshots;
+source-only and live independent snapshots have the same executable identity.

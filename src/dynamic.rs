@@ -2461,7 +2461,6 @@ pub fn snapshot_script_unit<T: crate::embedding::Host>(
 fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,source:&str,position_independent:bool)->Result<ScriptSnapshot> {
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     let (variant, options) = (state.variant, state.options);
-    if position_independent { return Ok(ScriptSnapshot::independent(variant, options, source.to_owned())); }
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     let names = if position_independent {Default::default()}else{link_names(store, runtime, memory)?};
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;

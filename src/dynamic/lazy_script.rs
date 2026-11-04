@@ -41,7 +41,7 @@ impl LazyScriptSnapshot {
         let snapshot = &self.snapshot;
         let identity = crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy);
         Ok(postcard::to_allocvec(&(b"lazy-script-v1".as_slice(), identity.bytes(), self.script_index,
-            snapshot.position_independent, snapshot.names_digest,
+            snapshot.position_independent, if snapshot.position_independent { [0;32] } else { snapshot.names_digest },
             if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?)
     }
 }
