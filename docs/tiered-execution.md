@@ -1555,3 +1555,72 @@ identity changes to `tier0-scope-construct-sites32-v7`. The new
 `tier0_property_site_layout` case checks adjacent bytecode, own/inherited
 reads, mutation and accessor transitions at both thresholds. This integration
 must pass the complete gates before the merged head is handed back.
+
+### Post-R2 integration audit
+
+Production revision `252974b9` includes the actual trunk merge at `2b9cca96`
+and the 32-byte-site fix. The focused layout regression passes both compiler
+variants at inf (72 interpreter entries, zero compiles) and 2 (eight entries,
+eight compiles). The ordinary suite passes **301 library tests** (16 ignored),
+**618 JS cases / 309 scripts**, and **56 integration tests**. Full linked corpus
+checks pass at inf (**2,847,990 entries, zero compilations**) and 2
+(**4,002 entries, 2,478 compilations**), with no register windows left live.
+
+Cold load after integration is **18.901, 18.883, 18.820 s**: median
+**18.883 s / 166.323 G instructions**, against eager **17.118 s /
+156.770 G**. The 2-second gate still fails. Base coverage is unchanged:
+**7,246 initial interpreted / 8,205 initial eager**, plus **one tier-up**,
+so **8,206 / 15,451 functions (53.11%)** compile by load end. Complete-unit
+code is **7,137,127 initial + 614 hot = 7,137,741 Wasm bytes**, against
+**8,804,173** eager (**81.07%**). Source-owned base code including implicit
+constructors is **7,108,381 / 8,764,973 Wasm bytes (81.10%)** and
+**28,670,214 / 34,760,339 machine bytes (82.48%)**. Modern syntax/factory/context
+blockers are unchanged by the merge. The instruction reduction relative to
+the previous continuation remains about 3.6%; timing across host-load intervals
+must not be interpreted as an equivalent compiler-work reduction.
+
+The larger cells raise header/bytecode data to **1,919,133 bytes**, with the
+same **7,390 stubs / 29,560 directory bytes**. The initial unit is
+**11,837,187 Wasm bytes**, including **3,739,868 data bytes** and 15,004 Wasm
+bodies. Native function-body bytes remain **28,796,351** initially; padded
+bootstrap text is **29,655,040 bytes**, serialized native **48,319,992**.
+Shared runtime size is **1,477,478 Wasm / 11,931,176 serialized native /
+8,318,976 text bytes**. This distinguishes site data growth from compiled
+instruction bytes. Final peak process RSS is **743.0–747.7 MiB eager /
+633.5–640.3 MiB tiered**, including compilation and code.
+
+| Zoo, post-merge | Eager instructions | Tiered instructions | Change | Eager / tiered wall score |
+| --- | ---: | ---: | ---: | ---: |
+| RayTrace | 1,528,636,794 | 1,544,857,424 | +1.061% | 3538 / 3454 |
+| Richards | 1,249,255,313 | 1,304,345,447 | **+4.410%** | 1890 / 1742 |
+| Navier-Stokes | 2,139,358,908 | 2,136,565,333 | -0.131% | 4642 / 4624 |
+| DeltaBlue | 1,442,914,495 | 1,475,245,125 | +2.241% | 1971 / 1867 |
+| Splay | 1,689,161,031 | 1,707,581,630 | +1.091% | 4615 / 4501 |
+| Crypto | 1,211,704,190 | 1,212,115,089 | +0.034% | 2270 / 2265 |
+
+The post-merge steady-state instruction gate passes, with zero interpreter
+entries/compilations in measured windows. The ordinary release perf gate also
+passes against the original `b94a2d57` reference, with the same strict budgets:
+worst wall score **-3.136%**, maximum compile CPU **+1.870%**, compile
+instructions **+0.314%**, runtime instructions **-17.922% to +0.318%**, and
+Wasm size **+0.389%**. R2 changes default runtime output, so the pre-merge
+byte-identity statement no longer applies to this merged comparison. No gate,
+runner, adapter or budget was changed.
+
+The post-merge exhaustive matrix is complete: **41,906 / 41,963 passing** at
+**off, 0, inf and 2**, with **identical passing sets and zero gains/losses**.
+The default passing set also matches the pre-merge build. Every policy retains
+the same 45 runtime failures, eight unsupported variants and four timeouts.
+Standalone shipping/unoptimized samples each pass **3,955 / 3,962** with the
+same inherited nonpasses. Five further shipping measurements were recorded
+through the required script. Both binary hashes remained frozen throughout.
+
+The [post-R2 receipt](benchmarks/tier0-phase1-post-r2-2026-11-04.json) supersedes
+the pre-merge gate/footprint numbers for the merged head. It includes raw cold
+and steady samples, the source-attributed census, strict release perf results,
+passing-set hashes, artifacts and the post-merge validation provenance.
+`agents.py check --path .`, Python compilation and `git diff --check` pass.
+The combined checkpoint is mergeable **opt-in**, with the ordinary gate green;
+it is **not completion of the cold-load gate or interpreter expansion**. The
+next implementation remains shared captured layouts and interpreted factories,
+arrows and class initialization, followed by the remaining outer-IIFE bundle.

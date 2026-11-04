@@ -1,0 +1,31 @@
+{
+  "id": "8ef3d061e2f0720f13c92a59b51b21b29a0f37a70ea1a1ecc7516540f1b6d1f2",
+  "label": "tier0 post-R2 integration shipping sample 8",
+  "reference_only": false,
+  "source_revision": "252974b9562d89d4281fa2b4aca8e48ed7ead7b9",
+  "recorded_utc": "2026-11-04T22:11:56.109617+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "1f1798d682212087b7e47989567ac7e2e5465aaec62ba650c10e9b57d973b2c3",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/checkpoint3/postmerge-sample-shipping",
+  "binary_sha256": "5cd1db09bf10ca2031a53195f4c3d6c851ec0401e83b2d877e6a617e57709fc6",
+  "result_integrity": "sha256",
+  "files": 2140,
+  "variants": 3962,
+  "statuses": {
+    "pass": 3955,
+    "runtime-failure": 3,
+    "timeout": 4
+  },
+  "positive": {
+    "pass": 2867,
+    "runtime-failure": 3,
+    "timeout": 4
+  },
+  "files_all_variants_pass": 2136
+}

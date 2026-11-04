@@ -1,0 +1,33 @@
+{
+  "id": "2d4d77d13a3c3125f8431c77f3cc7cb1733dc4978ddb9e375c76483b5b9091dd",
+  "label": "tier0 post-R2 integration threshold off",
+  "reference_only": false,
+  "source_revision": "252974b9562d89d4281fa2b4aca8e48ed7ead7b9",
+  "recorded_utc": "2026-11-04T22:11:55.179609+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "4c422d01ef0ece81ae0be22f9ef733e919ffd7f123c74410dbfa70c2676712b8",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/checkpoint3/postmerge-off",
+  "binary_sha256": "5cd1db09bf10ca2031a53195f4c3d6c851ec0401e83b2d877e6a617e57709fc6",
+  "result_integrity": "sha256",
+  "files": 22000,
+  "variants": 41963,
+  "statuses": {
+    "pass": 41906,
+    "runtime-failure": 45,
+    "unsupported-compiler": 8,
+    "timeout": 4
+  },
+  "positive": {
+    "pass": 35295,
+    "runtime-failure": 45,
+    "timeout": 4,
+    "unsupported-compiler": 8
+  },
+  "files_all_variants_pass": 21966
+}
