@@ -1584,7 +1584,7 @@ pub struct WasmTranslator {
     /// BindingIdentifier is intentionally omitted under Annex B.3.5.
     annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
     /// Resource-stack locals for the lexical scopes currently being lowered.
-    resource_stack_locals: Vec<String>,
+    resource_stack_locals: Vec<tarnik_ast::Name>,
     /// Whether each active resource stack must await disposal.
     resource_stack_async: Vec<bool>,
     /// Async-function context for the function scopes currently being lowered.
@@ -2252,7 +2252,7 @@ impl WasmTranslator {
     fn in_async_generator(&self) -> bool {
         self.function_stack
             .last()
-            .is_some_and(|function| self.async_generator_functions.contains(&function.name))
+            .is_some_and(|function| self.async_generator_functions.iter().any(|n| n == &function.name))
     }
 
     /// The marker for an await in the current function body.
@@ -2501,7 +2501,7 @@ impl WasmTranslator {
         self.module.add_function(function);
         if self.with_depth > 0 {
             object_environments::rewrite(&mut self.module, &name, true);
-        } else if self.with_functions.remove(&name) {
+        } else if self.with_functions.remove(name.as_str()) {
             object_environments::rewrite(&mut self.module, &name, false);
         }
     }
@@ -2951,7 +2951,7 @@ impl WasmTranslator {
         &mut self,
         access: &PropertyAccess,
         assign: InstructionsList,
-        roots: &mut Vec<String>,
+        roots: &mut Vec<tarnik_ast::Name>,
     ) -> InstructionsList {
         use boa_ast::expression::access::PropertyAccessField;
         let base = self.current_function().add_local("$pattern_target", WasmType::Anyref);
@@ -3118,7 +3118,7 @@ impl WasmTranslator {
         let object_selected_value = object_exclusions.as_ref().map(|_| self.current_function().add_local("$pattern_selected_value", WasmType::Anyref));
         let object_pattern_key = (object_exclusions.is_some() || (var_type.is_none() && matches!(pattern, Pattern::Object(_))))
             .then(|| self.current_function().add_local("$pattern_property_key", WasmType::Anyref));
-        let mut object_temporary_roots: Vec<(String, bool)> = Vec::new();
+        let mut object_temporary_roots: Vec<(tarnik_ast::Name, bool)> = Vec::new();
         match pattern {
             Pattern::Object(object_pattern) => {
                 use boa_ast::pattern::ObjectPatternElement;
@@ -6317,7 +6317,7 @@ impl WasmTranslator {
 
         let constructor_local = self.current_function().add_local(
             "$constructor",
-            WasmType::Ref("$Function".to_string(), Nullable::True),
+            WasmType::Ref("$Function".into(), Nullable::True),
         );
         let super_prototype_local = self
             .current_function()
@@ -7067,8 +7067,8 @@ impl WasmTranslator {
         } else {
             let name = format!("$fs_template_site_{}_{}", self.tagged_template_namespace, self.tagged_template_site_count);
             self.tagged_template_site_count += 1;
-            self.module.globals.insert(name.clone(), Global {
-                name: name.clone(), ty: WasmType::Anyref,
+            self.module.globals.insert(name.clone().into(), Global {
+                name: name.clone().into(), ty: WasmType::Anyref,
                 init: vec![W::ref_null_any()], mutable: true,
             });
             self.tagged_template_sites.insert(key, name.clone());
@@ -7520,7 +7520,7 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
-        self.async_functions.push(added_function_name);
+        self.async_functions.push(added_function_name.to_string());
         result.push(W::call("$fs_async_function"));
         result
     }
@@ -8185,7 +8185,7 @@ impl WasmTranslator {
                 let name = format!("$fs_new_scratch_{depth}_{}", stem.trim_start_matches('$'));
                 this.current_function().add_local_exact(&name, ty);
                 name
-            } else { this.current_function().add_local(stem, ty) }
+            } else { this.current_function().add_local(stem, ty).to_string() }
         };
         let new_instance = scratch(self,
             "$new_instance",
@@ -8197,7 +8197,7 @@ impl WasmTranslator {
         );
         let constructor = scratch(self,
             "$constructor",
-            WasmType::Ref("$Function".to_string(), Nullable::True),
+            WasmType::Ref("$Function".into(), Nullable::True),
         );
         let defer_receiver = scratch(self,"$defer_receiver", WasmType::I32);
 
@@ -8211,8 +8211,8 @@ impl WasmTranslator {
         // constructor creates its receiver itself.
         let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
         self.new_sites += 1;
-        self.module.globals.insert(site.clone(), Global {
-            name: site.clone(),
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(),
             ty: WasmType::ref_null("$NewSite"),
             init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
             mutable: true,
@@ -9166,8 +9166,8 @@ impl WasmTranslator {
     fn translate_regexp_literal(&mut self, literal: &boa_ast::expression::RegExpLiteral) -> InstructionsList {
         let site = format!("$fs_regexp_site_{}_{}", self.tagged_template_namespace, self.regexp_literal_sites);
         self.regexp_literal_sites += 1;
-        self.module.globals.insert(site.clone(), Global {
-            name: site.clone(), ty: WasmType::Anyref,
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(), ty: WasmType::Anyref,
             init: vec![W::ref_null_any()], mutable: true,
         });
         let pattern = self.interner.resolve_expect(literal.pattern()).utf16().to_vec();
@@ -9239,7 +9239,7 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
-        self.generator_functions.push(added_function_name);
+        self.generator_functions.push(added_function_name.to_string());
         result.push(W::call("$fs_generator_function"));
         result
     }
@@ -9254,8 +9254,8 @@ impl WasmTranslator {
         self.async_generator_functions.push(next_name);
         let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
-        debug_assert!(self.async_generator_functions.contains(&added_function_name));
-        self.generator_functions.push(added_function_name);
+        debug_assert!(self.async_generator_functions.iter().any(|n| n == &added_function_name));
+        self.generator_functions.push(added_function_name.to_string());
         result.push(W::call("$fs_async_generator_function"));
         result
     }
@@ -10157,7 +10157,7 @@ impl WasmTranslator {
             self.resource_stack_async.push(async_resources);
         }
         if !declaration.is_const() && !is_resource {
-            let copies: Vec<String> = offsets.iter()
+            let copies: Vec<tarnik_ast::Name> = offsets.iter()
                 .map(|_| self.current_function().add_local("$for_lexical_copy", WasmType::Anyref))
                 .collect();
             for (offset, copy) in offsets.iter().zip(&copies) {
@@ -10487,7 +10487,7 @@ impl WasmTranslator {
         if self.with_depth == 0 {
             // Outermost in a function that is not itself inside `with`.
             let name = self.current_function().name.clone();
-            self.with_functions.insert(name);
+            self.with_functions.insert(name.to_string());
         }
         // Unique within the function, like the local's name.
         let label = format!(

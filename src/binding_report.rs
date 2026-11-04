@@ -305,9 +305,9 @@ pub(crate) fn report(module: &mut WatModule, names: &[String], program: bool) {
     for (index, key) in order.iter().enumerate() {
         eprintln!("binding-probe-category {unit} {index} {key}");
         module.globals.insert(
-            format!("$fs_binding_probe_{index}"),
+            format!("$fs_binding_probe_{index}").into(),
             tarnik_ast::Global {
-                name: format!("$fs_binding_probe_{index}"),
+                name: format!("$fs_binding_probe_{index}").into(),
                 ty: WasmType::I64,
                 init: vec![W::I64Const(0)],
                 mutable: true,

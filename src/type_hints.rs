@@ -314,10 +314,10 @@ pub(crate) struct TypedEntry {
     /// slots, then the rest of the body.
     pub body: InstructionsList,
     /// An inline entry's renamed locals, or a typed function's own.
-    pub locals: Vec<(String, WasmType)>,
+    pub locals: Vec<(tarnik_ast::Name, WasmType)>,
     /// Hinted parameters of an inline entry that are never reassigned: they
     /// keep the caller's Number box.
-    pub boxed: BTreeSet<String>,
+    pub boxed: BTreeSet<tarnik_ast::Name>,
     /// Instructions copied into the typed entry.
     pub copied: usize,
     /// What reading the hinted parameters alone adds to the numeric pass's
@@ -330,7 +330,7 @@ pub(crate) struct TypedEntry {
     /// An inline entry's hinted typed-array parameters (renamed) and the
     /// locals holding their element records: the guard proved each one a
     /// typed array with Number elements, and it is never reassigned.
-    pub views: BTreeMap<String, String>,
+    pub views: BTreeMap<tarnik_ast::Name, tarnik_ast::Name>,
 }
 
 /// `anyref -> i32`: whether a value is a typed array with Number elements
@@ -339,7 +339,7 @@ pub(crate) const NUMBER_ELEMENTS_TEST: &str = "$fs_hint_number_elements";
 
 /// A separate typed function in the typed-call ABI.
 pub(crate) struct Separate {
-    pub params: Vec<(Option<String>, WasmType)>,
+    pub params: Vec<(Option<tarnik_ast::Name>, WasmType)>,
     /// The argument slots its hinted parameters read: a typed call takes
     /// this function only when those slots hold Numbers (tagged or boxed).
     pub required: u8,
@@ -542,11 +542,11 @@ fn count_writes(list: &[W], local: &str, count: &mut usize) {
     }
 }
 
-fn written(list: &[W], out: &mut BTreeSet<String>) {
+fn written(list: &[W], out: &mut BTreeSet<tarnik_ast::Name>) {
     for w in list {
         match w {
             W::LocalSet(name) | W::LocalTee(name) => {
-                out.insert(name.to_string());
+                out.insert(name.clone());
             }
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {
                 written(&instructions.borrow(), out)
@@ -576,7 +576,7 @@ fn written(list: &[W], out: &mut BTreeSet<String>) {
 }
 
 /// Copy instructions with fresh nested lists, renaming locals.
-fn rename(list: &[W], names: &BTreeMap<String, String>) -> InstructionsList {
+fn rename(list: &[W], names: &BTreeMap<tarnik_ast::Name, tarnik_ast::Name>) -> InstructionsList {
     let wrap =
         |list: &InstructionsListWrapped| Rc::new(RefCell::new(rename(&list.borrow(), names)));
     let local = |name: &tarnik_ast::Name| names.get(name.as_str()).map_or_else(|| name.clone(), |name| name.into());
@@ -625,14 +625,14 @@ fn rename(list: &[W], names: &BTreeMap<String, String>) -> InstructionsList {
 /// A prologue read of parameter `index` into `local`.
 /// For each local written in `list`, the distinct sources of its writes:
 /// `Some(A)` for `local.get A; local.set/tee L`, `None` for any other.
-fn copied_locals(list: &[W], out: &mut BTreeMap<String, Vec<Option<String>>>) {
+fn copied_locals(list: &[W], out: &mut BTreeMap<tarnik_ast::Name, Vec<Option<tarnik_ast::Name>>>) {
     for (at, w) in list.iter().enumerate() {
         if let W::LocalSet(local) | W::LocalTee(local) = w {
             let source = match at.checked_sub(1).map(|i| &list[i]) {
-                Some(W::LocalGet(source)) => Some(source.to_string()),
+                Some(W::LocalGet(source)) => Some(source.clone()),
                 _ => None,
             };
-            let sources = out.entry(local.to_string()).or_default();
+            let sources = out.entry(local.clone()).or_default();
             if !sources.contains(&source) {
                 sources.push(source);
             }
@@ -862,18 +862,18 @@ pub(crate) fn specialize(
     }
     // Only anyref locals can change representation. Only one of the two
     // copies runs, so they can share every other local.
-    let mut names = BTreeMap::new();
-    let mut locals = Vec::new();
+    let mut names = BTreeMap::<tarnik_ast::Name, tarnik_ast::Name>::new();
+    let mut locals: Vec<(tarnik_ast::Name, WasmType)> = Vec::new();
     for (name, ty) in &function.locals {
         if *ty != WasmType::Anyref {
             continue;
         }
         let mut renamed = format!("{name}_typed");
-        while function.locals.contains_key(&renamed) {
+        while function.locals.contains_key(renamed.as_str()) {
             renamed.push('_');
         }
-        names.insert(name.clone(), renamed.clone());
-        locals.push((renamed, ty.clone()));
+        names.insert(name.clone(), renamed.as_str().into());
+        locals.push((renamed.into(), ty.clone()));
     }
     let mut initialized = BTreeSet::new();
     written(prologue, &mut initialized);
@@ -887,9 +887,9 @@ pub(crate) fn specialize(
     }
     for name in initialized
         .iter()
-        .filter(|n| names.contains_key(*n) && !hinted(n))
+        .filter(|n| names.contains_key((*n).as_str()) && !hinted(n))
     {
-        typed.extend([W::local_get(name), W::local_set(&names[name])]);
+        typed.extend([W::local_get(name), W::local_set(&names[name.as_str()])]);
     }
     // Each typed-array parameter's element record, read once: a typed
     // array's internal slots never change.
@@ -897,7 +897,7 @@ pub(crate) fn specialize(
     for (_, array) in &arrays {
         let renamed = &names[array.as_str()];
         let mut view = format!("{renamed}_view");
-        while function.locals.contains_key(&view) {
+        while function.locals.contains_key(view.as_str()) {
             view.push('_');
         }
         typed.extend([
@@ -907,8 +907,8 @@ pub(crate) fn specialize(
             W::ref_cast(WasmType::r#ref("$Uint8ArrayRecord")),
             W::local_set(&view),
         ]);
-        locals.push((view.clone(), WasmType::r#ref("$Uint8ArrayRecord")));
-        views.insert(renamed.clone(), view);
+        locals.push((view.as_str().into(), WasmType::r#ref("$Uint8ArrayRecord")));
+        views.insert(renamed.clone(), view.into());
     }
     let copy = rename(rest, &names);
     // JAWSM copies a receiver into a temporary before using it: a local
@@ -931,7 +931,7 @@ pub(crate) fn specialize(
     }
     let mut reassigned = BTreeSet::new();
     written(&copy, &mut reassigned);
-    let boxed: BTreeSet<String> = parameters
+    let boxed: BTreeSet<tarnik_ast::Name> = parameters
         .iter()
         .map(|(_, p)| names[p.as_str()].clone())
         .filter(|p| !reassigned.contains(p))
@@ -939,7 +939,7 @@ pub(crate) fn specialize(
     // Only the cast at the start of the typed copy writes these; it
     // dominates every use, so they can be non-nullable Number references.
     for (name, ty) in &mut locals {
-        if boxed.contains(name) {
+        if boxed.contains(name.as_str()) {
             *ty = WasmType::r#ref("$Number");
         }
     }
@@ -1001,7 +1001,7 @@ fn typed_function(
             if hinted(local) {
                 // A tagged Number or a Number box, which the call checked.
                 // Inline: this runs on every typed call.
-                let number = format!("$fs_typed_number{index}");
+                let number: tarnik_ast::Name = format!("$fs_typed_number{index}").into();
                 head.extend([
                     W::local_get(slot_number(index)),
                     W::local_set(&number),
@@ -1035,17 +1035,17 @@ fn typed_function(
     let name = |i: usize| function.params[i].0.clone();
     let mut params = vec![
         (
-            Some(TYPED_FUNCTION.to_owned()),
+            Some(TYPED_FUNCTION.into()),
             WasmType::ref_null("$Function"),
         ),
         (name(0), function.params[0].1.clone()),
         (name(1), function.params[1].1.clone()),
     ];
     for i in 0..TYPED_SLOTS {
-        params.push((Some(slot_number(i)), WasmType::F64));
-        params.push((Some(slot_value(i)), WasmType::Anyref));
+        params.push((Some(slot_number(i).into()), WasmType::F64));
+        params.push((Some(slot_value(i).into()), WasmType::Anyref));
     }
-    params.push((Some(TYPED_COUNT.to_owned()), WasmType::I32));
+    params.push((Some(TYPED_COUNT.into()), WasmType::I32));
     params.push((name(3), function.params[3].1.clone()));
     // The original function's guarded forward: hinted arguments as their
     // unboxed values, the others as themselves, and the same count.

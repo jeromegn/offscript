@@ -32,8 +32,8 @@ pub fn emit_types_and_helpers(program: &Program, translator: &mut WasmTranslator
         } else {
             W::ref_null(storage.clone())
         };
-        let data_ref = WasmType::Ref(data_name(id), Nullable::False);
-        let array_ref = WasmType::Ref(name(id), Nullable::False);
+        let data_ref = WasmType::Ref(data_name(id).into(), Nullable::False);
+        let array_ref = WasmType::Ref(name(id).into(), Nullable::False);
         translator.module.add_type(
             data_name(id),
             WasmType::Array {

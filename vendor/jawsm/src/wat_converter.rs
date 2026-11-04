@@ -62,7 +62,7 @@ pub fn parse_wat_function(wat_func: &str) -> WatFunction {
                             .iter()
                             .map(|(id, _, valtype)| {
                                 (
-                                    id.map(|id| with_dollar(id.name())),
+                                    id.map(|id| with_dollar(id.name()).into()),
                                     convert_wasm_type(valtype),
                                 )
                             })
@@ -116,7 +116,7 @@ fn convert_ref_type(ref_type: &RefType) -> WasmType {
             _ => todo!(),
         },
         wast::core::HeapType::Concrete(idx) => {
-            WasmType::Ref(with_dollar(&get_id_from_index(idx).unwrap()), nullable)
+            WasmType::Ref(with_dollar(&get_id_from_index(idx).unwrap()).into(), nullable)
         }
     }
 }
@@ -684,7 +684,7 @@ fn convert_heap_type(heap_type: &wast::core::HeapType) -> WasmType {
             _ => todo!(),
         },
         wast::core::HeapType::Concrete(idx) => WasmType::Ref(
-            format!("${}", get_id_from_index(&idx).unwrap()),
+            format!("${}", get_id_from_index(&idx).unwrap()).into(),
             Nullable::False,
         ),
     }

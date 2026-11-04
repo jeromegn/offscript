@@ -345,13 +345,13 @@ pub(crate) fn identify(module: &WatModule, unit_types: &HashSet<String>) {
             let _ = writeln!(text, "{} {hash:016x} {ordinal}", function.name);
         }
         if let Some(wanted) = std::env::var_os("FERROSCRIPT_LAYOUT_DUMP_FUNCTION") {
-            if let Some(function) = functions.iter().find(|function| std::ffi::OsStr::new(&function.name) == wanted) {
+            if let Some(function) = functions.iter().find(|function| std::ffi::OsStr::new(function.name.as_str()) == wanted) {
                 let _ = writeln!(text, "{function}");
             }
         }
         let _ = std::fs::write(path, text);
     }
-    with(|session| session.identities = identities);
+    with(|session| session.identities = identities.into_iter().map(|(name, value)| (name.into(), value)).collect());
 }
 
 /// `function`'s identity, by its name with or without `$`.

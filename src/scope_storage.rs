@@ -12,9 +12,9 @@ const PREFIX: &str = "$fs_binding_metadata_";
 pub(crate) fn reference(module: &mut WatModule, key: i32, flags: i32) -> InstructionsList {
     if module.unit_data_base.is_some_and(|base|key>=0 && key as usize>=base) {
         let name=format!("{PREFIX}{key}_{flags}");
-        if !module.globals.contains_key(&name) {
+        if !module.globals.contains_key(name.as_str()) {
             let _=module.data_address(key);
-            module.globals.insert(name.clone(),Global{name:name.clone(),ty:T::Anyref,mutable:true,init:vec![W::ref_null_any()]});
+            module.globals.insert(name.clone().into(),Global{name:name.clone().into(),ty:T::Anyref,mutable:true,init:vec![W::ref_null_any()]});
             module.unit_initializers.extend([W::global_get(format!("$fs_unit_data_{key}")),W::i32_const(flags),W::call("$fs_binding_metadata"),W::global_set(&name)]);
         }
         return vec![W::global_get(name)];
@@ -25,9 +25,9 @@ pub(crate) fn reference(module: &mut WatModule, key: i32, flags: i32) -> Instruc
     let name = format!("{PREFIX}{key}_{flags}");
     module
         .globals
-        .entry(name.clone())
+        .entry(name.clone().into())
         .or_insert_with(|| Global {
-            name: name.clone(),
+            name: name.clone().into(),
             ty: T::r#ref("$BindingMetadata"),
             mutable: false,
             init: vec![
@@ -44,7 +44,7 @@ pub(crate) fn constants(module: &WatModule) -> BTreeMap<String, i32> {
         .globals
         .iter()
         .filter_map(|(name, g)| match g.init.as_slice() {
-            [W::I32Const(value)] if !g.mutable => Some((name.clone(), *value)),
+            [W::I32Const(value)] if !g.mutable => Some((name.to_string(), *value)),
             _ => None,
         })
         .collect()

@@ -121,11 +121,11 @@ impl GlobalScope {
                 &*namespace,
                 &*name,
                 WasmType::func(
-                    Some(format!("${}", function.name)),
+                    Some(format!("${}", function.name).into()),
                     function
                         .parameters
                         .iter()
-                        .map(|p| (Some(p.name.clone()), p.ty.clone()))
+                        .map(|p| (Some(p.name.as_str().into()), p.ty.clone()))
                         .collect(),
                     function.return_type.clone(),
                 ),
@@ -149,7 +149,7 @@ impl GlobalScope {
         let (name, ty) = parse_type_def(input)?;
         self.module
             .types
-            .push(TypeDefinition::Type(name.clone(), ty));
+            .push(TypeDefinition::Type(name.clone().into(), ty));
         if let Some(export_name) = export_next {
             self.module
                 .add_export(&*export_name, "type", format!("${}", name));
@@ -167,7 +167,7 @@ impl GlobalScope {
         let (name, ty) = parse_struct(&mut input)?;
         self.module
             .types
-            .push(TypeDefinition::Type(format!("${name}"), ty));
+            .push(TypeDefinition::Type(format!("${name}").into(), ty));
         if let Some(export_name) = export_next {
             self.module
                 .add_export(&*export_name, "type", format!("${}", name));
@@ -334,7 +334,7 @@ impl GlobalScope {
 
                 let tag_name = format!("${}", idents[0]);
                 let type_name = format!("${}", idents[1]);
-                self.module.tags.insert(tag_name.clone(), type_name);
+                self.module.tags.insert(tag_name.clone().into(), type_name.into());
                 if let Some(export_name) = export_next {
                     self.module.add_export(&*export_name, "tag", tag_name);
                     *export_next = None;
@@ -347,10 +347,10 @@ impl GlobalScope {
                         while !input.is_empty() {
                             if input.peek(Token![type]) {
                                 let (name, ty) = parse_type_def(&mut input)?;
-                                types.push((name.to_string(), ty));
+                                types.push((name.as_str().into(), ty));
                             } else {
                                 let (name, ty) = parse_struct(&mut input)?;
-                                types.push((format!("${name}"), ty));
+                                types.push((format!("${name}").into(), ty));
                             }
                         }
 
@@ -411,9 +411,9 @@ impl GlobalScope {
         let name = format!("${}", ident);
 
         self.module.globals.insert(
-            name.clone(),
+            name.clone().into(),
             Global {
-                name,
+                name: name.into(),
                 ty,
                 init,
                 mutable,
@@ -590,7 +590,7 @@ fn parse_struct(input: &mut ParseStream) -> Result<(String, WasmType)> {
         fields.push(StructField {
             mutable: field.mutable,
             ty: field.ty,
-            name: field.ident.map(|i| i.to_string()),
+            name: field.ident.map(|i| i.to_string().into()),
         });
     }
 
@@ -1710,7 +1710,7 @@ fn get_type(
                 .or(function
                     .params
                     .iter()
-                    .find(|(param_name, _)| param_name.as_ref().unwrap_or(&String::new()) == name)
+                    .find(|(param_name, _)| param_name.as_deref().unwrap_or("") == name)
                     .map(|p| &p.1))
                 .ok_or(anyhow!("Could not find local {name}"))
                 .unwrap()
@@ -1965,7 +1965,7 @@ fn get_struct_type(
         .ok_or(anyhow!("Couldn't find a struct with name {name}"))?;
 
     match ty {
-        WasmType::Ref(name, _) => Ok(name.clone()),
+        WasmType::Ref(name, _) => Ok(name.to_string()),
         _ => anyhow::bail!("Tried to use type {name} as a struct type"),
     }
 }
@@ -1979,7 +1979,7 @@ fn get_array_type(
         .ok_or(anyhow!("Couldn't find array with name {name}"))?;
 
     match ty {
-        WasmType::Ref(name, _) => Ok(name.clone()),
+        WasmType::Ref(name, _) => Ok(name.to_string()),
         _ => anyhow::bail!("Tried to use type {name} as an array type"),
     }
 }
@@ -2275,15 +2275,15 @@ fn get_label_type(module: &WatModule, function: &WatFunction, label: &str) -> Op
         label.into()
     };
 
-    if module.memories.contains_key(&label) {
+    if module.memories.contains_key(label.as_str()) {
         Some(LabelType::Memory)
-    } else if module.globals.contains_key(&label) {
+    } else if module.globals.contains_key(label.as_str()) {
         Some(LabelType::Global)
-    } else if function.locals.contains_key(&label)
+    } else if function.locals.contains_key(label.as_str())
         || function
             .params
             .iter()
-            .any(|(name, _)| name.as_ref().unwrap_or(&String::new()) == &label)
+            .any(|(name, _)| name.as_deref().unwrap_or("") == &label)
     {
         Some(LabelType::Local)
     } else if module
@@ -2308,19 +2308,19 @@ fn get_type_for_a_label(
         label.into()
     };
 
-    if module.globals.contains_key(&label) {
-        module.globals.get(&label).map(|g| g.ty.clone())
-    } else if function.locals.contains_key(&label) {
-        function.locals.get(&label).cloned()
+    if module.globals.contains_key(label.as_str()) {
+        module.globals.get(label.as_str()).map(|g| g.ty.clone())
+    } else if function.locals.contains_key(label.as_str()) {
+        function.locals.get(label.as_str()).cloned()
     } else if function
         .params
         .iter()
-        .any(|(name, _)| name.as_ref().unwrap_or(&String::new()) == &label)
+        .any(|(name, _)| name.as_deref().unwrap_or("") == &label)
     {
         let ty = function
             .params
             .iter()
-            .find(|(name, _)| name.as_ref().unwrap_or(&String::new()) == &label)
+            .find(|(name, _)| name.as_deref().unwrap_or("") == &label)
             .map(|(_, ty)| ty)
             .cloned();
 
@@ -3375,7 +3375,7 @@ impl ToTokens for OurWasmType {
                     tarnik_ast::Nullable::True => quote! {tarnik_ast::Nullable::True},
                     tarnik_ast::Nullable::False => quote! { tarnik_ast::Nullable::False },
                 };
-                quote! { tarnik_ast::WasmType::Ref(#r.to_string(), #nullable) }
+                { let r = r.as_str(); quote! { tarnik_ast::WasmType::Ref(#r.into(), #nullable) } }
             }
             WasmType::Array { mutable, ty } => {
                 let ty = OurWasmType(*ty.clone());
@@ -3385,7 +3385,7 @@ impl ToTokens for OurWasmType {
                 let fields = s.iter().map(|field| {
                     let ty = OurWasmType(field.ty.clone());
                     let name = if let Some(name) = &field.name {
-                        quote! { Some(#name.to_string()) }
+                        quote! { Some(#name.into()) }
                     } else {
                         quote! { None }
                     };
@@ -3399,7 +3399,7 @@ impl ToTokens for OurWasmType {
             }
             WasmType::Func { name, signature } => {
                 let name = if let Some(name) = &name {
-                    quote! { Some(#name.to_string()) }
+                    quote! { Some(#name.into()) }
                 } else {
                     quote! { None }
                 };
@@ -3413,7 +3413,7 @@ impl ToTokens for OurWasmType {
                 let params = params.iter().map(|(name, ty)| {
                     let ty = OurWasmType(ty.clone());
                     let name = if let Some(name) = &name {
-                        quote! { Some(#name.to_string()) }
+                        quote! { Some(#name.into()) }
                     } else {
                         quote! { None }
                     };
@@ -3438,7 +3438,7 @@ impl ToTokens for OurWasmType {
                 let params = params.iter().map(|(name, ty)| {
                     let ty = OurWasmType(ty.clone());
                     let name = if let Some(name) = &name {
-                        quote! { Some(#name.to_string()) }
+                        quote! { Some(#name.into()) }
                     } else {
                         quote! { None }
                     };
@@ -3446,7 +3446,7 @@ impl ToTokens for OurWasmType {
                 });
 
                 quote! {
-                    tarnik_ast::WasmType::Tag { name: #name.to_string(), signature: Box::new(tarnik_ast::Signature { params: vec![#(#params),*], result: #result }) }
+                    tarnik_ast::WasmType::Tag { name: #name.into(), signature: Box::new(tarnik_ast::Signature { params: vec![#(#params),*], result: #result }) }
                 }
             }
         };
@@ -3468,7 +3468,7 @@ impl ToTokens for OurSignature {
         let params = signature.params.iter().map(|(maybe_name, ty)| {
             let ty = OurWasmType(ty.clone());
             let name_q = if let Some(name) = maybe_name {
-                quote! { Some(#name.to_string()) }
+                quote! { Some(#name.into()) }
             } else {
                 quote! { None }
             };
@@ -3850,7 +3850,7 @@ impl ToTokens for OurWatFunction {
 
         let locals = wat_function.locals.iter().map(|(name, ty)| {
             let ty = OurWasmType(ty.clone());
-            quote! { function.add_local_exact(#name.to_string(), #ty) }
+            quote! { function.add_local_exact(#name, #ty) }
         });
 
         // `body` is the generated builder's parameter (`keep_body`).
@@ -4439,7 +4439,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
                     let types_q = types.iter().map(|(name, ty)| {
                         let ty = OurWasmType(ty.clone());
                         quote! {
-                            (#name.to_string(), #ty)
+                            (#name.into(), #ty)
                         }
                     });
 
@@ -4450,7 +4450,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
                 TypeDefinition::Type(name, ty) => {
                     let ty = OurWasmType(ty);
                     quote! {
-                        module.add_type(#name.to_string(), #ty);
+                        module.add_type(#name, #ty);
                     }
                 }
             },
@@ -4463,7 +4463,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
         .into_iter()
         .map(|(name, type_name)| {
             quote! {
-                module.tags.insert(#name.to_string(), #type_name.to_string());
+                module.tags.insert(#name.into(), #type_name.into());
             }
         });
 
@@ -4497,7 +4497,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
             let mutable = global.mutable;
             let init = global.init.iter().map(|i| OurWatInstruction(i.clone()));
             quote! {
-                module.globals.insert(#name.to_string(), tarnik_ast::Global { name: #name.to_string(), ty: #ty, mutable: #mutable, init: vec![#(#init),*] });
+                module.globals.insert(#name.into(), tarnik_ast::Global { name: #name.into(), ty: #ty, mutable: #mutable, init: vec![#(#init),*] });
             }
         });
 
@@ -4525,7 +4525,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
             // Filter out import functions
             if global_scope.module.imports.iter().any(|(_, _, ty)| {
                 if let WasmType::Func { name, signature: _ } = ty {
-                    format!("${}", f.name) == name.clone().unwrap_or(String::new())
+                    format!("${}", f.name) == name.as_deref().unwrap_or("")
                 } else {
                     false
                 }

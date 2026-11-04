@@ -343,7 +343,7 @@ struct Walker<'m> {
     module: &'m WatModule,
     name: String,
     /// Locals holding scopes (and `$scope`, `$parentScope`).
-    scope_locals: BTreeSet<String>,
+    scope_locals: BTreeSet<tarnik_ast::Name>,
     /// Locals holding references made by `fs_resolve_binding`.
     reference_locals: BTreeSet<String>,
     locals: BTreeMap<String, Value>,
@@ -719,7 +719,7 @@ impl Walker<'_> {
         let summary = self.summaries[index].clone();
         let constant = |index: usize| summary.constants.get(index).copied().flatten();
         let mut operand = match &summary.first {
-            First::Local(local) if self.scope_locals.contains(local) => {
+            First::Local(local) if self.scope_locals.contains(local.as_str()) => {
                 self.known_gets += 1;
                 if self.debug {
                     self.consumed.insert((list.as_ptr() as usize, summary.start));
@@ -732,7 +732,7 @@ impl Walker<'_> {
         // list the two in either order); the get was counted with the tee.
         if name == "$new_scope"
             && let First::Saved(local) = &summary.first
-            && self.scope_locals.contains(local)
+            && self.scope_locals.contains(local.as_str())
         {
             operand = Some(local.clone());
         }
@@ -930,10 +930,10 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
     let mut reference = BTreeSet::new();
     reference_locals(&function.body, &mut reference);
     let is_scope = |ty: &WasmType| matches!(ty, WasmType::Ref(name, _) if name == "$Scope");
-    let mut scope_locals: BTreeSet<String> = function
+    let mut scope_locals: BTreeSet<tarnik_ast::Name> = function
         .locals
         .iter()
-        .filter(|(name, ty)| is_scope(ty) && !reference.contains(*name))
+        .filter(|(name, ty)| is_scope(ty) && !reference.contains((*name).as_str()))
         .map(|(name, _)| name.clone())
         .collect();
     for (param, ty) in &function.params {

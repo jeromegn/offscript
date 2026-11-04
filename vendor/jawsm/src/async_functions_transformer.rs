@@ -27,7 +27,7 @@ impl<'a> AsyncFunctionsTransformer<'a> {
         let mut cursor = self.module.cursor();
         for key in keys {
             let name = cursor.get_function_by_key_unchecked(key).name.clone();
-            if self.translator.async_functions.contains(&name) {
+            if self.translator.async_functions.iter().any(|n| n == &name) {
                 cursor.set_current_function_by_key(key).unwrap();
                 let func = cursor.get_function_by_key_unchecked_mut(key);
                 // we can't pass a mutable module further down as `cursor_for_function` borrows it
@@ -39,7 +39,7 @@ impl<'a> AsyncFunctionsTransformer<'a> {
                     func.add_local("$constructor", WasmType::ref_null("$Function"));
                 let locals = func.locals.clone();
                 let function = transform_async_function(
-                    constructor_local,
+                    constructor_local.to_string(),
                     locals,
                     &mut cursor,
                     self.translator,
@@ -98,7 +98,7 @@ fn transform_async_function(
     // initialized in the source function prologue are not part of old_body.
     // Seed per-try scope slots here because an await before a later try can
     // snapshot every local in the callback.
-    let try_scope_locals: Vec<String> = locals
+    let try_scope_locals: Vec<tarnik_ast::Name> = locals
         .keys()
         .filter(|name| name.starts_with("$try_scope"))
         .cloned()
@@ -134,7 +134,7 @@ fn transform_async_function(
         W::local_get("$scope"),
         W::I32Const(translator.insert_data_string("Promise").0),
         W::call("$get_variable"),
-        W::RefCast(WasmType::Ref("$Function".to_string(), Nullable::False)),
+        W::RefCast(WasmType::Ref("$Function".into(), Nullable::False)),
         W::local_tee(&constructor_local),
         W::ref_cast(WasmType::r#ref("$Function")),
         // argument to call_function: this

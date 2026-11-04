@@ -132,7 +132,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     ] {
         let internal = format!("bp_host_{name}");
         m.add_import(namespace, entry, T::Func {
-            name: Some(format!("${internal}")),
+            name: Some(format!("${internal}").into()),
             signature: Box::new(Signature {
                 params: vec![(None,T::I32); if console {2} else {4}],
                 result: if console {None} else {Some(T::I32)},

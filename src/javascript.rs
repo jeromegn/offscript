@@ -43,7 +43,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             "ferroscript:js",
             name,
             T::Func {
-                name: Some(format!("$fs_js_host_{name}")),
+                name: Some(format!("$fs_js_host_{name}").into()),
                 signature: Box::new(Signature {
                     params: parameters.iter().cloned().map(|ty| (None, ty)).collect(),
                     result: Some(result),

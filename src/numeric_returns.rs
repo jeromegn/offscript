@@ -170,7 +170,7 @@ pub(crate) fn lower(
     for scalar in scalars {
         let original = module.get_function_mut(scalar).unwrap();
         let mut body = original.clone();
-        body.name = body_name(scalar);
+        body.name = body_name(scalar).into();
         rewrite(&body.body, local);
         let mut adapter: Vec<_> = original
             .params

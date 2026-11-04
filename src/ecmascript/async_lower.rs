@@ -131,7 +131,7 @@ struct Compiler<'a> {
     module: &'a mut WatModule,
     original: WatFunction,
     frame: String,
-    fields: IndexMap<String, T>,
+    fields: IndexMap<tarnik_ast::Name, T>,
     nodes: Vec<Node>,
     reachable_reads: Vec<BTreeSet<String>>,
     serial: usize,
@@ -187,7 +187,7 @@ impl<'a> Compiler<'a> {
             .enumerate()
             .map(|(i, t)| {
                 let name = format!("$async_saved_{}_{}", self.serial, i);
-                self.fields.insert(name.clone(), t.clone());
+                self.fields.insert(name.as_str().into(), t.clone());
                 name
             })
             .collect()
@@ -228,7 +228,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             if confined {
-                self.fields.shift_remove(name);
+                self.fields.shift_remove(name.as_str());
             }
         }
         self.module.add_type(
@@ -237,7 +237,7 @@ impl<'a> Compiler<'a> {
                 self.fields
                     .iter()
                     .map(|(n, t)| StructField {
-                        name: Some(n.clone()),
+                        name: Some(n.clone().into()),
                         ty: stored(t),
                         mutable: true,
                     })
@@ -459,7 +459,7 @@ impl<'a> Compiler<'a> {
                     let saved = self.saves(&stack);
                     // The site's continuation Function, created lazily.
                     self.fields
-                        .insert(format!("$async_resume_{id}"), T::ref_null("$Function"));
+                        .insert(format!("$async_resume_{id}").into(), T::ref_null("$Function"));
                     Some(End::Await {
                         next: after,
                         bad,
@@ -579,13 +579,13 @@ impl<'a> Compiler<'a> {
         }
         let mut code = Vec::new();
         for name in self.fields.keys() {
-            let original = self.original.locals.contains_key(name)
+            let original = self.original.locals.contains_key(name.as_str())
                 || self
                     .original
                     .params
                     .iter()
-                    .any(|(parameter, _)| parameter.as_ref() == Some(name));
-            if original && !needed.contains(name) {
+                    .any(|(parameter, _)| parameter.as_deref() == Some(name.as_str()));
+            if original && !needed.contains(name.as_str()) {
                 code.extend(self.clear(name));
             }
         }

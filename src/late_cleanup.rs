@@ -356,7 +356,7 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
 
 /// Where the type of a cast's operand can be read.
 struct Operands<'f, 't> {
-    function_params: &'f [(Option<String>, WasmType)],
+    function_params: &'f [(Option<tarnik_ast::Name>, WasmType)],
     locals: &'f tarnik_ast::Locals,
     globals: &'t std::collections::HashMap<String, tarnik_ast::Global>,
     types: &'t NamedTypes<'t>,

@@ -814,7 +814,7 @@ fn declarations(module: &tarnik_ast::WatModule) -> String {
                     .collect::<Vec<String>>()
                     .join(" ");
                 let result = signature.result.as_ref().map(|result| format!("(result {result})"));
-                let signature = [name.clone(), Some(params), result]
+                let signature = [name.as_ref().map(ToString::to_string), Some(params), result]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<String>>()

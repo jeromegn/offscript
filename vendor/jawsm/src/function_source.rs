@@ -389,7 +389,7 @@ pub fn resolve_placed(module: &mut WatModule, table: &SourceTable, placement: &d
         creations(&function.body.borrow(), &mut |placeholder| {
             if let Some(slot) = keys.get_mut(!placeholder as usize) {
                 if slot.is_none() {
-                    *slot = Some((name.clone(), ordinal));
+                    *slot = Some((name.to_string(), ordinal));
                 }
             }
             ordinal += 1;

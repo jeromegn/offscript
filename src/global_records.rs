@@ -192,9 +192,9 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
     }
     for (&name, uses) in &names {
         module.globals.insert(
-            record(name),
+            record(name).into(),
             Global {
-                name: record(name),
+                name: record(name).into(),
                 ty: T::ref_null("$Property"),
                 init: vec![W::ref_null(T::ref_null("$Property"))],
                 mutable: true,
@@ -202,8 +202,8 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         );
         // The runtime's epoch starts at 1 and only grows.
         module.globals.insert(
-            epoch(name),
-            Global { name: epoch(name), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
+            epoch(name).into(),
+            Global { name: epoch(name).into(), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
         );
         // A reference read is the reader's read.
         if uses.read || uses.assign {

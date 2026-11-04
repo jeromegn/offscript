@@ -270,7 +270,7 @@ struct Cell {
     scratch: i32,
     index: i32,
     global_types: HashMap<String, String>,
-    tags: Vec<(String, String)>,
+    tags: Vec<(tarnik_ast::Name, tarnik_ast::Name)>,
 }
 
 fn compile_cell(
@@ -442,7 +442,7 @@ fn compile_cell(
             if !first {
                 // Later cells call the first cell's linked engine: each stub
                 // forwards to an import of the first cell's stub export.
-                let stubs: Vec<(String, String)> = module
+                let stubs: Vec<(String, tarnik_ast::Name)> = module
                     .exports
                     .iter()
                     .filter(|(name, kind, _)| {
@@ -465,7 +465,7 @@ fn compile_cell(
                         "repl",
                         export,
                         T::Func {
-                            name: Some(import),
+                            name: Some(import.into()),
                             signature: Box::new(tarnik_ast::Signature {
                                 params: params.into_iter().map(|(_, ty)| (None, ty)).collect(),
                                 result,

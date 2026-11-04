@@ -244,7 +244,7 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
         .iter()
         .chain(&scalars)
         .map(|global| tarnik_ast::StructField {
-            name: Some(global.name.clone()),
+            name: Some(global.name.as_str().into()),
             ty: match &global.ty {
                 T::Ref(name, _) => T::Ref(name.clone(), Nullable::True),
                 ty => ty.clone(),
@@ -269,7 +269,7 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
         let name = &global.name;
         let copy = format!("local.get $record global.get {name} struct.set {RECORD} {name} ");
         save_all.push_str(&copy);
-        if volatile.contains(name) {
+        if volatile.contains(name.as_str()) {
             save.push_str(&copy);
         }
         let non_null = match &global.ty {
@@ -443,11 +443,11 @@ fn volatile_globals<'a>(
     }
     for (_, kind, name) in &module.exports {
         if kind == "func" {
-            taken.insert(name.clone());
+            taken.insert(name.to_string());
         }
     }
     for table in module.function_tables.values() {
-        taken.extend(table.functions.iter().cloned());
+        taken.extend(table.functions.iter().map(ToString::to_string));
     }
     let mut callers = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (caller, found) in &facts {

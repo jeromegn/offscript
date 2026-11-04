@@ -255,8 +255,8 @@ fn type_text(definition: &TypeDefinition) -> String {
 
 fn type_names(definition: &TypeDefinition) -> Vec<String> {
     match definition {
-        TypeDefinition::Type(name, _) => vec![name.clone()],
-        TypeDefinition::Rec(types) => types.iter().map(|(name, _)| name.clone()).collect(),
+        TypeDefinition::Type(name, _) => vec![name.to_string()],
+        TypeDefinition::Rec(types) => types.iter().map(|(name, _)| name.to_string()).collect(),
     }
 }
 
@@ -688,10 +688,10 @@ fn describe(
         .iter()
         .map(|(name, table)| {
             (
-                name.clone(),
+                name.to_string(),
                 Table {
-                    signature: table.signature.clone(),
-                    functions: table.functions.clone(),
+                    signature: table.signature.to_string(),
+                    functions: table.functions.iter().map(ToString::to_string).collect(),
                 },
             )
         })
@@ -733,7 +733,7 @@ fn describe(
             }
             import.push(')');
             functions.insert(
-                name.clone(),
+                name.to_string(),
                 Entity {
                     hash: fnv(import.as_bytes()),
                     import,
@@ -749,7 +749,7 @@ fn describe(
             _ => None,
         };
         globals.insert(
-            global.name.clone(),
+            global.name.to_string(),
             Entity {
                 import: format!("(global {} {})", global.name, global_type(global)),
                 hash: fnv(global_text(global).as_bytes()),
@@ -769,7 +769,7 @@ fn describe(
             module
                 .tags
                 .keys()
-                .map(|name| (format!("tag/{}", &name[1..]), "tag", name.clone())),
+                .map(|name| (format!("tag/{}", &name[1..]), "tag", name.to_string())),
         )
         .chain(
             tables
@@ -806,7 +806,7 @@ fn describe(
         tags: module
             .tags
             .iter()
-            .map(|(name, ty)| (name.clone(), ty.clone()))
+            .map(|(name, ty)| (name.to_string(), ty.to_string()))
             .collect(),
         names: Vec::new(),
         name_bytes: String::new(),
@@ -1134,7 +1134,7 @@ fn table_link(module: &WatModule, bases: &BTreeMap<String, usize>) -> Result<Str
         if table.functions.is_empty() {
             continue;
         }
-        let base = bases.get(name).context("unit table without runtime table")?;
+        let base = bases.get(name.as_str()).context("unit table without runtime table")?;
         let base=if module.unit_table_base.is_some(){"global.get $fs_unit_table_base".to_owned()}else{format!("i32.const {base}")};
         let _ = write!(
             link,
@@ -2013,14 +2013,14 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
         ("$fs_page_inline_offset", true, 0),
     ] {
         module.globals.insert(
-            name.to_owned(),
-            tarnik_ast::Global { name: name.to_owned(), ty: T::I32, mutable, init: vec![W::i32_const(value)] },
+            name.to_owned().into(),
+            tarnik_ast::Global { name: name.to_owned().into(), ty: T::I32, mutable, init: vec![W::i32_const(value)] },
         );
     }
     module.globals.insert(
-        "$fs_page_entry".to_owned(),
+        "$fs_page_entry".into(),
         tarnik_ast::Global {
-            name: "$fs_page_entry".to_owned(),
+            name: "$fs_page_entry".into(),
             ty: T::Ref("func".into(), tarnik_ast::Nullable::True),
             mutable: true,
             init: vec![W::Identifier("ref.null func".into())],
@@ -2396,7 +2396,7 @@ fn print_unit<'m>(
     let mut globals: Vec<_> = module
         .globals
         .values()
-        .filter(|g| !baseline_globals.contains(&g.name))
+        .filter(|g| !baseline_globals.contains(g.name.as_str()))
         .collect();
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     let mut code = String::new();
@@ -2418,7 +2418,7 @@ fn print_unit<'m>(
     }
     // In the previous version's order when the unit records its layout
     // (src/layout.rs); a hole is a global no code reads.
-    let ordered = crate::layout::order(crate::layout::Space::Globals, texts.iter().map(|(name, text)| (name.clone(), text.as_str())).collect());
+    let ordered = crate::layout::order(crate::layout::Space::Globals, texts.iter().map(|(name, text)| (name.to_string(), text.as_str())).collect());
     for (index, item) in ordered.iter().enumerate() {
         match item {
             Some((_, text)) => code.push_str(text),
@@ -2456,7 +2456,7 @@ fn print_unit<'m>(
             continue;
         }
         // Holes (src/layout.rs) are null entries.
-        let holes = table.functions.iter().any(String::is_empty);
+        let holes = table.functions.iter().any(|name| name.is_empty());
         let _ = write!(elements, "(elem {} (ref {}{})", self::elements(name), if holes { "null " } else { "" }, table.signature);
         for function in &table.functions {
             if function.is_empty() {
@@ -2511,7 +2511,7 @@ fn print_unit<'m>(
             declared.push(name.clone());
         }
         if let Some(global) = manifest.globals.get(name) {
-            if !defined_globals.contains(name) {
+            if !defined_globals.contains(name.as_str()) {
                 global_imports.push((name.clone(), format!(
                     "(import \"{namespace}\" \"global/{}\" {})\n",
                     &name[1..],
@@ -3357,7 +3357,7 @@ fn compile_dynamic_unit(
     let bases = module
         .function_tables
         .keys()
-        .map(|name| (name.clone(), request.table_length))
+        .map(|name| (name.to_string(), request.table_length))
         .collect();
     let mut link = table_link(&module, &bases)?;
     for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
@@ -3675,7 +3675,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         }
     }
     let relocations = data_literal_relocations(&module, &data, data_start)?;
-    let bases = module.function_tables.keys().map(|name| (name.clone(), request.table_length)).collect();
+    let bases = module.function_tables.keys().map(|name| (name.to_string(), request.table_length)).collect();
     let link = table_link(&module, &bases)?;
     module.globals.insert(
         "$fs_unit_linked".into(),

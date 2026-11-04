@@ -254,7 +254,7 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
             "bowser_document_v1",
             name,
             T::Func {
-                name: Some(format!("$bp_tt_host_{name}")),
+                name: Some(format!("$bp_tt_host_{name}").into()),
                 signature: Box::new(tarnik_ast::Signature {
                     params: params.into_iter().map(|t| (None, t)).collect(),
                     result: Some(result),

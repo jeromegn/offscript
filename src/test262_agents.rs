@@ -360,7 +360,7 @@ fn import(module: &mut WatModule, name: &str, params: Vec<T>, result: Option<T>)
         "ferroscript:test262",
         name,
         T::Func {
-            name: Some(format!("$fs_test262_{name}")),
+            name: Some(format!("$fs_test262_{name}").into()),
             signature: Box::new(Signature {
                 params: params.into_iter().map(|ty| (None, ty)).collect(),
                 result,

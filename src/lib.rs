@@ -588,6 +588,8 @@ mod interned_names_tests {
         let sorted: BTreeSet<_> = [Name::from("$z"), name, Name::from("$a")].into_iter().collect();
         assert_eq!(sorted.into_iter().map(String::from).collect::<Vec<_>>(), ["$a", "$local", "$z"]);
         assert_eq!(std::mem::size_of::<Name>(), 16);
-        assert_eq!(std::mem::size_of::<WatInstruction>(), 48);
+        assert_eq!(std::mem::size_of::<tarnik_ast::WasmType>(), 32);
+        assert_eq!(std::mem::size_of::<tarnik_ast::StructField>(), 56);
+        assert_eq!(std::mem::size_of::<WatInstruction>(), 40);
     }
 }

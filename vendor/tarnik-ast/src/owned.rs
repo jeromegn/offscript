@@ -19,7 +19,7 @@ pub struct Symbol(u32);
 #[derive(Default, Clone, Debug)]
 pub struct Symbols {
     index: std::collections::HashMap<Name, (u32, u32), foldhash::fast::RandomState>,
-    names: Vec<(Name, u32)>,
+    names: Vec<Option<(Name, u32)>>,
     local_slots: Vec<Option<u32>>,
 }
 /// Operand storage for detached worker jobs. The table belongs to one tree.
@@ -47,15 +47,16 @@ impl Operand for Symbol {
         Self(entry.0)
     }
     fn finish(table: &mut Symbols) {
-        table.names = (0..table.index.len()).map(|_|(Name::default(), 0)).collect();
-        for (name, (id, count)) in table.index.drain() { table.names[id as usize] = (name, count); }
+        table.names = vec![None; table.index.len()];
+        for (name, (id, count)) in table.index.drain() { table.names[id as usize] = Some((name, count)); }
         // Drop the hashing allocation before the tree enters the worker queue.
         table.index = Default::default();
     }
     fn restore(self, table: &mut Symbols) -> Name {
-        let (name, remaining) = &mut table.names[self.0 as usize];
-        *remaining -= 1;
-        if *remaining == 0 { std::mem::take(name) } else { name.clone() }
+        let entry = &mut table.names[self.0 as usize];
+        let (name, remaining) = entry.as_mut().expect("live instruction symbol");
+        if *remaining == 1 { entry.take().unwrap().0 }
+        else { *remaining -= 1; name.clone() }
     }
     fn symbol_count(table: &Symbols) -> usize { table.names.len() }
     fn local_slot(&self, table: &Symbols) -> Option<u32> { table.local_slots.get(self.0 as usize).copied().flatten() }
@@ -63,9 +64,9 @@ impl Operand for Symbol {
 impl InstructionTree<Symbol> {
     /// Resolve named local operands once per distinct symbol. This belongs to
     /// the emission copy only; its untouched input remains available on failure.
-    pub fn resolve_locals(&mut self, locals: impl IntoIterator<Item = (String, u32)>) {
+    pub fn resolve_locals(&mut self, locals: impl IntoIterator<Item = (Name, u32)>) {
         let locals: std::collections::HashMap<_,_,foldhash::fast::RandomState> = locals.into_iter().collect();
-        self.names.local_slots = self.names.names.iter().map(|(name,_)| locals.get(name.as_str()).copied()).collect();
+        self.names.local_slots = self.names.names.iter().map(|entry| entry.as_ref().and_then(|(name,_)| locals.get(name).copied())).collect();
     }
 }
 fn unwrap(list: InstructionsListWrapped) -> InstructionsList {
@@ -657,11 +658,11 @@ const _: () = assert!(std::mem::size_of::<OwnedInstruction<Symbol>>() <= 48);
 /// A function detached from the module for a local compiler pass. Signatures
 /// stay in the source module while locals and the instruction tree move.
 pub struct OwnedFunction {
-    pub name: String,
-    params: Vec<(Option<String>, WasmType)>,
+    pub name: Name,
+    params: Vec<(Option<Name>, WasmType)>,
     results: Vec<WasmType>,
     locals: super::Locals,
-    counters: std::collections::HashMap<String, u32>,
+    counters: std::collections::HashMap<Name, u32>,
     body: OwnedInstructions,
 }
 impl OwnedFunction {
@@ -820,11 +821,11 @@ pub struct ExclusiveFunction {
     body: ExclusiveInstructions,
 }
 struct FunctionHeader {
-    name: String,
-    params: Vec<(Option<String>, WasmType)>,
+    name: Name,
+    params: Vec<(Option<Name>, WasmType)>,
     results: Vec<WasmType>,
     locals: super::Locals,
-    counters: std::collections::HashMap<String, u32>,
+    counters: std::collections::HashMap<Name, u32>,
 }
 impl ExclusiveFunction {
     pub fn take(function: &mut super::WatFunction) -> Self {
