@@ -46,7 +46,7 @@ impl Variant {
     }
 }
 
-fn option_bits(options: crate::JavascriptOptions) -> u32 {
+pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
     [
         options.optimize_bindings,
         options.optimize_numbers,
@@ -1299,7 +1299,7 @@ fn finish_unit(
     } else { Vec::new() };
     let lazy_program = match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
-            lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs)
+            lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs, true)
         })?),
         _ => None,
     };
@@ -1448,6 +1448,7 @@ fn finish_unit(
 pub(crate) struct LazyIdentity([u8; 32]);
 
 impl LazyIdentity {
+    pub(crate) fn bytes(self) -> [u8; 32] { self.0 }
     pub(crate) fn key(self) -> i64 {
         i64::from_le_bytes(self.0[..8].try_into().unwrap())
     }
@@ -1474,8 +1475,18 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-whole-script-v3\0");
+        digest.update(b" tier0-scopes-v4\0");
         digest.update(threshold.to_le_bytes());
+    }
+    if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
+        digest.update(b" adaptive-source-batches-v1\0");
+        digest.update((target_batches as u64).to_le_bytes());
+        digest.update((max_bytes as u64).to_le_bytes());
+    }
+    if let crate::lazy::BatchPolicy::Profiled { hot_bytes } = lazy.batch_policy {
+        digest.update(b" profiled-batches-v1\0");
+        digest.update((hot_bytes as u64).to_le_bytes());
+        if let Some(profile) = &lazy.batch_profile { profile.hash(&mut digest); }
     }
     if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }
     if let Some(scripts) = &lazy.eager_scripts {
@@ -1524,6 +1535,7 @@ fn lazy_program(
     base: usize,
     sources: &[&str],
     shared_stubs: bool,
+    register: bool,
 ) -> Result<std::sync::Arc<crate::lazy::Program>> {
     // A stub heals the closure it was called for when the closure's code is
     // still the stub's: its own code index, known now.
@@ -1543,6 +1555,7 @@ fn lazy_program(
             })
             .collect::<Result<_>>()?;
         for (name, code) in codes {
+            let module_code = module.code_address(code);
             let function = module.get_function_mut(&name).context("lazy stub")?;
             let mut body = function.body.borrow_mut();
             let at = body
@@ -1551,7 +1564,7 @@ fn lazy_program(
                     pair[0] == W::I32Const(jawsm::lazy::LAZY_CODE_PLACEHOLDER) && pair[1] == W::call(jawsm::lazy::LAZY_ENTER)
                 })
                 .context("lazy stub changed")?;
-            body[at] = W::I32Const(code);
+            body[at] = module_code.clone();
         }
     }
     let LazyUnit { selection, scripts: script_facts, options, identities } = lazy;
@@ -1586,7 +1599,7 @@ fn lazy_program(
             batch: 0,
         });
     }
-    let mut batches = crate::lazy::batches(&mut functions, options.batch_bytes);
+    let mut batches = crate::lazy::form_batches(&mut functions, options, sources);
     let coalesced = crate::lazy::coalesce(&mut functions, &mut batches, options);
     // The key: what the descriptors are a function of.
     let identity = lazy_identity(runtime.variant, sources, runtime.options, options);
@@ -1619,7 +1632,8 @@ fn lazy_program(
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
     ensure!(program.matches_sources(sources), "lazy script source identity collision");
-    crate::lazy::register_verified(program).context("lazy program identity collision")
+    if register { crate::lazy::register_verified(program).context("lazy program identity collision") }
+    else { Ok(std::sync::Arc::new(program)) }
 }
 
 /// A program unit's data of at least this many bytes is not printed.
@@ -2440,7 +2454,7 @@ fn print_unit<'m>(
     let mut code = String::new();
     let mut texts = Vec::new();
     for global in globals {
-        if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
+        if global.name == "$fs_unit_lazy_base" || module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
@@ -2533,7 +2547,7 @@ fn print_unit<'m>(
     let mut function_imports: Vec<(String, String)> = Vec::new();
     let mut global_imports: Vec<(String, String)> = Vec::new();
     for name in &referenced {
-        if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
+        if name.as_str() == "$fs_unit_lazy_base" || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             global_imports.push((name.clone(), format!("(import \"ferroscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
         if let Some(function) = manifest.functions.get(name) {
@@ -3143,17 +3157,20 @@ impl Runtime {
         &self,
         request: &DynamicRequest,
     ) -> std::result::Result<DynamicUnit, DynamicError> {
-        self.compile_dynamic_tracked(request,false,false).map(|compiled|compiled.unit)
+        self.compile_dynamic_tracked(request,false,false,None).map(|compiled|compiled.unit)
     }
     pub(crate) fn compile_script_for_cache(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {
-        self.compile_dynamic_tracked(request,true,false)
+        self.compile_dynamic_tracked(request,true,false,None)
+    }
+    pub(crate) fn compile_lazy_script(&self, request: &DynamicRequest, independent: bool, lazy: &crate::lazy::LazyOptions) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        self.compile_dynamic_tracked(request, true, independent, Some(lazy))
     }
     pub(crate) fn independent_layout(&self)->(u32,usize) {
         (((self.manifest.data_end as u64).div_ceil(65536)*65536) as u32,
           self.manifest.tables.get("$fs_js_code_table").map_or(0,|table|table.functions.len()))
     }
-    pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true)}
-    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
+    pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true,None)}
+    fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
@@ -3215,7 +3232,7 @@ impl Runtime {
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
@@ -3224,7 +3241,7 @@ impl Runtime {
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track, relocatable).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         let source: std::borrow::Cow<'_, str> = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
@@ -3260,7 +3277,7 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        let result = compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable).map_err(unsupported);
+        let result = compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable, lazy).map_err(unsupported);
         crate::timings::time("drop parsed source", || drop(script));
         result
     }
@@ -3325,6 +3342,7 @@ fn compile_dynamic_unit(
     interner: Interner,
     track:bool,
     relocatable:bool,
+    lazy:Option<&crate::lazy::LazyOptions>,
 ) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let manifest = &runtime.manifest;
@@ -3360,6 +3378,17 @@ fn compile_dynamic_unit(
             &lowered
         }
     };
+    let layout = crate::layout::active();
+    if layout {
+        // Keep eager standalone/initial records outside this numbering domain.
+        let policy = option_bits(runtime.options) | (u32::from(lazy.is_some()) << 31);
+        if let Some(hints) = crate::layout::begin_unit(&manifest.id, policy, request.table_length,
+            request.data_start as usize, std::slice::from_ref(script), &[text.parsed]) {
+            translator.module.data_hints = Some(hints.strings);
+            translator.module.raw_hints = Some(hints.raw);
+            translator.module.data_offset = translator.module.data_offset.max(hints.start);
+        }
+    }
     if track && request.kind==DynamicKind::Script {
         time("static name prefix",|| {
             for name in crate::lazy::script_static_names(script,&translator.interner) {
@@ -3367,6 +3396,13 @@ fn compile_dynamic_unit(
             }
         });
     }
+    let mut lazy = lazy.map(|options| {
+        let mut selection = time("lazy selection", || crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options));
+        let facts = (jawsm::lazy::undefined_is_constant(script, &translator.interner), selection.nested[0]);
+        translator.lazy_candidates = std::mem::take(&mut selection.candidates);
+        // The static-name prefix above includes deferred bodies too.
+        LazyUnit { selection, scripts: vec![facts], options, identities: vec![None] }
+    });
     translator.completion = Some(COMPLETION.into());
     // A scoped function's source is one function expression, evaluated
     // like direct eval code whose lexical environment is the host's chain
@@ -3402,13 +3438,58 @@ fn compile_dynamic_unit(
     });
     lowered?;
     let options = runtime.options;
-    let (mut module, site_functions, _) = unit_passes(&mut translator, options, runtime.arities(), &crate::bindings::Lazy::default())?;
+    translator.lazy_candidates.clear();
+    let stubs = std::mem::take(&mut translator.lazy_stubs);
+    let bindings = crate::bindings::Lazy {
+        stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
+        outer: BTreeMap::new(),
+    };
+    let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &bindings)?;
+    if layout {
+        let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
+        let unit_types = module.types.iter().flat_map(type_names).filter(|name| !runtime_types.contains(name.as_str())).collect();
+        time("layout identities", || crate::layout::identify(&module, &unit_types));
+        let names = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize && module.is_name(*offset));
+        let raw = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize && !module.is_name(*offset))
+            .map(|(offset, bytes)| (tarnik_ast::data_hint_key(bytes), *offset as u32)).collect();
+        crate::layout::record_strings(names, raw);
+    }
+    let shared = lazy.is_some() && options.optimize_function_tables;
+    // Linked lazy descriptors are mutable at placement (namespace IDs). Never
+    // canonicalize/share their blob with another script or a string literal.
+    let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
+        std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+    if shared {
+        ensure!(jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
+        crate::lazy::share_stubs(&mut module, &stubs)?;
+    } else {
+        jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
+    }
+    if let Some((offsets, shared_offsets, first)) = private_sources {
+        module.data_offsets = offsets;
+        module.shared_data_offsets = shared_offsets;
+        for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
+    }
+    let lazy_sites = if shared { crate::lazy::linked_sites(&module, request.data_start)? } else { Vec::new() };
     lower_tables(&mut module, runtime, request.table_length)?;
-    jawsm::resolve_function_sources(&mut module, &translator.source_table)
-        .map_err(anyhow::Error::msg)?;
+    let lazy_program = lazy.take().map(|lazy| lazy_program(&mut module, &translator, lazy, stubs, &resolved,
+        runtime, request.table_length, &[text.parsed], shared, false)).transpose()?;
+    if lazy_program.is_some() { crate::lazy::relocate_stub_ids(&mut module)?; }
     // The property sites' cells follow the data: zeros the host writes with it.
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    module.data_offset = if layout && !relocatable {
+        let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, sites_start, crate::layout::site_block)?;
+        crate::layout::record_sites(&blocks);
+        let used = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize).map(|(_, bytes)| bytes.len()).sum::<usize>()
+            + blocks.iter().map(|(_, _, count)| *count * 24).sum::<usize>();
+        crate::layout::record_memory(end, used);
+        end
+    } else { crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)? };
+    if layout && relocatable {
+        let used = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize).map(|(_, bytes)| bytes.len()).sum::<usize>()
+            + module.data_offset - sites_start;
+        crate::layout::record_memory(module.data_offset, used);
+    }
     // Dynamic scripts need the same body finalization as initial page units
     // and lazy batches. Otherwise a later-loaded bundle bypasses outlining
     // and final slot compaction even though it uses the same compiler.
@@ -3431,6 +3512,10 @@ fn compile_dynamic_unit(
             names.push((u32::try_from(*offset)?, bytes.clone()));
         }
     }
+    // Layout hints can place a newly encountered name after old names while
+    // emitting it first. The guest table and dependency binary searches use
+    // address order, not emission order. Ordinary append-only units are sorted.
+    if layout { names.sort_unstable_by_key(|(offset, _)| *offset); }
     let relocations = data_literal_relocations(&module, &data, data_start)?;
     if relocatable {
         index_data_literal_keys(&module, &mut data, data_start, &names)?;
@@ -3524,7 +3609,7 @@ fn compile_dynamic_unit(
             Some(request.names[at].clone())
         }).collect()
     }).unwrap_or_default();
-    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies})
+    Ok(CompiledLazyUnit {unit:DynamicUnit {wasm,data,names,sources},dependencies,lazy_program,lazy_sites})
 }
 
 impl Runtime {
@@ -3544,6 +3629,8 @@ pub(crate) struct CompiledLazyUnit {
     pub unit: DynamicUnit,
     /// Existing canonical names whose offsets are embedded by this batch.
     pub dependencies: Vec<(u32, Vec<u8>)>,
+    pub lazy_program: Option<std::sync::Arc<crate::lazy::Program>>,
+    pub lazy_sites: Vec<u32>,
 }
 
 /// A deferred function's parameters, body and scopes in its batch's parse
@@ -3692,11 +3779,11 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
     // when its body is (the stub's closures then take the mark too).
-    let count = i32::try_from(program.functions())?;
+    let count = i32::try_from(program.functions() + request.id_base as usize)?;
     let init = translator.function_stack.last_mut().context("lazy unit top level")?;
     for (id, wat, strict, length) in &installs {
         init.add_instructions(vec![
-            W::i32_const(i32::try_from(*id)?),
+            W::i32_const(i32::try_from(*id + request.id_base)?),
             W::local_get("$scope"),
             W::ref_func(format!("${wat}")),
             W::ref_null_any(),
@@ -3800,7 +3887,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             Some(request.names[at].clone())
         }).collect()
     } else { Vec::new() };
-    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies })
+    Ok(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources: Vec::new() }, dependencies, lazy_program: None, lazy_sites: Vec::new() })
 }
 
 /// The relocations of the encoded literal member keys in a unit's `data`
@@ -5122,6 +5209,7 @@ mod tests {
                 let name = runtime.manifest.data_end + 64;
                 let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
                 let request = crate::lazy::LazyRequest {
+                    id_base: 0,
                     batch: program.function_batch(0).unwrap(),
                     names_key: (program.key, 1),
                     program,
@@ -5266,6 +5354,7 @@ print('later lexical records ok');
             let program = artifact.lazy_program.context("deferred property body")?;
             assert_eq!(program.functions(), 1);
             let request = crate::lazy::LazyRequest {
+                    id_base: 0,
                 batch: program.function_batch(0).unwrap(),
                 program,
                 // This body has no outer free bindings. Let its own unit

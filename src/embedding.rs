@@ -7,12 +7,28 @@ pub struct State {
     pub(crate) weak_limit: usize,
     pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
     pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
+    pub(crate) lazy_totals: LazyTotals,
     lazy_promotion: Option<Vec<u64>>,
+}
+
+/// Aggregate first-use work since the last drain. Clocks and updates are opt-in
+/// with lazy profiling; unlike detailed history these counters are not capped.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct LazyTotals {
+    pub compilations: u64,
+    pub translations: u64,
+    pub translation_cpu_ms: f64,
+    pub native_cpu_ms: f64,
+    pub link_cpu_ms: f64,
 }
 
 /// Opt-in first-use compiler telemetry. No source or guest values are retained.
 #[derive(Clone, Debug)]
 pub struct LazyCompilation {
+    pub namespace: u32,
+    pub script: usize,
+    pub start: u32,
+    pub end: u32,
     pub function: u32,
     pub batch: u32,
     pub functions: usize,
@@ -28,14 +44,17 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_promotion: None }
+        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
     /// compilation are retained; disabling releases the recorded history.
     pub fn enable_lazy_profiling(&mut self, enabled: bool) {
         self.lazy_profiles = enabled.then(Vec::new);
+        self.lazy_totals = LazyTotals::default();
     }
+
+    pub fn take_lazy_totals(&mut self) -> LazyTotals { std::mem::take(&mut self.lazy_totals) }
 
     pub fn take_lazy_profiles(&mut self) -> Vec<LazyCompilation> {
         self.lazy_profiles.as_mut().map(std::mem::take).unwrap_or_default()
@@ -46,6 +65,9 @@ impl State {
     /// Disabling drops the bitset. No guest values or extra Program are rooted.
     pub fn enable_lazy_promotion(&mut self, enabled: bool) {
         self.lazy_promotion = enabled.then(Vec::new);
+        if let Some(state) = &mut self.dynamic {
+            for script in &mut state.lazy_scripts { script.promotion = enabled.then(Vec::new); }
+        }
     }
 
     /// Drain hints since the last call. Merge with the previous visit's hints
@@ -53,8 +75,9 @@ impl State {
     /// the lazy hook. The retained bitset is bounded by this realm's Program.
     pub fn take_lazy_eager_profile(&mut self) -> crate::lazy::EagerProfile {
         let Some(bits) = self.lazy_promotion.as_mut() else { return Default::default() };
-        let Some(program) = self.dynamic.as_ref().and_then(|state| state.lazy.as_ref()) else { return Default::default() };
-        let profile = program.eager_profile(bits.iter().enumerate().flat_map(|(word, &bits)| {
+        let mut profile = crate::lazy::EagerProfile::default();
+        if let Some(program) = self.dynamic.as_ref().and_then(|state| state.lazy.as_ref()) {
+        profile = program.eager_profile(bits.iter().enumerate().flat_map(|(word, &bits)| {
             let mut pending = bits;
             std::iter::from_fn(move || {
                 if pending == 0 { return None; }
@@ -64,7 +87,32 @@ impl State {
             })
         }));
         bits.fill(0);
+        }
+        if let Some(state) = &mut self.dynamic {
+            for script in &mut state.lazy_scripts {
+                if let Some(bits) = &mut script.promotion {
+                    let learned = script.program.eager_profile(bits.iter().enumerate().flat_map(|(word, &value)|
+                        (0..64).filter(move |bit| value & (1 << bit) != 0).map(move |bit| word as u32 * 64 + bit)));
+                    profile.merge(&learned.at_script(0, script.script_index));
+                    bits.fill(0);
+                }
+            }
+        }
         profile
+    }
+
+    pub(crate) fn lazy_promotion_enabled(&self) -> bool { self.lazy_promotion.is_some() }
+
+    pub(crate) fn record_linked_lazy_batch(&mut self, base: u32, batch: u32, batches: usize) {
+        if let Some(script) = self.dynamic.as_mut().and_then(|state| {
+            let at = state.lazy_scripts.partition_point(|script| script.base <= base);
+            at.checked_sub(1).and_then(|at| state.lazy_scripts.get_mut(at)).filter(|script| script.base == base)
+        }) {
+            if let Some(bits) = &mut script.promotion {
+                bits.resize(batches.div_ceil(64), 0);
+                bits[batch as usize / 64] |= 1 << (batch % 64);
+            }
+        } else { self.record_lazy_batch(batch, batches); }
     }
 
     pub(crate) fn record_lazy_batch(&mut self, batch: u32, batches: usize) {
@@ -235,6 +283,8 @@ pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<
     crate::temporal::link_host(linker)?;
     crate::intl::link_host(linker)
 }
+pub use crate::dynamic::{compile_lazy_script_snapshot_layout, compile_lazy_script_unit, compile_lazy_script_snapshot, snapshot_lazy_script_unit,
+    snapshot_independent_lazy_script_unit, link_lazy_script_unit, LazyScriptUnit, LazyScriptSnapshot};
 pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot, ScriptCacheIdentity};
 
 #[cfg(test)]

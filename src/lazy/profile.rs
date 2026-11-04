@@ -19,6 +19,9 @@ struct Script {
 }
 
 impl EagerProfile {
+    pub(crate) fn at_script(&self, from: usize, to: usize) -> Self {
+        Self { scripts: self.scripts.get(&from).map(|script| BTreeMap::from([(to, script.clone())])).unwrap_or_default() }
+    }
     pub fn is_empty(&self) -> bool { self.scripts.is_empty() }
 
     /// Union visits from the same source. A different source at an index
