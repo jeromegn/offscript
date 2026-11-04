@@ -102,16 +102,19 @@ pub(crate) fn install_stub(module: &mut WatModule) {
     ]);
     function.set_body(body);
     module.add_function(function);
+    crate::numeric_returns::install(module);
+    crate::wide_calls::install_stub(module);
 }
 
 /// Prove every use of the argument parameter is a recognized read. Writes,
 /// aliases, raw instruction fragments and passing the array elsewhere reject
 /// specialization. This includes observable arguments and suspension frames.
-fn reads(
+pub(crate) fn reads(
     cursor: &mut InstructionsCursor<'_>,
     parameter: &str,
     apply: bool,
     used: &mut u8,
+    width: usize,
 ) -> Option<usize> {
     let mut count = 0;
     // 0: other, 1: a read of the parameter, 2: a write or raw code.
@@ -141,12 +144,12 @@ fn reads(
                     }
                     [W::I32Const(index), W::Call(name), ..]
                         if name == "$get_arguments_element"
-                            && (0..WIDTH as i32).contains(index) =>
+                            && (0..width as i32).contains(index) =>
                     {
                         (position + 2, vec![W::local_get(arg(*index as usize))])
                     }
                     [W::I32Const(index), W::ArrayGet(name), ..]
-                        if name == "$JSArgs" && (0..WIDTH as i32).contains(index) =>
+                        if name == "$JSArgs" && (0..width as i32).contains(index) =>
                     {
                         // Raw array.get traps when missing; do not turn it
                         // into the undefined-producing JS parameter helper.
@@ -163,7 +166,7 @@ fn reads(
                     }
                     _ => return None,
                 };
-                for i in 0..WIDTH {
+                for i in 0..width {
                     if code
                         .iter()
                         .any(|instruction| *instruction == W::local_get(arg(i)))
@@ -188,7 +191,7 @@ fn reads(
         if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                count += reads(cursor, parameter, apply, used)?;
+                count += reads(cursor, parameter, apply, used, width)?;
             }
             cursor.exit_block();
         }
@@ -241,7 +244,7 @@ fn change_params(function: &mut WatFunction) {
     function.params.push(meta);
 }
 
-fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
+pub(crate) fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
     body.iter().any(|instruction| match instruction {
         W::ReturnCall(target) => target == function_name,
         W::Block { instructions, .. } | W::Loop { instructions, .. } => {
@@ -273,7 +276,7 @@ fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
 /// For a script unit (docs/runtime-split.md), `base` is the runtime tables'
 /// length: the unit's entries follow the runtime's, whose fallback, signature
 /// and dispatchers it imports.
-pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats> {
+pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option<&std::collections::BTreeSet<String>>) -> Result<Stats> {
     let entries = module
         .function_tables
         .get("$fs_js_code_table")
@@ -322,7 +325,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         let eligible = {
             let mut cursor = module.cursor();
             cursor.set_current_function(name)?;
-            reads(&mut cursor, &parameter, false, &mut used)
+            reads(&mut cursor, &parameter, false, &mut used, WIDTH)
         };
         Ok((name.to_owned(), parameter, eligible, used))
     }).into_iter().collect::<Result<Vec<_>>>()?;
@@ -400,7 +403,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
         let mut actual_used = 0;
-        ensure!(reads(&mut cursor, parameter, true, &mut actual_used) == Some(*read_count)
+        ensure!(reads(&mut cursor, parameter, true, &mut actual_used, WIDTH) == Some(*read_count)
             && actual_used == *used, "scalar argument proof changed");
         Ok(())
     }) { result?; }
@@ -412,6 +415,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
                 functions: table,
             },
         );
+        crate::wide_calls::lower(module, base, program)?;
         return Ok(stats);
     }
     let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
@@ -535,6 +539,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         replace_dispatch(&mut cursor, explicit);
     }
     scalar_callback_calls(module)?;
+    crate::wide_calls::lower(module, base, program)?;
     Ok(stats)
 }
 
@@ -909,7 +914,7 @@ mod tests {
             module.add_function(function);
             let mut cursor = module.cursor();
             cursor.set_current_function("probe").unwrap();
-            assert_eq!(reads(&mut cursor, "$args", false, &mut 0), None);
+            assert_eq!(reads(&mut cursor, "$args", false, &mut 0, WIDTH), None);
         }
     }
 
