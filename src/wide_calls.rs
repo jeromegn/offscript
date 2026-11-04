@@ -3,9 +3,12 @@
 //! Units add one small adapter per scalar-eligible function, sharing its sole
 //! body. Functions reading arguments 4/5 get a six-slot body and an adapter
 //! for smaller calls. Escaping/observable argument vectors keep the fallback.
-use std::collections::BTreeSet;
 use anyhow::{Result, ensure};
-use tarnik_ast::{Global, Signature, StaticFunctionTable, WasmType as T, WatFunction, WatInstruction as W, WatModule};
+use std::collections::BTreeSet;
+use tarnik_ast::{
+    Global, Signature, StaticFunctionTable, WasmType as T, WatFunction, WatInstruction as W,
+    WatModule,
+};
 const WIDTH: usize = 6;
 const COUNT: &str = "$fs_scalar_count";
 const TABLE: &str = "$fs_wide_code_table";
@@ -14,54 +17,122 @@ const FALLBACK: &str = "$fs_wide_fallback";
 const COLD: &str = "$fs_call_wide_cold";
 const COLD_TYPE: &str = "$fs_call_wide_cold_type";
 const COLD_REF: &str = "$fs_call_wide_cold_ref";
-fn arg(i: usize) -> String { format!("$fs_scalar_arg{i}") }
+fn arg(i: usize) -> String {
+    format!("$fs_scalar_arg{i}")
+}
 fn slots(f: &mut WatFunction) {
-    for i in 0..WIDTH { f.add_param(arg(i), &T::Anyref); }
+    for i in 0..WIDTH {
+        f.add_param(arg(i), &T::Anyref);
+    }
     f.add_param(COUNT, &T::I32);
     f.add_param("$meta", &T::Anyref);
 }
-fn values() -> Vec<W> { (0..WIDTH).map(|i| W::local_get(arg(i))).chain([W::local_get(COUNT), W::local_get("$meta")]).collect() }
+fn values() -> Vec<W> {
+    (0..WIDTH)
+        .map(|i| W::local_get(arg(i)))
+        .chain([W::local_get(COUNT), W::local_get("$meta")])
+        .collect()
+}
 fn table_function(name: &str) -> WatFunction {
     let mut f = WatFunction::new(name.trim_start_matches('$'));
-    f.add_param("$scope", &T::r#ref("$Scope")); f.add_param("$this", &T::Anyref);
-    slots(&mut f); f.add_result(T::Anyref); f
+    f.add_param("$scope", &T::r#ref("$Scope"));
+    f.add_param("$this", &T::Anyref);
+    slots(&mut f);
+    f.add_result(T::Anyref);
+    f
 }
 fn buffer(f: &mut WatFunction) -> Vec<W> {
     f.add_local_exact("$buffer", T::ref_null("$JSArgs"));
-    let mut body = vec![W::ref_null_any(), W::local_get(COUNT), W::ArrayNew("$JSArgs".into()), W::local_set("$buffer")];
+    let mut body = vec![
+        W::ref_null_any(),
+        W::local_get(COUNT),
+        W::ArrayNew("$JSArgs".into()),
+        W::local_set("$buffer"),
+    ];
     for i in 0..WIDTH {
-        body.extend([W::local_get(COUNT), W::i32_const(i as i32), W::I32GtU,
-            W::r#if(vec![W::local_get("$buffer"), W::i32_const(i as i32), W::local_get(arg(i)), W::ArraySet("$JSArgs".into())], None)]);
+        body.extend([
+            W::local_get(COUNT),
+            W::i32_const(i as i32),
+            W::I32GtU,
+            W::r#if(
+                vec![
+                    W::local_get("$buffer"),
+                    W::i32_const(i as i32),
+                    W::local_get(arg(i)),
+                    W::ArraySet("$JSArgs".into()),
+                ],
+                None,
+            ),
+        ]);
     }
     body
 }
 
 pub(crate) fn install_stub(module: &mut WatModule) {
     let mut f = WatFunction::new("fs_call_wide");
-    f.add_param("$func", &T::Anyref); f.add_param("$this", &T::Anyref); slots(&mut f); f.add_result(T::Anyref);
+    f.add_param("$func", &T::Anyref);
+    f.add_param("$this", &T::Anyref);
+    slots(&mut f);
+    f.add_result(T::Anyref);
     let mut body = buffer(&mut f);
-    body.extend([W::local_get("$func"), W::local_get("$this"), W::local_get("$buffer"), W::ref_cast(T::r#ref("$JSArgs")), W::local_get("$meta"), W::call("$call_function")]);
-    f.set_body(body); module.add_function(f);
+    body.extend([
+        W::local_get("$func"),
+        W::local_get("$this"),
+        W::local_get("$buffer"),
+        W::ref_cast(T::r#ref("$JSArgs")),
+        W::local_get("$meta"),
+        W::call("$call_function"),
+    ]);
+    f.set_body(body);
+    module.add_function(f);
 }
 
-pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option<&BTreeSet<String>>) -> Result<()> {
-    let entries = module.function_tables["$fs_js_code_table"].functions.clone();
-    let scalar = module.function_tables["$fs_scalar_code_table"].functions.clone();
+pub(crate) fn lower(
+    module: &mut WatModule,
+    base: Option<usize>,
+    program: Option<&BTreeSet<String>>,
+) -> Result<()> {
+    let entries = module.function_tables["$fs_js_code_table"]
+        .functions
+        .clone();
+    let scalar = module.function_tables["$fs_scalar_code_table"]
+        .functions
+        .clone();
     let mut table = Vec::with_capacity(entries.len());
     for (i, name) in entries.iter().enumerate() {
-        if name == "$Function_invoke" { table.push("$fs_wide_invoke".into()); continue; }
+        if name == "$Function_invoke" {
+            table.push("$fs_wide_invoke".into());
+            continue;
+        }
         // A runtime carries no adapter for a prelude/builtin that no program
         // supplied: its wide calls can use the ordinary fallback.
-        if program.is_some_and(|p| !p.contains(name.trim_start_matches('$'))) { table.push(FALLBACK.into()); continue; }
+        if program.is_some_and(|p| !p.contains(name.trim_start_matches('$'))) {
+            table.push(FALLBACK.into());
+            continue;
+        }
         let index = i + base.unwrap_or(0);
-        let code = if module.unit_table_base.is_some() { W::global_get(format!("$fs_unit_code_{index}")) } else { W::i32_const(index as i32) };
+        let code = if module.unit_table_base.is_some() {
+            W::global_get(format!("$fs_unit_code_{index}"))
+        } else {
+            W::i32_const(index as i32)
+        };
         let adapter_name = format!("fs_wide_entry_{}", name.trim_start_matches('$'));
         if scalar[i] != "$fs_scalar_fallback" {
             let mut f = table_function(&adapter_name);
             let mut body = vec![W::local_get("$scope"), W::local_get("$this")];
             body.extend((0..4).map(|i| W::local_get(arg(i))));
-            body.extend([W::local_get(COUNT), W::local_get("$meta"), code, W::CallIndirect {table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into()}]);
-            f.set_body(body); module.add_function(f); table.push(format!("${adapter_name}"));
+            body.extend([
+                W::local_get(COUNT),
+                W::local_get("$meta"),
+                code,
+                W::CallIndirect {
+                    table: "$fs_scalar_code_table".into(),
+                    signature: "$fs_scalar_signature".into(),
+                },
+            ]);
+            f.set_body(body);
+            module.add_function(f);
+            table.push(format!("${adapter_name}"));
             continue;
         }
         let original = module.get_function(name).unwrap();
@@ -74,66 +145,180 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         let parameter = original.params[2].0.clone().unwrap();
         let mut used = 0;
         let eligible = {
-            let mut cursor = module.cursor(); cursor.set_current_function(name)?;
+            let mut cursor = module.cursor();
+            cursor.set_current_function(name)?;
             crate::call_arguments::reads(&mut cursor, &parameter, false, &mut used, WIDTH)
         };
-        let Some(reads) = eligible else { table.push(FALLBACK.into()); continue };
+        let Some(reads) = eligible else {
+            table.push(FALLBACK.into());
+            continue;
+        };
         let mut wide = module.get_function(name).unwrap().clone();
         let wide_name = format!("fs_scalar_body_{}", name.trim_start_matches('$'));
         wide.name = wide_name.clone();
-        wide.params.truncate(2); slots(&mut wide);
+        wide.params.truncate(2);
+        slots(&mut wide);
         let original = module.get_function_mut(name).unwrap();
-        let mut body = vec![W::local_get(original.params[0].0.as_ref().unwrap()), W::local_get(original.params[1].0.as_ref().unwrap())];
+        let mut body = vec![
+            W::local_get(original.params[0].0.as_ref().unwrap()),
+            W::local_get(original.params[1].0.as_ref().unwrap()),
+        ];
         for slot in 0..WIDTH {
-            if used & (1 << slot) != 0 { body.extend([W::local_get(&parameter), W::i32_const(slot as i32), W::call("$get_arguments_element")]); }
-            else { body.push(W::ref_null_any()); }
+            if used & (1 << slot) != 0 {
+                body.extend([
+                    W::local_get(&parameter),
+                    W::i32_const(slot as i32),
+                    W::call("$get_arguments_element"),
+                ]);
+            } else {
+                body.push(W::ref_null_any());
+            }
         }
-        body.extend([W::local_get(&parameter), W::ArrayLen, W::local_get(original.params[3].0.as_ref().unwrap()), code.clone(), W::CallIndirect { table: TABLE.into(), signature: SIG.into() }]);
-        original.set_body(body); original.locals.clear(); original.locals_counters.clear();
+        body.extend([
+            W::local_get(&parameter),
+            W::ArrayLen,
+            W::local_get(original.params[3].0.as_ref().unwrap()),
+            code.clone(),
+            W::CallIndirect {
+                table: TABLE.into(),
+                signature: SIG.into(),
+            },
+        ]);
+        original.set_body(body);
+        original.locals.clear();
+        original.locals_counters.clear();
         module.add_function(wide);
         let mut actual = 0;
-        let mut cursor = module.cursor(); cursor.set_current_function(&wide_name)?;
-        ensure!(crate::call_arguments::reads(&mut cursor, &parameter, true, &mut actual, WIDTH) == Some(reads) && actual == used, "wide argument proof changed");
+        let mut cursor = module.cursor();
+        cursor.set_current_function(&wide_name)?;
+        ensure!(
+            crate::call_arguments::reads(&mut cursor, &parameter, true, &mut actual, WIDTH)
+                == Some(reads)
+                && actual == used,
+            "wide argument proof changed"
+        );
         table.push(format!("${wide_name}"));
         // <=4 actual arguments: supply undefined for the two missing slots.
         let mut small = WatFunction::new(adapter_name);
-        small.add_param("$scope", &T::r#ref("$Scope")); small.add_param("$this", &T::Anyref);
-        for slot in 0..4 { small.add_param(arg(slot), &T::Anyref); }
-        small.add_param(COUNT, &T::I32); small.add_param("$meta", &T::Anyref); small.add_result(T::Anyref);
+        small.add_param("$scope", &T::r#ref("$Scope"));
+        small.add_param("$this", &T::Anyref);
+        for slot in 0..4 {
+            small.add_param(arg(slot), &T::Anyref);
+        }
+        small.add_param(COUNT, &T::I32);
+        small.add_param("$meta", &T::Anyref);
+        small.add_result(T::Anyref);
         let mut body = vec![W::local_get("$scope"), W::local_get("$this")];
         body.extend((0..4).map(|i| W::local_get(arg(i))));
-        body.extend([W::ref_null_any(), W::ref_null_any(), W::local_get(COUNT), W::local_get("$meta"), code, W::CallIndirect { table: TABLE.into(), signature: SIG.into() }]);
+        body.extend([
+            W::ref_null_any(),
+            W::ref_null_any(),
+            W::local_get(COUNT),
+            W::local_get("$meta"),
+            code,
+            W::CallIndirect {
+                table: TABLE.into(),
+                signature: SIG.into(),
+            },
+        ]);
         small.set_body(body);
-        module.function_tables.get_mut("$fs_scalar_code_table").unwrap().functions[i] = format!("${}", small.name);
+        module
+            .function_tables
+            .get_mut("$fs_scalar_code_table")
+            .unwrap()
+            .functions[i] = format!("${}", small.name);
         module.add_function(small);
     }
     if base.is_none() {
         let mut fallback = table_function(FALLBACK);
-        module.add_type(SIG, T::Func {name: None, signature: Box::new(Signature { params: fallback.params.clone(), result: Some(T::Anyref) })});
+        module.add_type(
+            SIG,
+            T::Func {
+                name: None,
+                signature: Box::new(Signature {
+                    params: fallback.params.clone(),
+                    result: Some(T::Anyref),
+                }),
+            },
+        );
         let mut body = buffer(&mut fallback);
-        body.extend([W::local_get("$scope"), W::local_get("$this"), W::local_get("$buffer"), W::ref_cast(T::r#ref("$JSArgs")), W::local_get("$meta"), W::global_get("$fs_scalar_code"), W::CallIndirect {table: "$fs_js_code_table".into(), signature: "$JSFunc".into()}]);
-        fallback.set_body(body); module.add_function(fallback);
+        body.extend([
+            W::local_get("$scope"),
+            W::local_get("$this"),
+            W::local_get("$buffer"),
+            W::ref_cast(T::r#ref("$JSArgs")),
+            W::local_get("$meta"),
+            W::global_get("$fs_scalar_code"),
+            W::CallIndirect {
+                table: "$fs_js_code_table".into(),
+                signature: "$JSFunc".into(),
+            },
+        ]);
+        fallback.set_body(body);
+        module.add_function(fallback);
         let mut cold = module.get_function("fs_call_wide").unwrap().clone();
         cold.name = COLD.trim_start_matches('$').into();
         // The frontend has already normalized the receiver (including arrows).
         let mut body = buffer(&mut cold);
-        body.extend([W::local_get("$func"), W::ref_cast(T::r#ref("$Function")), W::local_get("$this"), W::local_get("$buffer"), W::ref_cast(T::r#ref("$JSArgs")), W::local_get("$meta"), W::call("$fs_call_explicit")]);
+        body.extend([
+            W::local_get("$func"),
+            W::ref_cast(T::r#ref("$Function")),
+            W::local_get("$this"),
+            W::local_get("$buffer"),
+            W::ref_cast(T::r#ref("$JSArgs")),
+            W::local_get("$meta"),
+            W::call("$fs_call_explicit"),
+        ]);
         cold.set_body(body);
-        module.add_type(COLD_TYPE, T::Func {name: None, signature: Box::new(Signature {params: cold.params.clone(), result: Some(T::Anyref)})});
-        module.globals.insert(COLD_REF.into(), Global {name: COLD_REF.into(), ty: T::r#ref(COLD_TYPE), init: vec![W::RefFunc(COLD.into())], mutable: false});
+        module.add_type(
+            COLD_TYPE,
+            T::Func {
+                name: None,
+                signature: Box::new(Signature {
+                    params: cold.params.clone(),
+                    result: Some(T::Anyref),
+                }),
+            },
+        );
+        module.globals.insert(
+            COLD_REF.into(),
+            Global {
+                name: COLD_REF.into(),
+                ty: T::r#ref(COLD_TYPE),
+                init: vec![W::RefFunc(COLD.into())],
+                mutable: false,
+            },
+        );
         module.add_function(cold);
-        module.get_function_mut("fs_call_wide").unwrap().replace(frontend());
+        module
+            .get_function_mut("fs_call_wide")
+            .unwrap()
+            .replace(frontend());
         module.add_function(invoke());
     }
-    module.function_tables.insert(TABLE.into(), StaticFunctionTable { signature: SIG.into(), functions: table });
+    module.function_tables.insert(
+        TABLE.into(),
+        StaticFunctionTable {
+            signature: SIG.into(),
+            functions: table,
+        },
+    );
     Ok(())
 }
 
 fn frontend() -> WatFunction {
     let mut f = WatFunction::new("fs_call_wide");
-    f.add_param("$func", &T::Anyref); f.add_param("$this", &T::Anyref); slots(&mut f); f.add_result(T::Anyref);
-    f.add_local_exact("$function", T::r#ref("$Function")); f.add_local_exact("$strict", T::I32); f.add_local_exact("$code", T::I32);
-    let args = (0..WIDTH).map(|i|format!("local.get {} ", arg(i))).collect::<String>() + "local.get $fs_scalar_count local.get $meta";
+    f.add_param("$func", &T::Anyref);
+    f.add_param("$this", &T::Anyref);
+    slots(&mut f);
+    f.add_result(T::Anyref);
+    f.add_local_exact("$function", T::r#ref("$Function"));
+    f.add_local_exact("$strict", T::I32);
+    f.add_local_exact("$code", T::I32);
+    let args = (0..WIDTH)
+        .map(|i| format!("local.get {} ", arg(i)))
+        .collect::<String>()
+        + "local.get $fs_scalar_count local.get $meta";
     let plain = crate::call_protocol::PLAIN;
     let mask = !(0xff ^ plain);
     let flip = 1 | crate::call_protocol::AGNOSTIC;
@@ -164,10 +349,35 @@ fn invoke() -> WatFunction {
     let mut f = table_function("fs_wide_invoke");
     f.add_local_exact("$level", T::I32);
     let mut body = vec![W::call("$fs_call_enter"), W::local_set("$level")];
-    body.extend([W::local_get(arg(0)), W::ref_test(T::r#ref("$Function")), W::I32Eqz,
-        W::r#if(vec![W::global_get("$fs_call_target_not_callable_ref"), W::CallRef("$fs_throw_type".into()), W::Return], None)]);
+    body.extend([
+        W::local_get(arg(0)),
+        W::ref_test(T::r#ref("$Function")),
+        W::I32Eqz,
+        W::r#if(
+            vec![
+                W::global_get("$fs_call_target_not_callable_ref"),
+                W::CallRef("$fs_throw_type".into()),
+                W::Return,
+            ],
+            None,
+        ),
+    ]);
     body.extend([W::local_get(arg(0)), W::local_get(arg(1))]);
     body.extend((2..6).map(|i| W::local_get(arg(i))));
-    body.extend([W::local_get(COUNT), W::i32_const(2), W::I32Sub, W::i32_const(0), W::local_get(COUNT), W::i32_const(2), W::I32GtS, W::Identifier("select".into()), W::ref_null_any(), W::call("$fs_call_scalar_this"), W::local_get("$level"), W::call("$fs_call_leave")]);
-    f.set_body(body); f
+    body.extend([
+        W::local_get(COUNT),
+        W::i32_const(2),
+        W::I32Sub,
+        W::i32_const(0),
+        W::local_get(COUNT),
+        W::i32_const(2),
+        W::I32GtS,
+        W::Identifier("select".into()),
+        W::ref_null_any(),
+        W::call("$fs_call_scalar_this"),
+        W::local_get("$level"),
+        W::call("$fs_call_leave"),
+    ]);
+    f.set_body(body);
+    f
 }

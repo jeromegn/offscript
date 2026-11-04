@@ -270,25 +270,69 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     let mut next = start;
     let top = crate::backend::top_level(module);
     let relocatable=module.unit_data_base.is_some();
+    let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith"]
+        .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
+        .filter_map(|offset| i32::try_from(offset).ok()).collect();
+    let mut strings = false;
     let mut cursor = module.cursor();
     for name in functions.iter().chain(&top).map(String::as_str) {
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        sites(&mut cursor, &mut next, relocatable)?;
+        sites(&mut cursor, &mut next, relocatable, &string_methods, &mut strings)?;
     }
     drop(cursor);
+    if strings { module.add_function(string_method_path()); }
     if relocatable {for address in (start..next).step_by(24) {let _=module.data_address(i32::try_from(address)?);}}
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok(next)
 }
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool) -> Result<()> {
+
+/// Small enough to inline in a script unit; validates the current realm's
+/// live prototype entry, retaining the general method path on every miss.
+fn string_method_path() -> tarnik_ast::WatFunction {
+    use tarnik_ast::WatFunction;
+    let mut f = WatFunction::new("fs_local_string_method_at");
+    for (name, ty) in [("$target", WasmType::Anyref), ("$name", WasmType::I32), ("$site", WasmType::I32)] { f.add_param(name, &ty); }
+    f.add_result(WasmType::Anyref);
+    for (name, ty) in [("$held", WasmType::r#ref("$PropertyMap")), ("$hint", WasmType::I32), ("$property", WasmType::ref_null("$Property"))] { f.add_local_exact(name, ty); }
+    f.add_instruction(W::Identifier(r#"(block $miss
+                       local.get $site i32.load offset=8 i32.const -3 i32.ne br_if $miss
+                       local.get $target ref.test (ref $String)
+                       local.get $target ref.test (ref $StaticString) i32.or i32.eqz br_if $miss
+                       (block $string_holder (result (ref $Object))
+                         global.get $global_string_prototype
+                         br_on_cast $string_holder anyref (ref $Object)
+                         drop br $miss)
+                       local.tee $held struct.get $PropertyMap $value
+                       ref.test (ref $ProxyRecord) br_if $miss
+                       ;; String.prototype is normally a dictionary. Compact
+                       ;; maps retain the general holder path.
+                       local.get $held struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $miss
+                       local.get $held struct.get $PropertyMap $size
+                       local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $miss
+                       local.get $held struct.get $PropertyMap $entries local.get $hint
+                       array.get $PropertyEntriesArray br_on_null $miss local.tee $property
+                       struct.get $Property $key local.get $name i32.ne br_if $miss
+                       local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+                       local.get $property struct.get $Property $value return)
+
+    local.get $target local.get $name local.get $site return_call $fs_read_method_at"#.into()));
+    f
+}
+
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, strings: &mut bool) -> Result<()> {
     while let Some(instruction) = cursor.next() {
         let site = if instruction == W::call("$fs_read_named_property") {
             Some("$fs_read_named_property_at")
         } else if instruction == W::call("$fs_get_call_property") {
-            Some("$fs_read_method_at")
+            let position = cursor.current_position();
+            let previous = cursor.current_instructions_list().borrow().get(position.wrapping_sub(1)).cloned();
+            if matches!(previous, Some(W::I32Const(name)) if string_methods.contains(&name)) {
+                *strings = true;
+                Some("$fs_local_string_method_at")
+            } else { Some("$fs_read_method_at") }
         } else if instruction == W::call("$set_property_value") {
             Some("$set_property_value_at")
         } else {
@@ -302,7 +346,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next, relocatable)?;
+                sites(cursor, next, relocatable, string_methods, strings)?;
             }
             cursor.exit_block();
         }
