@@ -1,5 +1,9 @@
 # Property access: dictionary index, instanceof and own reads
 
+The later [R2 implementation](shapes-r2.md) adds shape-identity own caches,
+attributed/accessor shapes, prototype validity records and bounded four-shape
+caches. This note retains the earlier dictionary-index measurements.
+
 Lane: perf-props. Status: implemented. Code: `fs_dictionary_slot` and its
 neighbours, `instance_of`, `fs_inherits_function_has_instance`,
 `fs_ordinary_has_instance`, `get_property_value`,

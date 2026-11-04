@@ -1,5 +1,10 @@
 # Folded property maps and cheaper property paths
 
+The later [R2 implementation](shapes-r2.md) keeps shapes at 48 bytes while
+adding descriptor metadata. Its holder records are 16 bytes, include a compact
+slot, and read cached holders without a chain walk; the tables below describe
+the earlier folded-layout changes.
+
 Lane: property-maps. Status: implemented. Code: the `Object` and `PropertyMap`
 definitions and `fs_new_object`, `fs_map_may_hold`, `fs_instance_of_object`,
 `fs_read_inherited_at`, `fs_find_static_string` and `fs_remember_name` in
