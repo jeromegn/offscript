@@ -469,6 +469,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
              local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u
              i32.const 5 i32.shl global.get $fs_poly_cache_offset i32.add local.set $row
              local.get $row i32.load local.get $site i32.ne br_if $megamorphic
+             local.get $row i32.load offset=28 br_if $megamorphic
              (block $third
                local.get $row i32.load offset=4 local.get $shape_word i32.ne br_if $third
                local.get $row i32.load offset=8 local.set $slot
@@ -495,6 +496,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                  local.get $site i32.load offset=24 i32.eqz br_if $fill
                  local.get $row i32.load local.get $site i32.ne br_if $fill
                  local.get $row i32.load offset=20 i32.eqz br_if $fill
+                 local.get $row i32.const 1 i32.store offset=28
                  br $recorded)
                local.get $site local.get $shape_word local.get $slot call $fs_cache_own_shape)
              {value}"#)

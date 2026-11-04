@@ -29555,7 +29555,7 @@ pub fn generate_module() -> WatModule {
 
         // One own shape lives in each site's eight extra bytes. Secondary
         // shapes are materialized only on polymorphism in a bounded table:
-        // 1,024 rows of (site, three (shape id + 1, slot) pairs, spare).
+        // 1,024 rows of (site, three (shape id + 1, slot) pairs, megamorphic).
         // Collisions replace rows; a fifth shape uses the shared slot lookup.
         // IDs never repeat, so these numeric records need no GC roots.
         fn fs_cache_own_shape(site: i32, shape_word: i32, slot: i32) {
@@ -29571,7 +29571,9 @@ pub fn generate_module() -> WatModule {
                 memory::<i32>[row + 4] = 0;
                 memory::<i32>[row + 12] = 0;
                 memory::<i32>[row + 20] = 0;
+                memory::<i32>[row + 28] = 0;
             }
+            if memory::<i32>[row + 28] != 0 { return; }
             let at: i32 = row + 4;
             while at < row + 28 {
                 let cached: i32 = memory::<i32>[at];
@@ -29582,6 +29584,7 @@ pub fn generate_module() -> WatModule {
                 }
                 at += 8;
             }
+            memory::<i32>[row + 28] = 1;
         }
 
         // A read site's cell (lookups::read_sites), 24 bytes: the receiver's
