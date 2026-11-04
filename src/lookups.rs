@@ -487,7 +487,16 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
              local.get $site i32.load local.tee $slot i32.le_u br_if $miss
              local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
              local.get $name i32.ne br_if $miss
-             local.get $site local.get $shape_word local.get $slot call $fs_cache_own_shape
+             ;; A full matching row cannot learn this fifth shape. Avoid a
+             ;; helper call and three failed fill probes on every such hit.
+             ;; A cleared primary or a colliding row must still warm normally.
+             (block $recorded
+               (block $fill
+                 local.get $site i32.load offset=24 i32.eqz br_if $fill
+                 local.get $row i32.load local.get $site i32.ne br_if $fill
+                 local.get $row i32.load offset=20 i32.eqz br_if $fill
+                 br $recorded)
+               local.get $site local.get $shape_word local.get $slot call $fs_cache_own_shape)
              {value}"#)
     };
     // An Object without an internal value and with a compact map.
