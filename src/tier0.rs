@@ -190,7 +190,7 @@ impl<'a> Emitter<'a, '_> {
         self.body.fixups.push((self.body.code.len(), index));
         self.body.code.extend(0_u32.to_le_bytes());
         if matches!(op, Op::Get) {
-            self.body.code.extend([0; 24]);
+            self.body.code.resize(self.body.code.len() + crate::lookups::SITE_BYTES, 0);
         }
     }
     fn temp(&mut self) -> Option<u16> {

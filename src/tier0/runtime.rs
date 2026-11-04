@@ -271,7 +271,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     ));
     handlers.push(format!("{copy_args} {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(1)));
     let lengths = [
-        1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
+        1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
         3, 5, 8, 8,
     ];
