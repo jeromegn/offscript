@@ -399,7 +399,8 @@ pub fn generate_module() -> WatModule {
             key_filter: mut i32,
             entries: mut PropertyEntriesArray,
             size: mut i32,
-            interner: mut Nullable<Interner>,
+            // null, an Interner, or a WeakTable without other cold state.
+            interner: mut anyref,
             identity: mut i32,
             shape: mut Nullable<PropertyShape>,
             values: mut PropertyValuesArray,
@@ -537,7 +538,8 @@ pub fn generate_module() -> WatModule {
             key_filter: mut i32,
             entries: mut PropertyEntriesArray,
             size: mut i32,
-            interner: mut Nullable<Interner>,
+            // null, an Interner, or a WeakTable without other cold state.
+            interner: mut anyref,
             identity: mut i32,
             shape: mut Nullable<PropertyShape>,
             values: mut PropertyValuesArray,
@@ -2110,8 +2112,9 @@ pub fn generate_module() -> WatModule {
                 let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(source);
                 if !ref_test!(maybe_properties, null) {
                     let source_properties: PropertyMap = maybe_properties as PropertyMap;
-                    if !ref_test!(source_properties.interner, null) {
-                        let interner: Interner = source_properties.interner as Interner;
+                    let cold_interner_state: Nullable<Interner> = fs_map_interner(source_properties);
+                    if !ref_test!(cold_interner_state, null) {
+                        let interner: Interner = cold_interner_state as Interner;
                         symbol_count = interner.sym_size;
                         if symbol_count > 0 {
                             symbol_keys = [null; symbol_count];
@@ -2214,8 +2217,9 @@ pub fn generate_module() -> WatModule {
             let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(source);
             if !ref_test!(maybe_properties, null) {
                 let source_properties: PropertyMap = maybe_properties as PropertyMap;
-                if !ref_test!(source_properties.interner, null) {
-                    let interner: Interner = source_properties.interner as Interner;
+                let cold_interner_state: Nullable<Interner> = fs_map_interner(source_properties);
+                if !ref_test!(cold_interner_state, null) {
+                    let interner: Interner = cold_interner_state as Interner;
                     symbol_count = interner.sym_size;
                     if symbol_count > 0 {
                         symbol_keys = [null; symbol_count];
@@ -2442,8 +2446,9 @@ pub fn generate_module() -> WatModule {
                 // cache and the program's records take the new ones.
                 if fs_is_global_property_map(map) { fs_global_read_epoch += 1; }
             }
-            if !ref_test!(map.interner, null) {
-                let cold: Interner = map.interner as Interner;
+            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+            if !ref_test!(cold_interner_state, null) {
+                let cold: Interner = cold_interner_state as Interner;
                 let symbol_entries: SymPropertyEntriesArray = cold.sym_entries;
                 let j: i32 = 0;
                 while j < cold.sym_size {
@@ -2495,8 +2500,9 @@ pub fn generate_module() -> WatModule {
                     i += 1;
                 }
             }
-            if !ref_test!(map.interner, null) {
-                let cold: Interner = map.interner as Interner;
+            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+            if !ref_test!(cold_interner_state, null) {
+                let cold: Interner = cold_interner_state as Interner;
                 let symbol_entries: SymPropertyEntriesArray = cold.sym_entries;
                 let j: i32 = 0;
                 while j < cold.sym_size {
@@ -2560,8 +2566,9 @@ pub fn generate_module() -> WatModule {
                 }
             }
             if needs_array_proto_length && !saw_array_proto_length { return new_boolean(0); }
-            if !ref_test!(map.interner, null) {
-                let cold: Interner = map.interner as Interner;
+            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+            if !ref_test!(cold_interner_state, null) {
+                let cold: Interner = cold_interner_state as Interner;
                 let symbol_entries: SymPropertyEntriesArray = cold.sym_entries;
                 let j: i32 = 0;
                 while j < cold.sym_size {
@@ -6562,8 +6569,9 @@ pub fn generate_module() -> WatModule {
             let properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
             if !ref_test!(properties, null) {
                 let map: PropertyMap = properties as PropertyMap;
-                if !ref_test!(map.interner, null) {
-                    let interner: Interner = map.interner as Interner;
+                let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+                if !ref_test!(cold_interner_state, null) {
+                    let interner: Interner = cold_interner_state as Interner;
                     let symbol_entries: SymPropertyEntriesArray = interner.sym_entries;
                     let symbol_count: i32 = interner.sym_size;
                     index = 0;
@@ -6616,8 +6624,9 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(properties, null) { return create_array(0); }
             let map: PropertyMap = properties as PropertyMap;
-            if ref_test!(map.interner, null) { return create_array(0); }
-            let interner: Interner = map.interner as Interner;
+            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+            if ref_test!(cold_interner_state, null) { return create_array(0); }
+            let interner: Interner = cold_interner_state as Interner;
             let entries: SymPropertyEntriesArray = interner.sym_entries;
             let size: i32 = interner.sym_size;
             let result: Array = create_array(size);
@@ -6859,8 +6868,8 @@ pub fn generate_module() -> WatModule {
             let map: Nullable<PropertyMap> = fs_existing_propertymap(source);
             if ref_test!(map, null) { return 1; }
             let properties: PropertyMap = map as PropertyMap;
-            if ref_test!(properties.interner, null) { return 1; }
-            return ((properties.interner as Interner).sym_size == 0) as i32;
+            if ref_test!(fs_map_interner(properties), null) { return 1; }
+            return ((fs_map_interner(properties) as Interner).sym_size == 0) as i32;
         }
 
         // Object.defineProperties over [[OwnPropertyKeys]] for sources that the
@@ -7724,8 +7733,9 @@ pub fn generate_module() -> WatModule {
             let symbol_count: i32 = 0;
             if !ref_test!(maybe_properties, null) {
                 let properties: PropertyMap = maybe_properties as PropertyMap;
-                if !ref_test!(properties.interner, null) {
-                    let interner: Interner = properties.interner as Interner;
+                let cold_interner_state: Nullable<Interner> = fs_map_interner(properties);
+                if !ref_test!(cold_interner_state, null) {
+                    let interner: Interner = cold_interner_state as Interner;
                     own_symbol_entries = interner.sym_entries;
                     symbol_count = interner.sym_size;
                 }
@@ -7977,8 +7987,9 @@ pub fn generate_module() -> WatModule {
             let mut symbol_count: i32 = 0;
             if !ref_test!(maybe_properties, null) {
                 let properties: PropertyMap = maybe_properties as PropertyMap;
-                if !ref_test!(properties.interner, null) {
-                    let interner: Interner = properties.interner as Interner;
+                let cold_interner_state: Nullable<Interner> = fs_map_interner(properties);
+                if !ref_test!(cold_interner_state, null) {
+                    let interner: Interner = cold_interner_state as Interner;
                     own_symbol_entries_local = interner.sym_entries;
                     symbol_count = interner.sym_size;
                 }
@@ -8563,7 +8574,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(held, null) {
                     let property: Property = held as Property;
                     let text: Nullable<String> = null;
-                    if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
+                    if property.key < 0 { text = get_interned_string_by_key(fs_map_interner(map), property.key); }
                     else { text = offset_to_string(property.key); }
                     if !ref_test!(text, null) {
                         let index: i64 = fs_array_index_key(text as String);
@@ -8585,7 +8596,7 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(held, null) {
                     let property: Property = held as Property;
                     let text: Nullable<String> = null;
-                    if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
+                    if property.key < 0 { text = get_interned_string_by_key(fs_map_interner(map), property.key); }
                     else { text = offset_to_string(property.key); }
                     let index: i64 = -1 as i64;
                     if !ref_test!(text, null) { index = fs_array_index_key(text as String); }
@@ -14676,7 +14687,7 @@ pub fn generate_module() -> WatModule {
             if fs_promise_protector == 0 { return 0; }
             let properties: anyref = (fs_promise_shim_constructor as Function).properties;
             if ref_test!(properties, PropertyMap) {
-                let interner: Nullable<Interner> = (properties as PropertyMap).interner;
+                let interner: Nullable<Interner> = fs_map_interner(properties as PropertyMap);
                 if !ref_test!(interner, null) {
                     let cold: Interner = interner as Interner;
                     let index: i32 = fs_promise_species_index;
@@ -15316,7 +15327,7 @@ pub fn generate_module() -> WatModule {
             if found != 3 { return; }
             let properties: anyref = (fs_promise_shim_constructor as Function).properties;
             if !ref_test!(properties, PropertyMap) { return; }
-            let interner: Nullable<Interner> = (properties as PropertyMap).interner;
+            let interner: Nullable<Interner> = fs_map_interner(properties as PropertyMap);
             if ref_test!(interner, null) { return; }
             let cold: Interner = interner as Interner;
             let pinned_symbols: SymPropertyEntriesArray = cold.sym_entries;
@@ -19345,8 +19356,9 @@ pub fn generate_module() -> WatModule {
             while k < 6 {
                 let map: PropertyMap = prototype;
                 if k == 5 { map = fs_function_properties(constructor); }
-                if ref_test!(map.interner, null) { return; }
-                let cold: Interner = map.interner as Interner;
+                let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+                if ref_test!(cold_interner_state, null) { return; }
+                let cold: Interner = cold_interner_state as Interner;
                 let list: SymPropertyEntriesArray = cold.sym_entries;
                 let key: Symbol = fs_regexp_symbol_key(k);
                 let i: i32 = 0;
@@ -19398,7 +19410,7 @@ pub fn generate_module() -> WatModule {
             if fs_regexp_symbol_protector == 0 { return 0; }
             let maps: AnyrefArray = fs_regexp_symbol_maps as AnyrefArray;
             let map: PropertyMap = maps[index] as PropertyMap;
-            let interner: Nullable<Interner> = map.interner;
+            let interner: Nullable<Interner> = fs_map_interner(map);
             if ref_test!(interner, null) { return 0; }
             let cold: Interner = interner as Interner;
             let indices: I32Array = fs_regexp_symbol_indices as I32Array;
@@ -19433,7 +19445,7 @@ pub fn generate_module() -> WatModule {
         // Whether `value` has symbol-keyed own properties.
         fn fs_regexp_own_symbols(value: Object) -> i32 {
             let map: PropertyMap = value;
-            let interner: Nullable<Interner> = map.interner;
+            let interner: Nullable<Interner> = fs_map_interner(map);
             if ref_test!(interner, null) { return 0; }
             return (interner as Interner).sym_size != 0;
         }
@@ -23309,8 +23321,7 @@ pub fn generate_module() -> WatModule {
                 let value: anyref = values[base + i];
                 if key == 0 { key = fs_runtime_name(names[base + i] as String); }
                 if key == 0 {
-                    if ref_test!(map.interner, null) { map.interner = create_interner(); }
-                    key = get_or_create_interned_string(map.interner as Interner, names[base + i] as String);
+                    key = get_or_create_interned_string(fs_ensure_interner(map), names[base + i] as String);
                 }
                 let slot: i32 = ((key * -1640531527) >> 11) & mask;
                 let duplicate: i32 = 0;
@@ -24098,7 +24109,7 @@ pub fn generate_module() -> WatModule {
                 }
             } else {
                 let entries: PropertyEntriesArray = map.entries;
-                let interner: Nullable<Interner> = map.interner;
+                let interner: Nullable<Interner> = fs_map_interner(map);
                 let j: i32 = 0;
                 while j < len!(entries) {
                     let entry: Nullable<Property> = entries[j];
@@ -27075,8 +27086,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_private_brand(map: PropertyMap, environment: PrivateEnvironment, is_static: i32) -> Nullable<PrivateBrandRecord> {
-            if ref_test!(map.interner, null) { return null; }
-            let interner: Interner = map.interner as Interner;
+            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+            if ref_test!(cold_interner_state, null) { return null; }
+            let interner: Interner = cold_interner_state as Interner;
             let brands: PrivateBrandArray = interner.private_brands;
             let mut index: i32 = 0;
             while index < len!(brands) {
@@ -27097,8 +27109,7 @@ pub fn generate_module() -> WatModule {
             let maybe_map: Nullable<PropertyMap> = fs_ensure_propertymap(target);
             if ref_test!(maybe_map, null) { fs_private_type_error(); }
             let map: PropertyMap = maybe_map as PropertyMap;
-            if ref_test!(map.interner, null) { map.interner = create_interner(); }
-            let interner: Interner = map.interner as Interner;
+            let interner: Interner = fs_ensure_interner(map);
             let brand: Nullable<PrivateBrandRecord> = fs_private_brand(map, environment, is_static);
             if !ref_test!(brand, null) { return brand as PrivateBrandRecord; }
             let mut slot_count: i32 = environment.instance_slot_count;
@@ -27375,9 +27386,29 @@ pub fn generate_module() -> WatModule {
         }
 
         // An object's table, found without materializing any property map.
+        // `interner` is null, a WeakTable alone, or the ordinary cold state.
+        // The two Object/PropertyMap layouts stay identical and do not grow.
+        fn fs_map_interner(map: PropertyMap) -> Nullable<Interner> {
+            let state: anyref = map.interner;
+            if ref_test!(state, null) { return null; }
+            if ref_test!(state, WeakTable) { return null; }
+            return state as Interner;
+        }
+
+        fn fs_ensure_interner(map: PropertyMap) -> Interner {
+            let state: anyref = map.interner;
+            if ref_test!(state, Interner) { return state as Interner; }
+            let cold: Interner = create_interner();
+            if ref_test!(state, WeakTable) { cold.weak = state as WeakTable; }
+            map.interner = cold;
+            return cold;
+        }
+
         fn fs_weak_map_table(map: PropertyMap) -> Nullable<WeakTable> {
-            if ref_test!(map.interner, null) { return null; }
-            return (map.interner as Interner).weak;
+            let state: anyref = map.interner;
+            if ref_test!(state, null) { return null; }
+            if ref_test!(state, WeakTable) { return state as WeakTable; }
+            return (state as Interner).weak;
         }
 
         // The key's existing property map; it never materializes one, so
@@ -27428,9 +27459,9 @@ pub fn generate_module() -> WatModule {
                 return table;
             }
             let map: PropertyMap = fs_ensure_propertymap(key) as PropertyMap;
-            if ref_test!(map.interner, null) { map.interner = create_interner(); }
-            let interner: Interner = map.interner as Interner;
-            interner.weak = table;
+            let state: anyref = map.interner;
+            if ref_test!(state, null) { map.interner = table; }
+            else { (state as Interner).weak = table; }
             return table;
         }
 
@@ -29191,7 +29222,7 @@ pub fn generate_module() -> WatModule {
 
         fn get_property_name(propertymap: PropertyMap, key: i32) -> Nullable<String> {
             if key < 0 {
-                return get_interned_string_by_key(propertymap.interner, key);
+                return get_interned_string_by_key(fs_map_interner(propertymap), key);
             }
 
             return offset_to_string(key);
@@ -30863,7 +30894,7 @@ pub fn generate_module() -> WatModule {
                 // Interner (propertymap_set_sym); copy them as the entries
                 // form does.
                 let cloned_symbols: Nullable<Interner> = null;
-                let cold: Nullable<Interner> = map.interner;
+                let cold: Nullable<Interner> = fs_map_interner(map);
                 if !ref_test!(cold, null) {
                     let cold_state: Interner = cold as Interner;
                     if cold_state.sym_size != 0 { cloned_symbols = clone_interner(cold); }
@@ -30886,7 +30917,7 @@ pub fn generate_module() -> WatModule {
                 key_filter: map.key_filter,
                 entries: string_entries,
                 size: map.size,
-                interner: clone_interner(map.interner),
+                interner: clone_interner(fs_map_interner(map)),
                 identity: 0,
                 shape: null,
                 values: fs_empty_property_values,
@@ -31680,8 +31711,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(key, Symbol) {
                 if ref_test!(maybe_map, null) { return 1 as i31ref; }
                 map = maybe_map as PropertyMap;
-                if ref_test!(map.interner, null) { return 1 as i31ref; }
-                let cold: Interner = map.interner as Interner;
+                let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+                if ref_test!(cold_interner_state, null) { return 1 as i31ref; }
+                let cold: Interner = cold_interner_state as Interner;
                 let entries: SymPropertyEntriesArray = cold.sym_entries;
                 size = cold.sym_size;
                 while i < size {
@@ -31722,7 +31754,7 @@ pub fn generate_module() -> WatModule {
             map = maybe_map as PropertyMap;
             let unindexed: i32 = offset == 0;
             if offset == 0 {
-                offset = get_interned_string(map.interner, name);
+                offset = get_interned_string(fs_map_interner(map), name);
                 if offset == 0 { return 1 as i31ref; }
             }
             let property: Nullable<Property> = propertymap_peek(map, offset);
@@ -32703,8 +32735,7 @@ pub fn generate_module() -> WatModule {
         // reader of symbol keys (ownKeys, assign, descriptors, integrity)
         // reads them there.
         fn propertymap_set_sym(map: PropertyMap, key: Symbol, value: Property) {
-            if ref_test!(map.interner, null) { map.interner = create_interner(); }
-            let cold: Interner = map.interner as Interner;
+            let cold: Interner = fs_ensure_interner(map);
             let entries: SymPropertyEntriesArray = cold.sym_entries;
             let size: i32 = cold.sym_size;
             let i: i32 = 0;
@@ -32894,8 +32925,7 @@ pub fn generate_module() -> WatModule {
             fs_materialize_propertymap(map);
             let key: i32 = key_param;
             if key == 0 {
-                if ref_test!(map.interner, null) { map.interner = create_interner(); }
-                key = get_or_create_interned_string(map.interner as Interner, current_string_lookup as String);
+                key = get_or_create_interned_string(fs_ensure_interner(map), current_string_lookup as String);
             }
 
             let entries: PropertyEntriesArray = map.entries;
@@ -32993,8 +33023,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn propertymap_get_sym(map: PropertyMap, key: Symbol) -> Nullable<Property> {
-            if ref_test!(map.interner, null) { return null; }
-            let cold: Interner = map.interner as Interner;
+            let cold_interner_state: Nullable<Interner> = fs_map_interner(map);
+            if ref_test!(cold_interner_state, null) { return null; }
+            let cold: Interner = cold_interner_state as Interner;
             let entries: SymPropertyEntriesArray = cold.sym_entries;
             let i: i32 = 0;
             while i < cold.sym_size {
@@ -33067,7 +33098,7 @@ pub fn generate_module() -> WatModule {
                 // for now, in order to not have to rewrite a big part of the code, I decided to
                 // save the string we look up as a global
                 // TODO: remove the need for a global
-                key = get_interned_string(map.interner, current_string_lookup as String);
+                key = get_interned_string(fs_map_interner(map), current_string_lookup as String);
                 // there is no such interned string, return null
                 if key == 0 {
                     return null as Nullable<Property>;
@@ -33192,8 +33223,8 @@ pub fn generate_module() -> WatModule {
             // Dynamic names belong to this map, not to its history.
             // Retaining deleted names makes a long-lived request table
             // grow and every later insertion scan all completed IDs.
-            if key < 0 && !ref_test!(map.interner, null) {
-                let interner: Interner = map.interner as Interner;
+            if key < 0 && !ref_test!(fs_map_interner(map), null) {
+                let interner: Interner = fs_map_interner(map) as Interner;
                 let names: InternedStringArray = interner.entries;
                 let j: i32 = 0;
                 while j < interner.length {
@@ -35079,7 +35110,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(current.home_object, ProxyRecord) { return 0; }
                 let properties: anyref = current.properties;
                 if ref_test!(properties, PropertyMap) {
-                    let cold: Nullable<Interner> = (properties as PropertyMap).interner;
+                    let cold: Nullable<Interner> = fs_map_interner(properties as PropertyMap);
                     if !ref_test!(cold, null) {
                         if (cold as Interner).sym_size != 0 { return 0; }
                     }
