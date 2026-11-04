@@ -567,7 +567,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          i32.ne br_if $miss
          local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $next
          struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
-         local.get $next struct.get $PropertyShape $count i32.const 7 i32.shr_u i32.const 7 i32.ne br_if $miss
+         local.get $next struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
          local.get $map struct.get $PropertyMap $values local.tee $values array.len
          local.get $map struct.get $PropertyMap $size local.tee $hint
          i32.le_u
@@ -630,34 +630,23 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
          local.get $compact_value return)";
     let compact_string = compact_string_holder("$string_miss");
-    for (name, store) in [("fs_read_secondary_property_at", false), ("fs_store_secondary_property_at", true)] {
-        let mut function = WatFunction::new(name);
+    // Secondary caches serve reads. Stores keep the recorded append in the
+    // main entry, avoiding a second allocating frame during construction.
+    {
+        let mut function = WatFunction::new("fs_read_secondary_property_at");
         function.add_param("$object", &reference("$Object"));
         function.add_param("$shape", &reference("$PropertyShape"));
         function.add_param("$name", &WasmType::I32);
-        if store { function.add_param("$value", &WasmType::Anyref); }
-        else { function.add_result(WasmType::Anyref); }
+        function.add_result(WasmType::Anyref);
         function.add_param("$site", &WasmType::I32);
         for (local, ty) in [
             ("$map", reference("$PropertyMap")), ("$slot", WasmType::I32),
             ("$row", WasmType::I32), ("$shape_word", WasmType::I32),
-            ("$hint", WasmType::I32), ("$next", reference("$PropertyShape")),
-            ("$values", reference("$PropertyValuesArray")), ("$grown", reference("$PropertyValuesArray")),
         ] { function.add_local_exact(local, ty); }
-        let body = if store {
-            format!("local.get $object local.set $map
-(block $miss (block $add
- local.get $site i32.load offset=8
- local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.eq br_if $add
- {}) {add})
-local.get $object local.get $name local.get $value local.get $site return_call $set_property_value_miss",
-                secondary("local.get $map struct.get $PropertyMap $values local.get $slot local.get $value array.set $PropertyValuesArray return").replace("br_if $miss", "br_if $add"))
-        } else {
-            format!("local.get $object local.set $map
+        let body = format!("local.get $object local.set $map
 (block $miss {})
 local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss",
-                secondary("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return"))
-        };
+                secondary("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return"));
         function.add_instruction(W::Identifier(body));
         module.add_function(function);
     }
@@ -666,6 +655,10 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
         if
           local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_secondary_property_at
         end";
+    // Site stores receive JavaScript values. AccessorMethod is an internal
+    // descriptor payload, installed through set_property/propertymap_set;
+    // it cannot escape an ordinary JS read. Test it in the generic runtime
+    // stores, rather than on every lowered assignment and constructor field.
     let functions = [
         (
             "fs_read_named_property_at",
@@ -692,18 +685,19 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             format!(
                 "(block $miss
                    {receiver}
-                   local.get $value ref.test (ref $AccessorMethod) br_if $miss
                    (block $add
-                     {}
-                   )
-                   local.get $object local.get $shape local.get $name local.get $value local.get $site
-                   return_call $fs_store_secondary_property_at
+                     local.get $map struct.get $PropertyMap $size
+                     local.get $site i32.load local.tee $slot i32.le_u br_if $add
+                     local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                     local.get $name i32.ne br_if $add
+                     local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
+                     local.get $map struct.get $PropertyMap $values local.get $slot
+                     local.get $value array.set $PropertyValuesArray return)
+                   {add}
                  )
                  local.get $target local.get $name local.get $value local.get $site
-                 return_call $set_property_value_miss",
-                own("local.get $map struct.get $PropertyMap $values local.get $slot
-                     local.get $value array.set $PropertyValuesArray return").replace("br_if $miss", "br_if $add")
-            ),
+                 return_call $set_property_value_miss"
+            )
         ),
         (
             // A method is usually its receiver's direct prototype's (a

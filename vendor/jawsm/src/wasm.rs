@@ -32237,7 +32237,6 @@ pub fn generate_module() -> WatModule {
                                         return;
                                     }
                                     memory::<i32>[site] = slot;
-                                    fs_cache_own_shape(site, shape.id + 1, slot);
                                     let values: PropertyValuesArray = map.values;
                                     values[slot] = value;
                                     return;
