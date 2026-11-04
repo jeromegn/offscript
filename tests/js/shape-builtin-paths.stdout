@@ -1,0 +1,9 @@
+98:b:bc
+98:getter:bc string abc
+98:b:bc
+true 1 true 3
+false
+true 1
+TypeError
+true 1
+x name,x true

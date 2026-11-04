@@ -1,0 +1,22 @@
+7 7 y false:true:false:undefined:undefined
+3 41 false false:true::function:undefined
+12 22 {"x":22,"y":2}
+30 41 41 false
+50 50 false
+80 70 true
+4 5 3 true false a,x
+true:false:true:undefined:undefined true:false::function:function false:false:true:undefined:undefined true
+{"a":4,"x":5} false false
+1 2 3 true true a,x
+true:false:false:undefined:undefined true:false::function:function false:false:false:undefined:undefined false
+{"a":1,"x":2} false false
+{"first":1,"last":3} first,last
+y,z {"y":2,"z":3} true:true::function:undefined
+z,x {"z":3,"x":4}
+9 8 
+9 8 true
+y
+3 dynamicAttr true
+0
+2 true
+4

@@ -1,5 +1,10 @@
 # Property access: dictionary index, instanceof and own reads
 
+The later [R2 implementation](shapes-r2-followup.md) adds shape-identity own
+caches, attributed/accessor shapes and prototype validity records. Its
+validated-slot fallback preserves polymorphic gains after removal of the
+secondary PIC tables. This note retains the earlier dictionary-index measurements.
+
 Lane: perf-props. Status: implemented. Code: `fs_dictionary_slot` and its
 neighbours, `instance_of`, `fs_inherits_function_has_instance`,
 `fs_ordinary_has_instance`, `get_property_value`,

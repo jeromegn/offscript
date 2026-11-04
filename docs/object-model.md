@@ -1,5 +1,10 @@
 # The plain-object model: measurements and a proposal
 
+The later [R2 implementation](shapes-r2-followup.md) supersedes the attribute, accessor,
+prototype, freeze/seal and deletion cliffs described below. Compact shapes now
+carry descriptor flags; the 64-key and shape-budget dictionary fallbacks remain.
+The count cap is now 32,768, with the separate metadata budget unchanged.
+
 Lane: collections-native, part 2, then object-model. Status: steps 1, 2
 and 4 implemented ([Step 1](#step-1-keeping-objects-compact-implemented),
 [Step 2](#step-2-construction-implemented); step 4, without inline slots, in

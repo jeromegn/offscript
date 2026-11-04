@@ -2156,7 +2156,7 @@ fn layout_memory(
         }
     }
     // The cells of the sites placed after the data, and of each kept block.
-    let mut cells: Vec<(usize, usize)> = blocks.iter().filter(|(_, address, _)| *address < data_end).map(|(_, address, count)| (*address, count * 24)).collect();
+    let mut cells: Vec<(usize, usize)> = blocks.iter().filter(|(_, address, _)| *address < data_end).map(|(_, address, count)| (*address, count * crate::lookups::SITE_BYTES)).collect();
     if sites_end > data_end {
         cells.push((data_end, sites_end - data_end));
     }
@@ -3490,7 +3490,7 @@ fn compile_dynamic_unit(
         let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, sites_start, crate::layout::site_block)?;
         crate::layout::record_sites(&blocks);
         let used = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize).map(|(_, bytes)| bytes.len()).sum::<usize>()
-            + blocks.iter().map(|(_, _, count)| *count * 24).sum::<usize>();
+            + blocks.iter().map(|(_, _, count)| *count * crate::lookups::SITE_BYTES).sum::<usize>();
         crate::layout::record_memory(end, used);
         end
     } else { crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)? };
