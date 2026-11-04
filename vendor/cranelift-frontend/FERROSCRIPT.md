@@ -1,0 +1,22 @@
+# Ferroscript changes to cranelift-frontend
+
+Source: crates.io `cranelift-frontend` 0.137.0 (Cargo.lock checksum
+`b929f09b82a270e2aae062945cf86cd9db39c59ad9bead6986ea6b09fcf8a969`),
+selected through `[patch.crates-io]` in the root `Cargo.toml`.
+
+Compile-time changes only; the generated CLIF is unchanged (identical native
+code for the YouTube `base.js` unit, docs/compile-time.md):
+
+- `src/lib.rs`: the crate's `HashMap`/`HashSet` hash with an FxHash-style
+  hasher instead of std's SipHash. Every iteration over these maps either
+  sorts first or does not reach the output (safepoint live sets are sorted
+  before use; switch cases are sorted).
+- `src/frontend/safepoints.rs`, the liveness analysis that finds the GC
+  references live across each safepoint:
+  - live sets are sorted vectors merged by unions, and the block being
+    walked keeps a bit per value, instead of hash sets of values;
+  - the fixed point sweeps the blocks in post-order, visiting only blocks
+    whose successors' live-in sets changed, instead of a LIFO worklist,
+    which in a 1 MB function (10,623 blocks) took 1.6 M block visits; the
+    least fixed point, and so every live set, does not depend on the order;
+  - per-block sets keep their allocations between functions.

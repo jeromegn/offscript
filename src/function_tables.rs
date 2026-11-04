@@ -88,33 +88,47 @@ fn visit(
     indices: Option<&Indices<'_>>,
     stats: &mut Stats,
 ) -> Result<()> {
-    while let Some(instruction) = cursor.next() {
-        match &instruction {
-            W::RefFunc(name) if eligible.contains(name) => {
+    enum Found {
+        Reference(String),
+        Dispatch,
+        Tested,
+        Local,
+        Other,
+    }
+    while let Some((found, block)) = cursor.next_with(|instruction| {
+        let found = match instruction {
+            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.clone()),
+            W::CallRef(name) if name == SIGNATURE && indices.is_some() => Found::Dispatch,
+            W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => Found::Tested,
+            W::Local { ty, .. } if contains_code_reference(ty) => Found::Local,
+            _ => Found::Other,
+        };
+        (found, instruction.is_block_type())
+    }) {
+        match found {
+            Found::Reference(name) => {
                 if let Some(indices) = indices {
-                    let index = indices.get(name).context("JS code reference without an index")?;
-                    cursor.replace_current(vec![if eligible.own.contains(name) && eligible.relocatable { W::global_get(format!("$fs_unit_code_{index}")) }else {W::I32Const(index)}]);
+                    let index = indices.get(&name).context("JS code reference without an index")?;
+                    cursor.replace_current(vec![if eligible.own.contains(&name) && eligible.relocatable { W::global_get(format!("$fs_unit_code_{index}")) }else {W::I32Const(index)}]);
                     stats.references += 1;
                 } else {
-                    referenced.insert(name.clone());
+                    referenced.insert(name);
                 }
             }
-            W::CallRef(name) if name == SIGNATURE && indices.is_some() => {
+            Found::Dispatch => {
                 cursor.replace_current(vec![W::CallIndirect {
                     table: TABLE.into(),
                     signature: SIGNATURE.into(),
                 }]);
                 stats.dispatches += 1;
             }
-            W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => {
+            Found::Tested => {
                 bail!("function table cannot lower nullable or tested JS code references")
             }
-            W::Local { ty, .. } if contains_code_reference(ty) => {
-                bail!("unhoisted JS code-reference local")
-            }
-            _ => {}
+            Found::Local => bail!("unhoisted JS code-reference local"),
+            Found::Other => {}
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
                 visit(cursor, eligible, referenced, indices, stats)?;

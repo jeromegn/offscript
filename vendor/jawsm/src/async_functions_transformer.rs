@@ -81,7 +81,7 @@ fn replace_returns(cursor: &mut InstructionsCursor) {
 
 fn transform_async_function(
     constructor_local: String,
-    locals: IndexMap<String, WasmType>,
+    locals: tarnik_ast::Locals,
     cursor: &mut InstructionsCursor,
     translator: &mut WasmTranslator,
 ) -> WatFunction {

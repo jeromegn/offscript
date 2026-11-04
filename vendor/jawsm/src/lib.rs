@@ -4008,8 +4008,11 @@ impl WasmTranslator {
             // body, and so that `function_splitting` can move runs of them
             // into functions of their own (docs/large-scripts.md). Suspending
             // and derived-constructor bodies are transformed as a whole.
-            let split = ordinary
-                && !async_boundary
+            // Arrow functions (`ordinary` is false only for them here) split
+            // too: their `this`, `arguments` and `new.target` are a
+            // parameter and scope reads like any other, and bundles wrap
+            // whole libraries in one (`((module) => { ... })(...)`).
+            let split = !async_boundary
                 && !generator_boundary
                 && !is_derived_constructor
                 && resource_stack.is_none()
