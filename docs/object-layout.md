@@ -1,6 +1,6 @@
 # Folded property maps and cheaper property paths
 
-The later [R2 implementation](shapes-r2.md) keeps shapes at 48 bytes while
+The later [R2 implementation](shapes-r2-followup.md) keeps shapes at 48 bytes while
 adding descriptor metadata. Its holder records are 16 bytes, include a compact
 slot, and read cached holders without a chain walk; the tables below describe
 the earlier folded-layout changes.

@@ -1,5 +1,9 @@
 # R2: attributed shapes and property caches
 
+The [R2 follow-up](shapes-r2-followup.md) supersedes this initial handoff: it
+fixes the constructor/application regressions, removes secondary tables and
+provides additional shape headroom. Measurements below are historical.
+
 Measured on 2026-11-04. Reference: `328ad430`. Runtime candidate:
 `b10aa3d27ee1f675cfbe8ab6ba839556281293ae`, including the merge of
 `test262/trunk` (`917ec7f4`) in `89bdecda`. This is a full-stack handoff;

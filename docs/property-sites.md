@@ -1,8 +1,9 @@
 # Property sites
 
-The later [R2 implementation](shapes-r2.md) grows sites to 32 bytes, adds
-shape-identity own hits and three bounded secondary entries, and removes chain
-walks from cached compact inherited-data reads. The 24-byte layouts and
+The later [R2 implementation](shapes-r2-followup.md) grows sites to 32 bytes,
+adds shape-identity own hits and a validated-slot fallback, and removes chain
+walks from cached compact inherited-data reads. Its secondary PIC tables were
+removed after application profiling. The 24-byte layouts and
 attribute/prototype cliffs below describe the earlier implementation.
 
 Lane: performance-8. Named property reads, method reads and stores get a
