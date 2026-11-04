@@ -776,6 +776,41 @@ impl MarkCompactHeap {
     }
 }
 
+impl MarkCompactHeap {
+    /// Call `visit` with the address, type and size of every allocated object
+    /// (live or not yet collected), in address order: the old space, then a
+    /// generational heap's nursery.
+    fn walk_objects(
+        &self,
+        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>, u32),
+    ) -> Result<()> {
+        if !self.is_attached() {
+            return Ok(());
+        }
+        let ranges = match self.nursery.as_deref() {
+            None => [(ALIGN, self.bump_ptr()), (0, 0)],
+            Some(n) => [(ALIGN, n.old_end), (n.start, self.bump_ptr())],
+        };
+        for (start, end) in ranges {
+            let mut at = start;
+            while at < end {
+                let index =
+                    NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
+                let reference = VMGcRef::from_heap_index(index)
+                    .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
+                let header = self.index(copying_ref(&reference))?;
+                let size = header.object_size;
+                if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
+                    bail_bug!("corrupt census object size");
+                }
+                visit(at, header.header.ty(), size);
+                at += size;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Copies nursery objects to the end of the old space.
 struct Promoter<'h> {
     raw: RawHeap,
@@ -1691,38 +1726,30 @@ unsafe impl GcHeap for MarkCompactHeap {
 
     fn object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
         let mut counts = crate::hash_map::HashMap::<u32, (u64, u64)>::new();
-        if !self.is_attached() {
-            return Ok(Vec::new());
-        }
-        let ranges = match self.nursery.as_deref() {
-            None => [(ALIGN, self.bump_ptr()), (0, 0)],
-            Some(n) => [(ALIGN, n.old_end), (n.start, self.bump_ptr())],
-        };
-        for (start, end) in ranges {
-        let mut at = start;
-        while at < end {
-            let index =
-                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
-            let reference = VMGcRef::from_heap_index(index)
-                .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
-            let header = self.index(copying_ref(&reference))?;
-            let size = header.object_size;
-            if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
-                bail_bug!("corrupt census object size");
-            }
-            let ty = header.header.ty().map_or(u32::MAX, |ty| ty.bits());
-            let entry = counts.entry(ty).or_default();
+        self.walk_objects(&mut |_, ty, size| {
+            let entry = counts.entry(ty.map_or(u32::MAX, |ty| ty.bits())).or_default();
             entry.0 += 1;
             entry.1 += u64::from(size);
-            at += size;
-        }
-        }
+        })?;
         let mut result: Vec<_> = counts
             .into_iter()
             .map(|(ty, (count, bytes))| (ty, count, bytes))
             .collect();
         result.sort_unstable();
         Ok(result)
+    }
+
+    fn visit_objects(
+        &self,
+        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
+    ) -> Result<bool> {
+        self.walk_objects(&mut |at, ty, _| visit(at, ty))?;
+        Ok(true)
+    }
+
+    fn forget_trace_infos(&mut self) -> bool {
+        self.trace_infos.clear();
+        true
     }
 
     fn reclaim_unused_pages(&mut self, keep_bytes: usize) -> Result<usize> {
