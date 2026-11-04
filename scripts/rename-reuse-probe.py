@@ -21,6 +21,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--bench', type=Path, default=Path('/data/ferro-agents/bench'))
     parser.add_argument('--cpus', default='16,17')
+    parser.add_argument('--kinds', default='base,candidate', help='base,candidate or either alone; preserves the other kind in an existing output directory')
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -31,7 +32,11 @@ def main():
         sources[name] = args.bench / 'other-versions' / file
     pairs = list(zip(list(sources)[:5], list(sources)[1:6]))
     pairs += [('0229cd64', '4a1e575f'), ('vue-old', 'vue-new'), ('react-old', 'react-new')]
-    rows = []
+    kinds = set(args.kinds.split(','))
+    if not kinds or not kinds <= {'base', 'candidate'}:
+        parser.error('--kinds must select base, candidate or both')
+    saved = out / 'compiles.json'
+    rows = [row for row in json.loads(saved.read_text()) if row['kind'] not in kinds] if saved.exists() else []
 
     def run(command, label, env, instructions=False):
         start = time.monotonic()
@@ -60,6 +65,8 @@ def main():
     warm = out / 'warm.js'
     warm.write_text('print(1);\n')
     for kind, cli in [('base', args.base), ('candidate', args.candidate)]:
+        if kind not in kinds:
+            continue
         directory = out / kind
         directory.mkdir(exist_ok=True)
         local = dict(env, FERROSCRIPT_CACHE_DIR=str(directory / 'cache'), FERROSCRIPT_LAYOUT_DEBUG='1', FERROSCRIPT_TIMINGS='1')

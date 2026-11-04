@@ -207,7 +207,12 @@ pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_st
         let data = memory.then(|| {
             let mut strings: HashMap<_, _> = previous.strings.iter().map(|(key, offset)| (*key, *offset as usize)).collect();
             let mapping = crate::timings::time("layout rename inference", || rename::infer(&previous.renames, &session.record.renames));
-            let key = |name: &str| tarnik_ast::data_hint_key(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+            let mut bytes = Vec::new();
+            let mut key = |name: &str| {
+                bytes.clear();
+                bytes.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+                tarnik_ast::data_hint_key(&bytes)
+            };
             let mut placements = Vec::new();
             for (old, new) in mapping {
                 let old = key(&previous.renames.names[old]);

@@ -28,6 +28,9 @@ struct Bodies(Vec<boa_ast::Span>);
 impl<'ast> Visitor<'ast> for Bodies {
     type BreakTy = ();
     fn visit_function_body(&mut self, body: &'ast FunctionBody) -> ControlFlow<()> {
+        if self.0.len() >= MAX_FUNCTIONS {
+            return ControlFlow::Break(());
+        }
         if let Some(span) = body.source_span() {
             self.0.push(span);
         }
@@ -319,6 +322,24 @@ pub fn infer(old: &Evidence, new: &Evidence) -> Vec<(usize, usize)> {
     // separate naming domains for properties and bindings. Choose an
     // injective permutation by the strongest combined evidence; names lost
     // to a conflicting predecessor fall back to ordinary placement.
+    let mut property_total = 0u64;
+    let mut property_changes = 0u64;
+    for (&(x, y), &count) in &votes {
+        if x % 2 == 1 && y % 2 == 1 {
+            property_total += u64::from(count);
+            if old.names[x as usize / 2] != new.names[y as usize / 2] {
+                property_changes += u64::from(count);
+            }
+        }
+    }
+    // Mostly unchanged properties indicate local-variable minification rather
+    // than a bundle-wide name permutation. Those spellings are scope-local:
+    // following their votes can move names used by otherwise unchanged code.
+    // Keep the exact-name path unless property renaming supplies evidence of
+    // a global permutation. Pure identifier-only inputs have no property votes.
+    if property_changes * 20 < property_total {
+        return Vec::new();
+    }
     let mut combined = HashMap::<(usize, usize), u32>::new();
     for ((x, y), count) in votes {
         if x % 2 == y % 2 {
@@ -377,6 +398,24 @@ mod tests {
         );
         assert!(infer(&ambiguous, &ambiguous).is_empty());
     }
+    #[test]
+    fn local_votes_cannot_move_stable_public_properties() {
+        let old = evidence(
+            "function f(){return b()+g.a()}function h(){return b()+g.keep()}function j(){return b()+g.other()}",
+        );
+        let new = evidence(
+            "function f(){return a()+g.a()}function h(){return a()+g.keep()}function j(){return a()+g.other()}",
+        );
+        let pairs: Vec<_> = infer(&old, &new)
+            .into_iter()
+            .map(|(x, y)| (old.names[x].as_str(), new.names[y].as_str()))
+            .collect();
+        assert!(
+            pairs.is_empty(),
+            "scope-local renames keep exact placement: {pairs:?}"
+        );
+    }
+
     #[test]
     fn nested_edits_do_not_change_parent_fingerprint() {
         let a = evidence("function f(){return function(){return g.aa()+1}}");
