@@ -18,10 +18,16 @@ def main():
     p.add_argument('--census', type=Path, required=True)
     p.add_argument('--native', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--source-rows', type=Path, help='reuse oxc rows for the same source in an eager census')
+    p.add_argument('--eager', action='store_true', help='all source functions were eagerly compiled')
     p.add_argument('--start', type=int, default=0)
     p.add_argument('--end', type=int, default=2**32-1)
     a = p.parse_args()
     census = json.loads(a.census.read_text())
+    if a.source_rows:
+        source_rows = json.loads(a.source_rows.read_text())
+        assert source_rows['scripts'] == census['scripts'], 'source identities differ'
+        census['coverage'] = source_rows['coverage']
     native = json.loads(a.native.read_text())
     source = a.source.read_text()
     # Convert only descriptor positions, not a multi-million-element mirror.
@@ -36,6 +42,8 @@ def main():
     assert len(census['scripts']) == 1, 'use one combined script for byte offsets'
     origins = {name: (positions[left], positions[right]) for name, _, left, right in census['origins']}
     rows = [r for c in census['coverage'] for r in c.get('census', []) if a.start <= r['start'] and r['end'] <= a.end]
+    if a.eager:
+        for row in rows: row['interpreted'] = False
     classes = {end:(start, ctor) for c in census['coverage'] for start,end,ctor in c.get('classes', [])}
     constructors = {tuple(ctor) for _, ctor in classes.values() if ctor is not None}
     for row in rows:
@@ -99,7 +107,12 @@ def main():
         for key in ('wasm_bytes', 'native_bytes'): bundle[key] += row[key]
     def total(rs):
         return dict(functions=len(rs), **{key:sum(r[key] for r in rs) for key in ('wasm_bytes','native_bytes')})
-    report = dict(total=total(native['rows']), base=total(rows),
+    synthetic_base = [r for r in synthetic if a.start <= r['origin'][0] and r['origin'][1] <= a.end]
+    base_with_synthetic = dict(source_functions=len(rows), synthetic_native_functions=len(synthetic_base),
+        **{key:sum(r[key] for r in rows) + sum(r[key] for r in synthetic_base) for key in ('wasm_bytes','native_bytes')})
+    owners = [r for r in rows if not r['interpreted'] and r['details']['captured_bindings']]
+    report = dict(total=total(native['rows']), base=total(rows), base_with_synthetic=base_with_synthetic,
+                  captured_owners=dict(total(owners), bindings=sum(r['details']['captured_bindings'] for r in owners)),
                   eager_base=total([r for r in rows if not r['interpreted']]),
                   interpreted_base=total([r for r in rows if r['interpreted']]),
                   unattributed=total(unattributed), outside=total(outside), synthetic_constructors=total(synthetic),

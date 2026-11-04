@@ -1399,3 +1399,159 @@ as ordinary functions just because their body expressions are supported. The
 weighted table includes that explicit context dependency. Measurements and the
 complete gate reruns below determine actual release rather than assuming the
 gross opportunity equals the final unit delta.
+
+The pre-merge frozen audit at production revision `98eacaa3` (four
+implementation commits, `test262/trunk` then at `917ec7f4`) is a **partial,
+opt-in checkpoint**. Construction releases exactly the **454 base functions**
+predicted after accounting for class-constructor context. The remaining outer
+IIFE is not interpreted; factories, captured-layout publication and class
+initialization are not implemented by this continuation.
+
+| Piece | Tiered median s / G instructions | Same-series eager s / G | Base functions compiled by load end | Complete-unit Wasm code bytes by load end | Tier-ups |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scope binding storage | 32.487 / 172.584 | 22.574 / 156.825 | 8,660 / 15,451 | 7,451,090 | 1 |
+| Construction | 28.367 / 166.393 | 25.318 / 156.930 | 8,206 / 15,451 | 7,137,409 | 1 |
+| Final parameter-width audit | **19.055 / 166.361** | **17.307 / 156.916** | **8,206 / 15,451 (53.11%)** | **7,137,409 (81.07% of eager)** | **1** |
+
+The final tiered seconds are **19.280, 19.055, 19.050**. The instruction
+reduction from the storage step is **3.61%**; host load explains much of the
+wall-clock variation between series. Tiering still costs **6.02% more
+instructions** than eager in the final series. The **2-second gate fails**.
+All repetitions reach the same load-end digest. CPU 10, one compiler thread,
+cold caches seeded only with the prepared shared runtime, and the input/engine
+warmup protocol are unchanged from the earlier checkpoint.
+
+The widened parameter field fixes a storage-boundary issue found during the
+audit: temporary register indexes are u16, but formal counts in the header and
+JSArgs are u32. A **65,536-parameter** emission test verifies the full count,
+65,536 Scope keys and zero temporary registers; no native compilation of that
+large fixture is needed. Its base.js output is byte-identical before/after the
+fix (SHA-256 `63c6531f71c50d496656aa59475c9759bd1a4fc3c2ea64aa260931723bcbe9f7`).
+The final validation was restarted on this representation.
+
+The source-attribution gap in the previous checkpoint is now quantified.
+These counts include implicit class constructors, and charge the one late
+batch to the base function that caused it. Mixed top-level shim/base/harness
+setup and compiler glue remain an explicit separate bucket.
+
+| Source-owned base code | Eager | Previous selection | Current selection |
+| --- | ---: | ---: | ---: |
+| Initial Wasm code bytes | 8,764,567 | 7,419,056 | 7,107,434 |
+| Initial machine function-body bytes | 34,760,339 | 29,709,529 | 28,666,422 |
+| Additional late batch: Wasm / machine bytes | 0 / 0 | 614 / 3,792 | 614 / 3,792 |
+
+Thus current source-owned base code at load end is **7,108,048 Wasm bytes
+(81.10%) / 28,670,214 machine bytes (82.48%)**. The eager machine denominator
+uses the benchmark's quick compiler; tiered bootstrap/native hot bodies use
+full optimization. These are emitted code-body lengths, not padded ELF text
+or source-span lengths. The current initial unit has **15,004 Wasm bodies**,
+**7,136,795 code bytes**, **3,531,884 data bytes** and **11,628,850 total Wasm
+bytes**. The census assigns **7,107,434** initial code bytes to base functions
+and implicit class constructors; **29,361** remain shim/harness/setup/glue.
+No nested source spans are added as independent byte weights.
+
+There are **7,246 initial interpreted / 8,205 initial eager base functions**;
+the one hot function leaves 7,245 cold. Across the complete input, **7,390
+stubs** use **1,711,149 header/bytecode bytes** and **29,560 directory bytes**.
+The outer IIFE remains **1,008,624 Wasm bytes across 82 bodies** in the final
+census; its other blockers still form a joint dependency bundle. Construction
+and the binding limit no longer block it. The remaining leading inclusive
+weights are lexical bindings (1,486 functions / 3,421,143 Wasm bytes), optional
+chains (1,212 / 3,072,658), closure creation (1,606 / 2,866,634), for-of
+(638 / 2,126,867), templates (557 / 2,083,941) and handlers
+(366 / 1,870,492). These overlap. At the current feature level, the gross
+single-feature opportunities include 2,326 arrows / 355,114 Wasm bytes,
+715 closure factories / 293,553, 445 optional-chain functions / 293,401,
+and 296 lexical-binding functions / 235,484. Child creation/context remains a
+prerequisite for factories; these are not additive promises of released code.
+
+The storage/retention audit keeps the existing limits. Scope bindings use the
+runtime's append-only entries and lazily indexed name lookup, whose geometric
+growth avoids quadratic initialization. Register windows start empty, grow
+within the existing 65,536-root limit and clear on return/exception; the new
+construction vector root is cleared after each call. Temporaries can still
+retain values until their window is overwritten or popped. No new queue,
+per-operation host crossing or unbounded cache was added. Census metadata is
+compile-only, proportional to source functions/blockers, and not retained by
+normal artifacts. Default-off census vectors remain empty.
+
+Final compilation peak RSS spans **708.2–742.7 MiB eager / 634.4–645.6 MiB
+tiered**; this includes compiler/code memory and does not establish a runtime
+heap reduction. Shared runtime size is **1,473,636 Wasm / 11,900,744 serialized
+native bytes**, with **8,314,880 executable text bytes** (4,096 more text bytes
+than the previous checkpoint). The bootstrap drops from **49,545,824 to
+48,116,096 serialized native bytes**, and from **30,748,672 to 29,659,136 text
+bytes**. The one hot batch remains 21,656 serialized bytes / 8,192 padded text
+bytes; its eight actual machine bodies total 3,792 bytes. Host CLI size is
+**90,512,824 bytes / 50,898,480 text bytes**. These fixed/code sizes are
+separate from GC data and retained register capacity.
+
+The final post-merge ordinary gate passes **301 library tests** (16 ignored),
+**602 JS cases / 301 scripts** in default and unoptimized variants, and all
+**56 integration tests** in the required targets. The full linked JS corpus
+also passes 602 cases at inf (**2,844,510 interpreter entries, zero native
+compilations**) and at 2 (**3,886 entries, 2,406 compilations**). Exact output
+and empty register windows are checked in both corpus runs.
+
+The final steady-state gate passes all six Zoo instruction comparisons:
+
+| Zoo | Eager instructions | Tiered instructions | Change | Eager / tiered wall score |
+| --- | ---: | ---: | ---: | ---: |
+| RayTrace | 1,836,996,908 | 1,854,225,895 | +0.938% | 3047 / 3041 |
+| Richards | 1,279,655,324 | 1,335,875,440 | **+4.393%** | 1889 / 1783 |
+| Navier-Stokes | 2,139,108,435 | 2,136,855,670 | -0.105% | 4702 / 4299 |
+| DeltaBlue | 1,574,094,964 | 1,606,822,518 | +2.079% | 1838 / 1775 |
+| Splay | 1,763,475,814 | 1,787,694,325 | +1.373% | 3977 / 4889 |
+| Crypto | 1,214,141,323 | 1,214,819,026 | +0.056% | 2205 / 2143 |
+
+As before, net counts subtract setup, follow two warmups, and take medians of
+three fresh processes per policy/driver. All measured windows have **zero
+interpreter entries and zero compilations**. Scores are separately measured
+CLI wall scores and do not replace the 5% instruction gate. The release
+tiering-off perf gate also passes its strict 5% score, 15% compile-time and
+2% size budgets; all seven Wasm outputs remain byte-identical to the reference.
+The first off-gate attempt failed noisy RayTrace/Navier-Stokes wall scores
+(-42.2% / -10.9%) while instruction checks passed. It is retained alongside
+the successful repeat, without changing a budget or gate script.
+
+The final exhaustive shipping matrix at `98eacaa3` is **41,906 passing /
+41,963 variants** at each of **off, 0, inf and 2**, with **identical passing
+sets, zero gains/losses**, and the same 45 runtime failures, 8 unsupported
+variants and 4 timeouts. The passing set also matches the previous checkpoint's
+default build. The standalone shipping and unoptimized samples each pass
+**3,955 / 3,962 variants**; their inherited nonpasses are unchanged (shipping:
+three runtime failures/four timeouts; unoptimized: three runtime failures/four
+crashes). Shipping measurements were recorded only through
+`test262-progress.py record` in five new files. The successful ordinary perf
+repeat's worst score change is **-1.418%**, maximum compile CPU growth
+**+11.083%**, compile instruction growth **+0.390%**, runtime instruction
+range **-0.001017% to +0.001125%**, and size growth **0%**.
+
+The combined continuation is mergeable **opt-in**, with all ordinary gates
+passing. It does **not** finish the requested bootstrap/interpreter expansion
+or the 2-second gate. Next checkpoint: publish a common captured Scope layout
+and create interpreted functions/factories, including native-created arrows,
+then class-definition/constructor context and the remaining outer-IIFE syntax
+bundle. Keep counterfactual child/context dependencies explicit rather than
+assuming support for one syntax label releases an entire factory. Exception
+handlers, lexical loops and the linked-script interpreter API remain gaps;
+randomized call-tier differential mode is still absent.
+
+The [cold-load receipt](benchmarks/tier0-phase1-cold-load-2026-11-04.json)
+contains the source-weighted census, all cold/steady samples, final passing-set
+hashes, artifact sizes, successful and failed perf attempts, and validation
+provenance. The incomplete first threshold-two run was deliberately stopped
+when the parameter-width boundary was found; all four policies were rerun on
+the final frozen binary. `agents.py check --path .`, Python compilation,
+`git diff --check` and frozen-binary hash checks pass. All output, scratch,
+caches and logs for this continuation are inside this worktree.
+
+A final trunk check then found `test262/trunk` had advanced to `2b9cca96`.
+Merge `b48053ad` brings in the R2 shape/property-site changes. The figures above
+are preserved **pre-merge** receipts at `98eacaa3`; post-merge results follow
+below. R2's 32-byte cells require tier zero to use `lookups::SITE_BYTES` both
+when reserving inline cells and when advancing the dispatch PC. Its tiered
+identity changes to `tier0-scope-construct-sites32-v7`. The new
+`tier0_property_site_layout` case checks adjacent bytecode, own/inherited
+reads, mutation and accessor transitions at both thresholds. This integration
+must pass the complete gates before the merged head is handed back.
