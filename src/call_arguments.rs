@@ -114,11 +114,19 @@ fn reads(
     used: &mut u8,
 ) -> Option<usize> {
     let mut count = 0;
-    while let Some(instruction) = cursor.next() {
-        match &instruction {
-            W::LocalSet(name) | W::LocalTee(name) if name == parameter => return None,
-            W::Identifier(_) => return None,
-            W::LocalGet(name) if name == parameter => {
+    // 0: other, 1: a read of the parameter, 2: a write or raw code.
+    while let Some((found, block)) = cursor.next_with(|instruction| {
+        let found = match instruction {
+            W::LocalSet(name) | W::LocalTee(name) if name == parameter => 2,
+            W::Identifier(_) => 2,
+            W::LocalGet(name) if name == parameter => 1,
+            _ => 0,
+        };
+        (found, instruction.is_block_type())
+    }) {
+        match found {
+            2 => return None,
+            1 => {
                 let position = cursor.current_position();
                 let list = cursor.current_instructions_list();
                 let list = list.borrow();
@@ -177,7 +185,7 @@ fn reads(
             }
             _ => {}
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
                 count += reads(cursor, parameter, apply, used)?;
