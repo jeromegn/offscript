@@ -584,7 +584,7 @@ fn stack_effect(
         W::F32Const(_) => stack.push(WasmType::F32),
         W::F64Const(_) | W::F64Inf | W::F64NegInf | W::F64Nan => stack.push(WasmType::F64),
         W::LocalGet(name) => {
-            let ty = function.locals.get(name.as_str()).cloned().or_else(|| {
+            let ty = function.locals.get(name).cloned().or_else(|| {
                 function.params.iter().find(|(n, _)| n.as_deref() == Some(name)).map(|(_, t)| t.clone())
             })?;
             stack.push(ty);
@@ -592,7 +592,7 @@ fn stack_effect(
         W::LocalSet(_) | W::GlobalSet(_) | W::Drop | W::BrIf(_) => pop(stack, 1)?,
         W::LocalTee(name) => {
             pop(stack, 1)?;
-            stack.push(function.locals.get(name.as_str())?.clone());
+            stack.push(function.locals.get(name)?.clone());
         }
         W::GlobalGet(name) => stack.push(module.globals.get(name.as_str())?.ty.clone()),
         W::Call(name) => {
@@ -767,7 +767,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
         // now that the state type has been created we can add stuff that doesn't have to be on the
         // state stack, like state elements itselfs
-        if func.locals.get("$state").is_none() {
+        if func.locals.get(tarnik_ast::NameText::new("$state")).is_none() {
             func.add_local_exact("$stack_state", WasmType::r#ref("$StackArray"));
             func.add_local_exact("$state", WasmType::r#ref(&type_name));
             func.add_local_exact("$stack_temp", WasmType::Anyref);

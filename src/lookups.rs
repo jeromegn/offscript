@@ -845,7 +845,7 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
         .init = vec![W::I32Const(i32::try_from(start)?)];
     let (minimum, maximum) = module
         .memories
-        .get_mut("$memory")
+        .get_mut(tarnik_ast::NameText::new("$memory"))
         .context("missing memory")?;
     ensure!(
         maximum.is_none_or(|max| max >= pages),

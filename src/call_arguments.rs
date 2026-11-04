@@ -279,7 +279,7 @@ pub(crate) fn contains_self_return_call(body: &[W], function_name: &str) -> bool
 pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option<&std::collections::BTreeSet<String>>) -> Result<Stats> {
     let entries = module
         .function_tables
-        .get("$fs_js_code_table")
+        .get(tarnik_ast::NameText::new("$fs_js_code_table"))
         .ok_or_else(|| anyhow::anyhow!("scalar arguments require indexed JS functions"))?
         .functions
         .clone();
@@ -317,7 +317,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         ensure!(
             reserved
                 .iter()
-                .all(|name| !function.locals.contains_key(name.as_str())
+                .all(|name| !function.locals.contains_key(tarnik_ast::NameText::new(name))
                     && !function
                         .params
                         .iter()

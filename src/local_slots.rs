@@ -208,7 +208,7 @@ fn compact_mode(function: &mut WatFunction, final_pass: bool) -> usize {
         .collect();
     let mut replacements = HashMap::new();
     for (region, first, local) in candidates {
-        let ty = &function.locals[names[local]];
+        let ty = &function.locals[tarnik_ast::NameText::new(names[local])];
         // Large generated functions use few distinct types. Intern borrowed
         // types once instead of allocating a textual type key for every local.
         let kind = types.iter().position(|&t| t == ty).unwrap_or_else(|| {
@@ -437,7 +437,7 @@ mod tests {
             ],
         );
         assert!(compact(&mut f) > 0);
-        assert!(f.locals.contains_key("$shared") && f.locals.contains_key("$zero"));
+        assert!(f.locals.contains_key(tarnik_ast::NameText::new("$shared")) && f.locals.contains_key(tarnik_ast::NameText::new("$zero")));
         assert_eq!(execute(f.clone(), 0), 42);
         assert_eq!(execute(f, 1), 41);
     }
@@ -532,7 +532,7 @@ mod tests {
             ],
         );
         assert_eq!(compact(&mut f), 1);
-        assert!(f.locals.contains_key(crate::call_protocol::LEVEL));
+        assert!(f.locals.contains_key(tarnik_ast::NameText::new(crate::call_protocol::LEVEL)));
         assert_eq!(execute(f, 0), 42);
     }
     #[test]

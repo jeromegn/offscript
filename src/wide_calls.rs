@@ -112,10 +112,10 @@ pub(crate) fn lower(
     base: Option<usize>,
     program: Option<&BTreeSet<String>>,
 ) -> Result<()> {
-    let entries = module.function_tables["$fs_js_code_table"]
+    let entries = module.function_tables[tarnik_ast::NameText::new("$fs_js_code_table")]
         .functions
         .clone();
-    let scalar = module.function_tables["$fs_scalar_code_table"]
+    let scalar = module.function_tables[tarnik_ast::NameText::new("$fs_scalar_code_table")]
         .functions
         .clone();
     let mut table = Vec::with_capacity(entries.len());
@@ -234,7 +234,7 @@ pub(crate) fn lower(
         small.set_body(body);
         module
             .function_tables
-            .get_mut("$fs_scalar_code_table")
+            .get_mut(tarnik_ast::NameText::new("$fs_scalar_code_table"))
             .unwrap()
             .functions[i] = format!("${}", small.name).into();
         module.add_function(small);

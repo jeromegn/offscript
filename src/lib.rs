@@ -561,7 +561,7 @@ pub fn intl_use_system_locale() {
 #[cfg(test)]
 mod interned_names_tests {
     use std::{collections::{BTreeSet, HashMap}, hash::{Hash, Hasher}};
-    use tarnik_ast::{Name, WatInstruction};
+    use tarnik_ast::{Name, NameText, WatInstruction};
 
     #[test]
     fn shared_names_keep_textual_identity_across_workers() {
@@ -579,17 +579,26 @@ mod interned_names_tests {
             value(&mut h);
             h.finish()
         };
-        assert_eq!(hash(&|h| name.hash(h)), hash(&|h| "$local".hash(h)));
+        assert_eq!(hash(&|h| name.hash(h)), hash(&|h| NameText::new("$local").hash(h)));
         let mut map = HashMap::new();
         map.insert(name.clone(), 1);
-        assert_eq!(map.get("$local"), Some(&1));
+        assert_eq!(map.get(NameText::new("$local")), Some(&1));
         map.insert(separate, 2);
         assert_eq!(map.len(), 1);
         let sorted: BTreeSet<_> = [Name::from("$z"), name, Name::from("$a")].into_iter().collect();
         assert_eq!(sorted.into_iter().map(String::from).collect::<Vec<_>>(), ["$a", "$local", "$z"]);
-        assert_eq!(std::mem::size_of::<Name>(), 16);
-        assert_eq!(std::mem::size_of::<tarnik_ast::WasmType>(), 32);
-        assert_eq!(std::mem::size_of::<tarnik_ast::StructField>(), 56);
+        assert_eq!(std::mem::size_of::<Name>(), 8);
+        assert_eq!(std::mem::size_of::<tarnik_ast::WasmType>(), 24);
+        assert_eq!(std::mem::size_of::<tarnik_ast::StructField>(), 40);
         assert_eq!(std::mem::size_of::<WatInstruction>(), 40);
     }
 }
+
+// Run the vendored name implementation's interner-lifetime and forced-hash-
+// collision tests through the selected root library target as well.
+#[cfg(test)]
+#[allow(unexpected_cfgs)]
+#[path = "../vendor/tarnik-ast/src/name.rs"]
+mod name_implementation_tests;
+
+mod name_collections;

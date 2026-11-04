@@ -466,7 +466,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
 /// calls its runtime's helpers.
 pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
-    let Some(table) = module.function_tables.get("$fs_js_code_table") else {
+    let Some(table) = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table")) else {
         return Ok(stats);
     };
     let entries = table.functions.clone();

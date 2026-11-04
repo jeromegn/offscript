@@ -22,6 +22,7 @@
 //! so such a local allocates at most one box per Number write, as the boxed
 //! local would; the loop rule keeps its extra tests off straight-line code
 //! where a write would rarely be boxed.
+use crate::name_collections::{NameMap, NameSet};
 use tarnik_ast::Name;
 use std::{
     cell::RefCell,
@@ -112,7 +113,7 @@ const PAIR_NUMBER: &str = "$fs_lazy_number";
 /// `(f64, value) -> (f64, other)`: a typed call's tagged result as a pair.
 const PAIR_TAGGED: &str = "$fs_lazy_tagged";
 
-static NO_PAIRS: BTreeSet<Name> = BTreeSet::new();
+static NO_PAIRS: NameSet = NameSet::new();
 
 fn pair_companion(name: &str) -> String {
     format!("{name}_pair")
@@ -130,7 +131,7 @@ impl RuntimeArities {
             module
                 .all_functions()
                 .iter()
-                .map(|f| (f.name.clone(), (f.params.len(), f.results.len())))
+                .map(|f| (format!("${}", f.name).into(), (f.params.len(), f.results.len())))
                 .collect(),
         )
     }
@@ -151,7 +152,7 @@ impl<'a> Calls<'a> {
             let mut matched = 0;
             for f in module.all_functions() {
                 let arity = (f.params.len(), f.results.len());
-                if shared.get(&f.name) == Some(&arity) {
+                if shared.get(tarnik_ast::NameText::new(&format!("${}", f.name))) == Some(&arity) {
                     matched += 1;
                 } else {
                     own.insert(format!("${}", f.name).into(), arity);
@@ -171,10 +172,8 @@ impl<'a> Calls<'a> {
         Self { shared: None, own }
     }
 
-    fn get(&self, name: &str) -> Option<&(usize, usize)> {
-        self.own
-            .get(name)
-            .or_else(|| self.shared?.get(name.strip_prefix('$')?))
+    fn get(&self, name: &Name) -> Option<&(usize, usize)> {
+        self.own.get(name).or_else(|| self.shared?.get(name))
     }
 
     fn insert(&mut self, name: Name, arity: (usize, usize)) {
@@ -192,25 +191,25 @@ fn pair_local(group: &[W]) -> Name {
 
 struct Pass<'a> {
     calls: &'a Calls<'a>,
-    structs: &'a BTreeMap<Name, usize>,
-    numbers: &'a BTreeSet<Name>,
-    unboxed: &'a BTreeSet<Name>,
-    pairs: &'a BTreeSet<Name>,
-    bad: BTreeSet<Name>,
-    bad_pairs: BTreeSet<Name>,
+    structs: &'a NameMap< usize>,
+    numbers: &'a NameSet,
+    unboxed: &'a NameSet,
+    pairs: &'a NameSet,
+    bad: NameSet,
+    bad_pairs: NameSet,
     /// The lazy pairs among `pairs`; the others are arithmetic pairs.
-    lazy: &'a BTreeSet<Name>,
+    lazy: &'a NameSet,
     /// While arithmetic pairs settle: every pair candidate, whose writes
     /// are recorded as if it were a lazy pair (`lazy_gains` and so on), to
     /// decide whether lazy pairs need an analysis of their own.
-    probe: &'a BTreeSet<Name>,
+    probe: &'a NameSet,
     /// Arithmetic pair candidates written with a value they cannot hold.
-    bad_sums: BTreeSet<Name>,
+    bad_sums: NameSet,
     /// Lazy pair candidates: the deepest loop of a write the boxed local
     /// would allocate a box for (a computed Number or arithmetic result).
-    lazy_gains: BTreeMap<Name, usize>,
+    lazy_gains: NameMap< usize>,
     /// Lazy pair candidates: the shallowest loop of a write of another value.
-    lazy_others: BTreeMap<Name, usize>,
+    lazy_others: NameMap< usize>,
     /// Lazy pair candidates written from a pair's read: (source, target,
     /// loop depth).
     pair_copies: BTreeSet<(Name, Name, usize)>,
@@ -229,7 +228,7 @@ struct Pass<'a> {
     /// Hinted parameters of a typed entry, held as `(ref $Number)`. Their
     /// presence also lets a successful `ref.cast (ref $Number)` prove a
     /// Number; only typed entries introduce such casts into a body.
-    boxed: Option<&'a BTreeSet<Name>>,
+    boxed: Option<&'a NameSet>,
     /// Pass proven Number arguments unboxed through the typed-call ABI
     /// (a strict caller in a program with type hints).
     typed_calls: bool,
@@ -242,14 +241,14 @@ struct Pass<'a> {
     typed_names: &'a BTreeSet<i32>,
     /// The name id each local last received (flow-insensitive: this only
     /// selects which call sites try a typed call).
-    callee_locals: BTreeMap<Name, i32>,
+    callee_locals: NameMap< i32>,
     /// Hinted typed-array locals of a typed entry and their element records.
-    views: Option<&'a BTreeMap<Name, Name>>,
+    views: Option<&'a NameMap< Name>>,
     /// Numeric locals that may hold `undefined` as NaN (see
     /// `Value::undefined`); every read of them must accept it.
-    undefined: &'a BTreeSet<Name>,
+    undefined: &'a NameSet,
     /// Numeric locals written with a value that may be `undefined`.
-    written_undefined: BTreeSet<Name>,
+    written_undefined: NameSet,
     /// Definite assignment at the branches to each enclosing block, by
     /// label: the locals assigned on every branch seen so far (None: no
     /// branch yet).
@@ -327,12 +326,12 @@ fn binding_name(local: &str) -> Option<i32> {
 
 #[derive(Default)]
 struct Sharing {
-    property_values: BTreeSet<Name>,
+    property_values: NameSet,
     copies: BTreeSet<(Name, Name)>,
 }
 
 impl Sharing {
-    fn connected(mut self) -> BTreeSet<Name> {
+    fn connected(mut self) -> NameSet {
         loop {
             let previous = self.property_values.len();
             for (a, b) in &self.copies {
@@ -404,7 +403,7 @@ impl Pass<'_> {
     /// A generic read of a pair local: its value (a lazy pair's boxed once).
     fn pair_read(&self, name: &str) -> InstructionsList {
         let companion = pair_companion(name);
-        if self.lazy.contains(name) {
+        if self.lazy.contains(tarnik_ast::NameText::new(name)) {
             vec![
                 W::local_get(name),
                 W::local_get(&companion),
@@ -425,7 +424,7 @@ impl Pass<'_> {
         assigned: &Assigned,
     ) -> Option<Name> {
         match groups[value.producer].as_slice() {
-            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local.as_str()).cloned(),
+            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local).cloned(),
             _ => None,
         }
     }
@@ -480,7 +479,7 @@ impl Pass<'_> {
             W::StructNew(n) => (
                 *self
                     .structs
-                    .get(n.as_str())
+                    .get(n)
                     .ok_or_else(|| anyhow::anyhow!("unknown struct {n}"))?,
                 1,
             ),
@@ -563,7 +562,7 @@ impl Pass<'_> {
             let [W::LocalGet(local)] = groups[receiver].as_slice() else {
                 unreachable!("element read receiver");
             };
-            let view = self.views.unwrap()[local.as_str()].clone();
+            let view = self.views.unwrap()[local].clone();
             groups[receiver] = vec![W::local_get(view)];
             assert_eq!(groups[value.producer], [W::call("$fs_get_numeric_index")]);
             groups[value.producer] = vec![W::call(ELEMENT_GET)];
@@ -644,7 +643,7 @@ impl Pass<'_> {
     /// Whether `name` is definitely assigned.
     fn assigned(&self, assigned: &Assigned, name: &str) -> bool {
         self.locals
-            .and_then(|locals| locals.get_index_of(name))
+            .and_then(|locals| locals.get_index_of(tarnik_ast::NameText::new(name)))
             .is_some_and(|index| assigned.contains(index))
     }
 
@@ -933,7 +932,7 @@ impl Pass<'_> {
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
                 || jawsm::intrinsics::split_name(name).is_some()
                 || (name == "$fs_call_scalar" && args[0].callee.is_some()
-                    && self.calls.get(crate::numeric_returns::CALL).is_some()));
+                    && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some()));
             match w {
                 W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
                     known_true = true;
@@ -1004,7 +1003,7 @@ impl Pass<'_> {
                         // A pair's read, or (probing) a candidate's.
                         let source = match groups[args[0].producer].first() {
                             Some(W::LocalGet(source) | W::LocalTee(source))
-                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source.as_str())) =>
+                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source)) =>
                             {
                                 Some(source)
                             }
@@ -1014,7 +1013,7 @@ impl Pass<'_> {
                             // An arithmetic pair holds Numbers, Strings and BigInts.
                             if !(number
                                 || args[0].arithmetic
-                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source.as_str()))))
+                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source))))
                             {
                                 self.bad_sums.insert(name.clone());
                             }
@@ -1028,7 +1027,7 @@ impl Pass<'_> {
                             *shallowest = (*shallowest).min(self.depth);
                         }
                     }
-                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name.as_str())) {
+                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name)) {
                         assigned.insert(index);
                     }
                     number = args[0].number;
@@ -1445,7 +1444,7 @@ impl Pass<'_> {
             }
             // Only typed callers need to know which name a callee came from.
             let callee = match w {
-                _ if !self.typed_calls && self.calls.get(crate::numeric_returns::CALL).is_none() => None,
+                _ if !self.typed_calls && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_none() => None,
                 W::Call(name) if matches!(name.as_str(), "$get_variable" | "$fs_get_call_property") => {
                     match groups[args[1].producer].as_slice() {
                         [W::I32Const(id)] => Some(*id),
@@ -1459,7 +1458,7 @@ impl Pass<'_> {
                 },
                 W::LocalGet(name) => self
                     .callee_locals
-                    .get(name.as_str())
+                    .get(name)
                     .copied()
                     .or_else(|| binding_name(name)),
                 W::LocalSet(name) | W::LocalTee(name) => {
@@ -1747,7 +1746,7 @@ fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
     ensure!(
         original.params == [(Some("$target".into()), T::Anyref)]
             && original.results == [T::I32]
-            && original.locals.get("$value") == Some(&T::F64)
+            && original.locals.get(tarnik_ast::NameText::new("$value")) == Some(&T::F64)
             && body.starts_with(&prefix),
         "ToInt32 conversion contract changed"
     );
@@ -1877,10 +1876,10 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
 /// One function's analysis and rewrite.
 struct Outcome<O = InstructionsList> {
     output: O,
-    numbers: BTreeSet<Name>,
-    unboxed: BTreeSet<Name>,
+    numbers: NameSet,
+    unboxed: NameSet,
     /// Arithmetic pair locals (an f64 and its `_pair` companion).
-    pairs: BTreeSet<Name>,
+    pairs: NameSet,
     needed_pair_box: bool,
     stats: Stats,
     needed: BTreeSet<(String, u8)>,
@@ -1907,7 +1906,7 @@ impl Outcome {
 
 struct Context<'a> {
     calls: &'a Calls<'a>,
-    structs: &'a BTreeMap<Name, usize>,
+    structs: &'a NameMap< usize>,
     additions: bool,
     typed_names: &'a BTreeSet<i32>,
 }
@@ -1915,15 +1914,15 @@ struct Context<'a> {
 impl Context<'_> {
     fn pass<'b>(
         &'b self,
-        numbers: &'b BTreeSet<Name>,
-        unboxed: &'b BTreeSet<Name>,
+        numbers: &'b NameSet,
+        unboxed: &'b NameSet,
         rewrite: bool,
         returns: usize,
-        boxed: Option<&'b BTreeSet<Name>>,
+        boxed: Option<&'b NameSet>,
         typed_calls: bool,
         tagged_return: bool,
-        views: Option<&'b BTreeMap<Name, Name>>,
-        undefined: &'b BTreeSet<Name>,
+        views: Option<&'b NameMap< Name>>,
+        undefined: &'b NameSet,
     ) -> Pass<'b> {
         Pass {
             calls: self.calls,
@@ -1931,34 +1930,34 @@ impl Context<'_> {
             numbers,
             unboxed,
             pairs: &NO_PAIRS,
-            bad: BTreeSet::new(),
-            bad_pairs: BTreeSet::new(),
+            bad: Default::default(),
+            bad_pairs: Default::default(),
             lazy: &NO_PAIRS,
             probe: &NO_PAIRS,
-            bad_sums: BTreeSet::new(),
-            lazy_gains: BTreeMap::new(),
-            lazy_others: BTreeMap::new(),
-            pair_copies: BTreeSet::new(),
+            bad_sums: Default::default(),
+            lazy_gains: Default::default(),
+            lazy_others: Default::default(),
+            pair_copies: Default::default(),
             depth: 0,
             needed_pair_box: false,
             rewrite,
-            needed: BTreeSet::new(),
-            needed_bitwise: BTreeSet::new(),
-            needed_pairs: BTreeSet::new(),
-            needed_elements: BTreeSet::new(),
+            needed: Default::default(),
+            needed_bitwise: Default::default(),
+            needed_pairs: Default::default(),
+            needed_elements: Default::default(),
             additions: self.additions,
             stats: Stats::default(),
             returns,
             sharing: Sharing::default(),
             boxed,
             typed_calls,
-            needed_calls: BTreeSet::new(),
+            needed_calls: Default::default(),
             tagged_return,
             typed_names: self.typed_names,
-            callee_locals: BTreeMap::new(),
+            callee_locals: Default::default(),
             views,
             undefined,
-            written_undefined: BTreeSet::new(),
+            written_undefined: Default::default(),
             labels: Vec::new(),
             end: None,
             locals: None,
@@ -1973,19 +1972,19 @@ impl Context<'_> {
         locals: &tarnik_ast::Locals,
         returns: usize,
         input: &[W],
-        boxed: Option<&BTreeSet<Name>>,
+        boxed: Option<&NameSet>,
         typed_calls: bool,
         tagged_return: bool,
-        views: Option<&BTreeMap<Name, Name>>,
+        views: Option<&NameMap< Name>>,
     ) -> std::result::Result<Outcome, String> {
-        let mut numbers: BTreeSet<_> = locals
+        let mut numbers: NameSet = locals
             .iter()
             .filter(|(name, ty)| **ty == T::Anyref || boxed.is_some_and(|b| b.contains(*name)))
             .map(|(n, _)| n.clone())
             .collect();
         // Locals that may hold `undefined` as NaN grow as the numeric
         // locals shrink; both are finite, so this terminates.
-        let mut undefined = BTreeSet::new();
+        let mut undefined = Default::default();
         let shared = loop {
             let (bad, sharing, written) = {
                 let mut analysis = self.pass(
@@ -2026,7 +2025,7 @@ impl Context<'_> {
             }
             break shared;
         };
-        let unboxed: BTreeSet<_> = numbers
+        let unboxed: NameSet = numbers
             .iter()
             .filter(|name| !shared.contains(*name) && !boxed.is_some_and(|b| b.contains(*name)))
             .cloned()
@@ -2036,19 +2035,19 @@ impl Context<'_> {
         // write is a Number, an arithmetic result or another pair local, and
         // whose every read is definitely assigned. Removing one can
         // disqualify those it copies.
-        let candidates: BTreeSet<Name> = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        let candidates: NameSet = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
             locals
                 .iter()
                 .filter(|(name, ty)| {
                     **ty == T::Anyref
                         && !numbers.contains(*name)
                         && !shared.contains(*name)
-                        && !locals.contains_key((&pair_companion(name)).as_str())
+                        && !locals.contains_key(tarnik_ast::NameText::new((&pair_companion(name)).as_str()))
                 })
                 .map(|(name, _)| name.clone())
                 .collect()
         } else {
-            BTreeSet::new()
+            Default::default()
         };
         // Arithmetic pairs first, then lazy pairs among the rest. Removing
         // a pair can disqualify those it copies to, and both sets only
@@ -2056,7 +2055,7 @@ impl Context<'_> {
         // probe every candidate as a lazy pair, so a body without a useful
         // one needs no further round.
         let mut pairs = candidates.clone();
-        let mut lazy = BTreeSet::new();
+        let mut lazy = Default::default();
         // Lazy pairs need a loop; without one, do not probe for them.
         let mut lazy_phase = !crate::type_hints::contains_loop(input);
         while !pairs.is_empty() {
@@ -2093,7 +2092,7 @@ impl Context<'_> {
             // in a loop deeper than its other writes: directly, or through a
             // pair it copies from in such a loop.
             let shallowest = |name: &Name| others.get(name).map_or(-1, |depth| *depth as isize);
-            let mut useful: BTreeSet<Name> = gains
+            let mut useful: NameSet = gains
                 .iter()
                 .filter(|(name, depth)| **depth as isize > shallowest(name))
                 .map(|(name, _)| name.clone())
@@ -2238,12 +2237,12 @@ pub(crate) fn optimize(
     let readers = if typed_calls {
         crate::type_hints::protocol_readers(module)
     } else {
-        BTreeSet::new()
+        Default::default()
     };
     let mut calls = Calls::new(module, runtime);
     // Installed below when a typed entry uses it.
     calls.insert(crate::type_hints::NUMBER_ELEMENTS_TEST.into(), (1, 1));
-    let mut structs = BTreeMap::new();
+    let mut structs = NameMap::new();
     for definition in &module.types {
         let types = match definition {
             TypeDefinition::Type(n, t) => vec![(n, t)],
@@ -2297,7 +2296,7 @@ pub(crate) fn optimize(
             calls: &calls,
             structs: &structs,
             additions,
-            typed_names: &BTreeSet::new(),
+            typed_names: &Default::default(),
         };
         for name in names {
             let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
@@ -2353,7 +2352,7 @@ pub(crate) fn optimize(
             calls: &calls,
             structs: &structs,
             additions,
-            typed_names: &BTreeSet::new(),
+            typed_names: &Default::default(),
         };
         for name in names {
             let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
@@ -2412,7 +2411,7 @@ pub(crate) fn optimize(
             .filter_map(|(offset, _)| i32::try_from(*offset).ok())
             .collect()
     } else {
-        BTreeSet::new()
+        Default::default()
     };
     let context = Context {
         calls: &calls,
@@ -2991,7 +2990,7 @@ fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
 fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<Name, String>) {
     for instruction in list.borrow_mut().iter_mut() {
         if let W::Call(name) = instruction {
-            if let Some(local) = names.get(name.as_str()) {
+            if let Some(local) = names.get(name) {
                 *name = local.clone().into();
             }
         } else {
@@ -3047,7 +3046,7 @@ fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
     replaced
 }
 
-fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<Name>) {
+fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut NameSet) {
     for instruction in list.borrow().iter() {
         if let W::Call(name) = instruction {
             calls.insert(name.clone());
@@ -3070,7 +3069,7 @@ fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSe
 /// Returns the number of helpers copied.
 pub(crate) fn localize(module: &mut WatModule) -> usize {
     let own: Vec<Name> = module.functions().iter().map(|f| f.name.clone()).collect();
-    let mut calls = BTreeSet::new();
+    let mut calls = Default::default();
     for name in &own {
         let body = module.get_function(name).unwrap().body.clone();
         collect_calls(&body, &mut calls);
@@ -3087,7 +3086,7 @@ pub(crate) fn localize(module: &mut WatModule) -> usize {
         let Some(copy) = local_copy(module, &name) else { continue };
         names.insert(name, format!("${}", copy.name));
         // A bitwise helper converts through fs_number_to_int32.
-        let mut inner = BTreeSet::new();
+        let mut inner = Default::default();
         collect_calls(&copy.body, &mut inner);
         pending.extend(inner);
         copies.push(copy);
@@ -3102,7 +3101,7 @@ pub(crate) fn localize(module: &mut WatModule) -> usize {
     for name in &own {
         // The pass's own definitions under the runtime's names stay as they
         // are: the unit imports those (or drops them when nothing calls them).
-        if names.contains_key((&format!("${name}")).as_str()) || name == "fs_number_to_int32" {
+        if names.contains_key(tarnik_ast::NameText::new((&format!("${name}")).as_str())) || name == "fs_number_to_int32" {
             continue;
         }
         let body = module.get_function(name).unwrap().body.clone();

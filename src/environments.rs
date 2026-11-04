@@ -456,10 +456,10 @@ impl Walker<'_> {
                 straight = None;
             }
             match instruction {
-                W::LocalGet(local) if self.scope_locals.contains(local.as_str()) => {
+                W::LocalGet(local) if self.scope_locals.contains(local) => {
                     self.gets += 1;
                     if let Some(W::LocalSet(target) | W::LocalTee(target)) = list.get(at + 1)
-                        && self.scope_locals.contains(target.as_str())
+                        && self.scope_locals.contains(target)
                     {
                         self.known_gets += 1;
                         let value = self.value_of(local, &scope);
@@ -470,10 +470,10 @@ impl Walker<'_> {
                         self.pending.push(((list.as_ptr() as usize, at), context.join(" ; ")));
                     }
                 }
-                W::LocalSet(local) | W::LocalTee(local) if self.scope_locals.contains(local.as_str()) => {
+                W::LocalSet(local) | W::LocalTee(local) if self.scope_locals.contains(local) => {
                     let previous = at.checked_sub(1).map(|at| &list[at]);
                     match previous {
-                        Some(W::LocalGet(source)) if self.scope_locals.contains(source.as_str()) => {}
+                        Some(W::LocalGet(source)) if self.scope_locals.contains(source) => {}
                         // Assigned where the call is numbered.
                         Some(W::Call(name)) if name == "$new_scope" || name == "$extract_parent_scope" => {}
                         _ => self.fail(format!("scope written from {previous:?}")),
@@ -694,7 +694,7 @@ impl Walker<'_> {
         let args = tarnik_ast::cursor::arguments_before(self.module, &list[..at], params);
         if args
             .iter()
-            .any(|arg| matches!(arg.as_slice(), [W::LocalGet(local)] if self.scope_locals.contains(local.as_str())))
+            .any(|arg| matches!(arg.as_slice(), [W::LocalGet(local)] if self.scope_locals.contains(local)))
         {
             self.unfamiliar.insert(name.to_owned());
         }
@@ -719,7 +719,7 @@ impl Walker<'_> {
         let summary = self.summaries[index].clone();
         let constant = |index: usize| summary.constants.get(index).copied().flatten();
         let mut operand = match &summary.first {
-            First::Local(local) if self.scope_locals.contains(local.as_str()) => {
+            First::Local(local) if self.scope_locals.contains(tarnik_ast::NameText::new(local)) => {
                 self.known_gets += 1;
                 if self.debug {
                     self.consumed.insert((list.as_ptr() as usize, summary.start));
@@ -732,7 +732,7 @@ impl Walker<'_> {
         // list the two in either order); the get was counted with the tee.
         if name == "$new_scope"
             && let First::Saved(local) = &summary.first
-            && self.scope_locals.contains(local.as_str())
+            && self.scope_locals.contains(tarnik_ast::NameText::new(local))
         {
             operand = Some(local.clone());
         }
@@ -769,7 +769,7 @@ impl Walker<'_> {
                     created.insert(node);
                 }
                 match list.get(at + 1) {
-                    Some(W::LocalSet(target)) if self.scope_locals.contains(target.as_str()) => {
+                    Some(W::LocalSet(target)) if self.scope_locals.contains(target) => {
                         let target = target.clone();
                         self.assign(&target, single(node), scope);
                         if target == "$scope" {
@@ -800,7 +800,7 @@ impl Walker<'_> {
                     None => None,
                 };
                 match list.get(at + 1) {
-                    Some(W::LocalSet(target)) if self.scope_locals.contains(target.as_str()) => {
+                    Some(W::LocalSet(target)) if self.scope_locals.contains(target) => {
                         let target = target.clone();
                         self.assign(&target, parent, scope);
                     }
@@ -943,7 +943,7 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
             scope_locals.insert(param.clone());
         }
     }
-    if !scope_locals.contains("$scope") || !scope_locals.contains("$parentScope") {
+    if !scope_locals.contains(tarnik_ast::NameText::new("$scope")) || !scope_locals.contains(tarnik_ast::NameText::new("$parentScope")) {
         return Err("no scope".into());
     }
     let mut walker = Walker {

@@ -396,7 +396,7 @@ impl Operands<'_, '_> {
     /// instructions whose type is declared in the function or the module.
     fn type_of<'b>(&'b self, instruction: &'b W) -> Option<&'b WasmType> {
         match instruction {
-            W::LocalGet(name) | W::LocalTee(name) => self.locals.get(name.as_str()).or_else(|| {
+            W::LocalGet(name) | W::LocalTee(name) => self.locals.get(name).or_else(|| {
                 self.function_params
                     .iter()
                     .find(|(param, _)| param.as_deref() == Some(name.as_str()))
