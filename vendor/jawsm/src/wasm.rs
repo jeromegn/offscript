@@ -31363,9 +31363,11 @@ pub fn generate_module() -> WatModule {
                 let key: anyref = ToPropertyKey(prop_name);
                 if ref_test!(key, Symbol) { return get_property_value_sym(target, key as Symbol); }
                 let index: i64 = fs_array_index_key(key as String);
-                if index >= (0 as i64) && index < (2147483647 as i64) {
-                    return get_string_character(target as String, index as i32);
+                if index >= (0 as i64) && index < ((target as String).length as i64) {
+                    return fs_char_string(fs_string_code(target as String, index as i32));
                 }
+                // An absent string index is inherited like any other absent
+                // own property. Keep the primitive receiver for chain getters.
                 return get_property_value_str(target, key as String);
             }
 
