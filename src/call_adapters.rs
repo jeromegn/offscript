@@ -1,0 +1,182 @@
+//! Share legacy JSArgs entries by argument-read shape. Code identity stays in
+//! the Function's table index; the dispatcher publishes it immediately before
+//! dispatch, and an adapter snapshots it before reading arguments.
+use std::collections::{BTreeMap, BTreeSet};
+use tarnik_ast::{InstructionsList, WatFunction, WatInstruction as W, WatModule, WasmType as T};
+
+const CODE: &str = "$fs_scalar_code";
+const TABLE: &str = "$fs_js_code_table";
+
+fn children(instruction: &W, mut f: impl FnMut(&mut InstructionsList)) {
+    match instruction {
+        W::Block { instructions, .. } | W::Loop { instructions, .. } => f(&mut instructions.borrow_mut()),
+        W::If { then, r#else } => {
+            f(&mut then.borrow_mut());
+            if let Some(body) = r#else { f(&mut body.borrow_mut()); }
+        }
+        W::Try { try_block, catches, catch_all } => {
+            f(&mut try_block.borrow_mut());
+            for (_, body) in catches { f(&mut body.borrow_mut()); }
+            if let Some(body) = catch_all { f(&mut body.borrow_mut()); }
+        }
+        _ => {}
+    }
+}
+
+fn publish(list: &mut InstructionsList) {
+    let mut at = 0;
+    while at < list.len() {
+        children(&list[at], publish);
+        match &mut list[at] {
+            W::CallIndirect { table, .. } if table == TABLE => {
+                list.splice(at..at, [W::global_set(CODE), W::global_get(CODE)]);
+                at += 2;
+            }
+            W::Identifier(text) if text.contains("call_indirect $fs_js_code_table") => {
+                // The lazy entry is the only raw generic dispatch. The code
+                // index is already on top of the stack, just as for the AST.
+                *text = text.replace("return_call_indirect $fs_js_code_table", &format!(
+                    "global.set {CODE} global.get {CODE} return_call_indirect $fs_js_code_table"));
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+fn entry(width: usize, mask: u8, target: W) -> Vec<W> {
+    let mut body = vec![W::local_get("$scope"), W::local_get("$this")];
+    for slot in 0..width {
+        if mask & (1 << slot) != 0 {
+            body.extend([W::local_get("$arguments"), W::i32_const(slot as i32), W::call("$get_arguments_element")]);
+        } else { body.push(W::ref_null_any()); }
+    }
+    body.extend([
+        W::local_get("$arguments"), W::ArrayLen, W::local_get("$meta"), target,
+        W::CallIndirect {
+            table: if width == 4 { "$fs_scalar_code_table" } else { "$fs_wide_code_table" }.into(),
+            signature: if width == 4 { "$fs_scalar_signature" } else { "$fs_wide_signature" }.into(),
+        },
+    ]);
+    body
+}
+
+/// An exact structural match, not a function-name heuristic. Arbitrary direct
+/// entries, budget prologues, tail recursion and observable arguments stay put.
+fn shape(function: &WatFunction) -> Option<(usize, u8)> {
+    if function.params.len() != 4 || !function.locals.is_empty() { return None; }
+    let body = function.body.borrow();
+    let W::CallIndirect { table, .. } = body.last()? else { return None; };
+    let width = match table.as_str() {
+        "$fs_scalar_code_table" => 4,
+        "$fs_wide_code_table" => 6,
+        _ => return None,
+    };
+    let target = body.get(body.len().checked_sub(2)?)?.clone();
+    if !matches!(target, W::I32Const(_) | W::GlobalGet(_)) { return None; }
+    let mut mask = 0;
+    // First infer the read mask, then validate every instruction, including
+    // parameter names and the destination table/signature.
+    for window in body.windows(3) {
+        if let [W::LocalGet(args), W::I32Const(slot), W::Call(read)] = window {
+            if Some(args) == function.params[2].0.as_ref() && read == "$get_arguments_element"
+                && (0..width as i32).contains(slot) { mask |= 1 << *slot; }
+        }
+    }
+    let mut expected = entry(width, mask, target);
+    let names = ["$scope", "$this", "$arguments", "$meta"];
+    for instruction in &mut expected {
+        if let W::LocalGet(name) = instruction {
+            if let Some(index) = names.iter().position(|n| n == name) {
+                *name = function.params[index].0.as_ref()?.clone();
+            }
+        }
+    }
+    (expected.as_slice() == body.as_slice()).then_some((width, mask))
+}
+
+fn references(list: &[W], candidates: &BTreeSet<String>, used: &mut BTreeSet<String>) {
+    for instruction in list {
+        match instruction {
+            W::Call(name) | W::ReturnCall(name) | W::RefFunc(name) if candidates.contains(name) => { used.insert(name.clone()); }
+            W::Identifier(text) => {
+                for token in text.split(|c: char| !(c.is_alphanumeric() || "$_-.".contains(c))) {
+                    if candidates.contains(token) { used.insert(token.to_owned()); }
+                }
+            }
+            _ => {}
+        }
+        // Read-only traversal: don't clone nested instruction lists.
+        match instruction {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => references(&instructions.borrow(), candidates, used),
+            W::If { then, r#else } => {
+                references(&then.borrow(), candidates, used);
+                if let Some(body) = r#else { references(&body.borrow(), candidates, used); }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                references(&try_block.borrow(), candidates, used);
+                for (_, body) in catches { references(&body.borrow(), candidates, used); }
+                if let Some(body) = catch_all { references(&body.borrow(), candidates, used); }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A runtime keeps its table's names: later unit passes use those names to find
+/// built-in code indices. It still publishes CODE, for units' shared entries.
+pub(crate) fn run(module: &mut WatModule, runtime: bool, base: usize) -> usize {
+    if !module.function_tables.contains_key("$fs_scalar_code_table") { return 0; }
+    let mut replacements = BTreeMap::new();
+    let mut shapes = BTreeSet::new();
+    // Whole-module consumers may add direct calls in a finalization hook.
+    // Units own all dispatch sites and can remove named entries safely.
+    if !runtime && module.is_frozen("fs_call_scalar") {
+        if let Some(table) = module.function_tables.get(TABLE) {
+            for (index, name) in table.functions.iter().enumerate() {
+                if module.is_frozen(name.trim_start_matches('$')) { continue; }
+                if let Some(function) = module.get_function(name) {
+                    let body = function.body.borrow();
+                    let target = body.get(body.len().saturating_sub(2));
+                    let index = index + base;
+                    let correct = target == Some(&W::i32_const(index as i32))
+                        || (module.unit_table_base.is_some() && target == Some(&W::global_get(format!("$fs_unit_code_{index}"))));
+                    if !correct { continue; }
+                    let Some(shape) = shape(function) else { continue; };
+                    shapes.insert(shape);
+                    replacements.insert(name.clone(), format!("$fs_args_entry_{}_{}", shape.0, shape.1));
+                }
+            }
+        }
+    }
+    for (width, mask) in shapes {
+        let mut f = WatFunction::new(format!("fs_args_entry_{width}_{mask}"));
+        f.add_param("$scope", &T::r#ref("$Scope"));
+        f.add_param("$this", &T::Anyref);
+        f.add_param("$arguments", &T::r#ref("$JSArgs"));
+        f.add_param("$meta", &T::Anyref);
+        f.add_result(T::Anyref);
+        f.add_local_exact("$code", T::I32);
+        let mut body = vec![W::global_get(CODE), W::local_set("$code")];
+        body.extend(entry(width, mask, W::local_get("$code")));
+        f.set_body(body);
+        module.add_function(f);
+    }
+    if let Some(table) = module.function_tables.get_mut(TABLE) {
+        for name in &mut table.functions {
+            if let Some(shared) = replacements.get(name) { *name = shared.clone(); }
+        }
+    }
+    // Preserve any direct references (including raw WAT and other tables).
+    let candidates = replacements.keys().cloned().collect();
+    let mut used = BTreeSet::new();
+    if !replacements.is_empty() {
+        for f in module.functions() { references(&f.body.borrow(), &candidates, &mut used); }
+        for (_, _, name) in &module.exports { used.insert(name.clone()); }
+        for table in module.function_tables.values() { used.extend(table.functions.iter().cloned()); }
+        for global in module.globals.values() { references(&global.init, &candidates, &mut used); }
+        module.retain_defined_functions(|f| !replacements.contains_key(&format!("${}", f.name)) || used.contains(&format!("${}", f.name)));
+    }
+    for f in module.functions_mut() { publish(&mut f.body.borrow_mut()); }
+    replacements.len()
+}

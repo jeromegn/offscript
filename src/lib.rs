@@ -16,6 +16,7 @@ mod environments;
 mod bounds;
 mod buffers;
 mod call_arguments;
+mod call_adapters;
 mod call_protocol;
 mod construction;
 mod collections;

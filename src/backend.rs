@@ -921,6 +921,7 @@ fn finish_partition(
     let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     // After every pass that adds or moves code (docs/call-protocol.md).
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));
+    time("shared call adapters", || crate::call_adapters::run(&mut module, matches!(partition, Partition::Runtime(_)), 0));
     finish(&mut module)?;
     drop(late);
     let regexp_engine = link_engine(
