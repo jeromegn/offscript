@@ -257,7 +257,7 @@ struct Pass<'a> {
     /// processed; None when its end is unreachable.
     end: Option<Assigned>,
     /// The function's locals, whose indices `Assigned` holds.
-    locals: Option<&'a tarnik_ast::IndexMap<String, T>>,
+    locals: Option<&'a tarnik_ast::Locals>,
 }
 
 /// Definitely assigned locals, by their index in the function's locals: a
@@ -1946,7 +1946,7 @@ impl Context<'_> {
     /// incoming box, so generic uses need no new allocation.
     fn analyze(
         &self,
-        locals: &tarnik_ast::IndexMap<String, T>,
+        locals: &tarnik_ast::Locals,
         returns: usize,
         input: &[W],
         boxed: Option<&BTreeSet<String>>,
