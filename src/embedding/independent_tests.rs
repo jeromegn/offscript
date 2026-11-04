@@ -11,7 +11,7 @@ fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOpti
         } else {
             super::compile_script_unit(&mut store, source)
         }.unwrap();
-        let module = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
+        let module = wasmtime::Module::new(testing::engine(), &unit.wasm).unwrap();
         let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
         if let Err(error) = entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
             panic!("part {index}: {error:#}\n{}", String::from_utf8_lossy(&store.data().stdout));
@@ -38,6 +38,17 @@ fn independent_address_operands_after_prior_script() {
     for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
         for independent in [false, true] {
             assert_eq!(run_parts(&parts, independent, options), "independent addresses passed\n");
+        }
+    }
+}
+
+#[test]
+fn independent_skipped_environment_names() {
+    let parts = vec!["var priorEnvironmentName = 7;".into(),
+        include_str!("../../tests/js/independent-skipped-environment-names.js").into()];
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for independent in [false, true] {
+            assert_eq!(run_parts(&parts, independent, options), "independent skipped environments passed\n");
         }
     }
 }
