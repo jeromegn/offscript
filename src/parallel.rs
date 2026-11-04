@@ -209,12 +209,30 @@ pub(crate) fn map<T: Send, U: Send>(
     map_init(jobs, || (), |_, job| work(job))
 }
 
+/// Parsing needs the ordinary compiler thread's 16 MiB recursion budget;
+/// local IR passes retain their existing, smaller stack reservation.
+pub(crate) fn parse_map<T: Send, U: Send>(
+    jobs: Vec<T>,
+    work: impl Fn(T) -> U + Sync,
+) -> anyhow::Result<Vec<U>> {
+    map_init_stack(jobs, || (), |_, job| work(job), 16 * 1024 * 1024)
+}
+
 /// Worker state is constructed on the worker, so non-Send compiler views stay
 /// local. Only the immutable interface and detached jobs cross threads.
 pub(crate) fn map_init<T: Send, U: Send, S>(
     jobs: Vec<T>,
     init: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, T) -> U + Sync,
+) -> anyhow::Result<Vec<U>> {
+    map_init_stack(jobs, init, work, 8 * 1024 * 1024)
+}
+
+fn map_init_stack<T: Send, U: Send, S>(
+    jobs: Vec<T>,
+    init: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, T) -> U + Sync,
+    stack_size: usize,
 ) -> anyhow::Result<Vec<U>> {
     let count = threads().min(jobs.len());
     if count <= 1 {
@@ -228,7 +246,7 @@ pub(crate) fn map_init<T: Send, U: Send, S>(
             let (jobs, work, init) = (&jobs, &work, &init);
             let handle = std::thread::Builder::new()
                 .name("ferro-pass".into())
-                .stack_size(8 * 1024 * 1024)
+                .stack_size(stack_size)
                 .spawn_scoped(scope, move || {
                     let mut state = init();
                     let mut done = Vec::new();

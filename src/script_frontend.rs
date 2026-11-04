@@ -82,7 +82,7 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
         return Ok((scripts, interner));
     }
     let parsed = crate::timings::time("parse syntax workers", || {
-        crate::parallel::map(sources.to_vec(), parse_private)
+        crate::parallel::parse_map(sources.to_vec(), parse_private)
     })?;
     let scripts = crate::timings::time("merge parsed symbols", || {
         parsed
@@ -113,7 +113,7 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
             .collect::<Vec<_>>()
     });
     let scripts = crate::timings::time("parse scope workers", || {
-        crate::parallel::map(scripts, |parsed| {
+        crate::parallel::parse_map(scripts, |parsed| {
             let mut parsed = parsed?;
             analyze_scope(&mut parsed.script, &interner)?;
             Ok(parsed)
@@ -129,6 +129,23 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
 mod tests {
     use super::*;
     use boa_interner::ToIndentedString;
+
+    #[test]
+    fn parser_workers_keep_the_serial_recursion_budget() {
+        crate::with_guest_stack(|| {
+            let depth = 1000;
+            let source = format!(
+                "/*{}*/var deep={}0{};",
+                "x".repeat(70000),
+                "(".repeat(depth),
+                ")".repeat(depth)
+            );
+            let sources = [source.as_str(), source.as_str()];
+            let serial = crate::parallel::with_threads(1, || parse_scripts(&sources)).unwrap();
+            let parallel = crate::parallel::with_threads(4, || parse_scripts(&sources)).unwrap();
+            assert_eq!(serial.0, parallel.0);
+        });
+    }
 
     #[test]
     fn private_parsers_merge_every_symbol_and_preserve_scope_analysis() {
