@@ -667,6 +667,7 @@ fn direct_calls(
             .map(|(_, scalar)| scalar.clone()).collect()
     } else { BTreeSet::new() };
     let mut numeric_used = BTreeSet::new();
+    let split_result = crate::numeric_returns::direct_split(base != 0);
     let names: Vec<String> = scalar_functions
         .iter()
         .filter(|name| !module.is_frozen(name))
@@ -733,7 +734,7 @@ fn direct_calls(
                             numeric_used.insert(scalar.clone());
                             direct.extend([
                                 W::call(format!("${}", crate::numeric_returns::body_name(scalar))),
-                                W::call(crate::numeric_returns::SPLIT),
+                                W::call(split_result),
                                 W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
                             ]);
                         } else {
@@ -766,7 +767,7 @@ fn direct_calls(
             total += sites;
         }
     }
-    crate::numeric_returns::lower(module, &numeric_used);
+    crate::numeric_returns::lower(module, &numeric_used, base != 0);
     total
 }
 
