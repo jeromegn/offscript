@@ -13,13 +13,13 @@ recovery. The final combined candidate passed the unchanged merge queue and
 explicit lazy conformance checks at runtime checkpoint `bbee408b`; it remains
 opt-in. See the new paired measurements and acceptance record above.
 
-Status: the cache, page units (one unit per page, an entry per script,
-inline scripts compiled at load) and linked script units (one cached unit
-per external script, reused across pages) are implemented for the CLI and
-for hosts; full relocation is a design. Lazy compilation is implemented as
-an opt-in experiment for single-script program units (`run --lazy`,
-"Lazy compilation" below); its batches are compiled at run time and not
-cached. The section "What runs at load" is the simulation that preceded it.
+Status: the CLI and embedding APIs support cached page units, independently
+linked classic-script units, and lazy initial and later-loaded scripts.
+First-use batches can use host-owned native caches. The current embedding
+contract is [Lazy independently linked scripts and adaptive grouping](#lazy-independently-linked-scripts-and-adaptive-grouping)
+and [host-contract.md](host-contract.md#later-loaded-lazy-classic-scripts).
+The earlier deployment simulations, cache descriptions and measurements below
+are historical; their dated results precede the current linked-script API.
 
 ## Deployment model
 

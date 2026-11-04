@@ -5,6 +5,10 @@ copied from the lane documents; where a lane document disagrees with its code,
 this one follows the code and says so. Verified at trunk `3662c9dc`, plus the
 pending branches named in the next section at the heads given there.
 
+The [later-loaded lazy classic-script contract](#later-loaded-lazy-classic-scripts)
+is updated for this lane's current APIs, including independent placement,
+worker snapshots, host-owned batch caching, layout records and learned grouping.
+
 This is what an embedder of Ferroscript output must or may implement: the
 Wasm imports a compiled module declares, the exports it calls, the state it
 keeps per store, and what a program sees when a piece is missing. It was
