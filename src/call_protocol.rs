@@ -1357,6 +1357,7 @@ mod tests {
                 let name = "inheritedTarget".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
                 let offset = runtime.manifest.data_end + 4;
                 let request = crate::lazy::LazyRequest {
+                    id_base: 0,
                     names: std::sync::Arc::new(vec![(offset, name.clone())]),
                     names_key: (program.key, u64::from(scalar)),
                     batch: 0,

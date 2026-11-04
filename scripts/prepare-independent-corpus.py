@@ -39,9 +39,9 @@ def main():
                 text = f'(function () {{\n{text}\n}}).call(this);\n'
             if not text.endswith('\n'):
                 text += '\n'
-            if part['file'] == 'input-begin.js' or fragments:
+            if part['file'].endswith('-begin.js') or fragments:
                 fragments.append(text)
-                if part['file'] == 'input-end.js':
+                if part['file'].endswith('-end.js'):
                     parts.append(''.join(fragments))
                     fragments.clear()
             else:

@@ -99,7 +99,7 @@ pub struct Phase {
 
 // Process time includes all compiler workers. As with the process RSS report,
 // this is attribution for an isolated compilation, not concurrent requests.
-fn cpu_ms() -> f64 {
+pub(crate) fn cpu_ms() -> f64 {
     #[cfg(target_os = "linux")]
     {
         let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
