@@ -1098,131 +1098,174 @@ promotion to a general embedding tier is proposed. The
 and intermediate measurements, binary/source identities, all standard Zoo
 scores, the threshold-mode corpus counts and the four shipping sample records.
 
-### Phase 1 continuation: whole-script scopes and control flow
+### Phase 1 continuation: whole-script scopes, control flow, objects and arguments
 
-The next opt-in checkpoint replaces per-function oxc reparsing with one oxc
-parse and semantic scope pass per classic script. Bytecode emission resolves
-local registers using oxc symbol/reference IDs. The oxc allocator and scope
-arena are released before Boa parses the eager script/fallback code. The
-emitted bodies retain only owned bytecode, literal code units, canonical-name
-fixups and compact source coverage metadata; no AST mirror or CFG is kept.
-Boa remains the unit's validator and the hot-function parser.
+This is a **partial, opt-in checkpoint**, verified at production revision
+`8dfd19b2` after merging `test262/trunk` at `917ec7f4`. It expands the
+interpreter substantially and passes the ordinary merge gate. It does not
+complete Phase 1: interpreted closure creation and exception handlers remain
+missing, and the cold-load gate is still red. Full receipts, passing-set
+hashes, source/binary identities, repetitions and failed attempts are in the
+[continuation receipt](benchmarks/tier0-phase1-continuation-2026-11-04.json).
 
-Branches, blocks, `if`, `while`, `do`, `for`, unlabelled break/continue,
-`switch`, conditional/short-circuit/sequence expressions, comparisons,
-bitwise/unary operators, local updates and UTF-16 string literals now emit
-bytecode. Var hoisting scans nested statements without entering child
-functions. Backward branches increment the shared body counter and may
-compile the function in-process; the active frame finishes interpreting,
-with no OSR. A later entry heals through the existing function descriptor.
+One oxc parse and semantic scope pass now handles each classic script. Local
+registers resolve through oxc symbol/reference IDs. The AST and semantic arena
+are dropped before Boa validates/parses the eager script; bytecode retains no
+AST mirror or CFG. Boa still supplies validation, eager fallback and hot-body
+reparsing. This removes candidate-by-candidate oxc reparsing, but does not yet
+remove whole-script Boa parsing or native lowering of the outer script.
 
-`FERROSCRIPT_TIER_STATS=1` now reports source-function selection/fallback
-reasons and code-section/data-section bytes separately. Optional
-`FERROSCRIPT_TIER_STATS_START`/`END` byte offsets restrict the source census;
-the page-load driver restricts it to base.js. Code bytes are for the complete
-linked script unit (shim, base and harness), not a source-attributed estimate.
-Literal payloads and bytecode are data bytes and are not compiled as Wasm
-instructions. Measurements and the final gates for this continuation follow
-below; the earlier checkpoint's receipts are not reused as passing evidence
-for these changes.
+Tier 0 now covers blocks, if/while/do/for, switch, unlabelled break/continue,
+conditional/short-circuit/sequence expressions, arithmetic/comparisons/bitwise
+and unary operations, updates and compound references, UTF-16 strings,
+object/array literals, computed and named properties, calls and eligible
+methods/IIFEs. Fresh literal elements use CreateDataProperty, so inherited
+index setters cannot intercept them. Objects create own properties and retain
+the special noncomputed prototype setter. Array holes and method receivers are
+preserved. Calls through four arguments use the scalar protocol; wider calls
+allocate one right-sized JSArgs vector. Unsupported bodies stay eager.
 
-The control-flow coverage measurement (release, CPU 10, threads 1, runtime-only
-cache) reaches load end in **24.206, 33.950, 40.964 s**: median **33.950 s**
-and **193.780 G instructions**. Same-build eager runs are **24.323, 21.169,
-18.463 s**, median **21.169 s**, **157.019 G instructions**. The cold-load gate
-still fails. Host timing is noisy; no speed improvement is claimed from this
-series. Base.js has **15,451 source functions**: **1,215 interpreted (7.86%)**,
-**14,236 eager (92.14%)**. Initial complete-unit native code retains
-**8,554,444 / 8,803,767 bytes (97.17%)** of eager code; these byte counts
-include shim/harness and are not attributed to base.js alone. Tiered unit data
-is 2,030,912 bytes, including 267,737 bytecode/header bytes for 1,333 stubs and
-5,332 directory bytes. Full per-construct counts remain in the worktree's
-`target/checkpoint2/control-e2e/results.json` pending the final receipt.
+Functions that observe `arguments` create an owned Scope and use canonical
+names for parameters/vars. Existing runtime helpers implement mapped sloppy
+arguments and strict unmapped arguments, including escape, deletion and native
+callback mutation. The mapping is bounded by min(actual, formal count).
+Copied parameter roots are cleared once Scope initialization owns them.
+Other functions retain register-only local storage. Captured Scope creation
+for interpreted factories, special/duplicate parameters and handlers are not
+implemented. Native-created closures can run interpreted bodies and heal
+through their descriptors; this is not interpreted closure creation.
 
-The next piece adds object/array literal data, computed property access,
-property/nonlocal updates and compound assignments through the same runtime
-reference helpers as native code. Literal definitions create own properties
-and distinguish the noncomputed prototype setter. Arrays retain holes.
-Calls with more than four arguments use a right-sized JSArgs vector; scalar
-calls retain the existing zero-to-four path. Eligible methods and IIFEs may
-now be interpreted; native lazy-selection heuristics are unchanged when
-tiering is disabled. The boundary fixture covers UTF-16 strings, holes,
-property-key coercion, prototype literals, computed calls and method healing.
+Entries and backward branches increment counters. There is no OSR: an active
+frame finishes interpreting. Strict self-tail calls release their window and
+tail-enter the descriptor with a fresh invocation, receiver and arguments.
+Transfers and back-edge compilation carry the **active descriptor ID**, not
+the first ID in shared bytecode. Hot bodies now use full native optimization;
+ordinary lazy compilation and threshold zero retain their policies. The
+`FSLAZY03` descriptor flag binds this policy in native-cache identity while
+keeping ordinary/legacy wire bytes unchanged. It also supports the existing
+retained-buffer descriptor view. Program remains **176 bytes**; LazyOptions
+is **88 bytes** on this host.
 
-The object/method piece reaches load end in **18.924, 17.463, 17.361 s**,
-median **17.463 s**, **172.722 G instructions**. Same-build eager is
-**16.778, 17.974, 21.964 s**, median **17.974 s**, **156.999 G instructions**.
-Base.js now selects **6,779 / 15,451 functions (43.87%)**, leaving **8,672
-(56.13%)** eager. Initial native code retains **7,454,322 / 8,803,767 bytes
-(84.67%)** for the complete unit. Tiered data is 3,233,752 bytes, including
-1,417,477 header/bytecode bytes and 27,660 directory bytes for 6,915 stubs.
-This improves coverage and compiler instructions but still fails the 2 s gate.
+**Correctness: passing-set gate passes; full ES5 interpreter coverage is
+incomplete.** Final tiering-off checks pass **300 library tests** (16 ignored),
+**598 JS cases / 299 scripts** in default and unoptimized configurations, and
+**56 integration tests** in the required targets. The linked JS corpus passes
+598 cases at `inf` (**2,245,636 interpreter entries, zero compilations**) and
+at `2` (**3,236 entries, 1,894 compilations**). Every case checks exact output
+and empty register windows. The focused cold-compilation fixture uses a source
+nonce so concurrent corpus/native replay cannot prewarm its proof of compiler
+work. Separate tests cover replay, descriptor serialization and scope sharing.
 
-The arguments piece creates an owned function Scope only when a function
-observes `arguments`. Its parameters and vars use canonical-name Scope
-storage, so native callbacks can change mapped arguments while an interpreted
-caller is active. The existing arguments helpers supply snapshot ownership,
-mapping, deletion, reflection and strict unmapped semantics. Mappings are
-bounded by min(formal count, actual count), and copied parameter register
-roots are cleared after Scope initialization. Ordinary non-observing functions
-keep register-only bindings. Duplicate/special parameters and captured closure
-creation still use the general eager fallback; there is no interpreter OSR.
-The argument fixture exercises strict and sloppy aliasing, escaped argument
-objects and later entries through healed descriptors. Final corpus, conformance
-and performance results below must establish the merge gate for this piece.
+The exhaustive shipping matrix includes all files in language/expressions,
+language/statements, language/function-code, language/arguments-object and
+built-ins/Function, plus the deterministic **8-per-group sample**. No modern
+files inside those directories were filtered out: eager fallback handles
+unsupported syntax.
 
-The expanded interpreter initially regressed three strict self-tail recursion
-regressions at `inf` (six variants across the two compiler configurations).
-Return emission now propagates tail position through conditionals, logical
-and comma expressions. A strict identity-guarded self call snapshots its
-arguments, releases the current register window, clears its temporary roots
-and tail-enters the ordinary function descriptor. It may therefore enter an
-already compiled body on the new invocation; no active frame is replaced.
-The same receiver/new.target and call-budget behavior as the native self-tail
-path is retained. The targeted 16 threshold-inf cases now pass, with 445,062
-interpreter entries and zero compilations. Non-self calls keep the ordinary
-protocol and its existing stack/exception behavior. Temporary tail-request
-roots live only between the interpreter return and its immediate frame
-cleanup/transfer; no user code can run with a pending request.
+| Policy | Variants | Passing | Passing-to-nonpassing changes |
+| --- | ---: | ---: | ---: |
+| Off | 41,963 | 41,906 | reference |
+| 0 | 41,963 | 41,906 | 0 |
+| inf | 41,963 | 41,906 | 0 |
+| 2 | 41,963 | 41,906 | 0 |
 
-A final semantic/cost inspection found and fixed array literal element
-initialization: assignment's inherited-setter checks do not belong in a fresh
-literal. Tier 0 now calls `fs_create_array_data_property`, bypassing prototype
-setters and their lookup/key work as native literal lowering does. A regression
-installs an inherited indexed setter and verifies own literal elements.
-Interrupted broad conformance runs remain diagnostic receipts (no observed
-passing-set changes in their matched prefix), not final results for this fix.
+All four passing sets are identical. Each has the same 45 runtime failures,
+8 unsupported-compiler variants and 4 timeouts. The shipping sample subset
+and the separate unoptimized sample each pass **3,955 / 3,962 variants**.
+Their inherited sample nonpasses are sloppy `tco-non-eval-with.js`, both
+`cache-eval-inner-function.js` variants, and both variants of comments
+`S7.4_A5.js` / `S7.4_A6.js` (shipping times out; unoptimized crashes). Only
+shipping runs were recorded through `test262-progress.py record` in new files.
+Passing fallback variants do not extend interpreter feature coverage.
 
-Page-load coverage also counts tier-ups during load, rather than equating
-initial selection with load-end coverage. The opt-in statistics now report
-source spans and exact code-section bytes for every compiled batch. Separate
-completion probes found no hot batch for the control-flow piece and one
-46-source-byte hot function (3,143 total unit Wasm bytes) in each later piece.
-The initial native byte counts above exclude that small late batch; the final
-receipt adds its code bytes and adjusts the source-function count at load end.
+**Cold load: fails.** CPU 10, one compiler thread, one pinned CPU, fresh
+private caches seeded only with that binary's prepared shared runtime, using
+the same driver/protocol as the leaf checkpoint. Every digest reaches the
+load-end marker: `object,object,object,undefined`. The final full-tier series
+is **25.086, 24.383, 27.247 s**, median **25.086 s / 172.500 G instructions**;
+same-build eager median is **15.634 s / 156.768 G instructions**. The earlier
+leaf median was 26.507 s / 197.105 G. Timing is host-sensitive; the current
+instruction reduction does not establish the required 2-second latency.
 
-Expanded coverage exposed a steady-state policy error: tier-ups still used
-ordinary lazy compilation's quick native tier. Three-repeat setup-subtracted
-instruction deltas were RayTrace +0.60%, Richards +7.92%, Navier-Stokes
-+14.76%, DeltaBlue +6.00%, Splay +3.71% and Crypto +18.50%. This violates the
-5% tiered gate. Full native probes reduce Richards to +4.32% and Navier-Stokes
-to -0.10% (three repeats); exploratory single-repeat DeltaBlue/Crypto are
-+1.95%/+0.06%. The tiered Program now explicitly selects full native
-optimization for hot functions. Ordinary lazy compilation and threshold zero
-keep their policies. `FSLAZY03` records this executable policy, including in
-native-cache identity; legacy/default descriptor bytes remain unchanged, and
-the large retained-buffer view handles the new equal-layout record too.
+Coverage-changing pieces were measured separately:
 
-Back edges and strict self-tail transfers now carry the active descriptor ID
-from `fs_lazy_enter`, rather than the first stub ID in shared bytecode. This
-preserves each descriptor's binding placements when a source body has more
-than one stub. The new fixture uses shared captured scopes and separate
-parameter/body environments across tail calls and healed entries.
+| Piece | Tiered median s | Instructions G | Base functions compiled by load end | Complete-unit native code retained |
+| --- | ---: | ---: | ---: | ---: |
+| Whole-script scopes + control flow | 33.950 | 193.780 | 14,236 / 15,451 (92.14%) | 97.17% |
+| Objects/arrays/references/methods | 17.463 | 172.722 | 8,673 / 15,451 (56.13%) | 84.67–84.71% |
+| Owned arguments Scopes | 38.933 | 172.548 | 8,660 / 15,451 (56.05%) | 84.63–84.66% |
+| Final correctness/full-hot policy | 25.086 | 172.500 | 8,660 / 15,451 (56.05%) | **84.64%** |
 
-The focused cold-compilation proof has a per-test source nonce, preventing a
-concurrent corpus or replay test from prewarming its native cache. This keeps
-its assertion of real compiler work; native replay remains independently
-tested. The steady probe now reuses `units::runtime_module`'s trusted private
-native runtime cache, outside the perf window, instead of recompiling the
-same runtime in every fresh process. Stores, warmups and measured guest work
-are unchanged. Final gates are rerun after these changes.
+The source census is **base.js only**. Wasm code bytes cover the **combined
+shim/base/harness unit**, whose top-level code is fused; they are not an exact
+source-attributed base.js byte count. The intermediate ranges include an upper
+bound for one late 3,143-byte Wasm batch. Final statistics count that batch
+exactly: **7,450,476 initial + 614 hot = 7,451,090 native code-body bytes**,
+versus **8,803,767** eager. One base function tiers up during load, leaving
+**6,791 cold/interpreted functions**. There are 6,928 stubs across the complete
+input, 1,501,391 header/bytecode bytes and 27,712 directory bytes. Initial unit
+data is 3,317,776 bytes, plus 56 bytes for the hot batch. Bytecode/data bytes
+are not compiled as Wasm instructions.
+
+The first-fallback census includes **2,802 arrows, 1,273 lexical/destructured
+binding rejections, 925 super uses, 737 constructions, 670 closure creations,
+602 parameter initializers, 547 optional chains, 181 templates, 161 suspended
+functions, 102 try/catch/finally bodies**, plus smaller categories. The receipt
+contains every count; categories can overlap in source, and only the first
+rejection is counted. The binding bucket also covers binding-budget failures.
+The independent scope census finds one outlier: the outer IIFE is
+**2,658,672 source bytes and 6,547 bindings**, versus the current 512-register
+plan. Captured Scope storage must remove that register limit rather than
+expanding the bounded register table. This function also contains modern
+syntax, so completing ES5 leaves alone cannot remove its native compile
+under function-wide fallback. The 2-second target needs the outer/bootstrap
+path and fallback granularity addressed, alongside the remaining ES5 features.
+
+Compilation process peak RSS is **739.5–744.3 MiB eager** and
+**637.0–645.1 MiB tiered** in the final series; these include compiler/code
+memory and do not establish a resident-heap reduction. The shared runtime is
+1,473,376 Wasm bytes / 11,896,432 serialized native bytes, with 8,310,784 native
+text bytes: **16 KiB more text than the spike reference, 8 KiB more than the
+leaf checkpoint**. The tiered bootstrap has 30,748,672 native text bytes;
+the one hot batch occupies another 8,192 text bytes including page alignment.
+Host CLI grows from 88,824,192 to 90,446,752 bytes (+1,018,112 host text bytes).
+The register table still starts empty, caps at 65,536 roots, and clears popped
+windows. Temporary tail-transfer roots are cleared before invoking user code.
+There is no additional unbounded retention; existing program/cache limits
+remain in effect.
+
+**Steady-state instruction gate: passes.** Exact perf-gate Zoo drivers,
+linked eager versus linked threshold 2, two warmups, three fresh-process
+samples per driver/policy, and separately warmed zero-iteration subtraction.
+All measured windows have **zero interpreter entries and zero compilations**;
+warmups compile 3–63 actual bodies. The probe uses the existing trusted native
+runtime cache outside the counter window. Scores below are separate ordinary
+CLI runs and remain noisy.
+
+| Zoo | Eager instructions | Tiered instructions | Change | Eager / tiered wall score |
+| --- | ---: | ---: | ---: | ---: |
+| RayTrace | 1,836,996,660 | 1,838,692,220 | +0.092% | 1867 / 1852 |
+| Richards | 1,279,655,502 | 1,334,953,938 | **+4.321%** | 1104 / 1036 |
+| Navier-Stokes | 2,139,108,440 | 2,136,969,838 | -0.100% | 2666 / 3623 |
+| DeltaBlue | 1,574,095,178 | 1,604,727,620 | +1.946% | 1182 / 1128 |
+| Splay | 1,763,474,959 | 1,778,726,095 | +0.865% | 1832 / 1897 |
+| Crypto | 1,214,195,137 | 1,214,843,501 | +0.053% | 1303 / 1210 |
+
+Quick native tier-ups initially failed Richards/Navier-Stokes/DeltaBlue/Crypto
+at +7.92%/+14.76%/+6.00%/+18.50%; full optimization fixes this recurring cost.
+The ordinary tiering-off release perf gate passes on CPUs 10/11, score
+repetitions 1, compile samples 7, with strict 5% score, 15% compile-time and
+2% size budgets. All seven Wasm outputs are identical to the spike reference.
+Worst score change is -2.135%; maximum compile CPU growth +2.024%; runtime
+instruction changes range -0.002152% to +0.000417%. Two earlier attempts failed
+only noisy scores; both remain in the receipt. No gate or budget was weakened.
+`agents.py check --path .`, Python compilation and `git diff --check` pass.
+
+This checkpoint is mergeable **opt-in**, with the ordinary gate green and the
+implemented subset/matrix verified. It is **not completion of the requested
+checkpoint or Phase 1**. Next: a shared captured-binding Scope layout usable
+by both frontends, interpreted function/closure creation, then catch/finally
+unwinding and remaining ES5 control forms, followed by the same matrix and
+coverage measurements. Randomized call-tier differential mode is still absent.
+The interpreter remains a CLI/program-unit experiment; the new linked-script
+namespace API has not been promoted to an interpreter tier.
