@@ -87,13 +87,27 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
     let scripts = crate::timings::time("merge parsed symbols", || {
         parsed
             .into_iter()
-            .map(|parsed| {
+            .enumerate()
+            .map(|(index, parsed)| {
                 // Keep syntax errors in their source slots until scope analysis
                 // completes: an earlier scope error must precede a later syntax
                 // error, just as on the direct path.
                 let (ParsedScript { mut script }, local) = parsed?;
+                // The first parser already has exactly the serial namespace.
+                // Transfer its buffers instead of copying all its strings.
+                if index == 0 {
+                    interner = local;
+                    return Ok(ParsedScript { script });
+                }
                 let symbols = interner.merge_from(&local);
-                let _ = script.visit_with_mut(&mut Remap(&symbols));
+                if !symbols
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .all(|(index, symbol)| symbol.get() == index)
+                {
+                    let _ = script.visit_with_mut(&mut Remap(&symbols));
+                }
                 Ok::<_, anyhow::Error>(ParsedScript { script })
             })
             .collect::<Vec<_>>()
@@ -151,8 +165,16 @@ mod tests {
             let (parallel, phases) = crate::parallel::with_threads(count, || {
                 crate::timings::capture(|| parse_scripts(&sources))
             });
-            assert!(phases.iter().any(|phase| phase.name == "parse syntax workers"));
-            assert!(phases.iter().any(|phase| phase.name == "parse scope workers"));
+            assert!(
+                phases
+                    .iter()
+                    .any(|phase| phase.name == "parse syntax workers")
+            );
+            assert!(
+                phases
+                    .iter()
+                    .any(|phase| phase.name == "parse scope workers")
+            );
             let parallel = parallel.unwrap();
             assert_eq!(serial.1.len(), parallel.1.len());
             let symbols = Interner::default().merge_from(&serial.1);
