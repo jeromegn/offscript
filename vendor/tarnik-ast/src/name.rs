@@ -15,9 +15,12 @@ const CACHE_SLOTS: usize = 4096;
 const CACHE_BYTES: usize = 128 * 1024;
 const MAX_CACHED_NAME: usize = 128;
 const SHARDS: usize = 64;
-fn text_hash(text: &str) -> u64 {
+fn hash_state() -> &'static foldhash::fast::RandomState {
     static HASH: OnceLock<foldhash::fast::RandomState> = OnceLock::new();
-    HASH.get_or_init(Default::default).hash_one(text)
+    HASH.get_or_init(Default::default)
+}
+fn text_hash(text: &str) -> u64 {
+    hash_state().hash_one(text)
 }
 #[derive(Default)]
 struct Shard {
@@ -114,18 +117,20 @@ fn intern(text: &str, hash: u64) -> Name {
 struct Cache {
     slots: Box<[Option<Name>]>,
     bytes: usize,
+    hash: foldhash::fast::RandomState,
 }
 impl Default for Cache {
     fn default() -> Self {
         Self {
             slots: vec![None; CACHE_SLOTS].into_boxed_slice(),
             bytes: 0,
+            hash: hash_state().clone(),
         }
     }
 }
 impl Cache {
     fn intern(&mut self, text: &str) -> Name {
-        let hash = text_hash(text);
+        let hash = self.hash.hash_one(text);
         if text.len() > MAX_CACHED_NAME {
             return intern(text, hash);
         }
