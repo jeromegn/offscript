@@ -287,21 +287,20 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         module.get_function("fs_call_scalar").is_some(),
         "missing scalar frontend stub"
     );
-    let mut candidates = Vec::new();
     let mut stats = Stats::default();
-    for name in &entries {
+    let names: Vec<_> = entries.iter().map(String::as_str).collect();
+    let candidates = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an
         // adapter that adds another call frame.
         if contains_self_return_call(&function.body.borrow(), name) {
-            candidates.push((
-                name.clone(),
+            return Ok((
+                name.to_owned(),
                 function.params[2].0.clone().unwrap(),
                 None,
                 0,
             ));
-            continue;
         }
         let parameter = function.params[2].0.clone().unwrap();
         let reserved = [
@@ -328,8 +327,9 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             cursor.set_current_function(name)?;
             reads(&mut cursor, &parameter, false, &mut used, WIDTH)
         };
-        candidates.push((name.clone(), parameter, eligible, used));
-    }
+        Ok((name.to_owned(), parameter, eligible, used))
+    }).into_iter().collect::<Result<Vec<_>>>()?;
+    let mut scalar_proofs = Vec::new();
     let mut table = Vec::new();
     for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
         let index = index + base.unwrap_or(0);
@@ -388,18 +388,25 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         original.locals.clear();
         original.locals_counters.clear();
         module.add_function(scalar);
-        let mut cursor = module.cursor();
-        cursor.set_current_function(&scalar_name)?;
-        let mut actual_used = 0;
-        ensure!(
-            reads(&mut cursor, &parameter, true, &mut actual_used, WIDTH) == Some(read_count)
-                && actual_used == used,
-            "scalar argument proof changed"
-        );
+        scalar_proofs.push((scalar_name.clone(), parameter, read_count, used));
         stats.eligible += 1;
         stats.reads += read_count;
         table.push(format!("${scalar_name}"));
     }
+    // Scalar signatures and table order are fixed above. Body rewriting is
+    // independent; verify each proof against the same immutable interface.
+    let proofs: std::collections::BTreeMap<_, _> = scalar_proofs.into_iter()
+        .map(|(name, parameter, count, used)| (name, (parameter, count, used))).collect();
+    let names: Vec<_> = proofs.keys().map(String::as_str).collect();
+    for result in crate::parallel::local_functions(module, &names, |module, name| -> Result<()> {
+        let (parameter, read_count, used) = &proofs[name];
+        let mut cursor = module.cursor();
+        cursor.set_current_function(name)?;
+        let mut actual_used = 0;
+        ensure!(reads(&mut cursor, parameter, true, &mut actual_used, WIDTH) == Some(*read_count)
+            && actual_used == *used, "scalar argument proof changed");
+        Ok(())
+    }) { result?; }
     if base.is_some() {
         module.function_tables.insert(
             TABLE.into(),
