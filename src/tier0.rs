@@ -56,13 +56,15 @@ enum Op {
     BitAnd, BitOr, BitXor, Shl, Shr, Ushr,
     Neg, Plus, Not, BitNot, Typeof, TypeofName,
     Increment, Decrement, Numeric, String,
-    Object, Array, DefineNamed, DefineKey, Prototype, Element, GetKey, PutNamed, PutKey, ReferenceKey, PropertyKey, ReadReference, In, Instanceof,
+    Object, Array, DefineNamed, DefineKey, Prototype, Element, GetKey, PutNamed, PutKey, ReferenceKey, PropertyKey, ReadReference, In, Instanceof, WriteLocal,
 }
 
 pub(crate) struct Body {
     code: Vec<u8>,
     names: Vec<String>,
     fixups: Vec<(usize, u32)>,
+    scope_keys: Vec<u32>,
+    own_scope: bool,
     strings: Vec<Vec<u16>>,
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
@@ -114,25 +116,24 @@ impl<'a> Emitter<'a, '_> {
         self.op(op);
         self.word(register);
     }
-    fn name(&mut self, op: Op, name: &'a str) {
-        self.op(op);
-        let index = *self.name_indices.entry(name).or_insert_with(|| {
+    fn name_index(&mut self, name: &'a str) -> u32 {
+        *self.name_indices.entry(name).or_insert_with(|| {
             let index = self.body.names.len() as u32;
             self.body.names.push(name.into());
             index
-        });
+        })
+    }
+    fn name(&mut self, op: Op, name: &'a str) {
+        self.op(op);
+        let index = self.name_index(name);
         self.body.fixups.push((self.body.code.len(), index));
         self.body.code.extend(0_u32.to_le_bytes());
-        if matches!(op, Op::Get) {
-            self.body.code.extend([0; 24]);
-        }
+        if matches!(op, Op::Get) { self.body.code.extend([0; 24]); }
     }
     fn temp(&mut self) -> Option<u16> {
         let register = self.next;
         self.next = self.next.checked_add(1)?;
-        if self.next > 512 {
-            return None;
-        }
+        if self.next > 512 { return self.unsupported("register limit"); }
         self.body.registers = self.body.registers.max(self.next);
         Some(register)
     }
@@ -147,6 +148,7 @@ impl<'a> Emitter<'a, '_> {
         }
         let register = self.temp()?;
         self.bindings.insert(symbol, register);
+        if self.body.own_scope { let key = self.name_index(name); self.body.scope_keys.push(key); }
         Some(register)
     }
     fn local(&self, id: &IdentifierReference<'a>) -> Option<u16> {
@@ -175,7 +177,8 @@ impl<'a> Emitter<'a, '_> {
             let BindingPattern::BindingIdentifier(id) = &d.id else { return self.unsupported("destructuring"); };
             if let Some(init) = &d.init {
                 self.expr(init)?;
-                self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?);
+                if self.body.own_scope { self.name(Op::WriteLocal, id.name.as_str()); }
+                else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
             }
         }
         Some(())
@@ -183,10 +186,16 @@ impl<'a> Emitter<'a, '_> {
     fn reference(&mut self, target: &'a SimpleAssignmentTarget<'a>, read: bool) -> Option<Reference<'a>> {
         Some(match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-                if let Some(register) = self.local(id) { Reference::Local(register) }
+                if let Some(register) = self.local(id) {
+                    if self.body.own_scope {
+                        let scope = self.temp()?;
+                        self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+                        Reference::Binding(id.name.as_str(), scope)
+                    } else { Reference::Local(register) }
+                }
                 else {
                     let name = id.name.as_str();
-                    if name == "arguments" || name == "eval" || Some(name) == self.private_name { return self.unsupported("special binding"); }
+                    if (name == "arguments" && !self.body.own_scope) || name == "eval" || Some(name) == self.private_name { return self.unsupported("special binding"); }
                     let scope = self.temp()?;
                     self.name(Op::Resolve, name); self.reg_op(Op::Store, scope);
                     Reference::Binding(name, scope)
@@ -245,10 +254,11 @@ impl<'a> Emitter<'a, '_> {
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
                 if let Some(register) = self.local(id) {
-                    self.reg_op(Op::Load, register);
+                    if self.body.own_scope { self.name(Op::Read, name); }
+                    else { self.reg_op(Op::Load, register); }
                 } else {
-                    if name == "arguments" || name == "eval" || Some(name) == self.private_name {
-                        return None;
+                    if (name == "arguments" && !self.body.own_scope) || name == "eval" || Some(name) == self.private_name {
+                        return self.unsupported(if name == "arguments" { "arguments binding" } else { "special binding" });
                     }
                     self.name(Op::Read, name);
                 }
@@ -282,7 +292,7 @@ impl<'a> Emitter<'a, '_> {
                 if u.operator.as_str() == "typeof" {
                     if let Expression::Identifier(id) = &u.argument {
                         if self.local(id).is_none() {
-                            if id.name == "eval" || id.name == "arguments" || Some(id.name.as_str()) == self.private_name {
+                            if id.name == "eval" || (id.name == "arguments" && !self.body.own_scope) || Some(id.name.as_str()) == self.private_name {
                                 return self.unsupported("special binding");
                             }
                             self.name(Op::TypeofName, id.name.as_str());
@@ -525,6 +535,11 @@ fn expression_reason(expr: &Expression<'_>) -> &'static str {
         Expression::AwaitExpression(_) | Expression::YieldExpression(_) => "suspension",
         Expression::SequenceExpression(_) => "sequence",
         Expression::CallExpression(_) => "call arity/optional",
+        Expression::ChainExpression(_) => "optional chain",
+        Expression::PrivateFieldExpression(_) => "private property",
+        Expression::NewTarget(_) | Expression::ImportMeta(_) => "meta property",
+        Expression::Super(_) => "super",
+        Expression::BigIntLiteral(_) => "bigint",
         _ => "other expression",
     }
 }
@@ -554,15 +569,30 @@ fn emit_function_inner<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_s
     if f.generator || f.r#async { *reason = "suspension"; return None; }
     if f.params.rest.is_some() { *reason = "rest parameter"; return None; }
     let body = f.body.as_ref()?;
+    // Only functions that observe arguments need an owned Scope at this
+    // checkpoint. Non-observing leaf functions retain register-only storage.
+    use oxc_ast_visit::Visit;
+    struct Arguments(bool);
+    impl<'a> Visit<'a> for Arguments {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            self.0 |= id.name == "arguments";
+        }
+    }
+    let mut arguments = Arguments(false);
+    for statement in &body.statements { arguments.visit_statement(statement); }
     let mut emitter = Emitter {
         body: Body {
             code: {
-                let mut code = Vec::with_capacity(20 + (f.span.size() as usize).min(4096));
-                code.resize(20, 0);
+                let mut code = Vec::with_capacity(32 + (f.span.size() as usize).min(4096));
+                code.resize(32, 0);
                 code
             },
             names: Vec::new(),
             fixups: Vec::new(),
+            scope_keys: Vec::new(),
+            own_scope: arguments.0,
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -582,21 +612,14 @@ fn emit_function_inner<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_s
         },
     };
     for param in &f.params.items {
-        if param.initializer.is_some() {
-            return None;
-        }
-        let BindingPattern::BindingIdentifier(id) = &param.pattern else {
-            return None;
-        };
-        if emitter.bindings.contains_key(&id.symbol_id.get()?) {
-            return None;
-        }
-        emitter.binding(id)?;
+        if param.initializer.is_some() { *reason = "parameter initializer"; return None; }
+        let BindingPattern::BindingIdentifier(id) = &param.pattern else { *reason = "destructured parameter"; return None; };
+        if emitter.bindings.contains_key(&id.symbol_id.get()?) { *reason = "duplicate parameter"; return None; }
+        if emitter.binding(id).is_none() { *reason = "special parameter binding"; return None; }
         emitter.body.parameters += 1;
     }
     // Hoist all vars before resolving any identifier, including reads before
     // initialization. No scope/layout conversion is done through Boa's AST.
-    use oxc_ast_visit::Visit;
     struct Hoist<'e, 'a, 's> { emitter: &'e mut Emitter<'a, 's>, failed: bool }
     impl<'a> Visit<'a> for Hoist<'_, 'a, '_> {
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
@@ -658,14 +681,19 @@ pub(crate) fn place(
         body.code[4..8].copy_from_slice(&u32::from(body.parameters).to_le_bytes());
         body.code[12..16].copy_from_slice(&threshold.to_le_bytes());
         body.code[16..20].copy_from_slice(&stub.id.to_le_bytes());
-        bytes += body.code.len();
+        body.code[20..24].copy_from_slice(&u32::from(body.own_scope).to_le_bytes());
+        body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
+        bytes += body.code.len() + body.scope_keys.len() * 4;
         let module = &mut translator.module;
         let at = (module.data_offset + 3) & !3;
         ensure!(
-            at.checked_add(body.code.len())
+            at.checked_add(body.code.len() + body.scope_keys.len() * 4)
                 .is_some_and(|end| end <= i32::MAX as usize),
             "tier0 bytecode exceeds address space"
         );
+        let scope_keys = at + body.code.len();
+        body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
+        for index in body.scope_keys { body.code.extend(keys[index as usize].to_le_bytes()); }
         for jump in body.jumps {
             let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
             body.code[jump..jump + 4].copy_from_slice(&(target + at as u32).to_le_bytes());
@@ -713,6 +741,7 @@ mod tests {
                     include_str!("../tests/js/tier0-fallback.js"),
                     include_str!("../tests/js/tier0-control.js"),
                     include_str!("../tests/js/tier0-objects.js"),
+                    include_str!("../tests/js/tier0-arguments.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",

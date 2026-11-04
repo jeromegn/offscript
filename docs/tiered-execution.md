@@ -1148,3 +1148,25 @@ calls retain the existing zero-to-four path. Eligible methods and IIFEs may
 now be interpreted; native lazy-selection heuristics are unchanged when
 tiering is disabled. The boundary fixture covers UTF-16 strings, holes,
 property-key coercion, prototype literals, computed calls and method healing.
+
+The object/method piece reaches load end in **18.924, 17.463, 17.361 s**,
+median **17.463 s**, **172.722 G instructions**. Same-build eager is
+**16.778, 17.974, 21.964 s**, median **17.974 s**, **156.999 G instructions**.
+Base.js now selects **6,779 / 15,451 functions (43.87%)**, leaving **8,672
+(56.13%)** eager. Initial native code retains **7,454,322 / 8,803,767 bytes
+(84.67%)** for the complete unit. Tiered data is 3,233,752 bytes, including
+1,417,477 header/bytecode bytes and 27,660 directory bytes for 6,915 stubs.
+This improves coverage and compiler instructions but still fails the 2 s gate.
+
+The arguments piece creates an owned function Scope only when a function
+observes `arguments`. Its parameters and vars use canonical-name Scope
+storage, so native callbacks can change mapped arguments while an interpreted
+caller is active. The existing arguments helpers supply snapshot ownership,
+mapping, deletion, reflection and strict unmapped semantics. Mappings are
+bounded by min(formal count, actual count), and copied parameter register
+roots are cleared after Scope initialization. Ordinary non-observing functions
+keep register-only bindings. Duplicate/special parameters and captured closure
+creation still use the general eager fallback; there is no interpreter OSR.
+The argument fixture exercises strict and sloppy aliasing, escaped argument
+objects and later entries through healed descriptors. Final corpus, conformance
+and performance results below must establish the merge gate for this piece.

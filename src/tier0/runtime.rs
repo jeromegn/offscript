@@ -182,10 +182,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         format!("{} local.get $acc call $operator_in local.set $acc", get(1)),
         format!("{} local.get $acc call $instance_of local.set $acc", get(1)),
     ]);
+    handlers.push("local.get $scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5,
         5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9,
-        5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3, 3,
+        5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3, 3, 5,
     ];
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
@@ -235,12 +236,41 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
            table.set $fs_tier0_registers
            local.get $index i32.const 1 i32.add local.set $index br $params
          end end
+         local.get $record i32.load offset=20
+         if
+           local.get $scope call $new_scope local.set $scope
+           i32.const 0 local.set $index
+           block $bindings_done loop $bindings
+             local.get $index local.get $record i32.load offset=28 i32.ge_u br_if $bindings_done
+             local.get $scope
+             local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load
+             local.get $base local.get $index i32.add table.get $fs_tier0_registers
+             local.get $index local.get $record i32.load offset=4 i32.lt_u
+             if (result i32) i32.const 8 else i32.const 4 end call $declare_variable
+             local.get $index i32.const 1 i32.add local.set $index br $bindings
+           end end
+           local.get $base ref.null any local.get $record i32.load offset=28 table.fill $fs_tier0_registers
+           local.get $scope local.get $arguments global.get $global_strict_mode call $declare_arguments
+           global.get $global_strict_mode i32.eqz
+           if
+             local.get $scope local.get $record i32.load offset=4 call $fs_init_mapped_arguments
+             i32.const 0 local.set $index
+             block $mapping_done loop $mapping
+               local.get $index local.get $record i32.load offset=4 i32.ge_u br_if $mapping_done
+               local.get $scope local.get $index
+               local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load
+               call $fs_map_argument
+               local.get $index i32.const 1 i32.add local.set $index br $mapping
+             end end
+             local.get $scope call $fs_finish_mapped_arguments
+           end
+         end
         "));
     // Structured EH lets the normal landing-pad pass restore the call budget,
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.const 20 i32.add local.get $record local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
+        "local.get $record i32.const 32 i32.add local.get $record local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
