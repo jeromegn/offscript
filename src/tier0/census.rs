@@ -96,7 +96,6 @@ fn bindings(details: &mut Details, scope: Option<oxc_syntax::scope::ScopeId>, sc
                 .any(|id| scopes.scope_flags(id).is_function())
         })
     }).count();
-    if bindings.len() > 512 { *details.blockers.entry("binding register limit").or_default() += 1; }
 }
 fn params<'a>(scan: &mut Scan, params: &FormalParameters<'a>) {
     if params.rest.is_some() { scan.block("rest parameter"); }

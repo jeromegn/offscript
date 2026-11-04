@@ -102,6 +102,7 @@ pub(crate) struct Body {
     fixups: Vec<(usize, u32)>,
     scope_keys: Vec<u32>,
     own_scope: bool,
+    arguments: bool,
     strings: Vec<Vec<u16>>,
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
@@ -209,7 +210,10 @@ impl<'a> Emitter<'a, '_> {
         if let Some(&register) = self.bindings.get(&symbol) {
             return Some(register);
         }
-        let register = self.temp()?;
+        // Scope bindings are not temporary registers. In particular the page
+        // bootstrap has thousands of captured vars but a small expression
+        // working set. Never widen the bounded root table for those vars.
+        let register = if self.body.own_scope { 0 } else { self.temp()? };
         self.bindings.insert(symbol, register);
         if self.body.own_scope {
             let key = self.name_index(name);
@@ -908,7 +912,8 @@ fn emit_function_inner<'a>(
             names: Vec::new(),
             fixups: Vec::new(),
             scope_keys: Vec::new(),
-            own_scope: arguments.0,
+            own_scope: arguments.0 || f.scope_id.get().is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            arguments: arguments.0,
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -977,7 +982,7 @@ fn emit_function_inner<'a>(
         hoist.visit_statement(statement);
     }
     if hoist.failed {
-        *reason = "lexical/destructured binding";
+        *reason = emitter.failure.unwrap_or("lexical/destructured binding");
         return None;
     }
     for statement in &body.statements {
@@ -1039,7 +1044,8 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        body.code[20..24].copy_from_slice(&u32::from(body.own_scope).to_le_bytes());
+        let scope_flags = u32::from(body.own_scope) | (u32::from(body.arguments) << 1);
+        body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         bytes += body.code.len() + body.scope_keys.len() * 4;
         let module = &mut translator.module;

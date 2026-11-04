@@ -297,29 +297,25 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
          local.get $scope local.set $parent
          global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
          local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
-         local.get $arguments array.len local.set $count
-         local.get $count local.get $record i32.load offset=4 i32.gt_u
-         if local.get $record i32.load offset=4 local.set $count end
-         block $params_done loop $params
-           local.get $index local.get $count i32.ge_u br_if $params_done
-           local.get $base local.get $index i32.add local.get $arguments local.get $index array.get $JSArgs
-           table.set $fs_tier0_registers
-           local.get $index i32.const 1 i32.add local.set $index br $params
-         end end
          local.get $record i32.load offset=20
          if
            local.get $scope call $new_scope local.set $scope
-           i32.const 0 local.set $index
+           local.get $arguments array.len local.set $count
            block $bindings_done loop $bindings
              local.get $index local.get $record i32.load offset=28 i32.ge_u br_if $bindings_done
              local.get $scope
              local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load
-             local.get $base local.get $index i32.add table.get $fs_tier0_registers
+             local.get $index local.get $record i32.load offset=4 i32.lt_u
+             if (result anyref)
+               local.get $index local.get $count i32.lt_u
+               if (result anyref) local.get $arguments local.get $index array.get $JSArgs else ref.null any end
+             else ref.null any end
              local.get $index local.get $record i32.load offset=4 i32.lt_u
              if (result i32) i32.const 8 else i32.const 4 end call $declare_variable
              local.get $index i32.const 1 i32.add local.set $index br $bindings
            end end
-           local.get $base ref.null any local.get $record i32.load offset=28 table.fill $fs_tier0_registers
+           local.get $record i32.load offset=20 i32.const 2 i32.and
+           if
            local.get $scope local.get $arguments global.get $global_strict_mode call $declare_arguments
            global.get $global_strict_mode i32.eqz
            if
@@ -334,6 +330,17 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
              end end
              local.get $scope call $fs_finish_mapped_arguments
            end
+           end
+         else
+           local.get $arguments array.len local.set $count
+           local.get $count local.get $record i32.load offset=4 i32.gt_u
+           if local.get $record i32.load offset=4 local.set $count end
+           block $params_done loop $params
+             local.get $index local.get $count i32.ge_u br_if $params_done
+             local.get $base local.get $index i32.add local.get $arguments local.get $index array.get $JSArgs
+             table.set $fs_tier0_registers
+             local.get $index i32.const 1 i32.add local.set $index br $params
+           end end
          end
         "));
     // Structured EH lets the normal landing-pad pass restore the call budget,

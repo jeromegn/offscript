@@ -1288,37 +1288,38 @@ to several rows. **Single-feature release** counts functions whose complete
 measured blocker set contains only that feature. It is a gross code-body
 opportunity, before stub overhead and changes in inlining; it is not a promise
 of equivalent end-to-end savings. Selection restrictions remain prerequisites.
-Machine-code weights below use the census compiler/configuration; final release
-measurements are recorded separately below.
+Machine-code weights use the release CLI configuration. Native function bodies
+total 29,848,490 bytes, versus 30,748,672 bytes of executable text including
+padding and trampolines; the serialized module is 49,545,824 bytes.
 
 | Blocker | Functions affected | Wasm bytes affected | Machine bytes affected | Single-feature functions / Wasm bytes |
 | --- | ---: | ---: | ---: | ---: |
-| construction | 2,026 | 4,138,838 | 17,366,898 | 511 / 347,268 |
-| lexical binding | 1,486 | 3,421,458 | 15,891,877 | 247 / 175,719 |
-| optional chain | 1,212 | 3,072,946 | 12,752,326 | 416 / 235,576 |
-| closure creation | 1,602 | 2,862,005 | 12,447,501 | 622 / 224,447 |
-| for-of | 638 | 2,127,122 | 9,378,389 | 6 / 7,942 |
-| template | 556 | 2,084,116 | 9,182,211 | 128 / 67,840 |
-| try/catch/finally | 366 | 1,870,713 | 8,872,802 | 65 / 29,610 |
-| spread | 274 | 1,546,355 | 6,444,658 | 24 / 18,037 |
-| nullish coalescing | 230 | 1,479,958 | 5,873,513 | 31 / 11,975 |
-| destructuring | 145 | 1,448,308 | 5,800,555 | 11 / 5,377 |
-| labelled branch | 116 | 1,399,594 | 5,565,783 | 7 / 7,925 |
-| suspension | 185 | 787,476 | 5,048,080 | 45 / 65,484 |
-| regexp | 122 | 1,185,043 | 4,532,470 | 39 / 17,793 |
-| super | 1,114 | 1,178,129 | 4,218,353 | 562 / 190,105 |
-| object method/accessor | 13 | 1,025,008 | 3,792,326 | 0 / 0 |
-| class | 2 | 1,008,980 | 3,728,705 | 1 / 150 |
-| binding register limit | 1 | 1,008,830 | 3,727,992 | 0 / 0 |
-| arrow | 2,802 | 691,851 | 3,035,023 | 2,021 / 244,280 |
-| parameter initializer | 617 | 640,130 | 2,757,763 | 254 / 83,285 |
-| delete | 84 | 132,726 | 638,452 | 20 / 6,448 |
-| for-in | 83 | 105,080 | 562,156 | 3 / 3,472 |
-| selection context | 290 | 56,057 | 186,082 | 290 / 56,057 |
-| destructured parameter | 33 | 39,158 | 167,598 | 1 / 763 |
-| rest parameter | 66 | 31,342 | 166,113 | 4 / 795 |
-| binary operator | 13 | 12,009 | 51,811 | 5 / 1,134 |
-| meta property | 6 | 2,553 | 12,477 | 0 / 0 |
+| construction | 2,026 | 4,138,838 | 16,182,214 | 511 / 347,268 |
+| lexical binding | 1,486 | 3,421,458 | 14,734,245 | 247 / 175,719 |
+| optional chain | 1,212 | 3,072,946 | 11,748,797 | 416 / 235,576 |
+| closure creation | 1,602 | 2,862,005 | 11,514,095 | 622 / 224,447 |
+| for-of | 638 | 2,127,122 | 8,622,456 | 6 / 7,942 |
+| template | 556 | 2,084,116 | 8,523,287 | 128 / 67,840 |
+| try/catch/finally | 366 | 1,870,713 | 8,285,336 | 65 / 29,610 |
+| spread | 274 | 1,546,355 | 5,952,505 | 24 / 18,037 |
+| nullish coalescing | 230 | 1,479,958 | 5,373,277 | 31 / 11,975 |
+| destructuring | 145 | 1,448,308 | 5,335,753 | 11 / 5,377 |
+| labelled branch | 116 | 1,399,594 | 5,097,078 | 7 / 7,925 |
+| suspension | 185 | 787,476 | 4,898,061 | 45 / 65,484 |
+| regexp | 122 | 1,185,043 | 4,137,011 | 39 / 17,793 |
+| super | 1,114 | 1,178,129 | 3,958,579 | 562 / 190,105 |
+| object method/accessor | 13 | 1,025,008 | 3,450,177 | 0 / 0 |
+| class | 2 | 1,008,980 | 3,392,657 | 1 / 150 |
+| binding register limit | 1 | 1,008,830 | 3,392,006 | 0 / 0 |
+| arrow | 2,802 | 691,851 | 2,881,013 | 2,021 / 244,280 |
+| parameter initializer | 617 | 640,130 | 2,529,643 | 254 / 83,285 |
+| delete | 84 | 132,726 | 592,649 | 20 / 6,448 |
+| for-in | 83 | 105,080 | 504,238 | 3 / 3,472 |
+| selection context | 290 | 56,057 | 165,976 | 290 / 56,057 |
+| rest parameter | 66 | 31,342 | 157,996 | 4 / 795 |
+| destructured parameter | 33 | 39,158 | 153,947 | 1 / 763 |
+| binary operator | 13 | 12,009 | 48,145 | 5 / 1,134 |
+| meta property | 6 | 2,553 | 11,842 | 0 / 0 |
 
 There are **no direct eval or with blockers** in this base.js input. Modern
 syntax inside children is charged to the children. The outer IIFE itself owns
@@ -1333,7 +1334,7 @@ A larger register table would not solve it. Binding storage must be separate
 from bounded temporary registers, and interpreted factories must share real
 Scope bindings with native descendants.
 
-Across eager functions, **941 own captured bindings** (8,079 bindings total);
+Across eager functions, **941 functions own captured bindings** (8,079 bindings total);
 they own **2,080,459 Wasm bytes** including the outer IIFE. This is an overlapping
 storage/closure dependency, not an additional independent savings category.
 Native-created interpreted leaves already read their ancestors’ Scope storage;
@@ -1355,3 +1356,16 @@ and native-created simple arrows. The outer IIFE remains a joint modern-syntax
 project, including classes and shared closure storage; ES5-only leaves cannot
 release it. Every coverage increase gets a fresh cold-load series and the
 actual remaining functions, code bytes and tier-up count.
+
+The next storage step removes the **binding register limit** blocker: functions
+with more than 512 function bindings use canonical-name Scope entries while
+expression temporaries retain the bounded table. Parameters initialize those
+entries directly from JSArgs; argument-observing functions no longer copy
+parameters into the table and clear them again. Scope creation and arguments
+creation have separate header flags, so a large function without arguments
+observations does not allocate an arguments object. The 660-binding exact-output
+regression covers both paths, missing arguments, mapped argument mutation and
+healing at threshold 2. All 300 library tests and the new fixture at inf/2 pass.
+This is storage groundwork: interpreted factories and stable captured layouts
+across those factories are still pending, and the outer IIFE stays eager for
+its remaining joint syntax bundle. It does not increase base.js coverage.
