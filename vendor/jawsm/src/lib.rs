@@ -3128,7 +3128,7 @@ impl WasmTranslator {
                         ObjectPatternElement::RestProperty { ident } => {
                             let offset = self.add_identifier(ident);
                             if let Some(var_type) = &var_type {
-                                result.extend([W::local_get("$scope"), W::I32Const(offset), W::local_get(&current_argument)]);
+                                result.extend([W::local_get("$scope"), self.module.data_address(offset), W::local_get(&current_argument)]);
                                 if let Some(excluded) = &object_exclusions {
                                     result.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::call("$fs_copy_object_rest")]);
                                 } else {
@@ -3138,7 +3138,7 @@ impl WasmTranslator {
                             } else {
                                 let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
                                 object_temporary_roots.push((reference.clone(), true));
-                                result.extend([W::local_get("$scope"), W::I32Const(offset), W::call("$fs_resolve_binding"), W::local_set(&reference), W::local_get(&current_argument)]);
+                                result.extend([W::local_get("$scope"), self.module.data_address(offset), W::call("$fs_resolve_binding"), W::local_set(&reference), W::local_get(&current_argument)]);
                                 if let Some(excluded) = &object_exclusions {
                                     result.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::call("$fs_copy_object_rest")]);
                                 } else {
@@ -3146,7 +3146,7 @@ impl WasmTranslator {
                                 }
                                 let value = self.current_function().add_local("$pattern_rest_value", WasmType::Anyref);
                                 object_temporary_roots.push((value.clone(), false));
-                                result.extend([W::local_set(&value), W::local_get(&reference), W::I32Const(offset), W::local_get(&value), W::call("$fs_put_binding_reference"), W::ref_null_any(), W::local_set(&value), W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference)]);
+                                result.extend([W::local_set(&value), W::local_get(&reference), self.module.data_address(offset), W::local_get(&value), W::call("$fs_put_binding_reference"), W::ref_null_any(), W::local_set(&value), W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference)]);
                             }
                             continue;
                         }
@@ -3190,7 +3190,7 @@ impl WasmTranslator {
                             match name {
                                 PropertyName::Literal(sym) => {
                                     let offset = compiler.add_symbol(sym.to_owned());
-                                    vec![W::local_get(&current_argument), W::I32Const(offset), W::call("$get_property_value")]
+                                    vec![W::local_get(&current_argument), compiler.module.data_address(offset), W::call("$get_property_value")]
                             }
                                 PropertyName::Computed(expression) => vec![W::local_get(&current_argument), ..compiler.translate_expression(expression, true), W::call("$ToPropertyKey"), W::call("$get_property_or_array_value")],
                         }
@@ -3220,7 +3220,7 @@ impl WasmTranslator {
                                 let value = self.current_function().add_local("$pattern_assigned_value", WasmType::Anyref);
                                 object_temporary_roots.push((reference.clone(), true));
                                 object_temporary_roots.push((value.clone(), false));
-                                result.extend(vec![..key_expr, W::local_set(key), W::local_get("$scope"), W::I32Const(var_name_offset),
+                                result.extend(vec![..key_expr, W::local_set(key), W::local_get("$scope"), self.module.data_address(var_name_offset),
                                     W::call("$fs_resolve_binding"), W::local_set(&reference), W::local_get(&current_argument), W::local_get(key)]);
                                 if let Some(excluded) = &object_exclusions {
                                     result.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::I32Const(slot), W::call("$fs_destructure_get_property")]);
@@ -3230,7 +3230,7 @@ impl WasmTranslator {
                                 result.push(W::local_set(&value));
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                                 let selected = self.translate_pattern_default(vec![W::local_get(&value)], default_init.as_ref(), Some(&inferred_name));
-                                result.extend(vec![..selected, W::local_set(&value), W::local_get(&reference), W::I32Const(var_name_offset), W::local_get(&value), W::call("$fs_put_binding_reference"),
+                                result.extend(vec![..selected, W::local_set(&value), W::local_get(&reference), self.module.data_address(var_name_offset), W::local_get(&value), W::call("$fs_put_binding_reference"),
                                     W::ref_null_any(), W::local_set(&value), W::ref_null_any(), W::local_set(key), W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference)]);
                                 continue;
                             }
@@ -3238,7 +3238,7 @@ impl WasmTranslator {
                                 let value = match name {
                                     PropertyName::Literal(sym) => {
                                         let offset = self.add_symbol(sym.to_owned());
-                                        vec![W::local_get(&current_argument), W::I32Const(offset),
+                                        vec![W::local_get(&current_argument), self.module.data_address(offset),
                                             W::call("$get_property_value")]
                                     }
                                     PropertyName::Computed(expression) => vec![
@@ -3249,7 +3249,7 @@ impl WasmTranslator {
                                 };
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                                 let value = self.translate_pattern_default(value, default_init.as_ref(), Some(&inferred_name));
-                                result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
+                                result.extend([W::local_get("$scope"), self.module.data_address(var_name_offset)]);
                                 result.extend(value);
                                 if let Some(var_type) = &var_type {
                                     result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
@@ -3262,7 +3262,7 @@ impl WasmTranslator {
                                 let value = make_value(self, name);
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                                 let value = self.translate_pattern_default(value, Some(init), Some(&inferred_name));
-                                result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
+                                result.extend([W::local_get("$scope"), self.module.data_address(var_name_offset)]);
                                 result.extend(value);
                                 if let Some(var_type) = &var_type {
                                     result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
@@ -3272,7 +3272,7 @@ impl WasmTranslator {
                             } else {
                                 let var_type_index = var_type.as_ref().map_or(-1, |kind| kind.to_i32());
                                 let value = make_value(self, name);
-                                result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
+                                result.extend([W::local_get("$scope"), self.module.data_address(var_name_offset)]);
                                 result.extend(value);
                                 if var_type_index == -1 {
                                     result.push(W::call("$assign_variable"));
@@ -3383,10 +3383,10 @@ impl WasmTranslator {
                             bindings.extend(selected);
                             bindings.push(W::local_set(&value));
                             if let Some(var_type) = &var_type {
-                                bindings.extend([W::local_get("$scope"), W::I32Const(offset), W::local_get(&value),
+                                bindings.extend([W::local_get("$scope"), self.module.data_address(offset), W::local_get(&value),
                                     W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
                             } else {
-                                bindings.extend([W::local_get(reference.as_ref().unwrap()), W::I32Const(offset),
+                                bindings.extend([W::local_get(reference.as_ref().unwrap()), self.module.data_address(offset),
                                     W::local_get(&value), W::call("$fs_put_binding_reference")]);
                             }
                         }
@@ -3452,10 +3452,10 @@ impl WasmTranslator {
                                     bindings.extend(consume);
                                     bindings.push(W::local_set(&value));
                                     if let Some(var_type) = &var_type {
-                                        bindings.extend([W::local_get("$scope"), W::I32Const(offset), W::local_get(&value),
+                                        bindings.extend([W::local_get("$scope"), self.module.data_address(offset), W::local_get(&value),
                                             W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
                                     } else {
-                                        bindings.extend([W::local_get(reference.as_ref().unwrap()), W::I32Const(offset),
+                                        bindings.extend([W::local_get(reference.as_ref().unwrap()), self.module.data_address(offset),
                                             W::local_get(&value), W::call("$fs_put_binding_reference")]);
                                     }
                                 }
@@ -4769,8 +4769,8 @@ impl WasmTranslator {
                         let message_data = self.insert_data_string(&message);
                         let offset = self.insert_data_string("SyntaxError").0;
                         instructions.append(&mut vec![
-                            W::I32Const(offset),
-                            W::I32Const(message_data.0),
+                            self.module.data_address(offset),
+                            self.module.data_address(message_data.0),
                             W::I32Const(message_data.1),
                             W::call("$new_static_string"),
                             W::call("$convert_static_string_to_string"),
@@ -5601,7 +5601,7 @@ impl WasmTranslator {
                                 ..self.derived_this_value(),
                                 W::local_set(&receiver),
                                 W::call("$get_super"),
-                                W::I32Const(offset),
+                                self.module.data_address(offset),
                                 W::local_get(&receiver),
                                 ..assign_instructions,
                                 W::call("$fs_set_named_super_property"),
@@ -7187,7 +7187,7 @@ impl WasmTranslator {
                     }
                     let (offset, length) = self.insert_data(&s);
                     result.append(&mut vec![
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::I32Const(length),
                         W::call("$new_static_string"),
                     ]);
@@ -9481,7 +9481,7 @@ impl WasmTranslator {
                 let offset = self.add_identifier(identifier);
                 vec![
                     W::local_get("$scope"),
-                    W::I32Const(offset),
+                    self.module.data_address(offset),
                     W::local_get(&current),
                     W::call("$assign_variable"),
                 ]
@@ -9504,7 +9504,7 @@ impl WasmTranslator {
                     let (offset, _) = self.insert_data_string(&s);
                     vec![
                         W::local_get("$scope"),
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&current),
                         W::i32_const(VarType::Var.to_i32()),
                         W::call("$declare_variable"),
@@ -9523,7 +9523,7 @@ impl WasmTranslator {
                     let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&current),
                         W::i32_const(VarType::Let.to_i32()),
                         W::call("$declare_variable"),
@@ -9542,7 +9542,7 @@ impl WasmTranslator {
                     let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&current),
                         W::i32_const(VarType::Const.to_i32()),
                         W::call("$declare_variable"),
@@ -9822,7 +9822,7 @@ impl WasmTranslator {
                 let offset = self.add_identifier(identifier);
                 vec![
                     W::local_get("$scope"),
-                    W::I32Const(offset),
+                    self.module.data_address(offset),
                     W::local_get(&current),
                     W::call("$assign_variable"),
                 ]
@@ -9845,7 +9845,7 @@ impl WasmTranslator {
                     let (offset, _) = self.insert_data_string(&s);
                     vec![
                         W::local_get("$scope"),
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&current),
                         W::i32_const(VarType::Var.to_i32()),
                         W::call("$declare_variable"),
@@ -9864,7 +9864,7 @@ impl WasmTranslator {
                     let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&current),
                         W::i32_const(VarType::Let.to_i32()),
                         W::call("$declare_variable"),
@@ -9883,7 +9883,7 @@ impl WasmTranslator {
                     let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
-                        W::I32Const(offset),
+                        self.module.data_address(offset),
                         W::local_get(&current),
                         W::i32_const(VarType::Const.to_i32()),
                         W::call("$declare_variable"),

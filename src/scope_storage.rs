@@ -10,7 +10,7 @@ use tarnik_ast::{
 const PREFIX: &str = "$fs_binding_metadata_";
 
 pub(crate) fn reference(module: &mut WatModule, key: i32, flags: i32) -> InstructionsList {
-    if module.unit_data_base.is_some_and(|base|key>=0 && key as usize>=base) {
+    if module.unit_data_base.is_some_and(|base|key>=0 && key as usize>=base && (key as usize)<module.data_offset) {
         let name=format!("{PREFIX}{key}_{flags}");
         if !module.globals.contains_key(&name) {
             let _=module.data_address(key);

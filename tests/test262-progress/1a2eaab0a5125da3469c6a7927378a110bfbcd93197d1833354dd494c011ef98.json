@@ -1,0 +1,27 @@
+{
+  "id": "1a2eaab0a5125da3469c6a7927378a110bfbcd93197d1833354dd494c011ef98",
+  "label": "independent-units-shipping-sample",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-04T05:03:26.814638+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/independent-test262-shipping-final",
+  "binary_sha256": "508a1b7dd2fd28ca4ec0ff00b33c627aad53d588e2125056ff80fd810130214f",
+  "result_integrity": "sha256",
+  "files": 302,
+  "variants": 559,
+  "statuses": {
+    "pass": 559
+  },
+  "positive": {
+    "pass": 387
+  },
+  "files_all_variants_pass": 302
+}
