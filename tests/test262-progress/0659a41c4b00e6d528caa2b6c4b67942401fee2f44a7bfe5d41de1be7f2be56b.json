@@ -1,0 +1,31 @@
+{
+  "id": "0659a41c4b00e6d528caa2b6c4b67942401fee2f44a7bfe5d41de1be7f2be56b",
+  "label": "tier0 spike opt-in tooling; shipping stratified sample; no tier threshold",
+  "reference_only": false,
+  "source_revision": "822b645373453b7433f6a208d6bfb23eb97e65fe",
+  "recorded_utc": "2026-11-04T15:02:06.606850+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "5ce681f1a48be8c501baeab7bb00446f3be9289e8e0dfee18db49c5fea0235ed",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/tier0/test262-optimized",
+  "binary_sha256": "a7dc93340d64f4cf6a856c55c54fb243b843d43ab2b950d7eaf952e38f9361be",
+  "result_integrity": "sha256",
+  "files": 1117,
+  "variants": 2072,
+  "statuses": {
+    "pass": 2069,
+    "runtime-failure": 1,
+    "timeout": 2
+  },
+  "positive": {
+    "pass": 1473,
+    "runtime-failure": 1,
+    "timeout": 2
+  },
+  "files_all_variants_pass": 1115
+}

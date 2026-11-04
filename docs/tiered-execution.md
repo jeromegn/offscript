@@ -1,0 +1,827 @@
+# Tiered execution: an interpreter tier, and the runtime's fast paths
+
+Status: design with opt-in phase-0 measurement tools; the dispatch stop criteria
+were exceeded (see "Phase 0 results"). No shipping interpreter tier is implemented. The note asks what
+would make compiling JavaScript 5-10x faster, and what would bring run time
+to V8 jitless (2.6x fewer instructions today). Its answer is that both
+problems come from one property of the design: every function is compiled
+the same way, ahead of its first run. The system can neither skip code that
+never runs nor afford to specialize code that runs hot. The first part
+proposes a bytecode interpreter inside the precompiled runtime as tier 0,
+with today's compiler as tier 1 for hot functions. The second part lists the
+runtime changes that V8 jitless's speed depends on and that Ferroscript
+lacks. V8 jitless is an interpreter, yet it runs the benchmark suite in 2.6x
+fewer instructions than Ferroscript's compiled code.
+
+Measurements: trunk `7ef9b3a1`, release build
+(`/data/ferro-agents/trunk/target/release/ferroscript`), Ryzen 9 7950X
+shared with other agents (load 7-23), one pinned CPU,
+`FERROSCRIPT_COMPILER_THREADS=1`. Node v24.21.0 `--jitless` is the V8
+reference (the scoreboard used v26). Instructions are `perf stat -e
+instructions:u` and are the primary metric. Times are single runs on a
+loaded host and only indicative.
+
+## Where compile time goes
+
+From source to code that can run, one CPU:
+
+| Script | Ferroscript | V8 bytecode (`--jitless`, `new vm.Script`) |
+| --- | --- | --- |
+| `dom-shim.js` + `base.js` (2.67 MB; V8: `base.js` alone) | our compile 7.25 s (53.9 G instructions, 560 MiB peak) to 11.85 MB of Wasm, then Wasmtime ~10.9 s (quick tier, no fuel) to 56.8 MB of native code: **~18 s, 158 G instructions** | **161 ms** with every function compiled (`--no-lazy`), 8.2 MB of code cache; 50 ms lazily |
+| `spf.js` (38 KB) | our compile 0.07 s (0.8 G) to 198 KB of Wasm, Wasmtime ~0.2 s (1.9-2.4 G) to 0.89-0.97 MB of native code | **3.4 ms** (`--no-lazy`), 119 KB |
+
+Each byte of JavaScript becomes 4.4-5.2 bytes of Wasm and 21-25 bytes of
+native code. V8's code cache is about 3 bytes per source byte.
+
+Our compile of `base.js` by phase: parse 0.59 s, lower 0.51 s, passes
+3.16 s (numeric locals 1.29, lexical locals and bindings 0.85, generators
+0.30, scalar call arguments 0.21), names, sources and tables 0.91 s, encode
+0.94 s, the rest under 0.2 s each. No phase dominates. That is why work on
+single passes (borrowing cursors, interned names, hashing) gains 10-15% per
+step.
+
+What the existing notes already establish:
+
+- **Most of the compiled code never runs.** 173 of 14,513 function bodies of
+  `base.js` run during the page load (1.2%). Functions that never run make
+  up at least 74% of the Wasm bytes and 75.7% of Wasmtime's compile time
+  (docs/compile-time.md, "Cold code").
+- **The Wasm is expensive to compile per operator.** It costs 2.1x
+  SpiderMonkey's Wasm per operator and yields 2.6x the native code. 13.9% of
+  the operators are calls, 96% of them to runtime imports. Each one spills
+  and reloads the GC references live across it, and saves and reloads fuel.
+- **Improving the current pipeline has a ceiling.** Measured or estimated
+  per item:
+  - No fuel: -20% of Wasmtime's instructions.
+  - One adapter per arity instead of 14,068 per-function adapters: -14%.
+  - The single-pass register allocator: -29%, but Wasmtime does not support
+    it for untrusted code.
+  - Lazy compilation: first visit to `base.js` 21.7 s → 12.3 s.
+  - Our own compile: per-function parallelism gives at most 2.9x on 8 cores
+    (Amdahl, docs/compile-time.md), and only on its ~40% share.
+
+  Together these come to roughly 2-3x, not 5-10x, because Cranelift still
+  compiles every function that might run.
+
+## Where run time goes
+
+`bench/objects/op-costs.py` runs one operation in a loop, in Ferroscript
+(cached unit) and in V8 jitless. Results are instructions per operation,
+with the empty loop subtracted:
+
+| Operation | Ferroscript | V8 jitless | ratio |
+| --- | ---: | ---: | ---: |
+| empty loop iteration (not subtracted) | 32 | 130 | 0.25 |
+| direct call `f(t)` | 61 | 194 | 0.31 |
+| call of a closure-captured function | 136 | 211 | 0.65 |
+| method call `o.m(t)` | 222 | 242 | 0.92 |
+| `o.x + 1` on a boxed double | 149 | 166 | 0.90 |
+| array element read | 143 | 127 | 1.13 |
+| literal `{x: t}` (with GC) | 1,441 | 1,286 | 1.12 |
+| own read `o.x`, local `o` | 83 | 53 | 1.58 |
+| own read, closure-captured `const o` | 99 | 82 | 1.20 |
+| own read, top-level `var o` | 114 | 72 | 1.58 |
+| own read, top-level `const o` | 255 | 82 | **3.09** |
+| four-shape read `objs[i & 3].x` | 318 | 204 | 1.56 |
+| write `o.x = t` | 187 | 83 | 2.27 |
+| inherited read (class method) | 220 | 82 | 2.67 |
+| string `===` | 196 | 98 | 2.01 |
+| `('a' + i).length` | 1,635 | 582 | 2.81 |
+| `Map.get` with a built string key | 2,571 | 802 | 3.21 |
+
+The compiled code (loops, locals, direct calls) costs a quarter to a third
+of what V8's interpreter spends on it. Every operation that enters the
+runtime costs 1.2-3.2x V8's handler. The scoreboard agrees
+(bench/RESULTS.md, `868ae6ff`): compiled JavaScript is 4.7% of real code's
+cycles. Shares of real-code cycles, each with Ferroscript's instruction
+ratio to the best reference:
+
+| Family | Share of cycles | Instruction ratio |
+| --- | ---: | ---: |
+| property access | 33.5% | 1.88x |
+| call dispatch | 21.7% | 1.68x |
+| GC | 11.8% | 2.17x (copying collector, before the generational default) |
+| numbers | 11.6% | 1.73x |
+| RegExp | 8.1% | 5.25x |
+
+Two consequences follow:
+
+1. **Compiling buys little for cold code.** For code that runs once or a few
+   times, nearly all its cost is in runtime helpers whatever calls them. An
+   interpreter calling the same helpers would pay its dispatch overhead on
+   top of them, a cost V8 jitless shows to be affordable. Compiling that code
+   costs about 20 native bytes per source byte and several milliseconds per
+   kilobyte.
+2. **Run-time parity is a runtime problem.** Better code generation cannot
+   close it, because the generated code is already the cheap part.
+
+## Part 1: tier 0, a bytecode interpreter in the runtime
+
+### Shape
+
+- **Bytecode compiler (Rust, in the compiler).** It parses, runs scope
+  analysis, and emits register bytecode in one pass over each function, with
+  no Wasm and no Cranelift.
+- **Interpreter (Wasm, in the runtime module).** The runtime is compiled
+  once at full optimization and cached, as today. Its handlers call the same
+  runtime functions that compiled units import: `fs_read_named_property_at`,
+  `set_property_value_at`, the `fs_call_scalar*` frontends, the arithmetic
+  helpers, `fs_new_function_at` and so on. The handlers sit in the same
+  module as those helpers, so Wasmtime's module-wide inliner can inline the
+  small ones into them. Unit code cannot do that today, because it reaches
+  every helper through an import.
+- **Tier 1 is today's compiler.** It runs per function and is triggered by a
+  counter instead of by being next in the script. Its native code is cached
+  as lazy batches and units are today.
+
+Tier 0 runs only user code. Built-ins stay compiled runtime functions and
+are called the same way from both tiers.
+
+### Why this fits the existing design
+
+Most of the mechanism that tier 0 needs already exists for lazy compilation
+(src/lazy.rs, docs/lazy-compilation.md):
+
+- **A function body can change after its closure exists.** `Function.func`
+  is mutable, and a lazy stub (`fs_lazy_enter`) points the closure being
+  called at its compiled body and marks it plain. An interpreted function is
+  a closure whose `func` is the interpreter's entry. Tier-up heals the
+  closure as a lazy stub does.
+- **Inner functions resolve free names through Scope storage.** The binding
+  optimizer keeps a deferred function's free names in `Scope` slots and
+  records where each resolves, so the batch compiles against the layout the
+  rest of the program uses. Tier 1 compiling one hot function against Scope
+  layouts that tier 0 defined is the same problem. `units::Runtime::
+  compile_lazy` is most of tier 1's entry point.
+- **Functions can carry a descriptor.** A source-defined function's
+  `Function.source` can hold the address of its descriptor in linear memory
+  (`fs_function_with_site`, bit 4 of `strict`). Every interpreted function
+  would have one. The descriptor gains the bytecode's offset,
+  register count, handler table, the tier-up counter and the tier-1 entry
+  once compiled.
+- **Inline caches live in linear memory.** Read sites get 24-byte cells
+  (`lookups::read_sites`), and the `_at` helpers take a cell address. A
+  bytecode operand can carry the same cell address. Tier 0 then warms the
+  caches, and tier 1 can reuse the site's cell and read its feedback.
+- **Fallback by function.** Lazy selection already classifies functions it
+  cannot defer: direct `eval`, `with`, `super`, private names of an
+  enclosing class, `new.target` in arrows. Tier 0 can begin with a subset
+  of the language and compile everything else eagerly through tier 1,
+  growing its coverage without a flag day.
+
+### Bytecode
+
+- **Format.** An accumulator plus registers (Ignition's shape: operands are
+  few, so bytecode is small and emission is fast). One-byte opcodes with
+  variable-width operands (a wide prefix). Stored in linear memory, so
+  dispatch reads are plain loads under guard pages, not GC array accesses.
+- **Operands.** Registers; constant-pool indices (a GC array per script for
+  strings, boxed numbers and templates); runtime name keys (the module-data
+  offsets the helpers already take); site cell addresses; jump offsets.
+- **Per function.** A parameter count, a register count, Scope layout and
+  depth, a handler table (pc range → handler pc, for `try`/`catch`/
+  `finally`), and a source position table for `Error.stack` and
+  `FERROSCRIPT_PERF_MAP`.
+- **Bindings.** A binding that is not captured, not reachable by direct
+  `eval` or `with`, and not in TDZ-checked shared storage is a register.
+  Captured bindings are Scope slots, with the same rule and layout
+  bookkeeping that compiled code uses (`bindings.rs`, environments).
+
+### Interpreter
+
+- **State:** `pc` (i32), `acc` (anyref), and a frame. Registers live in one
+  store-wide register stack (`[mut anyref]`, grown by doubling) with a frame
+  pointer, so a call allocates nothing. Frames that must outlive the call
+  (generators, async functions, mapped `arguments`) copy their register
+  window into a heap array when they suspend, and back when they resume.
+- **Dispatch:** the spike compares two forms (below):
+  - one function with `loop` and `br_table`, its handlers inline;
+  - tail-call threading, where each handler is a function ending in
+    `return_call_indirect` through an opcode table. Wasmtime supports tail
+    calls, and the runtime already uses them.
+
+  V8's handlers end in an indirect jump, which Wasm does not have.
+- **Calls:** a call site passes its arguments in registers to the existing
+  scalar frontends, so an interpreted caller of a compiled callee looks like
+  compiled code. An interpreted callee's generic and scalar entries are the
+  interpreter's (`fs_interp_entry`), which finds the bytecode through
+  `Function.source`. JavaScript calls between tiers therefore need no
+  protocol of their own.
+- **Exceptions:** each interpreted frame runs its dispatch loop inside a
+  `try_table` that catches `$JSException`. It looks up the handler table by
+  `pc`, and either continues at the handler with the exception in `acc` or
+  rethrows. `GeneratorReturn` and the iterator-closing rules follow the
+  existing lowering's semantics.
+- **Generators and async functions:** a suspension saves `pc` and the
+  register window in the generator object and returns. They need no
+  state-machine transform (the "generators, async, await" pass is 0.30 s
+  of `base.js` today).
+- **Budgets:** the interpreter counts back-edges and calls itself, so
+  interpreted code can be budgeted without Wasmtime fuel. Fuel is an
+  engine-wide setting, so this bears on part 2's fuel question.
+
+### Tier-up
+
+- **Counters.** A function's counter grows on entry and on loop back-edges,
+  weighted. At a threshold it asks the host to compile the function:
+  - The CLI compiles it at once, in a batch like `compile_lazy`.
+  - Bowser compiles in the background; the interpreter keeps running.
+- **Installation.** The descriptor receives the tier-1 entry. The next call
+  through `fs_interp_entry` finds it, tail-calls it and heals the closure
+  being called. Closures created afterwards get the compiled code directly.
+- **Controls:** `FERROSCRIPT_TIER_THRESHOLD`:
+  - `0`: compile before the first run, which is today's behaviour;
+  - `inf`: tier 0 only;
+  - a small number such as `2`: stresses tier changes in the middle of a
+    test.
+
+  An environment variable lets Test262 run every mode without changing the
+  runner, adapter or gates (AGENTS.md).
+- **No on-stack replacement in the first version.** A function in a long
+  loop finishes in tier 0. The native cache's profile (`EagerProfile`:
+  functions a profile says ran at load stay eager) can be extended so that a
+  later visit compiles, or maps from the cache, the functions that were hot.
+  Whether real pages need on-stack replacement is a measurement for phase 3.
+- **Feedback for tier 1.** Tier 1 gains inline fast paths on monomorphic
+  sites (part 2, R4). It reads the site cells tier 0 warmed. A failed guard
+  calls the generic helper, so no deoptimization is ever needed.
+
+### What it changes
+
+These are estimates to be checked by the spike and the phases:
+
+| | Today (measured) | With tier 0 (estimate) |
+| --- | --- | --- |
+| `base.js`, source to first statement | ~18 s, 158 G instructions | parse 0.59 s (boa) plus bytecode emission (V8's whole eager compile is 0.16 s): **under 1 s, ~20x** |
+| `spf.js` | 0.25-0.36 s | parse 8 ms plus emission: ~10-20 ms |
+| Native code compiled at load | all of it (57 MB for `base.js`) | none; tier 1 compiles hot functions in the background |
+| Compile peak memory (`base.js`) | 560 MiB | about the parse's (239 MiB resident after boa's parse today) plus bytecode; less if the AST is dropped per function |
+| Tier 1's total work | every function | functions that get hot: under the 25% of today's work that runs at all |
+| Hot code, steady state | today's | tier 1 code against fixed Scope layouts: lazy mode measured +2.2% instructions (Zoo +5.5%, `micro-global-vars` +47%, not yet explained) |
+| `eval`, `new Function`, inline scripts | compiled at run time (`tooling-uglify` spends run time in `regalloc2`) | interpreted at once; compiled only if hot |
+
+Other effects:
+
+- For Bowser, a realm no longer needs every external script cached to run on
+  Ferroscript (docs/lazy-compilation.md, "Deployment model"). An uncached
+  script starts in tier 0 in the same realm. Whether first visits keep
+  running on QuickJS becomes Bowser's choice rather than a requirement.
+- Tier 0's speed is unknown until the spike. Bowser runs first visits on
+  QuickJS today, so QuickJS-NG's per-operation cost is an acceptable floor;
+  the target is within 1.5x of V8 jitless on the table above.
+
+### Risks
+
+- **A second engine.** Tier 0 and tier 1 must agree on every semantic
+  detail. Because both call the same runtime helpers, divergence is limited
+  to control flow, bindings and the call frame. Mitigations:
+  - run Test262 and `tests/js` with the threshold at `0`, `inf` and `2`;
+  - compare the benchmark digests in all three modes;
+  - add a differential fuzzer that runs each Test262 case with tiering
+    forced at random calls.
+- **Dispatch cost in Wasm.** There is no computed goto, `br_table` costs a
+  bounds check and a table load, and Cranelift's code for a large loop with
+  hundreds of targets is unknown. The spike measures it first.
+- **Number boxes.** Registers are `anyref`, so every number above 255 in a
+  register is a heap box. Code that stays in tier 0 allocates more than its
+  compiled form, which proves Numbers and keeps them in `f64` locals. Small
+  integers in `i31` (part 2, R3) would remove most of these boxes.
+- **Run-once loops.** A long loop in a function that runs once stays in
+  tier 0 until on-stack replacement exists.
+- **`try_table` per interpreted frame.** Values live into the handler stay in
+  stack slots, and the frame entry may cost a little. Measured in the spike.
+- **Gates.** `scripts/perf-gate.py` measures whole-module compiles and Zoo
+  scores. Tier 0 stays opt-in (`run --tiered`) until the user decides how the
+  gate should count a tiered compile. Its Zoo score is unaffected, since
+  forced tier 1 is today's code.
+
+## Part 2: the runtime's fast paths
+
+Since compiled JavaScript is under 5% of the cycles, closing the 2.6x gap to
+V8 jitless means changing the runtime functions and the rules they rely on.
+In expected order of benefit per unit of work:
+
+- **R1. Fuel (Bowser's decision).**
+  - Fuel adds 34-64% to run-time instructions at full optimization, and
+    41-120% over full optimization at Bowser's quick tier with fuel. It is
+    20% of Wasmtime's compile and 18% of the native code
+    (docs/compile-time.md). Epoch interruption alone is about 3% of the
+    code.
+  - The scoreboard ran without fuel, so Bowser's own gap to V8 jitless is
+    wider than 2.6x.
+  - Tier 0 counts its own work, so Bowser could turn Wasmtime fuel off (an
+    engine-wide setting): budgets from the interpreter's counts, and epochs
+    for compiled code.
+- **R2. Shapes that keep objects fast.** These objects become dictionaries
+  today (docs/object-model.md, "Cliffs"):
+  - every `F.prototype` (its `constructor` is non-enumerable);
+  - accessors;
+  - `freeze` and `seal`;
+  - `delete`;
+  - more than 64 keys;
+  - a full shape table.
+
+  Own reads also validate a cached slot by comparing the key (six dependent
+  loads), with no check of the shape's identity. V8 keeps attributes and
+  accessors in the hidden class and keeps prototypes in fast mode. Proposed:
+  - shapes that carry attributes and accessor slots;
+  - prototypes that stay compact;
+  - inline caches that compare shape identity;
+  - prototype validity cells, so an inherited read checks the receiver's
+    shape and a cell instead of walking the chain;
+  - four-entry polymorphic caches, with a megamorphic cache behind them.
+
+  Evidence:
+  - inherited read 2.67x and write 2.27x V8 jitless;
+  - property access 33.5% of real code at 1.88x;
+  - `app-objects` 7.27x and `tooling-source-map` 3.70x, both
+    `propertymap_get`.
+- **R3. Small integers as `i31`.** Every Number outside 0-255 is a 32-byte
+  heap box. V8's Smis never allocate.
+  - Numbers (11.6%) and GC (11.8%) together are a quarter of real code's
+    cycles.
+  - docs/boxed-numbers.md (option C) rates this the costliest change: `i31`
+    already encodes booleans, `null` and private markers, so Numbers need a
+    tag, behind one `is_number` abstraction introduced first.
+  - It also makes tier 0's registers mostly allocation-free.
+- **R4. Inline fast paths in tier-1 code.** A monomorphic own read costs 83
+  instructions as a call (V8: 53). Inlined, it would be a shape compare and a
+  load. Inlining every site would grow code and compile time, which is
+  affordable only when tier 1 compiles hot functions alone. This is where
+  tiering pays on the run-time side.
+- **R5. Top-level `const` and `let` reads.** A read costs about 140
+  instructions more than the same read of a top-level `var`, and about 155
+  more than a closure-captured `const`. This is a small, contained fix.
+  Bundled code reads its top level through closures, so the effect on real
+  code needs measuring before it is ranked higher.
+- **R6. Strings, `Map` with string keys, RegExp.**
+  - Concatenation is 2.81x V8 and `Map.get` 3.21x.
+  - RegExp is 5.25x on 8.1% of real code. It has its own lane.
+
+The scoreboard's effects table (bench/RESULTS.md, "Ranked remaining
+losses") puts the instructions recoverable by matching the best reference in
+every family at 31% (its weighted column), or 44% from real code's shares
+alone: 1.4-1.8x. The rest of the 2.6x is in host code, Wasmtime's runtime
+and families the table does not attribute (25% of `tooling-acorn`'s samples
+are outside Wasm). So parity needs R2, R3 and R4 together, plus R1 for
+Bowser. No single change gets there.
+
+## Plan
+
+### Phase 0: spike (go/no-go)
+
+Three questions, each with a number that stops the project if missed:
+
+1. **Dispatch and handlers.** Add about 20 opcodes to the runtime:
+   - registers, constants, compare-and-jump, return;
+   - named get and set through the `_at` helpers, with cells;
+   - add through the existing helper;
+   - calls through `fs_call_scalar*`.
+
+   Run hand-assembled bytecode for the `op-costs.py` cases (no bytecode
+   compiler is needed yet), in both dispatch forms. **Stop** if dispatch
+   costs more than 15 instructions per operation, or if `read_own` and
+   `call_method` cost more than 1.5x V8 jitless.
+2. **Bytecode compiler throughput.** Scope analysis and emission for all of
+   `base.js`, with unsupported constructs emitted as a placeholder
+   operation. Measure milliseconds against parse time, with boa and with
+   oxc's parser (tsrs, the TypeScript frontend, already comes from the oxc
+   project). **Stop** if
+   emission takes more than half the parse time, about 0.3 s for `base.js`.
+3. **Two tiers in one program.** Interpreted and compiled functions calling
+   each other both ways, shared Scope layouts, healing through the
+   descriptor, and exceptions crossing tiers. Add `tests/js` cases, plus
+   Test262's `language/expressions` and `language/statements` cases that
+   the subset covers, at threshold `inf` and `2`.
+
+### Phase 1: tier 0 for the ES5 core
+
+Bindings, objects, arrays, calls, closures, control flow, exceptions,
+`arguments`. Everything else is compiled eagerly through tier 1, as lazy
+selection does now. Opt-in with `run --tiered`. Measured:
+- source to first statement on the YouTube page and Octane;
+- cached and first visits (`bench.py page`);
+- Test262 at the three thresholds.
+
+### Phase 2: coverage
+
+Classes, destructuring, spread, template literals, then generators, async
+functions and async generators (with heap frames), then `with` and direct
+`eval`. Interpret `eval` and `new Function` code.
+
+### Phase 3: tiering policy
+
+- Thresholds, and background compiles in Bowser's worker.
+- Native cache entries per hot function.
+- Profile-guided eager compiles.
+- A decision on on-stack replacement, from measurements of time spent in
+  long loops in tier 0.
+
+### Alongside
+
+- R1 is a decision, not engineering.
+- R2 and R3 are independent of tier 0 and benefit both tiers. They belong to
+  the object-model and number lanes.
+- R4 waits for phase 3, since it needs tier 1 to compile only hot code.
+
+## What this means for current work
+
+If tier 0 goes ahead, tier 1 compiles a fraction of today's code and does
+so off the critical path. Making compile passes faster then matters less,
+and the run-time work in part 2 matters more. Items still worth doing for
+tier 1's background cost are shared per-arity adapters, fuel, and
+per-function parallelism.
+
+## Decisions for the user
+
+- Run phase 0?
+- Bowser: run first visits and uncached scripts on tier 0 instead of
+  QuickJS (once tier 0 is complete enough)?
+- Fuel in Bowser: epochs for tier 1, interpreter counting for tier 0?
+- The perf gate's compile metric for a tiered mode.
+- The parser for tier 0: boa (0.59 s of `base.js`) or oxc.
+
+## Reproducing
+
+```sh
+F=/data/ferro-agents/trunk/target/release/ferroscript
+bench/objects/op-costs.py --ferro $F
+# compile phases, one CPU (DOM shim + base.js as the benchmark lane assembles it)
+cat /data/ferro-agents/bench/youtube/dom-shim.js /data/ferro-agents/bench/youtube/base.js > base-page.js
+FERROSCRIPT_COMPILER_THREADS=1 FERROSCRIPT_TIMINGS=1 perf stat -e instructions:u \
+  taskset -c 6 $F compile base-page.js --link runtime -o base.wasm
+# compile and Wasmtime's quick tier, from a cache holding only the runtime
+FERROSCRIPT_QUICK_UNITS=1 RAYON_NUM_THREADS=1 FERROSCRIPT_COMPILER_THREADS=1 FERROSCRIPT_TIMINGS=1 \
+  perf stat -e instructions:u taskset -c 6 $F run base-page.js
+# V8's bytecode compile: vm.Script on the file's text, with and without --no-lazy
+node --jitless --no-lazy -e "const t=require('fs').readFileSync(process.argv[1],'utf8');let a=process.hrtime.bigint();new (require('vm').Script)(t);console.log(Number(process.hrtime.bigint()-a)/1e6,'ms')" /data/ferro-agents/bench/youtube/base.js
+```
+
+## Phase 0 results (2026-11-04)
+
+**No-go for phase 1 under the stated criteria.** Both dispatch forms exceed
+15 instructions/op, and even the best measured own read exceeds 1.5x V8
+jitless. The stop is a performance result, not a claim that two tiers cannot
+share the heap. The threshold-driven integration experiment remains undone.
+Only opt-in measurement tools are mergeable from this spike.
+
+### Configuration and scope of evidence
+
+Base and merge target: `0dccf5f486fa35b725b3d78432f92c358298d1d5`.
+`git merge test262/trunk` was already up to date. Release probes, vendored
+Wasmtime 50/Cranelift, generational GC, full runtime optimization/inlining,
+no fuel, epochs enabled unless explicitly stated. Primary measurements use
+`perf stat -e instructions:u`, three samples. The interpreter's acknowledged
+perf FIFO window includes only the warmed guest entry; compilation,
+instantiation, runtime startup, fixture creation, cache warming, result checks
+and printing are outside it. Subtract the zero-entry count, then subtract
+that interpreter's empty loop. No-op dispatch divides eight extra dispatched
+no-ops per iteration by eight. The empty loop itself dispatches the fused
+integer back-edge opcode; these are not eight JS-level empty loops.
+
+CPUs 12/13 for the original operation/frontend measurements; controlled
+follow-up probes use 14/15 to leave 12/13 to the Zoo gate. This host is shared;
+instructions are primary, wall times indicative. Node 26.13.0 `--jitless` is
+the V8 reference. QuickJS uses the existing `scripts/bench.py` `qjs-wasm`
+setup and a release `qjs-wasm-host`, no fuel. Its Wasm is copied to a private
+temporary directory before warming its native cache; shared tools are never
+modified. Source identities, raw counts, repeats and artifact sizes are in
+[tier0-measurements.json](tier0-measurements.json).
+
+The twenty handlers live beside the **real runtime helpers**, inserted into
+the final WAT of an example artifact. They are not mock Rust/host handlers.
+`bench/tier0/dispatch.py` generates the same handlers as either one
+`loop`/`br_table` function or twenty functions ending in
+`return_call_indirect`. Instructions are fixed sixteen-byte records in
+linear memory, with register/name/site operands loaded at runtime. This
+isolates dispatch before pursuing the proposed compact encoding. Each named
+operation has a private 24-byte `_at` cell. Numbers use the existing boxes
+and `$add`; calls use `fs_call_scalar1`. The opcode inventory includes
+loads/stores, constants, moves, jumps/back-edge, return, named get/set/method,
+add, call, immediate values, strict equality, throw and Scope lookup.
+
+The hand programs exercise the performance-critical subset below. They do
+not implement every case's complete JS setup/control semantics: the fixture
+supplies objects, closures and constants, and the loop counter is an unboxed
+interpreter control register. Unsupported reference-table cases were not
+hand-assembled after the dispatch/read stop was established. No language
+coverage percentage is inferred from these microbenchmarks.
+
+### 1. Dispatch and handlers: no-go
+
+Instructions per operation, empty loop subtracted except for the first row.
+"Locals" is an eight-reference frame with `br_table` indexed register access;
+threaded handlers pass those eight references explicitly. An earlier chain
+of selects/conditional writes was replaced with switches before recording
+these local-frame results.
+
+| Operation | Loop / GC array | Loop / table | Loop / locals | Tail / GC array | Tail / table | Tail / locals |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty loop, not subtracted | 28 | 28 | 45 | 66 | 66 | 102 |
+| Dispatch, per no-op | **24** | **23** | **39** | **54** | **54** | **91** |
+| Register load + store | 83 | 65 | 98 | 152 | 127 | 222 |
+| Own read + result register store | **150** | **133** | 165 | 221 | 201 | 289 |
+| Own write | 209 | 196 | 229 | 279 | 261 | 336 |
+| Scalar call + result register store | 264 | 237 | 291 | 368 | 333 | 468 |
+| Method read/call + result register stores | **448** | **404** | 489 | 624 | 566 | 790 |
+| Named boxed-double read + add + store | 326.17 | 303.15 | 354.16 | 436.17 | 408.16 | 534.16 |
+
+The fresh reference measurements below use all seventeen original JS
+workloads, cached compiled units, N=1,000,000 minus zero, then empty loop,
+best of three process counts. Interpreter rows above include its extra
+register traffic and opcode dispatch: that overhead must not be subtracted
+again when applying the go/no-go limit.
+
+| JS operation | Compiled Ferro | V8 jitless | QuickJS-NG in Wasm |
+| --- | ---: | ---: | ---: |
+| Empty loop, not subtracted | 32.00 | 134.16 | 312.01 |
+| Own read, local receiver | 83.02 | 47.15 | 223.00 |
+| Own write | 187.01 | 79.30 | 147.00 |
+| Inherited read | 220.02 | 81.09 | 262.00 |
+| Four-shape read | 317.52 | 206.51 | 380.00 |
+| Direct call | 61.02 | 185.63 | 568.00 |
+| Method call | 222.02 | 229.31 | 658.01 |
+| Literal, with GC | 1036.03 | 733.83 | 1983.89 |
+| Array element read | 143.01 | 125.53 | 286.00 |
+| Boxed-double property + add | 149.03 | 158.67 | 316.00 |
+| String equality | 196.02 | 90.62 | 397.00 |
+| String concatenation/length | 1606.34 | 569.79 | 1716.34 |
+| Map get with built string key | 2571.72 | 1127.96 | 2437.46 |
+| Top-level const read | 255.02 | 83.95 | 255.00 |
+| Top-level var read | 114.02 | 72.11 | 269.00 |
+| Captured const read | 99.02 | 83.14 | 228.00 |
+| Captured function call | 136.02 | 202.76 | 572.01 |
+
+Best measured interpreter (loop/table): own read **2.82x V8** (limit 1.5x),
+method call **1.76x V8** (limit 1.5x). Against QuickJS Wasm it saves 40.4%
+and 38.6% respectively, but own writes are 33.3% more expensive and boxed
+addition only 4.1% cheaper. This is not evidence of winning a first page
+visit overall. The add handler materializes the existing Number result outside
+the shared small-integer pool; compiled numeric locals can keep that result
+unboxed. The boxed-double row includes collection costs, not only dispatch. A compiled caller of a known callee also benefits from the
+existing guarded direct-call optimization that a bytecode scalar call lacks.
+
+Epochs account for part, not all, of the dispatch cost. Recompiling the same
+probe with epochs disabled gives loop/array **19**, loop/table **17**, and
+threaded/array or table **49** instructions/no-op. Loop/table own read is
+112 and method call 327 in that configuration. Even this configuration
+misses the 15-instruction dispatch limit and the own-read limit; removing
+interruption is not a sufficient fix.
+
+### Register storage, call frames and GC spills
+
+All probes use eight slots and retain no per-call allocation. Heap/table
+frames are reused; the frame-cost experiment initializes eight slots and
+clears eight slots on return. Pair it with an otherwise identical entry
+that calls the same bytecode without the initialization/clear work. The
+extra cost below is that pair's difference; totals include the empty callee,
+its dispatch/return and the outer counting loop.
+
+| Storage | Load/store pair, loop | Per-call total, loop | Extra init/clear, loop | Per-call total, tail | Extra init/clear, tail |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GC `[mut anyref]` | 83 | 363 | 205 | 412 | 207 |
+| Wasm `anyref` table | 65 | 227 | 77 | 294 | 99 |
+| Eight Wasm reference locals | 98 | 238 | 0 | 310 | 0 |
+
+The same loop/array probe with mark-compact (identical GC layout, no card
+barrier) costs **77** instructions for the load/store pair and **310** per
+initialized/cleared call, versus **83 / 363** with generational. The table
+stays **65 / 227**. Thus the measured card-mark-related difference is six
+instructions for that load/store pair and 53 per sixteen-store frame, not
+the whole heap-array/table gap. The remaining gap includes array checks,
+addressing and helper/register effects.
+
+A table removes the generational card mark and GC-array address/bounds work,
+but retains table bounds checks. Its references remain collector-visible.
+Raw references in ordinary linear memory were **not** tried: they are not
+roots and become stale after a moving collection. A new collector root
+region would be an ABI/collector feature, not a safe alternative storage
+choice already available to the interpreter.
+
+An eight-element GC reference array occupies 48 bytes (16-byte array/header
+and eight four-byte references); table element backing storage is 32 bytes,
+plus the table object/capacity metadata. Native locals also need spill slots
+at safepoints; they are not eight free roots. These are layout facts, not
+measured per-page RSS savings. A production table stack must grow with a
+bound, restore windows on exceptions/reentry, clear popped slots, and
+release/shrink excess capacity. Tables are scanned as roots; large reserved
+capacities can trade barrier savings for tracing cost. The probe's scratch
+window and eight initialization globals are fixed and live for one Store;
+the heap/table implementation deliberately does not promise recursive frame
+isolation. No large-frame/concurrent-store memory claim is made.
+
+`bench/tier0/spills.py` reads the actual four-byte GC stack-map entries in
+Cranelift CLIF. With module inlining disabled to expose the direct handler
+calls, the loop's heap/table frame has **one** explicit GC spill slot;
+the local frame has **nine**. Direct named get, method get, add and scalar
+call preserve **0 / 8** references (heap-or-table / locals); named set
+preserves **1 / 9** because the accumulator remains live. The entry and
+loop epoch slow calls preserve **1 / 9**. Each live reference needs a store
+and reload; these counts exclude ordinary register-allocation spills.
+
+With full inlining, the GC-array loop has fourteen explicit slots across
+all paths. Inlined scalar-call/protocol/epoch slow paths have stack maps
+with up to seven references. The warmed fast path does not execute every
+slow call or all fourteen spills on every operation. The no-inlining
+numbers are diagnostic, not a substitute for the optimized instruction
+measurements above.
+
+The non-collecting proof in `docs/compile-calls.md` cannot make the central
+helpers non-collecting: named get/set/method may miss, allocate or reenter
+JS; add can coerce/allocate; scalar calls dispatch indirectly into arbitrary
+JS; boxing can allocate. The loop and threaded dispatcher also fail the
+proof's loop/indirect-call whitelist. A zero-entry stack map on a call with
+no caller references live does **not** prove its callee non-collecting.
+Splitting a non-collecting cache-hit probe from its allocating miss could
+help local frames, but needs a separate runtime experiment and miss tests.
+
+Three independent child-process RSS samples separate resident memory from
+instruction/allocation traffic. Runtime peaks include native deserialization,
+instantiation and warmup; parser peaks exclude source reading in the timing
+window but include source/AST memory in RSS. They do not include compiling
+the precompiled runtime into native code.
+
+| Process | Peak RSS MiB, range of three |
+| --- | ---: |
+| Boa syntax + scopes + emission | 214.20–214.28 |
+| tsrs parse | 47.78–47.84 |
+| oxc parse | 48.31–48.36 |
+| Loop / GC-array runtime probe | 13.33–14.15 |
+| Loop / table runtime probe | 13.15–14.17 |
+| Loop / local-frame runtime probe | 13.85–14.12 |
+
+The tiny frame representations produce **no demonstrated RSS reduction** at
+this process floor. The artifact-size records include the complete runtime
+native code and metadata, not just the dispatcher's text. Bytecode is placed
+at 2 MiB in a 34-page linear memory for isolation in this spike, copied from
+a passive segment during fixture initialization. An initial active segment
+forced Wasmtime's serialized memory image to include a 1.7 MiB zero gap;
+that accidental representation cost was removed. Unused address space is
+not evidence of touched resident pages. `memory.py` records each
+child separately so a previous process's RSS maximum cannot contaminate a
+later result.
+
+The complete skeleton serialized artifact is 8,453,728 bytes, with 6,082,560
+bytes of native `.text`. The final loop/array probe is 8,466,496 bytes with
+6,090,752 bytes of `.text`: **8 KiB extra native text**, and 12,768 extra
+artifact bytes including data/metadata. The original active-segment version
+was 10,256,368 bytes; moving to passive initialization removed **1,789,872
+artifact bytes**. Whole-example preparation (WAT parsing, Wasmtime compilation
+and serialization) peaked at about 156 MiB; that is a separate process from
+the roughly 14 MiB execution probes.
+
+
+### 2. Bytecode frontend throughput: provisional go, parser choice separated
+
+Input: **2,668,101 bytes**, complete `dom-shim.js` and `base.js` parsed as
+separate classic scripts with a shared Boa interner. All three parsers
+accept the complete input without diagnostics. Three release samples:
+
+| Phase | Instructions, median | Wall ms, median |
+| --- | ---: | ---: |
+| Boa syntax | 3,042,337,649 | 1439.91 |
+| Boa scope analysis | 495,465,959 | 315.31 |
+| Postorder placeholder emission | 47,133,422 | 53.04 |
+| tsrs plain-JS parse | 417,138,026 | 140.96 |
+| oxc 0.157.0 plain-JS parse | 206,019,246 | 119.73 |
+
+Scope plus emission is **542,599,381 instructions**, 17.8% of Boa syntax's
+instructions, and about **368 ms**, 25.6% of syntax's wall time. It is below
+the half-parse stop. The initial CPU-13 sample group measured 183 ms against
+840 ms syntax; the final CPU-14 group was slower for every parser on this
+shared host. The final wall result exceeds the historical approximate
+300 ms expectation, without exceeding half of its measured parse time. Wall medians above
+come from the corresponding phase's sample group; unrelated phase times
+from a different process are not additional samples of that row.
+
+The emitter visits **525,381 expressions and 15,600 function bodies**,
+including descendants of unsupported expressions; **98,288 expressions**
+receive placeholder opcodes. It writes **2,704,905 bytes** into a Vec with
+**2,751,479 bytes** capacity. Pre-sizing from source length (with geometric
+growth as fallback) reduced capacity from 4,194,304 by **1,442,825 bytes
+(34.4%)** and emission instructions from 47,270,695 to 47,133,422 (-0.29%).
+tsrs consumes its input String instead of cloning it before its arena copy;
+that saved 126,307 parse instructions (-0.03%). This is a throughput/sizing IR, **not executable
+bytecode**: it emits symbolic operands and placeholder operator forms, and
+has no complete register allocator, branch fixups, constant-pool materializer
+or JAWSM Scope-layout replay. Accordingly the throughput question is a
+provisional go for this measured work, not validation of a complete emitter.
+The allocation and extra capacity are temporary and released with the probe;
+the AST/source/interner and parser allocations dominate this measurement.
+
+oxc parses with **14.77x fewer instructions than Boa syntax**, and 2.02x
+fewer than tsrs. tsrs is a TypeScript compiler port maintained by the oxc
+project; it is not oxc's JavaScript parser. The independent pinned probe
+crate keeps oxc and its lockfile out of Ferroscript's production dependency
+graph. oxc syntax alone does not supply the early-error/scope/layout work
+that Boa's subsequent phase performs. Do not add oxc's parse time to the
+Boa scope time and call that a measured working frontend, or translate its
+AST back to Boa without measuring that conversion.
+
+### 3. Two tiers: not validated; no-go for deployment
+
+The benchmark fixture's compiled scalar body enters the hand interpreter,
+and its call handler invokes a real compiled JS identity function through
+`fs_call_scalar1`, in the same realm and heap. Those numeric result checks
+pass for both dispatch forms and all three register representations.
+This is only a narrow calling-boundary check. Patching a fixture after
+shipping passes also does not establish correct plain/protocol marking for
+arbitrary interpreted bodies or reflective calls.
+
+**Zero threshold-driven Test262 variants were run.** There is no shipping
+`--tiered`/`FERROSCRIPT_TIER_THRESHOLD` implementation in this branch. No
+claim is made for descriptor healing, independently emitted shared Scope
+layouts, recursive register windows, interpreter catch tables, or exceptions
+crossing those frames. No `tests/js` tier regression was added that would
+merely exercise compiled fallback while pretending to exercise tier 0.
+The dispatch/read stop was reached before constructing that second execution
+path. These requirements remain a mandatory phase-0 gate if the design is
+revisited; the ordinary Test262 run below does not stand in for them.
+
+### Recommendation and reproduction
+
+Do **not** start ES5 phase 1 against the current thresholds. If a subsequent
+phase-0 redesign earns another trial, use the loop dispatcher, a bounded
+collector-visible table register stack (clear popped windows), and evaluate
+an emitter directly over oxc's AST with its own validated scope/layout pass.
+The measured preference is comparative, not a production design approval.
+Keep local-reference specialization for truly static small-frame accesses
+only if it beats indexed table access with real safepoints. Do not choose
+tail-call threading on the assumption that a Wasm tail call is a native
+computed jump.
+
+The next experiment should first reduce the **17 instruction/op lower
+bound without epochs** and the **112 instruction own read** (loop/table),
+then repeat with interruption and real frames. Cache-hit helper splitting,
+superinstructions and a more compact decode may be candidates; this spike
+has not measured their benefit. The deferred mixed-tier/threshold exception
+and Scope tests must pass before calling the architecture viable.
+
+Build only through `scripts/agent-cargo.sh`. Its build command fixes the
+`test262` profile; for the requested release probes use its `rustc --release`
+passthrough, a host-wide build-slot lock, four jobs, and a private
+`--target-dir` inside this worktree. No wrapper/target environment variables
+or agent scripts were changed. Representative commands:
+
+```sh
+scripts/agent-cargo.sh build --example tier0_probe --example tier0_frontend
+# Release equivalent, under a build-slot lock:
+scripts/agent-cargo.sh rustc --release --locked --offline \
+  --target-dir target/tier0-base-release --example tier0_probe
+python3 bench/tier0/measure.py \
+  --probe target/tier0-base-release/release/examples/tier0_probe
+python3 bench/tier0/frontend-measure.py \
+  --probe target/tier0-base-release/release/examples/tier0_frontend \
+  --oxc target/tier0-oxc-build/release/tier0-oxc-probe \
+  --output target/tier0/frontend.json \
+  /data/ferro-agents/bench/youtube/dom-shim.js \
+  /data/ferro-agents/bench/youtube/base.js
+python3 bench/objects/op-costs.py \
+  --ferro target/tier0-base-release/release/ferroscript \
+  --node target/tools/node-v26.13.0/bin/node \
+  --qjs-wasm-host target/tier0-qjs-release/release/qjs-wasm-host \
+  --cpu 12 --iterations 1000000 --json target/tier0/op-costs.json
+```
+
+`PROBE_EPOCH=0` and `FERROSCRIPT_GC=mark-compact` are controlled follow-ups;
+`PROBE_INLINING=0 PROBE_CLIF=DIR` exposes handler call stack maps when
+preparing artifacts. `prepare`/`run` accept only trusted same-build native
+artifacts produced by this local example. Measurements and artifacts stay
+under `target/tier0/`; no native artifact is committed.
+
+### Gates and handoff
+
+* The requested `FERROSCRIPT_JS_VARIANTS=default,unoptimized` selection
+  passes: **584 JS variants**, **281 library tests**, 15 ignored; CLI 12,
+  buffers 5, benchmark 4, retained 6, pipeline 9, modules 20.
+* Shipping and unoptimized Test262 stratified samples each ran **2,072
+  variants: 2,069 pass**, with **zero passing-to-nonpassing regressions**
+  against `/data/ferro-agents/trunk-status.json` at `0dccf5f4`. The existing
+  sloppy `tco-non-eval-with.js` failure remains. Both variants of
+  `language/comments/S7.4_A5.js` already crash on trunk; the optimized sample
+  timed out instead, and the unoptimized sample crashed. No threshold-mode
+  conformance claim is included. Shipping evidence was recorded with
+  `scripts/test262-progress.py record` in a new measurement file.
+* `python3 scripts/agents.py check --path .`, Python syntax compilation,
+  and `git diff --check` pass. The final sixty dispatch/storage/case
+  configurations complete with numeric output assertions; those probe checks
+  supplement, rather than extend, JS conformance coverage.
+* The requested trunk merge was already up to date, and the release gate
+  was run **after** it, with separate private reference/candidate targets,
+  CPUs 12/13, `--repetitions 1`, 5% score and 15% compile limits. Three
+  attempts did **not** clear the strict wall-clock score gate. The final
+  attempt used seven compile samples to reduce timing outliers: every
+  compile, instruction and size check passed, runtime instruction changes
+  were within **0.0023%**, maximum compile-time growth **4.35%**, and all
+  emitted Wasm sizes/hashes were identical. Scores still failed for
+  Raytrace **-16.24%**, Navier–Stokes **-32.76%**, and crypto **-9.30%**.
+  The reference and candidate CLI binaries themselves have the same SHA-256,
+  `351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb`.
+  This establishes measurement variation with identical code, but **the gate
+  is still red**, not waived or reported as passing.
+
+Merge candidates are the opt-in examples, benchmark tools and this evidence;
+there is no production interpreter, new default dependency, environment
+switch or altered default runtime output. The strict score gate needs a
+quiet-host rerun before a gated handoff can be called clear. Phase 1 and
+two-tier conformance remain unapproved by the measured stop decision.
