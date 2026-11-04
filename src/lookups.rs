@@ -463,42 +463,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
              {value}"
         )
     };
-    let secondary = |value: &str| {
-        format!(r#"local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
-             (block $megamorphic
-             local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u
-             i32.const 5 i32.shl global.get $fs_poly_cache_offset i32.add local.set $row
-             local.get $row i32.load local.get $site i32.ne br_if $megamorphic
-             (block $third
-               local.get $row i32.load offset=4 local.get $shape_word i32.ne br_if $third
-               local.get $row i32.load offset=8 local.set $slot
-               {value})
-             (block $fourth
-               local.get $row i32.load offset=12 local.get $shape_word i32.ne br_if $fourth
-               local.get $row i32.load offset=16 local.set $slot
-               {value})
-             local.get $row i32.load offset=20 local.get $shape_word i32.ne br_if $megamorphic
-             local.get $row i32.load offset=24 local.set $slot
-             {value})
-             ;; Megamorphic sites often keep this key at the same slot in
-             ;; many layouts. Preserve the original validated-hint fallback.
-             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
-             local.get $map struct.get $PropertyMap $size
-             local.get $site i32.load local.tee $slot i32.le_u br_if $miss
-             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-             local.get $name i32.ne br_if $miss
-             ;; A full matching row cannot learn this fifth shape. Avoid a
-             ;; helper call and three failed fill probes on every such hit.
-             ;; A cleared primary or a colliding row must still warm normally.
-             (block $recorded
-               (block $fill
-                 local.get $site i32.load offset=24 i32.eqz br_if $fill
-                 local.get $row i32.load local.get $site i32.ne br_if $fill
-                 local.get $row i32.load offset=20 i32.eqz br_if $fill
-                 br $recorded)
-               local.get $site local.get $shape_word local.get $slot call $fs_cache_own_shape)
-             {value}"#)
-    };
     // An Object without an internal value and with a compact map.
     let receiver = "(block $object_case (result (ref $Object))
            local.get $target
@@ -635,26 +599,6 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
          local.get $compact_value return)";
     let compact_string = compact_string_holder("$string_miss");
-    // Secondary caches serve reads. Stores keep the recorded append in the
-    // main entry, avoiding a second allocating frame during construction.
-    {
-        let mut function = WatFunction::new("fs_read_secondary_property_at");
-        function.add_param("$object", &reference("$Object"));
-        function.add_param("$shape", &reference("$PropertyShape"));
-        function.add_param("$name", &WasmType::I32);
-        function.add_result(WasmType::Anyref);
-        function.add_param("$site", &WasmType::I32);
-        for (local, ty) in [
-            ("$map", reference("$PropertyMap")), ("$slot", WasmType::I32),
-            ("$row", WasmType::I32), ("$shape_word", WasmType::I32),
-        ] { function.add_local_exact(local, ty); }
-        let body = format!("local.get $object local.set $map
-(block $miss {})
-local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss",
-                secondary("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return"));
-        function.add_instruction(W::Identifier(body));
-        module.add_function(function);
-    }
     // A shared slot is cheaper than a secondary-cache dispatch when layouts
     // keep the same field position. The null attributes pointer proves data.
     // Warm the primary in place on a cold hint hit: calling a fill helper here
@@ -671,11 +615,6 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
            local.get $site local.get $slot i32.store offset=28
          end
          local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
-    let secondary_read = "local.get $site i32.load offset=8
-        local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne
-        if
-          local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_secondary_property_at
-        end";
     // Site stores receive JavaScript values. AccessorMethod is an internal
     // descriptor payload, installed through set_property/propertymap_set;
     // it cannot escape an ordinary JS read. Test it in the generic runtime
@@ -692,7 +631,6 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    )
                    {own_hint}
                    {direct_holder}
-                   {secondary_read}
                    {inherited}
                  )
                  local.get $target local.get $name local.get $site
@@ -772,7 +710,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $inherited
                      {}
                    )
-                   {secondary_read}
+                   {own_hint}
                    {inherited}
                  )
                  local.get $target local.get $name local.get $site
@@ -848,7 +786,7 @@ pub(crate) fn install(
     // entries of 24 bytes (fs_chain_entry), then the holder cache's 1,024
     // keys of 12 bytes (fs_read_inherited_at).
     let cache_end = cache_start
-        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES + POLY_CACHE_BYTES)
+        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)
         .context("slot cache size overflow")?;
     ensure!(
         cache_end <= i32::MAX as usize,
@@ -880,11 +818,6 @@ pub(crate) fn install(
         "$fs_holder_cache_offset",
         i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)?,
     );
-    constant(
-        module,
-        "$fs_poly_cache_offset",
-        i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)?,
-    );
     Ok(())
 }
 
@@ -896,9 +829,6 @@ const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 /// The holder cache's keys: 1,024 entries of (site, watch epoch, first
 /// prototype's identity), whose holders are a GC array (fs_holder_refs).
 const HOLDER_CACHE_BYTES: usize = 1024 * 16;
-
-/// Bounded secondary own shapes: 1,024 sites, three shape/slot pairs each.
-const POLY_CACHE_BYTES: usize = 1024 * 32;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some((value, block)) = cursor.next_with(|instruction| {
