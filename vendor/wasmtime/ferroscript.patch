@@ -707,7 +707,27 @@
          Ok(())
      }
  
-@@ -1153,6 +1583,7 @@
+@@ -966,6 +1396,19 @@
+             .insert(ty.index(), (ty, trace_info));
+     }
+ 
++    /// Ferroscript: keep the type `index` registered, with its tracing
++    /// information, for the rest of this store's life, as a module's types
++    /// are while the module is registered (`release_instances`).
++    pub(crate) fn ferroscript_root_type(&mut self, index: wasmtime_environ::VMSharedTypeIndex) -> Result<()> {
++        if self.gc_data.gc_host_alloc_types.contains_key(&index) {
++            return Ok(());
++        }
++        let ty = RegisteredType::try_root(self.engine(), index)
++            .context("released module's type is not registered")?;
++        self.insert_gc_host_alloc_type(ty);
++        Ok(())
++    }
++
+     /// Performs a lazy allocation of the `GcStore` within this store, returning
+     /// the previous allocation if it's already present.
+     ///
+@@ -1153,6 +1596,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
@@ -715,7 +735,7 @@
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
  
-@@ -1194,14 +1625,57 @@
+@@ -1194,14 +1638,57 @@
  
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
@@ -939,7 +959,7 @@
  /// A [`VMCopyingHeapData`] as this heap owns it.
  ///
  /// Compiled Wasm holds a pointer to the inner `VMCopyingHeapData` and bumps its
-@@ -179,43 +148,43 @@
+@@ -179,43 +148,44 @@
  /// generated one.
  #[derive(Default)]
  #[repr(transparent)]
@@ -976,10 +996,11 @@
 -fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
 -    debug_assert!(!gc_ref.is_i31());
 -    gc_ref.as_typed_unchecked()
-+    /// Ferroscript: the generational collector's card table, which compiled
-+    /// code reads from here.
-+    pub(super) fn set_card_table(&mut self, table: NonNull<u8>) {
-+        self.inner.get_mut().card_table = Some(table.into());
++    /// Ferroscript: the generational collector's card table, biased by the
++    /// heap's base (see `VMCopyingHeapData::card_table_biased`), which
++    /// compiled code reads from here.
++    pub(super) fn set_card_table_biased(&mut self, biased: usize) {
++        self.inner.get_mut().card_table_biased = biased;
 +    }
  }
  
@@ -996,7 +1017,7 @@
      let gc_ref = externref.as_gc_ref();
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
-@@ -412,11 +381,6 @@
+@@ -412,11 +382,6 @@
          Some(result)
      }
  
@@ -1008,7 +1029,7 @@
      /// Check whether an index is within the idle semi-space.
      fn is_in_idle_space(&self, index: u32) -> bool {
          index >= self.idle_space_start && index < self.idle_space_end
-@@ -446,189 +410,219 @@
+@@ -446,189 +411,219 @@
          self.worklist_ptr = self.bump_ptr();
      }
  
@@ -1216,23 +1237,23 @@
 -            self.active_extern_ref_set_head =
 -                Some(to_ref.unchecked_copy().into_externref_unchecked());
 +            self.active_extern_ref_set_head = Some(to_ref.into_externref_unchecked());
-+        }
+         }
 +        Ok(to)
 +    }
-+
+ 
+-        self.worklist_insert(&to_ref)?;
+-        Ok(to_ref)
 +    /// Forward the reference stored at heap offset `field`, if it is one.
 +    #[inline(always)]
 +    fn scan_slot(&mut self, spaces: &RawSpaces, bump: &mut u32, field: u32) -> Result<()> {
 +        let raw = spaces.read_u32(field)?;
 +        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
 +            return Ok(());
-         }
++        }
 +        let forwarded = self.forward_raw(spaces, bump, raw)?;
 +        spaces.write_u32(field, forwarded)
 +    }
- 
--        self.worklist_insert(&to_ref)?;
--        Ok(to_ref)
++
 +    /// Forward a root, which may be an `i31ref`.
 +    fn forward_root(&mut self, gc_ref: &VMGcRef) -> Result<VMGcRef> {
 +        let spaces = self.raw_spaces();
@@ -1372,7 +1393,7 @@
                          }
                      }
                      TraceInfo::Array { .. } => {
-@@ -637,38 +631,46 @@
+@@ -637,38 +632,46 @@
                  }
              }
          }
@@ -1449,7 +1470,7 @@
          Ok(())
      }
  }
-@@ -779,6 +781,7 @@
+@@ -779,6 +782,7 @@
          // Take the old list head before borrowing self mutably through index_mut.
          let old_head = self.active_extern_ref_set_head.take();
          let externref_obj = self.index_mut::<VMCopyingExternRef>(gc_ref.as_typed_unchecked())?;
@@ -1457,7 +1478,7 @@
          externref_obj.host_data = host_data.into_raw();
          externref_obj.next_extern_ref = old_head;
          let externref = gc_ref.into_externref_unchecked();
-@@ -869,11 +872,11 @@
+@@ -869,11 +873,11 @@
              );
          }
  
@@ -1474,7 +1495,7 @@
          Ok(Ok(gc_ref))
      }
  
-@@ -920,8 +923,8 @@
+@@ -920,8 +924,8 @@
              Ok(gc_ref) => gc_ref,
          };
  
@@ -1485,7 +1506,7 @@
  
          Ok(Ok(gc_ref.into_arrayref_unchecked()))
      }
-@@ -934,15 +937,87 @@
+@@ -934,15 +938,117 @@
  
      fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
          debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
@@ -1544,6 +1565,36 @@
 +        Ok(result)
 +    }
 +
++    fn visit_objects(
++        &self,
++        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
++    ) -> Result<bool> {
++        if !self.is_attached() {
++            return Ok(true);
++        }
++        let end = self.bump_ptr();
++        let mut at = self.active_space_start.saturating_add(ALIGN);
++        while at < end {
++            let index =
++                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
++            let reference = VMGcRef::from_heap_index(index)
++                .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
++            let header = self.index(copying_ref(&reference))?;
++            let size = header.object_size();
++            if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
++                bail_bug!("corrupt census object size");
++            }
++            visit(at, header.header.ty());
++            at += size;
++        }
++        Ok(true)
++    }
++
++    fn forget_trace_infos(&mut self) -> bool {
++        self.trace_infos.clear();
++        true
++    }
++
 +    fn reclaim_unused_pages(&mut self, keep_bytes: usize) -> Result<usize> {
 +        assert_eq!(self.no_gc_count, 0);
 +        // Zeal builds validate the poison pattern in unallocated memory.
@@ -1576,7 +1627,7 @@
      fn gc<'a, 'b>(
          &'a mut self,
          roots: GcRootsIter<'a>,
-@@ -1003,9 +1078,11 @@
+@@ -1003,9 +1109,11 @@
      }
  
      #[inline]
@@ -1589,7 +1640,7 @@
          let vmmemory = self.vmmemory.as_ref().unwrap();
          VMMemoryDefinition {
              base: vmmemory.base,
-@@ -1040,9 +1117,7 @@
+@@ -1040,9 +1148,7 @@
              if gc_ref.is_i31() {
                  continue;
              }
@@ -1600,7 +1651,7 @@
              root.set(new_ref);
          }
          log::trace!("End processing GC roots");
-@@ -1083,28 +1158,16 @@
+@@ -1083,28 +1189,16 @@
          // error would permanently empty the heap's table and leave the GC in
          // an inconsistent state.
          let mut trace_infos = mem::take(&mut self.heap.trace_infos);
@@ -1638,7 +1689,7 @@
          self.heap.trace_infos = trace_infos;
          result
      }
-@@ -1218,9 +1281,13 @@
+@@ -1218,9 +1312,13 @@
  
      #[test]
      fn vm_copying_header_size_align() {
@@ -1655,7 +1706,7 @@
          );
          // The struct's natural alignment must not exceed ALIGN, which is
          // enforced by the bump allocator.
-@@ -1233,7 +1300,7 @@
+@@ -1233,7 +1331,7 @@
      fn vm_copying_array_header_length_offset() {
          assert_eq!(
              wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
@@ -1664,7 +1715,7 @@
          );
      }
  
-@@ -1249,8 +1316,12 @@
+@@ -1249,8 +1347,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
          assert_eq!(
@@ -1735,7 +1786,7 @@
              Val::FuncRef(f) => {
 --- a/src/runtime/vm/gc/gc_runtime.rs
 +++ b/src/runtime/vm/gc/gc_runtime.rs
-@@ -365,6 +365,58 @@
+@@ -365,6 +365,77 @@
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
  
@@ -1748,6 +1799,25 @@
 +    /// Only a census immediately after collection describes live objects.
 +    fn object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
 +        Ok(Vec::new())
++    }
++
++    /// Ferroscript: call `visit` with the heap index and type of every object
++    /// in the active space, in address order, and return `true`; return
++    /// `false` without visiting anything when this collector cannot walk its
++    /// heap. Immediately after a collection these are the live objects; at
++    /// any other time they are a superset of them.
++    fn visit_objects(
++        &self,
++        _visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
++    ) -> Result<bool> {
++        Ok(false)
++    }
++
++    /// Ferroscript: forget cached tracing information, because a module that
++    /// provided some of it is being unregistered. Returns `false` when this
++    /// collector caches tracing information it cannot forget.
++    fn forget_trace_infos(&mut self) -> bool {
++        false
 +    }
 +
 +    /// Release backing pages that contain no allocated objects, retaining at
@@ -1794,7 +1864,7 @@
      /// Whether a GC should be performed before the next heap growth.
      ///
      /// Some collectors (e.g. the copying collector) need to perform a GC before
-@@ -687,6 +739,16 @@
+@@ -687,6 +758,16 @@
      index: usize,
  }
  
@@ -2789,7 +2859,21 @@
  use alloc::sync::Arc;
  use core::alloc::Layout;
  use core::marker;
-@@ -946,15 +947,24 @@
+@@ -416,6 +417,13 @@
+         self.runtime_info.offsets()
+     }
+ 
++    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
++    /// the `VMFuncRef`s of its functions.
++    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
++        let start = self.vmctx().as_ptr() as usize;
++        start..start + self.offsets().size_of_vmctx() as usize
++    }
++
+     /// Return the indexed `VMFunctionImport`.
+     fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
+         unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }
+@@ -946,15 +954,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
  
@@ -2817,7 +2901,7 @@
  
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -1887,3 +1897,18 @@
+@@ -1887,3 +1904,18 @@
          &mut self.elements
      }
  }
@@ -3191,7 +3275,7 @@
  #[derive(Default)]
 --- a/src/runtime/vm/gc/enabled/mark_compact.rs
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,2165 @@
+@@ -0,0 +1,2271 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -3418,9 +3502,13 @@
 +    /// The live bytes after the last full collection (`post_gc_live_bytes`).
 +    major_live: u32,
 +    cards: CardTable,
-+    /// For each card of the old space, the start of the object that covers
-+    /// the card's first byte (card 0: the first object).
-+    crossing: Vec<u32>,
++    /// For each card of the old space, where the object that covers the
++    /// card's first byte starts (`crossing_start`; card 0: the first object).
++    /// Only minor collections read it, so it is not rebuilt while the
++    /// nursery is stopped (`crossing_valid`).
++    crossing: Vec<u16>,
++    /// The crossing map describes the old space.
++    crossing_valid: bool,
 +    /// The `externref`s allocated since the last collection.
 +    young_extern_refs: Option<VMExternRef>,
 +    /// The next collection is a full one (`request_full_collection`).
@@ -3439,6 +3527,14 @@
 +}
 +
 +impl Nursery {
++    /// Whether the nursery stays stopped after the next full collection: after
++    /// a cycle with high survival, it keeps allocating in the old space and
++    /// measures the nursery again only every few cycles.
++    fn pretenure_after_full(&self) -> (bool, u32) {
++        let streak = if self.pretenure { self.pretenure_streak + 1 } else { 0 };
++        (self.pretenure && streak % PRETENURE_RETRY_CYCLES != 0, streak)
++    }
++
 +    fn new() -> Result<Self> {
 +        Ok(Nursery {
 +            start: 0,
@@ -3446,6 +3542,7 @@
 +            major_live: 0,
 +            cards: CardTable::new()?,
 +            crossing: Vec::new(),
++            crossing_valid: true,
 +            young_extern_refs: None,
 +            full_requested: false,
 +            minors_since_major: 0,
@@ -3475,7 +3572,7 @@
 +
 +    /// The object `at .. at + size`, the next one in address order.
 +    #[inline(always)]
-+    fn note(&mut self, crossing: &mut [u32], at: u32, size: u32) -> Result<()> {
++    fn note(&mut self, crossing: &mut [u16], at: u32, size: u32) -> Result<()> {
 +        let end = at + size;
 +        if end > self.next_card {
 +            note_old_object(crossing, at, size)?;
@@ -3485,19 +3582,49 @@
 +    }
 +}
 +
++/// A crossing map entry: how many granules before its card's first byte the
++/// object covering that byte starts, or `CROSSING_FAR`: further than that,
++/// and the entry `CROSSING_FAR_CARDS` cards earlier, whose first byte the same
++/// object covers, says where.
++const CROSSING_FAR: u16 = u16::MAX;
++const CROSSING_FAR_CARDS: usize = 1023;
++const _: () = assert!(
++    (CROSSING_FAR_CARDS as u64) << CARD_SHIFT < (CROSSING_FAR as u64) << GRANULE_SHIFT
++);
++
 +/// Record, for each card whose first byte the old-space object `at .. at +
 +/// size` covers, that the object starts at `at`.
 +#[inline(always)]
-+fn note_old_object(crossing: &mut [u32], at: u32, size: u32) -> Result<()> {
++fn note_old_object(crossing: &mut [u16], at: u32, size: u32) -> Result<()> {
 +    let first = at.div_ceil(CARD_SIZE) as usize;
 +    let last = ((at + size - 1) >> CARD_SHIFT) as usize;
 +    if first <= last {
-+        match crossing.get_mut(first..=last) {
-+            Some(cards) => cards.fill(at),
-+            None => bail_bug!("old-space object {at:#x} outside the crossing map"),
++        let Some(cards) = crossing.get_mut(first..=last) else {
++            bail_bug!("old-space object {at:#x} outside the crossing map");
++        };
++        for (card, entry) in (first..).zip(cards) {
++            let granules = ((card << CARD_SHIFT) - at as usize) >> GRANULE_SHIFT;
++            *entry = u16::try_from(granules).map_or(CROSSING_FAR, |g| g.min(CROSSING_FAR));
 +        }
 +    }
 +    Ok(())
++}
++
++/// The start of the old-space object that covers the first byte of `card`.
++fn crossing_start(crossing: &[u16], mut card: usize) -> Result<u32> {
++    loop {
++        let Some(&entry) = crossing.get(card) else {
++            bail_bug!("card {card} outside the crossing map");
++        };
++        if entry != CROSSING_FAR {
++            let start = (card << CARD_SHIFT) - (usize::from(entry) << GRANULE_SHIFT);
++            return Ok(u32::try_from(start)?);
++        }
++        if card < CROSSING_FAR_CARDS {
++            bail_bug!("crossing map points before the heap");
++        }
++        card -= CROSSING_FAR_CARDS;
++    }
 +}
 +
 +/// Round a raw GC-heap byte length down to a usable capacity.
@@ -3591,11 +3718,9 @@
 +impl MarkCompactHeap {
 +    fn new(generational: bool) -> Result<Self> {
 +        log::trace!("allocating new mark-compact heap (generational: {generational})");
-+        let mut vmctx_data = VMCopyingHeapDataCell::default();
++        let vmctx_data = VMCopyingHeapDataCell::default();
 +        let nursery = if generational {
-+            let nursery = Box::new(Nursery::new()?);
-+            vmctx_data.set_card_table(nursery.cards.table.as_non_null());
-+            Some(nursery)
++            Some(Box::new(Nursery::new()?))
 +        } else {
 +            None
 +        };
@@ -3662,6 +3787,13 @@
 +        let capacity = self.capacity();
 +        debug_assert!(self.bump_ptr() <= capacity);
 +        if let Some(n) = self.nursery.as_deref_mut() {
++            // Compiled code finds a slot's card from its native address, so
++            // the card table's address is biased by the heap's base, whenever
++            // the memory is attached or replaced (it may move as it grows).
++            let base = self.vmmemory.as_ref().unwrap().base.as_ptr() as usize;
++            assert!(base.is_multiple_of(CARD_SIZE as usize));
++            let biased = (n.cards.table.as_ptr() as usize).wrapping_sub(base >> CARD_SHIFT);
++            self.vmctx_data.set_card_table_biased(biased);
 +            // A fresh heap, or an empty nursery: put it at the new top.
 +            // Otherwise the nursery extends to the new capacity (a grown heap
 +            // needs no collection first), and the next collection, minor if
@@ -3745,7 +3877,7 @@
 +                || n.promoted_extern_refs
 +                    >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
 +                        .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL));
-+        !n.full_requested && used != 0 && used <= room && !sentinels_due
++        !n.full_requested && n.crossing_valid && used != 0 && used <= room && !sentinels_due
 +    }
 +
 +    /// A minor collection: copy the nursery objects reachable from the roots
@@ -3767,8 +3899,8 @@
 +        let n = self.nursery.as_deref_mut().unwrap();
 +        let old_end = n.old_end;
 +        let young_start = n.start;
-+        if young_end - young_start > young_start - old_end {
-+            bail_bug!("minor collection without room for the nursery");
++        if young_end - young_start > young_start - old_end || !n.crossing_valid {
++            bail_bug!("minor collection without room for the nursery or a crossing map");
 +        }
 +        let mut promoter = Promoter {
 +            raw,
@@ -3827,8 +3959,8 @@
 +                let mut at = if index == 0 {
 +                    ALIGN
 +                } else {
-+                    match promoter.crossing.get(index) {
-+                        Some(&at) if at != 0 && at <= low => at,
++                    match crossing_start(promoter.crossing, index)? {
++                        at if at >= ALIGN && at <= low => at,
 +                        _ => bail_bug!("no object start for card {index}"),
 +                    }
 +                };
@@ -3922,6 +4054,41 @@
 +    }
 +}
 +
++impl MarkCompactHeap {
++    /// Call `visit` with the address, type and size of every allocated object
++    /// (live or not yet collected), in address order: the old space, then a
++    /// generational heap's nursery.
++    fn walk_objects(
++        &self,
++        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>, u32),
++    ) -> Result<()> {
++        if !self.is_attached() {
++            return Ok(());
++        }
++        let ranges = match self.nursery.as_deref() {
++            None => [(ALIGN, self.bump_ptr()), (0, 0)],
++            Some(n) => [(ALIGN, n.old_end), (n.start, self.bump_ptr())],
++        };
++        for (start, end) in ranges {
++            let mut at = start;
++            while at < end {
++                let index =
++                    NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
++                let reference = VMGcRef::from_heap_index(index)
++                    .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
++                let header = self.index(copying_ref(&reference))?;
++                let size = header.object_size;
++                if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
++                    bail_bug!("corrupt census object size");
++                }
++                visit(at, header.header.ty(), size);
++                at += size;
++            }
++        }
++        Ok(())
++    }
++}
++
 +/// Copies nursery objects to the end of the old space.
 +struct Promoter<'h> {
 +    raw: RawHeap,
@@ -3930,7 +4097,7 @@
 +    /// Where the next promoted object goes; the old space has room for the
 +    /// whole nursery here (`collect_minor` checks).
 +    to: u32,
-+    crossing: &'h mut Vec<u32>,
++    crossing: &'h mut Vec<u16>,
 +    crossing_writer: CrossingWriter,
 +}
 +
@@ -4537,6 +4704,7 @@
 +            n.old_end = ALIGN;
 +            n.major_live = 0;
 +            n.crossing = Vec::new();
++            n.crossing_valid = true;
 +            n.young_extern_refs = None;
 +            n.full_requested = false;
 +            n.minors_since_major = 0;
@@ -4836,38 +5004,30 @@
 +
 +    fn object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
 +        let mut counts = crate::hash_map::HashMap::<u32, (u64, u64)>::new();
-+        if !self.is_attached() {
-+            return Ok(Vec::new());
-+        }
-+        let ranges = match self.nursery.as_deref() {
-+            None => [(ALIGN, self.bump_ptr()), (0, 0)],
-+            Some(n) => [(ALIGN, n.old_end), (n.start, self.bump_ptr())],
-+        };
-+        for (start, end) in ranges {
-+        let mut at = start;
-+        while at < end {
-+            let index =
-+                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
-+            let reference = VMGcRef::from_heap_index(index)
-+                .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
-+            let header = self.index(copying_ref(&reference))?;
-+            let size = header.object_size;
-+            if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
-+                bail_bug!("corrupt census object size");
-+            }
-+            let ty = header.header.ty().map_or(u32::MAX, |ty| ty.bits());
-+            let entry = counts.entry(ty).or_default();
++        self.walk_objects(&mut |_, ty, size| {
++            let entry = counts.entry(ty.map_or(u32::MAX, |ty| ty.bits())).or_default();
 +            entry.0 += 1;
 +            entry.1 += u64::from(size);
-+            at += size;
-+        }
-+        }
++        })?;
 +        let mut result: Vec<_> = counts
 +            .into_iter()
 +            .map(|(ty, (count, bytes))| (ty, count, bytes))
 +            .collect();
 +        result.sort_unstable();
 +        Ok(result)
++    }
++
++    fn visit_objects(
++        &self,
++        visit: &mut dyn FnMut(u32, Option<VMSharedTypeIndex>),
++    ) -> Result<bool> {
++        self.walk_objects(&mut |at, ty, _| visit(at, ty))?;
++        Ok(true)
++    }
++
++    fn forget_trace_infos(&mut self) -> bool {
++        self.trace_infos.clear();
++        true
 +    }
 +
 +    fn reclaim_unused_pages(&mut self, keep_bytes: usize) -> Result<usize> {
@@ -4908,6 +5068,10 @@
 +                done: false,
 +            });
 +        }
++        let rebuild_crossing = self
++            .nursery
++            .as_deref()
++            .is_some_and(|n| !n.pretenure_after_full().0);
 +        Box::new(MarkCompactCollection {
 +            roots,
 +            trace_state,
@@ -4919,6 +5083,7 @@
 +            destination: 0,
 +            clock: Clock::start(),
 +            crossing_writer: CrossingWriter::new(ALIGN),
++            rebuild_crossing,
 +        })
 +    }
 +
@@ -4975,6 +5140,9 @@
 +    clock: Clock,
 +    /// The generational crossing map's progress during the slide.
 +    crossing_writer: CrossingWriter,
++    /// Whether the slide rebuilds the crossing map: only when minor
++    /// collections follow this collection.
++    rebuild_crossing: bool,
 +}
 +
 +#[derive(Clone, Copy, PartialEq, Eq)]
@@ -5124,6 +5292,7 @@
 +            .heap
 +            .nursery
 +            .as_deref_mut()
++            .filter(|_| self.rebuild_crossing)
 +            .map(|n| mem::take(&mut n.crossing));
 +        let result = self.slide(&mut trace_infos, crossing.as_mut());
 +        if let (Some(n), Some(crossing)) = (self.heap.nursery.as_deref_mut(), crossing) {
@@ -5143,7 +5312,7 @@
 +    fn slide(
 +        &mut self,
 +        trace_infos: &mut TraceInfos,
-+        crossing: Option<&mut Vec<u32>>,
++        crossing: Option<&mut Vec<u16>>,
 +    ) -> Result<bool> {
 +        #[cfg(all(feature = "std", target_arch = "x86_64"))]
 +        if std::is_x86_feature_detected!("popcnt") {
@@ -5158,7 +5327,7 @@
 +    unsafe fn slide_popcnt(
 +        &mut self,
 +        trace_infos: &mut TraceInfos,
-+        crossing: Option<&mut Vec<u32>>,
++        crossing: Option<&mut Vec<u16>>,
 +    ) -> Result<bool> {
 +        self.slide_objects(trace_infos, crossing)
 +    }
@@ -5167,7 +5336,7 @@
 +    fn slide_objects(
 +        &mut self,
 +        trace_infos: &mut TraceInfos,
-+        mut crossing: Option<&mut Vec<u32>>,
++        mut crossing: Option<&mut Vec<u16>>,
 +    ) -> Result<bool> {
 +        let heap = &*self.heap;
 +        let raw = heap.raw_heap(self.end);
@@ -5247,10 +5416,10 @@
 +            n.full_requested = false;
 +            n.collected_since_major = 0;
 +            n.promoted_since_major = 0;
-+            // After a cycle with high survival, keep allocating in the old
-+            // space and measure the nursery again only every few cycles.
-+            n.pretenure_streak = if n.pretenure { n.pretenure_streak + 1 } else { 0 };
-+            n.pretenure = n.pretenure && n.pretenure_streak % PRETENURE_RETRY_CYCLES != 0;
++            let (pretenure, streak) = n.pretenure_after_full();
++            n.pretenure = pretenure;
++            n.pretenure_streak = streak;
++            n.crossing_valid = self.rebuild_crossing;
 +            n.cards.clear_range(0, capacity);
 +            n.start = self.end;
 +        }
@@ -5319,6 +5488,27 @@
 +    }
 +
 +    #[test]
++    fn crossing_map_finds_the_object_over_each_card() {
++        let mut crossing = vec![0u16; 40_000];
++        let mut objects = Vec::new();
++        let mut at = ALIGN;
++        // Small objects, then ones spanning more cards than an entry reaches.
++        for size in [24u32, 512, 1000, 8, 6 << 20, 48, 520, 3 << 20, 16] {
++            objects.push((at, size));
++            note_old_object(&mut crossing, at, size).unwrap();
++            at += size;
++        }
++        for card in 1..(at >> CARD_SHIFT) as usize {
++            let first = (card as u32) << CARD_SHIFT;
++            let (start, _) = *objects
++                .iter()
++                .find(|(start, size)| *start <= first && first < start + size)
++                .unwrap();
++            assert_eq!(crossing_start(&crossing, card).unwrap(), start, "card {card}");
++        }
++    }
++
++    #[test]
 +    fn move_down_overlapping() {
 +        for size in (8..=96).step_by(8) {
 +            for distance in (0..=40).step_by(8) {
@@ -5359,19 +5549,13 @@
 +}
 --- a/src/runtime/externals/global.rs
 +++ b/src/runtime/externals/global.rs
-@@ -308,15 +308,20 @@
+@@ -308,16 +308,41 @@
  
      #[cfg(feature = "gc")]
      pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
 -        if let Some(ref_ty) = self._ty(store).content().as_ref() {
 -            if !ref_ty.is_vmgcref_type_and_points_to_object() {
 -                return;
--            }
--
--            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
--                unsafe {
--                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
--                }
 +        // Ferroscript: decide from the module's Wasm type. Building the public
 +        // `GlobalType` (`_ty`) registers and roots the global's type, which
 +        // cost every collection that much per global. A global of a bottom
@@ -5387,8 +5571,33 @@
 +            unsafe {
 +                gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
              }
++        }
++    }
+ 
+-            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
+-                unsafe {
+-                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
+-                }
++    /// Ferroscript: the address of the `VMFuncRef` a function-reference
++    /// global holds, or `None` for a null or non-function global.
++    pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
++        match self._ty(store).content() {
++            ValType::Ref(ref_ty) if ref_ty.heap_type().top() == crate::HeapTopType::Func => {
++                let address = unsafe { self.definition(store).as_ref().as_func_ref() } as usize;
++                (address != 0).then_some(address)
+             }
++            _ => None,
++        }
++    }
++
++    /// Ferroscript: the instance that defines this global, if any.
++    pub(crate) fn ferroscript_instance(&self) -> Option<InstanceId> {
++        match self.kind {
++            VMGlobalKind::Instance(_) => Some(InstanceId::from_u32(self.instance)),
++            _ => None,
          }
      }
+ 
 --- a/src/runtime/store/async_.rs
 +++ b/src/runtime/store/async_.rs
 @@ -155,6 +155,12 @@
@@ -5404,3 +5613,721 @@
          store
              .gc(
                  limiter.as_mut(),
+--- a/src/runtime.rs
++++ b/src/runtime.rs
+@@ -86,6 +86,8 @@
+     }
+ }
+ 
++#[cfg(feature = "gc")]
++pub mod ferroscript;
+ pub use bug::WasmtimeBug;
+ pub(crate) use bug::{bail_bug, bug};
+ pub use code_memory::CodeMemory;
+--- a/src/runtime/externals/table.rs
++++ b/src/runtime/externals/table.rs
+@@ -515,6 +515,24 @@
+         }
+     }
+ 
++    /// Ferroscript: this function-reference table's elements, or `None` for
++    /// a table of another element type. Elements that a lazily initialized
++    /// table has not initialized yet are not materialized.
++    pub(crate) fn ferroscript_func_table<'a>(
++        &self,
++        store: &'a mut StoreOpaque,
++    ) -> Option<&'a mut vm::Table> {
++        if self.ty_(store).element().heap_type().top() != crate::HeapTopType::Func {
++            return None;
++        }
++        Some(self.wasmtime_table(store, iter::empty()).0)
++    }
++
++    /// Ferroscript: whether `other` is this table.
++    pub(crate) fn ferroscript_same(&self, other: &Table) -> bool {
++        self.instance == other.instance && self.index == other.index
++    }
++
+     pub(crate) fn from_raw(instance: StoreInstanceId, index: DefinedTableIndex) -> Table {
+         Table { instance, index }
+     }
+--- a/src/runtime/module/registry.rs
++++ b/src/runtime/module/registry.rs
+@@ -225,6 +225,33 @@
+         self.modules.iter()
+     }
+ 
++    /// Ferroscript: forget the module `id`, and its code once no other
++    /// registered module shares it. The caller guarantees that nothing in
++    /// the store refers to the module's code or instances any more
++    /// (`StoreOpaque::release_instances`).
++    pub(crate) fn unregister_module(&mut self, id: RegisteredModuleId) {
++        let Some(module) = self.modules.remove(id) else {
++            return;
++        };
++        let key = module.engine_code().text_range().start;
++        let Some(store_code_pc) = self.store_code.get(key).copied() else {
++            return;
++        };
++        let unused = match self.loaded_code.get_mut(store_code_pc) {
++            Some(loaded) => {
++                if let Some(slot) = loaded.modules.get_mut(module.env_module().module_index) {
++                    *slot = None;
++                }
++                loaded.modules.values().all(Option::is_none)
++            }
++            None => false,
++        };
++        if unused {
++            self.loaded_code.remove(store_code_pc);
++            self.store_code.remove(key);
++        }
++    }
++
+     /// Registers a new module with the registry.
+     ///
+     /// Returns an error if `module` was not compiled by `engine`.
+--- a/src/runtime/store.rs
++++ b/src/runtime/store.rs
+@@ -126,6 +126,8 @@
+ 
+ #[cfg(feature = "gc")]
+ mod gc;
++#[cfg(feature = "gc")]
++mod release;
+ #[cfg(not(feature = "gc"))]
+ mod gc_disabled;
+ 
+@@ -469,6 +471,8 @@
+     continuations: Vec<Box<VMContRef>>,
+ 
+     instances: TryPrimaryMap<InstanceId, StoreInstance>,
++    /// Ferroscript: slots of released instances, which new instances reuse.
++    released_instances: TryVec<InstanceId>,
+ 
+     signal_handler: Option<SignalHandler>,
+     modules: ModuleRegistry,
+@@ -693,6 +697,11 @@
+     /// Regardless of the configured instance allocator for the engine, dummy
+     /// instances always use the on-demand allocator to deallocate the instance.
+     Dummy,
++
++    /// Ferroscript: an instance released by `release_instances`. Its slot
++    /// holds an instance of the empty module (allocated on demand, like a
++    /// dummy) until a new instance reuses the slot.
++    Released,
+ }
+ 
+ impl<T> Store<T> {
+@@ -731,6 +740,7 @@
+             #[cfg(feature = "stack-switching")]
+             continuations: Vec::new(),
+             instances: TryPrimaryMap::new(),
++            released_instances: TryVec::new(),
+             signal_handler: None,
+             gc_store: None,
+             #[cfg(feature = "gc")]
+@@ -1622,7 +1632,7 @@
+     pub fn module_for_instance(&self, instance: StoreInstanceId) -> Option<&'_ Module> {
+         instance.store_id().assert_belongs_to(self.id());
+         match self.instances[instance.instance()].kind {
+-            StoreInstanceKind::Dummy => None,
++            StoreInstanceKind::Dummy | StoreInstanceKind::Released => None,
+             StoreInstanceKind::Real { module_id } => {
+                 let module = self
+                     .modules()
+@@ -1730,7 +1740,7 @@
+             .instances
+             .iter()
+             .filter_map(|(id, inst)| {
+-                if let StoreInstanceKind::Dummy = inst.kind {
++                if let StoreInstanceKind::Dummy | StoreInstanceKind::Released = inst.kind {
+                     None
+                 } else {
+                     Some(id)
+@@ -2196,7 +2206,10 @@
+     ) -> Result<InstanceId> {
+         self.instances.reserve(1)?;
+ 
+-        let id = self.instances.next_key();
++        // Ferroscript: a released instance's slot is reused before the map
++        // grows (`release_instances`).
++        let reuse = self.released_instances.last().copied();
++        let id = reuse.unwrap_or_else(|| self.instances.next_key());
+ 
+         let allocator = match kind {
+             AllocateInstanceKind::Module(_) => self.engine().allocator(),
+@@ -2216,31 +2229,47 @@
+                 .await?
+         };
+ 
+-        let actual = match kind {
++        let instance = match kind {
+             AllocateInstanceKind::Module(module_id) => {
+                 log::trace!(
+                     "Adding instance to store: store={:?}, module={module_id:?}, instance={id:?}",
+                     self.id()
+                 );
+-                self.instances
+-                    .push(StoreInstance {
+-                        handle,
+-                        kind: StoreInstanceKind::Real { module_id },
+-                    })
+-                    .expect("capacity was reserved above")
++                StoreInstance {
++                    handle,
++                    kind: StoreInstanceKind::Real { module_id },
++                }
+             }
+             AllocateInstanceKind::Dummy { .. } => {
+                 log::trace!(
+                     "Adding dummy instance to store: store={:?}, instance={id:?}",
+                     self.id()
+                 );
+-                self.instances
+-                    .push(StoreInstance {
+-                        handle,
+-                        kind: StoreInstanceKind::Dummy,
+-                    })
+-                    .expect("capacity was reserved above")
++                StoreInstance {
++                    handle,
++                    kind: StoreInstanceKind::Dummy,
++                }
++            }
++        };
++
++        let actual = match reuse {
++            Some(reused) => {
++                self.released_instances.pop();
++                let mut placeholder = core::mem::replace(&mut self.instances[reused], instance);
++                debug_assert!(matches!(placeholder.kind, StoreInstanceKind::Released));
++                // SAFETY: released slots hold an instance of the empty module
++                // allocated on demand.
++                let ondemand = OnDemandInstanceAllocator::default();
++                let ondemand: &dyn InstanceAllocator = &ondemand;
++                unsafe {
++                    ondemand.deallocate_module(&mut placeholder.handle);
++                }
++                reused
+             }
++            None => self
++                .instances
++                .push(instance)
++                .expect("capacity was reserved above"),
+         };
+ 
+         // double-check we didn't accidentally allocate two instances and our
+@@ -2250,6 +2279,33 @@
+         Ok(id)
+     }
+ 
++    /// Ferroscript: an instance of the empty module for slot `id`, which
++    /// `release_instances` puts in place of a released instance.
++    #[cfg(feature = "gc")]
++    async unsafe fn allocate_placeholder(
++        &mut self,
++        allocator: &dyn InstanceAllocator,
++        id: InstanceId,
++        runtime_info: &ModuleRuntimeInfo,
++    ) -> Result<StoreInstance> {
++        // SAFETY: the empty module has no imports.
++        let handle = unsafe {
++            allocator
++                .allocate_module(InstanceAllocationRequest {
++                    id,
++                    runtime_info,
++                    imports: Default::default(),
++                    store: self,
++                    limiter: None,
++                })
++                .await?
++        };
++        Ok(StoreInstance {
++            handle,
++            kind: StoreInstanceKind::Released,
++        })
++    }
++
+     #[cfg(target_has_atomic = "64")]
+     pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
+         // Set a new deadline based on the "epoch deadline delta".
+@@ -2478,7 +2534,7 @@
+             for (id, instance) in self.instances.iter_mut() {
+                 log::trace!("store {store_id:?} is deallocating {id:?}");
+                 let allocator = match instance.kind {
+-                    StoreInstanceKind::Dummy => &ondemand,
++                    StoreInstanceKind::Dummy | StoreInstanceKind::Released => &ondemand,
+                     _ => allocator,
+                 };
+                 allocator.deallocate_module(&mut instance.handle);
+--- a/src/runtime/store/func_refs.rs
++++ b/src/runtime/store/func_refs.rs
+@@ -25,6 +25,14 @@
+     /// in.
+     with_holes: TryVec<SendSyncPtr<VMFuncRef>>,
+ 
++    /// Ferroscript: pointers into `self.bump` for entries whose `wasm_call`
++    /// was filled in from a registered module's trampolines, so that a module
++    /// whose code they point into is not unregistered while they do.
++    filled: TryVec<SendSyncPtr<VMFuncRef>>,
++
++    /// Ferroscript: `filled` missed an entry (an allocation failed).
++    filled_incomplete: bool,
++
+     /// General-purpose storage of "function things" that need to live as long
+     /// as the entire store.
+     storage: TryVec<Storage>,
+@@ -104,14 +112,34 @@
+         let unpatched = SendSyncPtr::from(func_ref);
+         if has_hole {
+             self.with_holes.push(unpatched)?;
++        } else if self.filled.push(unpatched).is_err() {
++            self.filled_incomplete = true;
+         }
+         Ok(unpatched.as_non_null())
+     }
+ 
+     /// Patch any `VMFuncRef::wasm_call`s that need filling in.
+     pub fn fill(&mut self, modules: &ModuleRegistry) {
+-        self.with_holes
+-            .retain_mut(|f| unsafe { !try_fill(f.as_mut(), modules) });
++        let (filled, incomplete) = (&mut self.filled, &mut self.filled_incomplete);
++        self.with_holes.retain_mut(|f| {
++            if unsafe { !try_fill(f.as_mut(), modules) } {
++                return true;
++            }
++            if filled.push(*f).is_err() {
++                *incomplete = true;
++            }
++            false
++        });
++    }
++
++    /// Ferroscript: whether any entry's filled-in `wasm_call` points into
++    /// `text`, the code of a module about to be unregistered.
++    pub fn uses_code(&self, text: core::ops::Range<usize>) -> bool {
++        self.filled_incomplete
++            || self.filled.iter().any(|f| {
++                unsafe { f.as_ref().wasm_call }
++                    .is_some_and(|call| text.contains(&(call.as_ptr() as usize)))
++            })
+     }
+ 
+     /// Reserves `amt` space for extra items in "storage" for this store.
+--- a/src/runtime/vm/gc/func_ref.rs
++++ b/src/runtime/vm/gc/func_ref.rs
+@@ -63,6 +63,15 @@
+         })
+     }
+ 
++    /// Ferroscript: the addresses of every `VMFuncRef` this table has
++    /// interned. Entries are never removed, so this is every function
++    /// reference the GC heap has ever held.
++    pub fn interned_addresses(&self) -> impl Iterator<Item = usize> + '_ {
++        self.interned
++            .keys()
++            .filter_map(|f| f.map(|f| f.as_ptr() as usize))
++    }
++
+     /// Get the `VMFuncRef` associated with the given ID.
+     ///
+     /// Checks that the `VMFuncRef` is a subtype of the expected type.
+--- a/src/runtime/ferroscript.rs
++++ b/src/runtime/ferroscript.rs
+@@ -0,0 +1,65 @@
++//! Ferroscript additions to the embedding API: a census of the GC heap and
++//! releasing instances before their store is dropped (`store/release.rs`).
++
++use crate::{AsContext, AsContextMut, Instance, Result, StructType, Table};
++use alloc::vec::Vec;
++
++/// Call `visit` with the value of the `i32` field `field` of every object in
++/// the GC heap's active space whose type is `ty` or one of its subtypes, and
++/// return `true`; return `false` without visiting anything when the
++/// configured collector cannot walk its heap (the copying, mark-compact and
++/// generational collectors can). Immediately after `gc` the objects visited are exactly the live
++/// ones; at any other time they include garbage allocated since.
++pub fn gc_heap_struct_i32_values(
++    store: impl AsContext,
++    ty: &StructType,
++    field: usize,
++    mut visit: impl FnMut(i32),
++) -> Result<bool> {
++    store.as_context().0.ferroscript_struct_i32_values(ty, field, &mut visit)
++}
++
++/// Release each of `instances` that nothing Wasmtime can inspect refers to,
++/// first setting the elements of the `clear` tables that refer to it to null,
++/// and return which were released. A released instance's code, vmctx and
++/// registration are freed; its slot is reused by a later instance. Its
++/// module's types stay registered in the store, since GC objects of those
++/// types can outlive it.
++///
++/// An instance is kept when a frame of its module's code is on this store's
++/// Wasm stack, when a global, a table not in `clear`, the GC heap's
++/// function-reference table or a host function's trampoline refers into it,
++/// when another instance of its module exists, or when it defines a memory,
++/// table or tag.
++///
++/// # Safety
++///
++/// No code may still reach a released instance through anything Wasmtime
++/// does not inspect: an index into a `clear` table kept in linear memory, a
++/// GC object or a Wasm local, for example. The `Instance` and every `Func`,
++/// `Global` or other item taken from a released instance must not be used
++/// again; a later instance can reuse the `Instance`'s slot.
++pub unsafe fn release_instances(
++    mut store: impl AsContextMut,
++    instances: &[Instance],
++    clear: &[Table],
++) -> Result<Vec<bool>> {
++    unsafe { store.as_context_mut().0.ferroscript_release_instances(instances, clear) }
++}
++
++/// For each of `instances`, whether a frame of its module's code is on this
++/// store's Wasm stack.
++pub fn instances_on_stack(store: impl AsContext, instances: &[Instance]) -> Vec<bool> {
++    store.as_context().0.ferroscript_instances_on_stack(instances)
++}
++
++/// Set every mutable, nullable global that `instance` defines whose type is a
++/// reference to `ty` to null, and return how many there were. For globals
++/// that only cache a value the code can compute again.
++pub fn clear_struct_globals(
++    mut store: impl AsContextMut,
++    instance: Instance,
++    ty: &StructType,
++) -> Result<usize> {
++    store.as_context_mut().0.ferroscript_clear_struct_globals(instance, ty)
++}
+--- a/src/runtime/store/release.rs
++++ b/src/runtime/store/release.rs
+@@ -0,0 +1,327 @@
++//! Ferroscript: releasing instances before their store is dropped, and the
++//! GC heap census an embedder uses to decide which instances nothing refers
++//! to any more.
++//!
++//! Wasmtime otherwise keeps every instance, and the compiled module it was
++//! instantiated from, for as long as its store lives. An embedder that keeps
++//! instantiating new modules into one long-lived store (Ferroscript compiles
++//! every distinct `eval` and `new Function` source into a module of its own)
++//! needs to drop the ones that can no longer run.
++//!
++//! Releasing is `unsafe`: the embedder promises that no Wasm code can still
++//! reach the instance through anything Wasmtime cannot inspect (indices it
++//! keeps in linear memory or in GC objects, for example). Everything Wasmtime
++//! can inspect is checked here, and an instance that is still referenced is
++//! left alone:
++//!
++//! - a frame of the instance's module on this store's Wasm stack;
++//! - a function reference into the instance held by a global, by a table
++//!   other than the ones the embedder asked to clear, by the GC heap's
++//!   function-reference table, or a host function whose trampoline came from
++//!   the module's code;
++//! - another instance of the same module.
++
++use crate::module::RegisteredModuleId;
++use crate::prelude::*;
++use crate::store::{StoreInstanceKind, StoreOpaque};
++use crate::vm::{Backtrace, InstanceAllocator, OnDemandInstanceAllocator};
++use crate::{Instance, Result, StructType, Table, ValType};
++use alloc::vec::Vec;
++use core::ops::{ControlFlow, Range};
++use crate::StorageType;
++use wasmtime_environ::VMSharedTypeIndex;
++
++struct Candidate {
++    id: crate::store::InstanceId,
++    module: Option<RegisteredModuleId>,
++    vmctx: Range<usize>,
++    text: Range<usize>,
++    keep: bool,
++}
++
++impl StoreOpaque {
++    /// See `crate::ferroscript::gc_heap_struct_i32_values`.
++    pub(crate) fn ferroscript_struct_i32_values(
++        &self,
++        ty: &StructType,
++        field: usize,
++        visit: &mut dyn FnMut(i32),
++    ) -> Result<bool> {
++        ensure!(
++            ty.comes_from_same_engine(self.engine()),
++            "struct type from another engine"
++        );
++        ensure!(
++            matches!(
++                ty.field(field).map(|f| f.element_type().clone()),
++                Some(StorageType::ValType(ValType::I32))
++            ),
++            "field {field} is not an i32 field"
++        );
++        let Some(gc) = self.gc_store.as_ref() else {
++            // No GC heap: no objects.
++            return Ok(true);
++        };
++        let target = ty.type_index();
++        let Some(wasmtime_environ::GcLayout::Struct(layout)) = self.engine().signatures().layout(target)
++        else {
++            bail!("struct type without a struct layout");
++        };
++        let offset = layout.fields[field].offset;
++        // Subtypes keep their supertype's fields at the same offsets.
++        let signatures = self.engine().signatures();
++        let mut matches: crate::hash_map::HashMap<VMSharedTypeIndex, bool> = Default::default();
++        let heap = gc.gc_heap.heap_slice();
++        let mut error = None;
++        let walked = gc.gc_heap.visit_objects(&mut |at, object_ty| {
++            let Some(object_ty) = object_ty else { return };
++            let matched = *matches
++                .entry(object_ty)
++                .or_insert_with(|| object_ty == target || signatures.is_subtype(object_ty, target));
++            if !matched {
++                return;
++            }
++            let start = at as usize + offset as usize;
++            match heap.get(start..start + 4) {
++                Some(bytes) => visit(i32::from_le_bytes(bytes.try_into().unwrap())),
++                None => error = Some(crate::format_err!("census field outside the GC heap")),
++            }
++        })?;
++        if let Some(error) = error {
++            return Err(error);
++        }
++        Ok(walked)
++    }
++
++    /// See `crate::ferroscript::instances_on_stack`.
++    pub(crate) fn ferroscript_instances_on_stack(&self, instances: &[Instance]) -> Vec<bool> {
++        let ranges: Vec<Range<usize>> = instances
++            .iter()
++            .map(|instance| {
++                instance.id.assert_belongs_to(self.id());
++                match self.module_for_instance(instance.id) {
++                    Some(module) => match self.modules.store_code(module.engine_code()) {
++                        Some(code) => {
++                            let text = code.text();
++                            let start = text.as_ptr() as usize;
++                            start..start + text.len()
++                        }
++                        None => 0..0,
++                    },
++                    None => 0..0,
++                }
++            })
++            .collect();
++        let mut found = vec![false; instances.len()];
++        Backtrace::trace(self, |frame| {
++            let pc = frame.pc();
++            for (found, range) in found.iter_mut().zip(&ranges) {
++                if range.contains(&pc) {
++                    *found = true;
++                }
++            }
++            ControlFlow::Continue(())
++        });
++        found
++    }
++
++    /// See `crate::ferroscript::clear_struct_globals`.
++    pub(crate) fn ferroscript_clear_struct_globals(
++        &mut self,
++        instance: Instance,
++        ty: &StructType,
++    ) -> Result<usize> {
++        instance.id.assert_belongs_to(self.id());
++        let id = instance.id.instance();
++        let count = self.instance(id).env_module().num_defined_globals();
++        let mut cleared = 0;
++        for index in 0..count {
++            let global = crate::Global::new_instance(self, id, wasmtime_environ::DefinedGlobalIndex::from_u32(index as u32));
++            let global_ty = global._ty(self);
++            let ValType::Ref(reference) = global_ty.content() else { continue };
++            let matches = global_ty.mutability().is_var()
++                && reference.is_nullable()
++                && matches!(reference.heap_type(), crate::HeapType::ConcreteStruct(s) if StructType::eq(s, ty));
++            if matches {
++                global._set(self, crate::Val::AnyRef(None))?;
++                cleared += 1;
++            }
++        }
++        Ok(cleared)
++    }
++
++    /// See `crate::ferroscript::release_instances`.
++    pub(crate) unsafe fn ferroscript_release_instances(
++        &mut self,
++        instances: &[Instance],
++        clear: &[Table],
++    ) -> Result<Vec<bool>> {
++        let mut candidates = Vec::with_capacity(instances.len());
++        for instance in instances {
++            instance.id.assert_belongs_to(self.id());
++            let id = instance.id.instance();
++            let StoreInstanceKind::Real { module_id: module } = self.instances[id].kind else {
++                candidates.push(Candidate { id, module: None, vmctx: 0..0, text: 0..0, keep: true });
++                continue;
++            };
++            let registered = self
++                .modules
++                .module_by_id(module)
++                .context("instance without a registered module")?;
++            let env = registered.env_module();
++            // Only an instance that owns nothing but its vmctx: a defined
++            // memory, table or tag could be reachable in ways not checked here
++            // (exception objects name their tag's instance, for example).
++            let owns_more = env.num_defined_memories() > 0
++                || env.num_defined_tables() > 0
++                || env.num_defined_tags() > 0;
++            let text = match self.modules.store_code(registered.engine_code()) {
++                Some(code) => {
++                    let text = code.text();
++                    let start = text.as_ptr() as usize;
++                    start..start + text.len()
++                }
++                None => 0..0,
++            };
++            candidates.push(Candidate {
++                id,
++                module: Some(module),
++                vmctx: self.instance(id).vmctx_range(),
++                text,
++                keep: owns_more,
++            });
++        }
++        // Another instance of the same module keeps its code.
++        for (id, instance) in self.instances.iter() {
++            if let StoreInstanceKind::Real { module_id } = instance.kind {
++                for candidate in candidates.iter_mut() {
++                    if candidate.module == Some(module_id) && candidate.id != id {
++                        candidate.keep = true;
++                    }
++                }
++            }
++        }
++        // A frame of the module's code on the stack.
++        Backtrace::trace(self, |frame| {
++            let pc = frame.pc();
++            for candidate in candidates.iter_mut() {
++                if candidate.text.contains(&pc) {
++                    candidate.keep = true;
++                }
++            }
++            ControlFlow::Continue(())
++        });
++        // Host functions whose Wasm trampoline is the module's code.
++        for candidate in candidates.iter_mut() {
++            if self.func_refs.uses_code(candidate.text.clone()) {
++                candidate.keep = true;
++            }
++        }
++        let inside = |candidates: &mut [Candidate], address: usize, keep: bool| -> bool {
++            let mut found = false;
++            for candidate in candidates.iter_mut() {
++                if candidate.vmctx.contains(&address) {
++                    found = true;
++                    if keep {
++                        candidate.keep = true;
++                    }
++                }
++            }
++            found
++        };
++        // Function references the GC heap has held.
++        if let Some(gc) = self.gc_store.as_ref() {
++            for address in gc.func_ref_table.interned_addresses() {
++                inside(&mut candidates, address, true);
++            }
++        }
++        // Globals, of host and of every instance (a candidate's own globals
++        // can refer to itself).
++        let mut globals = Vec::new();
++        self.for_each_global(|store, global| {
++            if let Some(address) = global.ferroscript_func_ref_address(store) {
++                globals.push((global, address));
++            }
++        });
++        for (global, address) in globals {
++            let owner = global.ferroscript_instance();
++            let own = owner.is_some_and(|owner| candidates.iter().any(|c| c.id == owner && c.vmctx.contains(&address)));
++            if !own {
++                inside(&mut candidates, address, true);
++            }
++        }
++        // Tables: the ones to clear may refer to the candidates; any other
++        // reference keeps one.
++        let mut tables = Vec::new();
++        self.for_each_table(|_, table| tables.push(table));
++        for table in &tables {
++            let cleared = clear.iter().any(|c| c.ferroscript_same(table));
++            let Some(elements) = table.ferroscript_func_table(self) else {
++                continue;
++            };
++            for index in 0..elements.size() {
++                if let Ok(Some(Some(element))) = elements.get_func_maybe_init(index as u64) {
++                    let address = element.as_ptr() as usize;
++                    if !cleared {
++                        inside(&mut candidates, address, true);
++                    }
++                }
++            }
++        }
++        if candidates.iter().all(|c| c.keep) {
++            return Ok(candidates.iter().map(|_| false).collect());
++        }
++        // Collectors that cache where types' tracing information lives must
++        // forget the modules about to go.
++        if let Some(gc) = self.optional_gc_store_mut() {
++            if !gc.gc_heap.forget_trace_infos() {
++                return Ok(candidates.iter().map(|_| false).collect());
++            }
++        }
++
++        // Nothing below fails for a reason the checks above could detect.
++        self.released_instances.reserve(candidates.len())?;
++        for table in clear {
++            let Some(elements) = table.ferroscript_func_table(self) else {
++                continue;
++            };
++            for index in 0..elements.size() {
++                if let Ok(Some(Some(element))) = elements.get_func_maybe_init(index as u64) {
++                    let address = element.as_ptr() as usize;
++                    if candidates.iter().any(|c| !c.keep && c.vmctx.contains(&address)) {
++                        elements.set_func(index as u64, None).map_err(|trap| crate::format_err!("{trap}"))?;
++                    }
++                }
++            }
++        }
++        let engine = self.engine().clone();
++        let allocator = engine.allocator();
++        let ondemand = OnDemandInstanceAllocator::default();
++        let ondemand: &dyn InstanceAllocator = &ondemand;
++        let empty = engine.empty_module_runtime_info();
++        for candidate in candidates.iter().filter(|c| !c.keep) {
++            // Objects of the module's GC types can outlive it: keep the types
++            // registered, with their tracing information.
++            let module_id = candidate.module.unwrap();
++            let module = self.modules.module_by_id(module_id).unwrap().clone();
++            for (_, &shared) in module.signatures().as_module_map().iter() {
++                self.ferroscript_root_type(shared)?;
++            }
++            // A placeholder instance of the empty module takes the slot until
++            // a new instance reuses it.
++            let placeholder = unsafe {
++                crate::vm::assert_ready(self.allocate_placeholder(ondemand, candidate.id, empty))?
++            };
++            let mut released = core::mem::replace(&mut self.instances[candidate.id], placeholder);
++            unsafe { allocator.deallocate_module(&mut released.handle) };
++            drop(released);
++            self.instance_count -= 1;
++            self.released_instances
++                .push(candidate.id)
++                .expect("capacity was reserved above");
++            self.modules.unregister_module(module_id);
++            drop(module);
++        }
++        Ok(candidates.iter().map(|c| !c.keep).collect())
++    }
++}

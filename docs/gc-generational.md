@@ -1,12 +1,13 @@
 # Garbage collector: mark-compact, then generational
 
-Lane: gc-generational. Status: step 1 (a mark-compact collector) and step 2
-(a nursery with card marking over it, the generational collector) are
-implemented behind a switch: `FERROSCRIPT_GC=mark-compact` or
-`FERROSCRIPT_GC=generational`, `Config::collector(Collector::MarkCompact)` or
-`Collector::Generational`; the default stays the copying collector. This note
-is the design, with the evidence for the order of the steps and the
-measurements of each. Measured on release builds (`scripts/cargo.sh build
+Lane: gc-generational. Status: step 1 (a mark-compact collector), step 2 (a
+nursery with card marking over it, the generational collector) and step 3
+(tuning) are implemented, and the generational collector is the default
+(`runtime_config()`, the CLI, the embedding defaults). The copying and
+mark-compact collectors stay selectable: `FERROSCRIPT_GC=copying` or
+`FERROSCRIPT_GC=mark-compact`, or `Config::collector(Collector::Copying)` or
+`Collector::MarkCompact`. This note is the design, with the evidence for the
+order of the steps and the measurements of each. Measured on release builds (`scripts/cargo.sh build
 --release`) of branch `agent/gc-generational` (step 1 on base `741bf41b`,
 step 2 on trunk `ea04b147`), cached runs.
 
@@ -204,11 +205,11 @@ to (promotion, large objects) or rebuilt in address order (the slide), both by
 the collector.
 
 **As built** (`gc::emit_card_mark` in the vendored translator): after every
-reference store into a GC object, `card_table[(slot address - heap base) >>
-9] = 1`; the table is an 8 MiB anonymous mapping per heap that covers the
-32-bit index space (only touched pages are resident: 1/512 of the heap, 0.6
-MiB for splay's 292 MiB), so no bounds check is needed, and its address is a
-read-only field of `VMCopyingHeapData`. The stores have their own alias
+reference store into a GC object, `card_table_biased[slot address >> 9] = 1`;
+the table is an 8 MiB anonymous mapping per heap that covers the 32-bit index
+space (only touched pages are resident: 1/512 of the heap, 0.6 MiB for
+splay's 292 MiB), so no bounds check is needed, and `VMCopyingHeapData`
+holds its address biased by the heap's base (step 3). The stores have their own alias
 region. **Measured cost**: on the gate's Zoo drivers, where richards and
 deltablue barely collect, the generational collector runs 0.70% (richards) and
 0.32% (deltablue) more instructions than mark-compact, about 5 instructions
@@ -326,18 +327,24 @@ does not read it.
 ### Selecting the collector
 
 - **Ferroscript.** `runtime_config()` (the CLI, the test harnesses, Test262)
-  selects the copying collector unless `FERROSCRIPT_GC=mark-compact` or
-  `FERROSCRIPT_GC=generational` (`collector_from_environment`);
+  selects the generational collector unless `FERROSCRIPT_GC=copying` or
+  `FERROSCRIPT_GC=mark-compact` (`collector_from_environment`);
   `configure_gc_heap` applies the 40% threshold when the store's engine uses
-  either.
-- **Bowser** (`src/wasm_compiler.rs`, `config()`): replace
+  the generational or mark-compact collector.
+- **Bowser**: in `src/wasm_compiler.rs`, `config()` (line 109), replace
   `.collector(wasmtime::Collector::Copying)` with
-  `.collector(wasmtime::Collector::Generational)` (or `MarkCompact`). Its `configure_gc_heap_policy`
-  call (large ratio 200%, cap 512 MiB) keeps working with the new meaning: the
-  heap becomes two to three times the live set, and the 512 MiB cap admits
-  about twice the live set it did (the comment there about 128 MiB of live
-  objects no longer applies). Its caches are namespaced by the pinned revision,
-  and the collector check refuses artifacts of the other collector anyway.
+  `.collector(wasmtime::Collector::Generational)`. Keep the 1 MiB
+  `gc_heap_initial_size` and the `configure_gc_heap_policy` call in
+  `src/page_script.rs` (`large_ratio_percent: 200`, `max_capacity_bytes:
+  Some(512 MiB)`): that is the setup measured in step 3 (3.0% fewer
+  instructions than copying, 32% less anonymous memory, on the page and app
+  workloads). Its ratios now apply to the live set rather than to two
+  semi-spaces, so the heap is two to three times the live set instead of four
+  to six, and the 512 MiB cap admits about twice the live data it did; the
+  comment there (a copying heap reserves two spaces; 128 MiB of live objects
+  under a 256 MiB capacity) no longer applies. Its executable caches are
+  namespaced by the pinned revision, and the collector check refuses artifacts
+  compiled for the copying collector anyway.
 
 ## Step 1 results
 
@@ -496,21 +503,107 @@ collector are full + minor, and its longest pauses are full, minor:
   rerun passed every metric (scores -8.9% to +4.2%).
 - `scripts/agents.py check --path .` passes.
 
+## Step 3: card start map, barrier, and nursery size for pages
+
+On trunk `07f64d67` (with agent/property-maps and agent/builtin-fast-paths,
+which change the workloads' own counts), the same tools as before.
+
+- **The card start map** stores, per card, how many 8-byte granules before the
+  card's first byte its object starts, in 16 bits; an object starting further
+  back stores a marker that chains to the entry 1,023 cards earlier (which the
+  same object covers). Half the memory: splay's other anonymous memory is
+  14.5 MiB against mark-compact's 11.1 (16.6 against 11.8 with 32-bit
+  entries). Full collections rebuild it only when minor collections follow;
+  while the nursery is stopped they skip it, and minor collections are refused
+  while it is stale.
+- **The barrier** reads a card table pointer biased by the heap's page-aligned
+  base (`card_table_biased`, rebased whenever the heap's memory is attached or
+  replaced; compiled code reloads it after calls, as it does the base), so a
+  card mark is a shift, an add and a byte store, without the heap base.
+- **Splay** is still above mark-compact: 17.515 against 17.109 G instructions
+  (+2.4%; +2.6% before these changes). Its first cycle measures the nursery
+  (7 minor collections, 15 MB promoted) before the survival limit stops it,
+  and its 48 M reference stores pay the barrier; its full collections do the
+  same work as mark-compact's (12.6 M objects visited and 460 MB moved in
+  both, counted). Measuring survival after 2 minor collections instead of 4
+  made splay and the other workloads worse; how often the nursery is measured
+  again (every 4th, 8th or no further full collection) made no difference.
+
+Whole runs, copying / mark-compact / generational, CLI defaults (4 MiB
+initial heap):
+
+| Workload | Peak RSS MiB | Anonymous after MiB | GC heap MiB (generational resident) | Instructions G (against copying) | Collections (generational: full+minor) | Longest pause ms (generational: full, minor) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| zoo-richards | 35.6 / 31.3 / 28.0 | 7.6 / 7.7 / 5.0 | 4.0 / 4.0 / 4.0 (1.4) | 12.826 / 12.810 (-0.1%) / 12.870 (+0.3%) | 22 / 10 / 0+39 | 0.3 / 0.3 / 0.0, 0.43 |
+| zoo-deltablue | 30.9 / 29.4 / 26.1 | 7.6 / 7.7 / 6.8 | 4.0 / 4.0 / 4.0 (3.1) | 15.881 / 15.841 (-0.3%) / 15.868 (-0.1%) | 44 / 20 / 2+71 | 0.5 / 0.3 / 0.3, 0.45 |
+| zoo-crypto | 29.4 / 27.8 / 24.5 | 7.7 / 7.8 / 5.2 | 4.0 / 4.0 / 4.0 (1.5) | 7.532 / 7.450 (-1.1%) / 7.377 (-2.1%) | 97 / 44 / 0+163 | 0.3 / 0.5 / 0.0, 0.41 |
+| zoo-raytrace | 28.9 / 26.9 / 24.8 | 7.6 / 7.7 / 5.7 | 4.0 / 4.0 / 4.0 (2.1) | 14.289 / 14.114 (-1.2%) / 14.070 (-1.5%) | 216 / 99 / 0+366 | 3.4 / 0.5 / 0.0, 0.54 |
+| zoo-navier-stokes | 30.8 / 26.6 / 25.0 | 10.0 / 7.6 / 6.4 | 6.4 / 4.0 / 4.0 (2.8) | 11.120 / 11.105 (-0.1%) / 10.869 (-2.3%) | 163 / 119 / 0+351 | 0.9 / 0.6 / 0.0, 0.65 |
+| zoo-splay | 537.0 / 286.6 / 290.1 | 516.2 / 268.1 / 271.6 | 512.7 / 256.3 / 256.3 | 16.696 / 17.109 (+2.5%) / 17.515 (+4.9%) | 13 / 8 / 8+7 | 173.8 / 130.6 / 135.0, 3.84 |
+| app-json | 152.7 / 88.7 / 88.9 | 131.4 / 69.0 / 69.2 | 127.8 / 63.9 / 63.8 | 56.672 / 57.761 (+1.9%) / 57.891 (+2.2%) | 62 / 56 / 31+376 | 38.9 / 12.0 / 10.5, 1.43 |
+| app-generators | 36.3 / 29.8 / 26.9 | 14.3 / 9.0 / 6.8 | 10.8 / 5.2 / 4.0 (3.1) | 64.811 / 65.933 (+1.7%) / 59.091 (-8.8%) | 1,194 / 1,076 / 79+4,313 | 1.4 / 0.9 / 0.7, 0.38 |
+| tooling-acorn | 183.8 / 119.3 / 88.9 | 159.4 / 96.9 / 66.2 | 153.1 / 87.3 / 57.2 | 15.709 / 16.288 (+3.7%) / 16.118 (+2.6%) | 12 / 9 / 7+64 | 35.5 / 33.0 / 18.2, 1.56 |
+| tooling-babel-parser | 155.2 / 128.6 / 126.1 | 129.3 / 104.1 / 102.0 | 122.7 / 93.9 / 91.9 | 15.802 / 15.651 (-1.0%) / 15.541 (-1.7%) | 15 / 9 / 7+58 | 34.2 / 35.1 / 28.0, 1.22 |
+| tooling-esprima | 162.0 / 135.3 / 136.5 | 138.8 / 113.6 / 114.2 | 209.0 / 104.5 / 104.5 | 17.846 / 17.952 (+0.6%) / 17.869 (+0.1%) | 14 / 9 / 7+60 | 34.7 / 43.2 / 24.1, 1.01 |
+| octane-typescript | 199.9 / 145.6 / 110.3 | 171.3 / 117.1 / 81.3 | 263.4 / 103.3 / 68.8 | 18.020 / 18.142 (+0.7%) / 18.080 (+0.3%) | 12 / 8 / 7+28 | 48.6 / 43.5 / 20.7, 6.54 |
+| page-youtube-base | 83.8 / 76.3 / 83.2 | 19.8 / 19.6 / 19.0 | 11.1 / 4.0 / 4.0 (3.2) | 0.238 / 0.217 (-8.8%) / 0.229 (-3.8%) | 2 / 0 / 0+3 | 1.6 / 0.0 / 0.0, 0.49 |
+
+The gate's Zoo metric (8 MiB heap, iterations minus setup, millions of
+instructions, copying / mark-compact / generational): raytrace 1,759.5 /
+1,750.9 / 1,760.6, richards 1,085.1 / 1,085.1 / 1,094.4, navier-stokes 2,311.7 /
+2,294.7 / 2,276.9, deltablue 1,378.7 / 1,374.3 / 1,381.5, splay 1,103.9 /
+1,103.9 / 1,129.3 (+2.3%), crypto 1,323.3 / 1,318.3 / 1,314.0.
+
+### Nursery size for pages
+
+Bowser runs each page with a 1 MiB initial heap and `GcHeapPolicy {
+large_ratio_percent: 200, max_capacity_bytes: Some(512 MiB), .. }` (300% of
+the live set up to 4 MiB live). With that setup (the CLI with `--gc-heap-mib
+1` and the policy through a temporary knob, and a temporary nursery floor, not
+kept), anonymous memory after the run (MiB) and instructions against copying:
+
+| Workload | Copying | Mark-compact | Nursery a quarter (256 KiB at 1 MiB, chosen) | at least 512 KiB | at least 1 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| page-youtube-base | 19.2 MiB, 0.25 G | 19.0, +1.6% | 19.0, +4.0% | 19.0, +2.8% | 19.0, +2.0% |
+| page-youtube-all | 38.7 MiB, 0.40 G | 35.9, -2.8% | 36.0, -1.3% | 36.0, -1.8% | 36.0, -2.3% |
+| app-async | 7.8 MiB, 13.28 G | 6.3, +1.7% | 6.1, +5.1% | 6.1, +5.1% | 6.9, +1.1% |
+| app-classes | 12.6 MiB, 18.05 G | 8.3, +2.1% | 7.2, -0.3% | 8.4, -3.8% | 8.4, -3.8% |
+| app-eventloop | 10.8 MiB, 10.94 G | 8.1, +0.8% | 8.6, -0.3% | 7.5, +1.4% | 8.0, +0.9% |
+| app-functional | 22.1 MiB, 30.42 G | 16.1, -1.5% | 12.6, -6.1% | 13.3, -8.1% | 16.7, -10.7% |
+| app-generators | 13.2 MiB, 67.59 G | 9.4, +0.4% | 9.4, -12.2% | 9.3, -12.2% | 9.2, -12.2% |
+| app-json | 115.5 MiB, 79.57 G | 61.1, +3.5% | 61.4, -0.3% | 61.4, -0.3% | 61.3, +0.7% |
+| app-mapset | 24.6 MiB, 18.75 G | 15.3, +1.2% | 14.5, -2.0% | 14.6, -2.0% | 13.6, -1.1% |
+| app-number | 6.0 MiB, 24.93 G | 4.5, +5.8% | 4.4, -5.3% | 4.4, +12.5% | 4.5, +6.2% |
+| app-objects | 17.8 MiB, 17.16 G | 13.1, -0.5% | 13.2, +2.6% | 13.2, +2.6% | 13.2, +2.5% |
+| app-proxy | 8.2 MiB, 29.48 G | 5.8, +2.2% | 6.0, -0.8% | 6.1, -0.5% | 5.8, +6.6% |
+| app-templating | 15.9 MiB, 19.50 G | 9.8, +3.2% | 11.3, -3.1% | 10.3, -3.2% | 9.9, -3.5% |
+| app-text | 19.6 MiB, 15.39 G | 13.9, +0.7% | 14.1, +1.0% | 14.1, +1.3% | 12.2, +1.2% |
+| app-typedarray | 9.4 MiB, 28.21 G | 7.3, +2.1% | 7.3, -2.8% | 7.3, -0.5% | 7.3, +2.5% |
+| app-vdom | 16.2 MiB, 17.59 G | 9.1, +5.8% | 10.9, +4.8% | 9.1, +10.0% | 9.1, +10.6% |
+| total | 358 MiB, 391.5 G | 243, +2.0% | 242, -3.0% | 240, -1.7% | 241, -1.4% |
+
+A nursery of a quarter of the heap (256 KiB at 1 MiB, 1 MiB at the CLI's 4
+MiB, 4 MiB from 16 MiB up) is the best overall: 3.0% fewer instructions than
+copying and 4.9% fewer than mark-compact, with mark-compact's memory (242
+against 358 MiB summed over the 16 runs). Nurseries of at least 512 KiB or 1
+MiB cost more where the heap stays at 1 MiB: they leave the old space no room
+to promote into, so every collection is a full one (app-number: 1,520 full
+collections against 17 full and 4,376 minor ones). The YouTube page runs barely
+collect (2 to 5 collections); the base page costs 10 M instructions more than
+copying (+4%), the full page 1.3% less. The sizing stays `min(4 MiB, capacity
+/ 4)` for the CLI and for embedders.
+
 ## Order of the next steps
 
-1. **Flip the default**, once the user agrees, to the generational collector
-   for Ferroscript's stores and Bowser: it keeps mark-compact's peaks or
+1. **Flip the default** (done, in its own commit) to the generational
+   collector for Ferroscript's stores and Bowser: it keeps mark-compact's peaks or
    lowers them (33 to 51% below copying where the heap grows), recovers
    mark-compact's instruction cost everywhere but splay, and is within the
    gate's budget on the Zoo. Mark-compact alone remains the choice for
    splay-like programs (most of what they allocate stays live).
-2. **Splay and the card start map**: keep the map as 16-bit offsets within a
-   card (half the memory: 1.2 MiB instead of 2.3 for splay's heap) and stop
-   rebuilding it in full collections while the nursery is stopped, which would
-   take most of splay's remaining difference to mark-compact.
-3. **Nursery size for pages**: Bowser's 1 MiB initial heap gives a 256 KiB
-   nursery; measure page loads with 512 KiB and 1 MiB.
-4. Only if full-collection pauses matter: mark-region (Immix-style) old-space
+2. Done in step 3: the 16-bit card start map, no rebuild while the nursery is
+   stopped, the biased barrier, and the nursery size for pages.
+3. Only if full-collection pauses matter: mark-region (Immix-style) old-space
    collections that skip the slide when fragmentation is low, or incremental
    marking with a snapshot barrier.
 
@@ -522,11 +615,13 @@ collector are full + minor, and its longest pauses are full, minor:
   allocated survives (splay).
 - The side tables (2.3% of the allocated bytes) stay allocated between
   collections; freeing them would trade page faults at every collection for
-  that memory. The generational collector adds the card start map (1/128 of
+  that memory. The generational collector adds the card start map (1/256 of
   the heap) and the touched card table (1/512): splay's other anonymous memory
-  is 16.6 MiB against mark-compact's 11.8.
-- The barrier: about 5 instructions per reference store (0.3 to 1.2% of the
-  measured runs) and 1.2% more native code.
+  is 14.5 MiB against mark-compact's 11.1.
+- The barrier: three instructions and the reload of the biased table after
+  calls per reference store (0.3 to 1.2% of the measured runs), and about 1%
+  more native code. Splay, which keeps most of what it allocates, pays it
+  without gaining from the nursery: 2.4% more instructions than mark-compact.
 - Minor collections copy what survives 4 MiB of allocation: 2 to 13 ms pauses
   for the parsers and typescript, where 30 to 46% survives.
 - Sentinel deaths (FinalizationRegistry callbacks, dead WeakMaps' slots, large

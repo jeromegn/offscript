@@ -70,9 +70,10 @@ impl Session {
         serde_json::json!({
             "engine": "wasm",
             "collector": match self.store.engine().get_collector() {
+                Some(wasmtime::Collector::Copying) => "copying",
                 Some(wasmtime::Collector::MarkCompact) => "mark-compact",
                 Some(wasmtime::Collector::Generational) => "generational",
-                _ => "copying",
+                _ => "other",
             },
             "gc_heap_base": self.store.gc_heap_base_address(),
             "gc_heap_capacity_bytes": self.store.gc_heap_capacity(),
