@@ -1,12 +1,13 @@
 # Garbage collector: mark-compact, then generational
 
-Lane: gc-generational. Status: step 1 (a mark-compact collector) and step 2
-(a nursery with card marking over it, the generational collector) are
-implemented behind a switch: `FERROSCRIPT_GC=mark-compact` or
-`FERROSCRIPT_GC=generational`, `Config::collector(Collector::MarkCompact)` or
-`Collector::Generational`; the default stays the copying collector. This note
-is the design, with the evidence for the order of the steps and the
-measurements of each. Measured on release builds (`scripts/cargo.sh build
+Lane: gc-generational. Status: step 1 (a mark-compact collector), step 2 (a
+nursery with card marking over it, the generational collector) and step 3
+(tuning) are implemented, and the generational collector is the default
+(`runtime_config()`, the CLI, the embedding defaults). The copying and
+mark-compact collectors stay selectable: `FERROSCRIPT_GC=copying` or
+`FERROSCRIPT_GC=mark-compact`, or `Config::collector(Collector::Copying)` or
+`Collector::MarkCompact`. This note is the design, with the evidence for the
+order of the steps and the measurements of each. Measured on release builds (`scripts/cargo.sh build
 --release`) of branch `agent/gc-generational` (step 1 on base `741bf41b`,
 step 2 on trunk `ea04b147`), cached runs.
 
@@ -326,18 +327,24 @@ does not read it.
 ### Selecting the collector
 
 - **Ferroscript.** `runtime_config()` (the CLI, the test harnesses, Test262)
-  selects the copying collector unless `FERROSCRIPT_GC=mark-compact` or
-  `FERROSCRIPT_GC=generational` (`collector_from_environment`);
+  selects the generational collector unless `FERROSCRIPT_GC=copying` or
+  `FERROSCRIPT_GC=mark-compact` (`collector_from_environment`);
   `configure_gc_heap` applies the 40% threshold when the store's engine uses
-  either.
-- **Bowser** (`src/wasm_compiler.rs`, `config()`): replace
+  the generational or mark-compact collector.
+- **Bowser**: in `src/wasm_compiler.rs`, `config()` (line 109), replace
   `.collector(wasmtime::Collector::Copying)` with
-  `.collector(wasmtime::Collector::Generational)` (or `MarkCompact`). Its `configure_gc_heap_policy`
-  call (large ratio 200%, cap 512 MiB) keeps working with the new meaning: the
-  heap becomes two to three times the live set, and the 512 MiB cap admits
-  about twice the live set it did (the comment there about 128 MiB of live
-  objects no longer applies). Its caches are namespaced by the pinned revision,
-  and the collector check refuses artifacts of the other collector anyway.
+  `.collector(wasmtime::Collector::Generational)`. Keep the 1 MiB
+  `gc_heap_initial_size` and the `configure_gc_heap_policy` call in
+  `src/page_script.rs` (`large_ratio_percent: 200`, `max_capacity_bytes:
+  Some(512 MiB)`): that is the setup measured in step 3 (3.0% fewer
+  instructions than copying, 32% less anonymous memory, on the page and app
+  workloads). Its ratios now apply to the live set rather than to two
+  semi-spaces, so the heap is two to three times the live set instead of four
+  to six, and the 512 MiB cap admits about twice the live data it did; the
+  comment there (a copying heap reserves two spaces; 128 MiB of live objects
+  under a 256 MiB capacity) no longer applies. Its executable caches are
+  namespaced by the pinned revision, and the collector check refuses artifacts
+  compiled for the copying collector anyway.
 
 ## Step 1 results
 
@@ -588,8 +595,8 @@ copying (+4%), the full page 1.3% less. The sizing stays `min(4 MiB, capacity
 
 ## Order of the next steps
 
-1. **Flip the default**, once the user agrees, to the generational collector
-   for Ferroscript's stores and Bowser: it keeps mark-compact's peaks or
+1. **Flip the default** (done, in its own commit) to the generational
+   collector for Ferroscript's stores and Bowser: it keeps mark-compact's peaks or
    lowers them (33 to 51% below copying where the heap grows), recovers
    mark-compact's instruction cost everywhere but splay, and is within the
    gate's budget on the Zoo. Mark-compact alone remains the choice for
