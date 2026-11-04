@@ -1275,13 +1275,8 @@ mod tests {
     }
 }
 
-pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
-        return Ok(());
-    }
-    let mut code_bytes = 0;
-    let mut code_functions = 0;
-    let mut data_bytes = 0;
+fn wasm_counts(wasm: &[u8]) -> Result<(usize, usize, usize)> {
+    let (mut code_bytes, mut code_functions, mut data_bytes) = (0, 0, 0);
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         match payload? {
             wasmparser::Payload::CodeSectionEntry(body) => {
@@ -1296,9 +1291,24 @@ pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
             _ => {}
         }
     }
+    Ok((code_bytes, code_functions, data_bytes))
+}
+pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
+        return Ok(());
+    }
+    let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
     eprintln!(
         "ferroscript-tier0-coverage: {}",
         serde_json::json!({"scripts":coverage,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
+    );
+    Ok(())
+}
+pub(crate) fn report_tierup(wasm: &[u8], spans: &[(u32, u32, u32)]) -> Result<()> {
+    let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
+    eprintln!(
+        "ferroscript-tier0-tierup: {}",
+        serde_json::json!({"sources":spans,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
     );
     Ok(())
 }

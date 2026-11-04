@@ -220,7 +220,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         format!("{} ref.cast (ref $Object) local.get $pc i32.load offset=1 local.get $acc call $fs_define_literal_named", get(5)),
         format!("{} ref.cast (ref $Object) {} local.get $acc call $fs_define_literal_property", get(1), get(3)),
         format!("{} ref.cast (ref $Object) local.get $acc call $fs_set_literal_prototype", get(1)),
-        format!("{} local.get $pc i32.load offset=3 local.get $acc call $set_array_element", get(1)),
+        format!("{} ref.cast (ref $Array) local.get $pc i32.load offset=3 local.get $acc call $fs_create_array_data_property", get(1)),
         format!("{} local.get $acc call $get_property_or_array_value local.set $acc", get(1)),
         format!("{} local.get $pc i32.load offset=1 local.get $acc call $set_property_value", get(5)),
         format!("{} {} local.get $acc call $set_property_or_array_value", get(1), get(3)),

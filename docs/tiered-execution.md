@@ -1184,3 +1184,19 @@ interpreter entries and zero compilations. Non-self calls keep the ordinary
 protocol and its existing stack/exception behavior. Temporary tail-request
 roots live only between the interpreter return and its immediate frame
 cleanup/transfer; no user code can run with a pending request.
+
+A final semantic/cost inspection found and fixed array literal element
+initialization: assignment's inherited-setter checks do not belong in a fresh
+literal. Tier 0 now calls `fs_create_array_data_property`, bypassing prototype
+setters and their lookup/key work as native literal lowering does. A regression
+installs an inherited indexed setter and verifies own literal elements.
+Interrupted broad conformance runs remain diagnostic receipts (no observed
+passing-set changes in their matched prefix), not final results for this fix.
+
+Page-load coverage also counts tier-ups during load, rather than equating
+initial selection with load-end coverage. The opt-in statistics now report
+source spans and exact code-section bytes for every compiled batch. Separate
+completion probes found no hot batch for the control-flow piece and one
+46-source-byte hot function (3,143 total unit Wasm bytes) in each later piece.
+The initial native byte counts above exclude that small late batch; the final
+receipt adds its code bytes and adjusts the source-function count at load end.

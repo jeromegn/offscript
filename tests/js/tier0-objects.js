@@ -62,4 +62,16 @@ for (var m = 0; m < 4; m++) {
   assertTier0(access.current, m + 1);
   assertTier0(access.method(2), m + 3);
 }
+function ownTier0Literal() { return [1, 2, 3]; }
+var literalSetterCalls = 0;
+var originalPrototypeLength = Array.prototype.length;
+Object.defineProperty(Array.prototype, '1', {
+  set: function(value) { literalSetterCalls++; }, configurable: true
+});
+var ownLiteral = ownTier0Literal();
+delete Array.prototype[1];
+Array.prototype.length = originalPrototypeLength;
+assertTier0(literalSetterCalls, 0);
+assertTier0(ownLiteral[1], 2);
+assertTier0(Object.prototype.hasOwnProperty.call(ownLiteral, 1), true);
 print('tier0 objects ok');

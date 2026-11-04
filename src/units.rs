@@ -3862,6 +3862,15 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic))?;
     let mut wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     append_data_literal_keys(&mut wasm, &relocations);
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        let spans: Vec<_> = ids.iter().map(|id| {
+            let function = program.function(id as usize).expect("validated lazy function");
+            let candidate = &function.candidate;
+            (candidate.script, candidate.start, candidate.end)
+        }).collect();
+        crate::tier0::report_tierup(&wasm, &spans)?;
+    }
+
     if let Some(((names, sites), stats)) = record_census {
         match crate::global_records::reader_wasm_stats(&wasm) {
             Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",

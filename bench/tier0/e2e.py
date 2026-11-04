@@ -44,7 +44,7 @@ def main():
             for path in (seed / 'runtimes').glob('runtime-*'):
                 shutil.copyfile(path, cache / path.name)
                 (cache / path.name).chmod(0o600)
-            runenv = dict(env, FERROSCRIPT_CACHE_DIR=str(cache.parent), FERROSCRIPT_TIER_STATS='1',
+            runenv = dict(env, FERROSCRIPT_CACHE_DIR=str(cache.parent), FERROSCRIPT_TIER_STATS='1', FERROSCRIPT_LAZY_STATS='1',
                 FERROSCRIPT_TIER_STATS_START=str(len(parts[0].read_bytes()) + 1),
                 FERROSCRIPT_TIER_STATS_END=str(len(parts[0].read_bytes()) + 1 + len(parts[1].read_bytes())))
             output = work / f'{label}-{index}.stdout'
