@@ -3,9 +3,9 @@
 Lane `agent/compile-parallel`, based on `07f64d67`, merged with
 `test262/trunk` (`e7d136fa`, then `23d458bc`, including the compile-time lane). This changes pass scheduling and ownership
 transfer. It does not change the optimization algorithms or the compiler's
-numbering rules. The specified test commands and default Zoo-tool checks
-pass. The strict 5% default-collector score rule remains unmet on Splay
-after the required collector-policy merge; see Validation before integration.
+numbering rules. The runtime-leftovers follow-up merges trunk `e848ec69`
+and preserves its six-slot call path and shared wide adapters. The scaling
+measurements below predate that follow-up; its validation is recorded at the end.
 
 ## Caller control
 
@@ -232,7 +232,7 @@ thread count does not change the emitted bytes.
   retries are load-sensitive and are not frontend speed evidence.
 - `python3 scripts/agents.py check --path .` and `git diff --check` pass.
 
-The final source tested is `029f7ae9`. The full selected test gate passes
+The source tested for the scaling-table handoff was `029f7ae9`. The full selected test gate passes
 (255 library tests passed, 14 ignored; all 560 JavaScript regression variants
 and every selected integration target passed). Each Test262 sample passes **559/559** variants. The final requested
 Zoo comparison passes all configured checks: output sizes are unchanged and
@@ -242,13 +242,13 @@ this is not a pass under an unconditional 5% score rule. The same-copying-GC
 control passes the explicit 5% score rule (worst -4.28%) and 15% compile rule.
 An additional three-repetition comparison with both default collectors and
 explicit 5% score / 15% compile budgets **fails**: Splay is -19.19%; every
-other metric passes. Thus the branch is **not cleared under an unconditional
-5% default-collector score rule**. This comparison includes the required
+other metric passes. That historical comparison did not clear an unconditional
+5% default-collector score rule. This comparison includes the required
 trunk merge's collector change; the same-copying control isolates that
 configuration difference but does not waive the default-rule failure.
-Collector-policy tuning is outside this pass-driver lane. Integration must
-resolve that failure, or compare this lane against a reference with the same
-merged collector policy. The raw comparisons and commands are in the JSON. The shipping sample is recorded with
+The integrator subsequently confirmed the Splay difference came from the
+pre-generational reference, not this lane, and requested that the merge queue
+measure against current trunk. No Zoo rerun accompanies the follow-up merge. The raw comparisons and commands are in the JSON. The shipping sample is recorded with
 `test262-progress.py record`: [shipping sample](../tests/test262-progress/3d1b7a0d9233a865012703a30a921080079ecd9d709f204785e41e3846c81c8c.json).
 
 Native `.text` grows 1.42% (48,800,432 to 49,495,472 bytes); the executable
@@ -276,3 +276,21 @@ both required trunk merges.
 No pushes, stash operations, protected gate edits or changes to other
 worktrees were made. Release targets are private to this worktree; build and
 measurement outputs are deliberately untracked.
+
+## Runtime-leftovers integration follow-up
+
+Merge `c87222c9` incorporates trunk `e848ec69`. Both scalar proof stages still
+use the one-function worker views. The merged `reads` width parameter is
+passed explicitly as four for those stages; rewriting completes before the
+six-slot wide-call pass runs. Trunk's six-slot path and shared wide adapters
+are retained unchanged. No additional worker views, body copies or retained
+queues were introduced by the conflict resolution.
+
+The complete requested merge-gate selection passes on this source: **570 JS
+variants**, **255 library tests** (14 ignored), and every selected integration
+target. The Test262 sample passes **559/559** variants in both configurations;
+[shipping record](../tests/test262-progress/fb1d655b7d4f5cfeb013ff0f258129494f976418fb40cd140f5b2dfb6ca4ba4e.json). Base.js and TypeScript transpile each emit
+identical bytes at **1 and 4 threads**; the four-thread timing logs confirm
+that the scalar workers actually ran. Digests and report paths are in the
+JSON's `integrator_merge` entry. `agents.py check` and `git diff --check` pass.
+Zoo and the scaling matrix were skipped at the integrator's request.

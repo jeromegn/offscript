@@ -12029,5 +12029,49 @@
     "agents_check": "pass",
     "diff_check": "pass",
     "strict_default_score_budget": "FAIL: splay.score -19.19%; supplied reference defaults to copying, merged candidate defaults to generational; same-copying control passes 5% rule"
+  },
+  "integrator_merge": {
+    "source_revision": "c87222c9f2a65915f9b1cb322aa9ef78e7b7338d",
+    "merged_trunk": "e848ec699f2b0323a6a24b37a95f07b61e85296a",
+    "identity": {
+      "source_revision": "c87222c9f2a65915f9b1cb322aa9ef78e7b7338d",
+      "binary_sha256": "e745178d5ac0320f15a6bbf4986bd8fb3c39358659ad1ef55d4d135a6fec6906",
+      "checks": [
+        {
+          "workload": "page-youtube-base",
+          "threads": [
+            1,
+            4
+          ],
+          "serial_sha256": "feec8da6ef96d98cbd3d296a22aca69fe52958b40c89f8efc1cd51b76b67d8f2",
+          "parallel_sha256": "feec8da6ef96d98cbd3d296a22aca69fe52958b40c89f8efc1cd51b76b67d8f2",
+          "equal": true,
+          "bytes": 12639865
+        },
+        {
+          "workload": "tooling-typescript-transpile",
+          "threads": [
+            1,
+            4
+          ],
+          "serial_sha256": "6009525399355274d0e432c4493a63931dc3ed45cb026df6ebcf6fb27a1a07cc",
+          "parallel_sha256": "6009525399355274d0e432c4493a63931dc3ed45cb026df6ebcf6fb27a1a07cc",
+          "equal": true,
+          "bytes": 15355996
+        }
+      ]
+    },
+    "selected_gate": "pass; both JS variants, 570 JS cases, 255 library tests passed, 14 library tests ignored, all selected integration targets passed",
+    "test262": {
+      "pass_per_configuration": 559,
+      "reports": {
+        "unoptimized": "target/test262-agent/20261104T031931.515175875Z",
+        "optimized": "target/test262-agent/20261104T032002.772939908Z"
+      },
+      "shipping_record": "tests/test262-progress/fb1d655b7d4f5cfeb013ff0f258129494f976418fb40cd140f5b2dfb6ca4ba4e.json"
+    },
+    "agents_check": "pass",
+    "diff_check": "pass",
+    "zoo_and_scaling": "not rerun at integrator request; merge queue compares against current trunk"
   }
 }
