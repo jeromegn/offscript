@@ -32090,7 +32090,9 @@ pub fn generate_module() -> WatModule {
                         if !ref_test!(map.shape, null) {
                             let slot: i32 = fs_compact_slot(map, name);
                             if slot >= 0 {
-                                if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { inherited = propertymap_peek(map, name); }
+                                if !ref_test!((map.shape as PropertyShape).attributes, null) {
+                                    if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { inherited = propertymap_peek(map, name); }
+                                }
                                 break;
                             }
                         } else {
@@ -32766,6 +32768,9 @@ pub fn generate_module() -> WatModule {
 
         fn fs_compact_define(map: PropertyMap, key: i32, value: anyref, flags: i32) -> i32 {
             if key <= 0 || ref_test!(map.shape, null) { return 0; }
+            // Keep inconsistent internal descriptors on the general path;
+            // a null attributes array must prove ordinary default data slots.
+            if (flags & 24) == 0 && ref_test!(value, AccessorMethod) { return 0; }
             let slot: i32 = fs_compact_slot(map, key);
             let values: PropertyValuesArray = map.values;
             if slot >= 0 {
@@ -32918,7 +32923,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(value, AccessorMethod) { fs_materialize_propertymap(map); return 0; }
             let slot: i32 = fs_compact_slot(map, name);
             if slot >= 0 {
-                if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+                if !ref_test!((map.shape as PropertyShape).attributes, null) {
+                    if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+                }
                 let values: PropertyValuesArray = map.values; values[slot] = value; return 1;
             }
             fs_invalidate_array_indexed_prototype(target, name);

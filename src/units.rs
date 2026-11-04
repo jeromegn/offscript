@@ -3453,7 +3453,7 @@ fn compile_dynamic_unit(
         let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, sites_start, crate::layout::site_block)?;
         crate::layout::record_sites(&blocks);
         let used = module.data.iter().filter(|(offset, _)| *offset >= request.data_start as usize).map(|(_, bytes)| bytes.len()).sum::<usize>()
-            + blocks.iter().map(|(_, _, count)| *count * 24).sum::<usize>();
+            + blocks.iter().map(|(_, _, count)| *count * crate::lookups::SITE_BYTES).sum::<usize>();
         crate::layout::record_memory(end, used);
         end
     } else { crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)? };

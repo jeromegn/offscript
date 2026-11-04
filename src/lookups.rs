@@ -593,6 +593,9 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
         watched = 1 << 30,
         keys = 64,
     );
+    // Appends are hot in function constructors, including the first growth.
+    // Keep the existing guarded add path here; absence proofs bypass own PICs.
+    let fast_add = add.replace("$miss", "$add_miss");
     // A direct compact data holder is cheaper than a validity-table probe:
     // the receiver shape proves absence and the holder shape fixes slot/flags.
     let direct_holder = "(block $direct_miss
@@ -673,6 +676,11 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $add
                      {}
                    )
+                   (block $add_miss
+                     {fast_add}
+                   )
+                   local.get $site i32.load offset=8
+                   local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.eq br_if $miss
                    local.get $object local.get $shape local.get $name local.get $value local.get $site
                    return_call $fs_store_secondary_property_at
                  )
