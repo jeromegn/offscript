@@ -151,7 +151,7 @@ def main():
               'f64.const 0 call $fs_box_number', 'ref.null any',
               'local.get $fs_scalar_arg3', 'f64.const 1 call $fs_box_number',
               'local.get $fs_scalar_arg1', 'ref.null any']
-    init = 'local.get $parentScope global.set $t0_scope ' + setup
+    init = f'i32.const {pc0} i32.const 0 i32.const {len(code) * 16} memory.init $t0_code local.get $parentScope global.set $t0_scope ' + setup
     for i,v in enumerate(values):
         init += f' {v} global.set $t0_init{i} '
         if a.registers != 'locals': init += put(f'i32.const {i}',f'global.get $t0_init{i}')
@@ -180,7 +180,7 @@ def main():
           f64.const 0)'''
     # Active data page is ensured by raising the defined memory minimum.
     text = re.sub(r'\(memory (\$[\w-]+ )?(\d+)\s*\)', lambda m: '(memory '+(m[1] or '')+str(max(int(m[2]),34))+')',text,count=1)
-    text = text.rstrip()[:-1] + '\n' + storage + initial + interpreter + run + f'\n(data (i32.const {pc0}) "{data}")\n)'
+    text = text.rstrip()[:-1] + '\n' + storage + initial + interpreter + run + f'\n(data $t0_code "{data}")\n)'
     a.output.write_text(text)
 
 if __name__ == '__main__': main()
