@@ -169,12 +169,8 @@ extern crate std;
 // map's iteration order reaches the output; see FERROSCRIPT.md).
 #[cfg(not(feature = "std"))]
 type HashMap<K, V> = hashbrown::HashMap<K, V, core::hash::BuildHasherDefault<FxHasher>>;
-#[cfg(not(feature = "std"))]
-type HashSet<K> = hashbrown::HashSet<K, core::hash::BuildHasherDefault<FxHasher>>;
 #[cfg(feature = "std")]
 type HashMap<K, V> = std::collections::HashMap<K, V, core::hash::BuildHasherDefault<FxHasher>>;
-#[cfg(feature = "std")]
-type HashSet<K> = std::collections::HashSet<K, core::hash::BuildHasherDefault<FxHasher>>;
 
 /// The rustc-hash 1.x word hasher (public only because `Switch::entries`
 /// returns a map that uses it).

@@ -11,6 +11,12 @@ code for the YouTube `base.js` unit, docs/compile-time.md):
   hasher instead of std's SipHash. Every iteration over these maps either
   sorts first or does not reach the output (safepoint live sets are sorted
   before use; switch cases are sorted).
-- `src/frontend/safepoints.rs`: the liveness analysis keeps its per-block
-  live-in and live-out sets' allocations between functions (sets that grew
-  beyond 64 entries are released).
+- `src/frontend/safepoints.rs`, the liveness analysis that finds the GC
+  references live across each safepoint:
+  - live sets are sorted vectors merged by unions, and the block being
+    walked keeps a bit per value, instead of hash sets of values;
+  - the fixed point sweeps the blocks in post-order, visiting only blocks
+    whose successors' live-in sets changed, instead of a LIFO worklist,
+    which in a 1 MB function (10,623 blocks) took 1.6 M block visits; the
+    least fixed point, and so every live set, does not depend on the order;
+  - per-block sets keep their allocations between functions.
