@@ -1260,3 +1260,53 @@ a byte-bounded store large enough for the bundle's functions. Bowser's current
 fix that eviction limit. See `docs/compile-reuse.md` for measured rates, sizes,
 CPU costs and remaining conflicts between minifier naming domains. There are
 no changes to unit linking, fresh-instance requirements, or execution imports.
+
+### Wasmtime cache hits before translation
+
+The vendored Wasmtime function cache now indexes Wasm functions before
+Cranelift translation. Keep the existing
+`config.enable_incremental_compilation(Arc<dyn wasmtime::CacheStore>)` call;
+there is no additional host interface, execution import, artifact format or
+SQLite schema. Bowser's current byte-bounded `FunctionCache` already accepts
+the 32-byte keys and variable-length values. Update the vendored crates together
+and keep `settings.wasm_incremental` enabled. The old 8,192-slot store described
+in the earlier compile-reuse report has since been replaced in Bowser; this
+change does not require another store replacement.
+
+The new versioned SHA-256 key namespace is separate from the CLIF cache. A
+small index record refers to the existing compiled-stencil record, rather than
+copying machine code. Both records use the host's existing byte/age quota and
+trust boundary. If either is absent, rejected, evicted or undecodable, ordinary
+translation and CLIF caching remain available. Hosts must continue to protect
+native records from untrusted writers; this is not an authenticated artifact
+format. Keep the store partitioned by compiler build and origin as before.
+A build-time fingerprint of the actual four vendored source trees, manifests,
+Rust compiler and build mode joins the target/ISA settings, tunables, collector
+and native ABI in the key. Source edits invalidate it automatically, even before
+patch/provenance regeneration.
+
+Standalone core modules without inlining use function-local dependencies.
+Local direct-call indices can be remapped like Cranelift relocations, preserving
+call aliasing and encoded instruction widths; referenced signatures and
+non-collecting facts remain dependencies. `ref.func` bodies, components,
+branch-hint-enabled compilation, native/guest debugging, wmemcheck and CLIF
+dumps retain ordinary translation. Large type graphs also fall back. Every hit
+still runs Wasm validation using the current module and enabled features.
+
+With module-wide inlining, the first implementation deliberately uses an
+exact-module key. A complete set of function hits skips translation and the
+inliner. Partial eviction reconstructs ordinary IR before computing the call
+graph, preserving inlining decisions and generated code. Changed releases do
+not get this full-tier shortcut. This trades reuse for a sound dependency
+boundary and avoids persisting inlineable CLIF alongside machine code.
+
+For an isolated diagnostic process, `WASMTIME_PRETRANSLATION_CACHE=0` disables
+this level while retaining the CLIF cache;
+`WASMTIME_PRETRANSLATION_VERIFY=1` translates and compiles on hits and asserts
+that compiled code, source locations, relocation names and GC-heap requirements
+match. Cranelift's existing incremental-cache-checks flag enables verification
+too. `WASMTIME_FUNCTION_CACHE_PROFILE=1` enables phase clocks;
+`wasmtime::function_cache_stats::{snapshot, NAMES}` exposes process-wide counts
+and worker CPU nanoseconds on 64-bit Linux (elapsed nanoseconds elsewhere).
+Leave these clocks off in production. See `docs/wasm-function-cache.md` for
+measurements, bounds, fallback cases and the remaining release-pair costs.
