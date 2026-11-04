@@ -80,12 +80,12 @@
     "src/translate/mod.rs",
     "src/translate/stack.rs"
   ],
-  "patch_sha256": "a5abcc1c4d772030be8a2d54238500a3b03049ea99151a1dc1619b14c0614210",
+  "patch_sha256": "4bd51a6f9427377cbc662938f15db2824ff732450a4b6b119ee4dc83362f2968",
   "patched_sha256": {
     "src/alias_region.rs": "ea546924d8c7a6cfc428ccf92cb42c4781ee64007ce38324239a154bfcbe2213",
     "src/bounds_checks.rs": "6d6a6d9702c6a44a2e230f7db89c6bc3ecc2c7d0d8523085172c3665684ec2b6",
     "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137",
-    "src/compiler.rs": "e524e5a4d9ae78b4cf81deb2c5afed8b4ae1cb45a72abbc4056530d143978502",
+    "src/compiler.rs": "fd89c5e9f10cb3291ddef645e0474a35de45d3066d56ac5638dc634b9b0d636a",
     "src/func_environ/gc.rs": "f021e904106f97afeb5dd2f71c6f82c70bbcd68656ed16a1cab6056d96267b6e",
     "src/func_environ.rs": "4dda7629a1b7351a7f36eb43145a83541b3df7db1c2ce99d97c796b23908b931",
     "src/lib.rs": "6e62fb3029214d941c880b05182c952d635b2f6affe5f355779b0f2badfb9210",

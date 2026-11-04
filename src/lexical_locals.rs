@@ -205,10 +205,10 @@ fn resets(list: &InstructionsListWrapped, locals: &BTreeSet<String>, found: &mut
     let list = list.borrow();
     for (at, instruction) in list.iter().enumerate() {
         if let W::LocalSet(name) = instruction
-            && locals.contains(name)
+            && locals.contains(name.as_str())
             && is_marker(&list[..at])
         {
-            found.insert(name.clone());
+            found.insert(name.to_string());
         }
         for arm in arms(instruction) {
             resets(&arm, locals, found);
@@ -234,12 +234,12 @@ fn elide(
         match &instruction {
             W::Call(helper) if helper == READ || helper == WRITE || helper == CONST_WRITE => {
                 let checked = match output.as_slice() {
-                    [.., W::LocalGet(name), W::I32Const(_)] if locals.contains(name) => Some(name.clone()),
+                    [.., W::LocalGet(name), W::I32Const(_)] if locals.contains(name.as_str()) => Some(name.clone()),
                     _ => None,
                 };
                 if let Some(name) = checked {
                     // A const assignment always throws; keep it.
-                    if helper != CONST_WRITE && initialized.contains(&name) {
+                    if helper != CONST_WRITE && initialized.contains(name.as_str()) {
                         output.pop();
                         if helper == WRITE {
                             output.pop();
@@ -247,14 +247,14 @@ fn elide(
                         checks.elided += 1;
                         continue;
                     }
-                    *checks.remaining.entry(name).or_default() += 1;
+                    *checks.remaining.entry(name.to_string()).or_default() += 1;
                 }
             }
-            W::LocalSet(name) if locals.contains(name) => {
+            W::LocalSet(name) if locals.contains(name.as_str()) => {
                 if is_marker(&output) {
-                    initialized.remove(name);
+                    initialized.remove(name.as_str());
                 } else {
-                    initialized.insert(name.clone());
+                    initialized.insert(name.to_string());
                 }
             }
             _ => {
@@ -284,7 +284,7 @@ fn remove_markers(list: &InstructionsListWrapped, unobserved: &BTreeSet<String>)
     let mut output: InstructionsList = Vec::with_capacity(input.len());
     for instruction in input {
         if let W::LocalSet(name) = &instruction
-            && unobserved.contains(name)
+            && unobserved.contains(name.as_str())
             && is_marker(&output)
         {
             output.truncate(output.len() - 2);

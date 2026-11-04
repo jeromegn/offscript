@@ -2,7 +2,7 @@
 //! the Function's table index; the dispatcher publishes it immediately before
 //! dispatch, and an adapter snapshots it before reading arguments.
 use std::collections::{BTreeMap, BTreeSet};
-use tarnik_ast::{InstructionsList, WatFunction, WatInstruction as W, WatModule, WasmType as T};
+use tarnik_ast::{InstructionsList, WatFunction, WatInstruction as W, WatModule, WasmType as T, Name};
 
 const CODE: &str = "$fs_scalar_code";
 const TABLE: &str = "$fs_js_code_table";
@@ -26,7 +26,7 @@ fn children(instruction: &W, mut f: impl FnMut(&mut InstructionsList)) {
 fn publish(list: &mut InstructionsList) {
     let mut at = 0;
     while at < list.len() {
-        children(&list[at], publish);
+        children(&list[at], |body| publish(body));
         match &mut list[at] {
             W::CallIndirect { table, .. } if table == TABLE => {
                 list.splice(at..at, [W::global_set(CODE), W::global_get(CODE)]);
@@ -104,13 +104,13 @@ fn shape(function: &WatFunction) -> Option<(usize, u8)> {
     Some((width, mask))
 }
 
-fn references(list: &[W], candidates: &BTreeSet<String>, used: &mut BTreeSet<String>) {
+fn references(list: &[W], candidates: &BTreeSet<Name>, used: &mut BTreeSet<Name>) {
     for instruction in list {
         match instruction {
             W::Call(name) | W::ReturnCall(name) | W::RefFunc(name) if candidates.contains(name) => { used.insert(name.clone()); }
             W::Identifier(text) => {
                 for token in text.split(|c: char| !(c.is_alphanumeric() || "$_-.".contains(c))) {
-                    if candidates.contains(token) { used.insert(token.to_owned()); }
+                    if candidates.contains(token) { used.insert(token.into()); }
                 }
             }
             _ => {}
@@ -136,10 +136,11 @@ fn references(list: &[W], candidates: &BTreeSet<String>, used: &mut BTreeSet<Str
 /// built-in code indices. It still publishes CODE, for units' shared entries.
 pub(crate) fn run(module: &mut WatModule, runtime: bool, base: usize) -> usize {
     if !module.function_tables.contains_key("$fs_scalar_code_table") { return 0; }
-    let mut replacements = BTreeMap::new();
+    let mut replacements = BTreeMap::<Name, Name>::new();
     let mut shapes = BTreeSet::new();
-    // Whole-module consumers may add direct calls in a finalization hook.
-    // Units own all dispatch sites and can remove named entries safely.
+    // Whole-module consumers can add direct calls to named legacy entries in
+    // the finalization hook or in the public WAT artifact. Units own all their
+    // dispatch sites, so only they can remove those entries safely.
     if !runtime && module.is_frozen("fs_call_scalar") {
         if let Some(table) = module.function_tables.get(TABLE) {
             for (index, name) in table.functions.iter().enumerate() {
@@ -153,7 +154,7 @@ pub(crate) fn run(module: &mut WatModule, runtime: bool, base: usize) -> usize {
                     if !correct { continue; }
                     let Some(shape) = shape(function) else { continue; };
                     shapes.insert(shape);
-                    replacements.insert(name.clone(), format!("$fs_args_entry_{}_{}", shape.0, shape.1));
+                    replacements.insert(name.clone(), format!("$fs_args_entry_{}_{}", shape.0, shape.1).into());
                 }
             }
         }
@@ -184,7 +185,10 @@ pub(crate) fn run(module: &mut WatModule, runtime: bool, base: usize) -> usize {
         for (_, _, name) in &module.exports { used.insert(name.clone()); }
         for table in module.function_tables.values() { used.extend(table.functions.iter().cloned()); }
         for global in module.globals.values() { references(&global.init, &candidates, &mut used); }
-        module.retain_defined_functions(|f| !replacements.contains_key(&format!("${}", f.name)) || used.contains(&format!("${}", f.name)));
+        module.retain_defined_functions(|f| {
+            let name = format!("${}", f.name);
+            !replacements.contains_key(name.as_str()) || used.contains(name.as_str())
+        });
     }
     for f in module.functions_mut() { publish(&mut f.body.borrow_mut()); }
     replacements.len()

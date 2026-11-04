@@ -1309,6 +1309,13 @@ impl Compiler {
             cx: saved_context
                 .map(|mut ctx| {
                     ctx.codegen_context.clear();
+                    // Ferroscript: `DataFlowGraph::clear` (Cranelift 0.137)
+                    // keeps the exception tables of earlier functions. They
+                    // are hashed into the incremental cache key, so without
+                    // this a function's key depended on what the context
+                    // compiled before it, and the quick tier, which reuses
+                    // contexts, almost never hit the cache.
+                    ctx.codegen_context.func.dfg.exception_tables.clear();
                     ctx
                 })
                 .unwrap_or_else(|| {

@@ -35,18 +35,18 @@ pub(crate) struct Stats {
     pub functions: usize,
 }
 
-fn signature_params() -> Vec<(Option<String>, T)> {
+fn signature_params() -> Vec<(Option<tarnik_ast::Name>, T)> {
     let mut params = vec![
-        (Some(TYPED_FUNCTION.to_owned()), T::ref_null("$Function")),
-        (Some("$parentScope".to_owned()), T::r#ref("$Scope")),
-        (Some("$this".to_owned()), T::Anyref),
+        (Some(TYPED_FUNCTION.into()), T::ref_null("$Function")),
+        (Some("$parentScope".into()), T::r#ref("$Scope")),
+        (Some("$this".into()), T::Anyref),
     ];
     for index in 0..TYPED_SLOTS {
-        params.push((Some(slot_number(index)), T::F64));
-        params.push((Some(slot_value(index)), T::Anyref));
+        params.push((Some(slot_number(index).into()), T::F64));
+        params.push((Some(slot_value(index).into()), T::Anyref));
     }
-    params.push((Some(TYPED_COUNT.to_owned()), T::I32));
-    params.push((Some("$meta".to_owned()), T::Anyref));
+    params.push((Some(TYPED_COUNT.into()), T::I32));
+    params.push((Some("$meta".into()), T::Anyref));
     params
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn install(
         match typed.get(name.as_str()) {
             Some((entry, required)) => {
                 stats.entries += 1;
-                table.push((*entry).to_owned());
+                table.push((*entry).to_owned().into());
                 flags.push(*required);
             }
             None => {
@@ -156,7 +156,7 @@ pub(crate) fn install(
         TABLE.into(),
         StaticFunctionTable {
             signature: SIGNATURE.into(),
-            functions: table,
+            functions: table.into_iter().map(Into::into).collect(),
         },
     );
     let (flags, _) = module.add_data(flags);
@@ -326,7 +326,7 @@ fn dispatch(tagged: bool, mask: u8, flags: usize) -> Vec<W> {
                 W::ref_cast(T::r#ref("$Function")),
                 W::local_tee(temporary("function")),
                 W::struct_get("$Function", "$func"),
-                W::I32Load8U(Some(format!("offset={flags}"))),
+                W::I32Load8U(Some(format!("offset={flags}").into())),
                 W::local_tee(temporary("required")),
                 W::r#if(check, None),
             ],

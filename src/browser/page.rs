@@ -63,13 +63,34 @@ pub fn compile_with_options(scripts: &[&str], lazy: &crate::lazy::LazyOptions) -
 pub fn compile_eager(scripts: &[&str]) -> Result<Compilation> {
     compile_mode(scripts, None)
 }
+/// `compile_eager`, numbered like the page unit that `previous` records
+/// where that applies (src/layout.rs: unchanged functions of an updated
+/// script keep their native code in Wasmtime's incremental cache), and the
+/// new unit's layout record, which a host keeps for the page's next version.
+pub fn compile_eager_layout(scripts: &[&str], previous: Option<crate::layout::LayoutRecord>) -> Result<(Compilation, crate::layout::LayoutRecord)> {
+    let mut record = None;
+    let compilation = compile_mode_layout(scripts, None, Some((previous, &mut record)))?;
+    Ok((compilation, record.unwrap_or_default()))
+}
 fn compile_mode(scripts: &[&str], lazy: Option<&crate::lazy::LazyOptions>) -> Result<Compilation> {
+    compile_mode_layout(scripts, lazy, None)
+}
+type LayoutRequest<'a> = Option<(Option<crate::layout::LayoutRecord>, &'a mut Option<crate::layout::LayoutRecord>)>;
+fn compile_mode_layout(scripts: &[&str], lazy: Option<&crate::lazy::LazyOptions>, layout: LayoutRequest<'_>) -> Result<Compilation> {
     BINDINGS.get_or_init(Vec::new);
     static RUNTIME:std::sync::OnceLock<std::sync::Arc<[u8]>>=std::sync::OnceLock::new();
     crate::units::on_compiler_thread(|| {
         let (result, phases) = crate::timings::capture(|| {
             let runtime = crate::units::runtime(crate::units::Variant::Browser, Default::default())?;
-            let unit = match lazy {Some(lazy)=>runtime.compile_page_lazy(scripts, lazy)?,None=>runtime.compile_page(scripts)?};
+            let unit = match (lazy, layout) {
+                (Some(lazy), _) => runtime.compile_page_lazy(scripts, lazy)?,
+                (None, Some((previous, out))) => {
+                    let (unit, record) = crate::layout::session(previous, || runtime.compile_page(scripts))?;
+                    *out = Some(record);
+                    unit
+                }
+                (None, None) => runtime.compile_page(scripts)?,
+            };
             Ok::<_, anyhow::Error>((RUNTIME.get_or_init(||std::sync::Arc::from(runtime.wasm.as_slice())).clone(), unit))
         });
         let (runtime, unit) = result?;
@@ -111,7 +132,7 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     ] {
         let internal = format!("bp_host_{name}");
         m.add_import(namespace, entry, T::Func {
-            name: Some(format!("${internal}")),
+            name: Some(format!("${internal}").into()),
             signature: Box::new(Signature {
                 params: vec![(None,T::I32); if console {2} else {4}],
                 result: if console {None} else {Some(T::I32)},

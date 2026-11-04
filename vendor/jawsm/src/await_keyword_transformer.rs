@@ -51,7 +51,7 @@ impl<'a> AwaitKeywordTransformer<'a> {
 fn compact_state_transfers(module: &mut WatModule) {
     let mut states: HashMap<String, Vec<String>> = HashMap::new();
     for definition in module.types.iter_mut() {
-        let types: Vec<(&String, &mut WasmType)> = match definition {
+        let types: Vec<(&tarnik_ast::Name, &mut WasmType)> = match definition {
             TypeDefinition::Rec(types) => types.iter_mut().map(|(name, ty)| (&*name, ty)).collect(),
             TypeDefinition::Type(name, ty) => vec![(&*name, ty)],
         };
@@ -68,7 +68,7 @@ fn compact_state_transfers(module: &mut WatModule) {
                     names.push(field_name);
                 }
             }
-            states.insert(name.clone(), names);
+            states.insert(name.to_string(), names);
         }
     }
     if states.is_empty() {
@@ -106,11 +106,11 @@ fn save_at(list: &[W], at: usize, states: &HashMap<String, Vec<String>>) -> Opti
     let (Some(W::StructNew(ty)), Some(W::LocalSet(state))) = (list.get(end), list.get(end + 1)) else {
         return None;
     };
-    let fields = states.get(ty)?;
+    let fields = states.get(ty.as_str())?;
     let matches = state == "$state"
         && fields.len() == end - start
         && fields.iter().zip(&list[start..end]).all(|(field, get)| matches!(get, W::LocalGet(name) if name == field));
-    matches.then(|| (ty.clone(), end + 2 - at))
+    matches.then(|| (ty.to_string(), end + 2 - at))
 }
 
 fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<String>>) {
@@ -151,11 +151,11 @@ fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<Str
             }
             match &list[at] {
                 W::LocalGet(name) => {
-                    used.insert(name.clone());
+                    used.insert(name.to_string());
                 }
                 W::LocalSet(name) | W::LocalTee(name) => {
-                    used.insert(name.clone());
-                    written.insert(name.clone());
+                    used.insert(name.to_string());
+                    written.insert(name.to_string());
                 }
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => {
                     scan(&instructions.borrow(), states, ty, 0..0, used, written)
@@ -235,7 +235,7 @@ fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<Str
     let restores: Vec<W> = list.drain(restore_start..).collect();
     for triple in restores.chunks(3) {
         if let W::LocalSet(local) = &triple[2] {
-            if used.contains(local) {
+            if used.contains(local.as_str()) {
                 list.extend(triple.iter().cloned());
             }
         }
@@ -385,16 +385,16 @@ fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
     // Later positions first, so earlier indexes in the same list stay valid.
     spills.sort_by(|a, b| b.index.cmp(&a.index));
     for spill in spills {
-        let mut locals = |types: &[WasmType], name: &str| -> Vec<(String, WasmType)> {
+        let mut locals = |types: &[WasmType], name: &str| -> Vec<(tarnik_ast::Name, WasmType)> {
             types.iter().map(|ty| (function.add_local(name, spilled_type(ty)), ty.clone())).collect()
         };
         let beneath = locals(&spill.beneath, "$block_operand");
         let consumed = locals(&spill.consumed, "$block_input");
         let results = locals(&spill.results, "$block_result");
-        let save = |values: &[(String, WasmType)]| -> Vec<W> {
+        let save = |values: &[(tarnik_ast::Name, WasmType)]| -> Vec<W> {
             values.iter().rev().map(|(name, _)| W::local_set(name)).collect()
         };
-        let restore = |values: &[(String, WasmType)]| -> Vec<W> {
+        let restore = |values: &[(tarnik_ast::Name, WasmType)]| -> Vec<W> {
             let mut code = Vec::new();
             for (name, ty) in values {
                 code.push(W::local_get(name));
@@ -584,7 +584,7 @@ fn stack_effect(
         W::F32Const(_) => stack.push(WasmType::F32),
         W::F64Const(_) | W::F64Inf | W::F64NegInf | W::F64Nan => stack.push(WasmType::F64),
         W::LocalGet(name) => {
-            let ty = function.locals.get(name).cloned().or_else(|| {
+            let ty = function.locals.get(name.as_str()).cloned().or_else(|| {
                 function.params.iter().find(|(n, _)| n.as_deref() == Some(name)).map(|(_, t)| t.clone())
             })?;
             stack.push(ty);
@@ -592,9 +592,9 @@ fn stack_effect(
         W::LocalSet(_) | W::GlobalSet(_) | W::Drop | W::BrIf(_) => pop(stack, 1)?,
         W::LocalTee(name) => {
             pop(stack, 1)?;
-            stack.push(function.locals.get(name)?.clone());
+            stack.push(function.locals.get(name.as_str())?.clone());
         }
-        W::GlobalGet(name) => stack.push(module.globals.get(name)?.ty.clone()),
+        W::GlobalGet(name) => stack.push(module.globals.get(name.as_str())?.ty.clone()),
         W::Call(name) => {
             if is_generator_suspension(name) || name == "$__await__" || name == "$__await_drop__" {
                 pop(stack, 1)?;
@@ -781,7 +781,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         FunctionTranformer {
             cursor,
             key,
-            func_name,
+            func_name: func_name.to_string(),
             type_name,
             state_fields: fields,
             counter: 0,
@@ -918,7 +918,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     self.cursor.exit_block();
                 }
                 W::BrIf(label) => {
-                    if let Some(func_name) = self.label_to_func.get(&label) {
+                    if let Some(func_name) = self.label_to_func.get(label.as_str()) {
                         let old_position = self.cursor.current_position();
                         self.cursor.replace_current(vec![W::r#if(
                             vec![
@@ -934,7 +934,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     }
                 }
                 W::Br(label) => {
-                    if let Some(func_name) = self.label_to_func.get(&label) {
+                    if let Some(func_name) = self.label_to_func.get(label.as_str()) {
                         let old_position = self.cursor.current_position();
                         self.cursor.replace_current(vec![
                             ..self.save_state_instructions(),
@@ -983,7 +983,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
                             self.try_blocks_stack.push_back((
                                 try_block.borrow().clone(),
-                                catch_label,
+                                catch_label.to_string(),
                                 catch_instructions.borrow().clone(),
                             ));
                         } else {
@@ -1014,7 +1014,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     self.cursor.exit_block();
                 }
                 W::Call(name) if name == "$__await__" || name == "$__await_drop__" => {
-                    let function = self.split_at_await(name);
+                    let function = self.split_at_await(name.to_string());
 
                     let key = self.add_split_function(function);
                     additional_keys.push(key);
@@ -1043,7 +1043,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                         ]);
                         continue;
                     }
-                    let function = self.split_at_yield(name);
+                    let function = self.split_at_yield(name.to_string());
 
                     let key = self.add_split_function(function);
                     additional_keys.push(key);
@@ -1084,8 +1084,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 } => {
                     let start = self.split_name(loop_start_name(&self.func_name, &label));
                     let end = self.split_name(loop_end_name(&self.func_name, &label));
-                    self.label_to_func.insert(label.clone(), start.clone());
-                    self.split_loop(label, instructions, start, end, &mut additional_keys);
+                    self.label_to_func.insert(label.to_string(), start.clone());
+                    self.split_loop(label.to_string(), instructions, start, end, &mut additional_keys);
                 }
                 W::Block {
                     signature: _,
@@ -1093,8 +1093,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     instructions: block_instructions,
                 } => {
                     let end = self.split_name(block_end_name(&self.func_name, &block_label));
-                    self.label_to_func.insert(block_label.clone(), end.clone());
-                    self.split_block(block_label, block_instructions, end, &mut additional_keys);
+                    self.label_to_func.insert(block_label.to_string(), end.clone());
+                    self.split_block(block_label.to_string(), block_instructions, end, &mut additional_keys);
                 }
                 _ => {}
             }
@@ -1391,10 +1391,10 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
         let mut callback_function = WatFunction::new(callback_function_name.clone());
         callback_function.params = vec![
-            (Some("$parentScope".to_string()), WasmType::r#ref("$Scope")),
-            (Some("$this".to_string()), WasmType::Anyref),
-            (Some("$arguments".to_string()), WasmType::r#ref("$JSArgs")),
-            (Some("$meta".to_string()), WasmType::Anyref),
+            (Some("$parentScope".into()), WasmType::r#ref("$Scope")),
+            (Some("$this".into()), WasmType::Anyref),
+            (Some("$arguments".into()), WasmType::r#ref("$JSArgs")),
+            (Some("$meta".into()), WasmType::Anyref),
         ];
         // we need to filter out locals that may have been defined in parent functions that don't
         // ahdere to the JSFunc format
@@ -1413,7 +1413,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         if !self.cursor.current_function().local_exists("$state") {
             callback_function
                 .locals
-                .insert("$state".to_string(), WasmType::r#ref(type_name));
+                .insert("$state".into(), WasmType::r#ref(type_name));
         }
 
         callback_function.results = vec![WasmType::Anyref];
@@ -1693,10 +1693,10 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
         let mut callback_function = WatFunction::new(callback_function_name.clone());
         callback_function.params = vec![
-            (Some("$parentScope".to_string()), WasmType::r#ref("$Scope")),
-            (Some("$this".to_string()), WasmType::Anyref),
-            (Some("$arguments".to_string()), WasmType::r#ref("$JSArgs")),
-            (Some("$meta".to_string()), WasmType::Anyref),
+            (Some("$parentScope".into()), WasmType::r#ref("$Scope")),
+            (Some("$this".into()), WasmType::Anyref),
+            (Some("$arguments".into()), WasmType::r#ref("$JSArgs")),
+            (Some("$meta".into()), WasmType::Anyref),
         ];
         // we need to filter out locals that may have been defined in parent functions that don't
         // ahdere to the JSFunc format
@@ -1715,7 +1715,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         if !self.cursor.current_function().local_exists("$state") {
             callback_function
                 .locals
-                .insert("$state".to_string(), WasmType::r#ref(type_name));
+                .insert("$state".into(), WasmType::r#ref(type_name));
         }
 
         callback_function.results = vec![WasmType::Anyref];
@@ -1805,7 +1805,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
     fn create_block_func(&mut self, func: &WatFunction, name: String) -> WatFunction {
         let mut block_func = WatFunction::new(name);
         // here the callback function gets the scope, state, and this as arguments
-        block_func.params = vec![(Some("$state".to_string()), WasmType::r#ref(&self.type_name))];
+        block_func.params = vec![(Some("$state".into()), WasmType::r#ref(&self.type_name))];
         block_func.locals = func
             .locals
             .clone()
@@ -1814,16 +1814,16 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             .collect::<tarnik_ast::Locals>();
         block_func
             .locals
-            .insert("$arguments".to_string(), WasmType::r#ref("$JSArgs"));
+            .insert("$arguments".into(), WasmType::r#ref("$JSArgs"));
         block_func
             .locals
-            .insert("$parentScope".to_string(), WasmType::r#ref("$Scope"));
+            .insert("$parentScope".into(), WasmType::r#ref("$Scope"));
         block_func
             .locals
-            .insert("$this".to_string(), WasmType::Anyref);
+            .insert("$this".into(), WasmType::Anyref);
         block_func
             .locals
-            .insert("$meta".to_string(), WasmType::Anyref);
+            .insert("$meta".into(), WasmType::Anyref);
         block_func.results = vec![WasmType::Anyref];
         block_func
     }
@@ -1954,7 +1954,7 @@ fn create_state_type(func: &WatFunction) -> WasmType {
     WasmType::Struct(vec![
         // this will hold a list of values from the stack
         StructField {
-            name: Some("$stack".to_string()),
+            name: Some("$stack".into()),
             ty: WasmType::r#ref("$StackArray"),
             mutable: false,
         },

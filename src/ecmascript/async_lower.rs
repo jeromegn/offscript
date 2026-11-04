@@ -131,7 +131,7 @@ struct Compiler<'a> {
     module: &'a mut WatModule,
     original: WatFunction,
     frame: String,
-    fields: IndexMap<String, T>,
+    fields: IndexMap<tarnik_ast::Name, T>,
     nodes: Vec<Node>,
     reachable_reads: Vec<BTreeSet<String>>,
     serial: usize,
@@ -187,7 +187,7 @@ impl<'a> Compiler<'a> {
             .enumerate()
             .map(|(i, t)| {
                 let name = format!("$async_saved_{}_{}", self.serial, i);
-                self.fields.insert(name.clone(), t.clone());
+                self.fields.insert(name.as_str().into(), t.clone());
                 name
             })
             .collect()
@@ -228,7 +228,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             if confined {
-                self.fields.shift_remove(name);
+                self.fields.shift_remove(name.as_str());
             }
         }
         self.module.add_type(
@@ -237,7 +237,7 @@ impl<'a> Compiler<'a> {
                 self.fields
                     .iter()
                     .map(|(n, t)| StructField {
-                        name: Some(n.clone()),
+                        name: Some(n.clone().into()),
                         ty: stored(t),
                         mutable: true,
                     })
@@ -317,7 +317,7 @@ impl<'a> Compiler<'a> {
                 }
                 W::Br(label) => Some(End::Goto(
                     labels
-                        .get(label)
+                        .get(label.as_str())
                         .with_context(|| format!("unknown branch {label}"))?
                         .clone(),
                 )),
@@ -326,7 +326,7 @@ impl<'a> Compiler<'a> {
                     let after =
                         self.sequence(rest, stack.clone(), next, handler.clone(), labels)?;
                     Some(End::Branch(
-                        labels.get(label).context("branch label")?.clone(),
+                        labels.get(label.as_str()).context("branch label")?.clone(),
                         Target::all(after, stack.len()),
                     ))
                 }
@@ -371,7 +371,7 @@ impl<'a> Compiler<'a> {
                     let after = self.sequence(rest, output, next, handler.clone(), labels)?;
                     let mut labels = labels.clone();
                     labels.insert(
-                        label.clone(),
+                        label.to_string(),
                         Target {
                             node: after,
                             base: stack.len(),
@@ -395,7 +395,7 @@ impl<'a> Compiler<'a> {
                         self.sequence(rest, stack.clone(), next, handler.clone(), labels)?;
                     let head = self.reserve(stack.clone(), handler.clone());
                     let mut labels = labels.clone();
-                    labels.insert(label.clone(), Target::all(head, stack.len()));
+                    labels.insert(label.to_string(), Target::all(head, stack.len()));
                     let body = self.sequence(
                         &instructions.borrow(),
                         stack.clone(),
@@ -459,7 +459,7 @@ impl<'a> Compiler<'a> {
                     let saved = self.saves(&stack);
                     // The site's continuation Function, created lazily.
                     self.fields
-                        .insert(format!("$async_resume_{id}"), T::ref_null("$Function"));
+                        .insert(format!("$async_resume_{id}").into(), T::ref_null("$Function"));
                     Some(End::Await {
                         next: after,
                         bad,
@@ -530,7 +530,7 @@ impl<'a> Compiler<'a> {
                 node.code
                     .iter()
                     .filter_map(|op| match op {
-                        W::LocalGet(name) => Some(name.clone()),
+                        W::LocalGet(name) => Some(name.to_string()),
                         _ => None,
                     })
                     .collect()
@@ -579,13 +579,13 @@ impl<'a> Compiler<'a> {
         }
         let mut code = Vec::new();
         for name in self.fields.keys() {
-            let original = self.original.locals.contains_key(name)
+            let original = self.original.locals.contains_key(name.as_str())
                 || self
                     .original
                     .params
                     .iter()
-                    .any(|(parameter, _)| parameter.as_ref() == Some(name));
-            if original && !needed.contains(name) {
+                    .any(|(parameter, _)| parameter.as_deref() == Some(name.as_str()));
+            if original && !needed.contains(name.as_str()) {
                 code.extend(self.clear(name));
             }
         }
@@ -714,8 +714,8 @@ impl<'a> Compiler<'a> {
             .collect();
         for op in code {
             if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = &op {
-                if !self.fields.contains_key(name) {
-                    f.add_local_exact(name, self.original.locals[name].clone());
+                if !self.fields.contains_key(name.as_str()) {
+                    f.add_local_exact(name, self.original.locals[name.as_str()].clone());
                     body.push(op);
                     continue;
                 }
@@ -724,7 +724,7 @@ impl<'a> Compiler<'a> {
                 W::LocalGet(name) => body.extend(self.get(&name)),
                 W::LocalSet(ref name) | W::LocalTee(ref name) => {
                     let tmp = format!("$tmp{name}");
-                    f.add_local_exact(&tmp, self.fields[name].clone());
+                    f.add_local_exact(&tmp, self.fields[name.as_str()].clone());
                     body.extend([
                         W::local_set(&tmp),
                         W::local_get("$frame"),
@@ -867,7 +867,7 @@ impl<'a> Compiler<'a> {
     fn effect(&self, op: &W, stack: &mut Vec<T>) -> Result<()> {
         let (count, result): (usize, Option<T>) = match op {
             W::Nop | W::Empty => (0, None),
-            W::LocalGet(n) => (0, Some(self.fields[n].clone())),
+            W::LocalGet(n) => (0, Some(self.fields[n.as_str()].clone())),
             W::LocalSet(_) | W::GlobalSet(_) | W::Drop => (1, None),
             W::LocalTee(_) => return Ok(()),
             W::GlobalGet(n) => (
@@ -875,7 +875,7 @@ impl<'a> Compiler<'a> {
                 Some(
                     self.module
                         .globals
-                        .get(n)
+                        .get(n.as_str())
                         .context("async global")?
                         .ty
                         .clone(),

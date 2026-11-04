@@ -309,7 +309,7 @@ impl Lowering<'_> {
             self.locals.insert(
                 name.into(),
                 Binding {
-                    local,
+                    local: local.to_string(),
                     value,
                     mutable,
                 },

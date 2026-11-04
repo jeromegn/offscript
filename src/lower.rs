@@ -17,7 +17,7 @@ pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(
             .iter()
             .enumerate()
             .map(|(index, (name, _))| StructField {
-                name: Some(field_name(index)),
+                name: Some(field_name(index).into()),
                 ty: wasm_type(
                     &record.fields.iter().find(|(n, _)| n == name).unwrap().1,
                     program,
@@ -60,10 +60,10 @@ pub(crate) fn wasm_type(ty: &Type, program: &Program) -> WasmType {
         Type::Number => WasmType::F64,
         Type::Buffer(_) => WasmType::Ref("$fs_buffer".into(), Nullable::False),
         Type::Record(site) if !program.records[*site].escapes => {
-            WasmType::Ref(record_name(program.records[*site].group), Nullable::False)
+            WasmType::Ref(record_name(program.records[*site].group).into(), Nullable::False)
         }
         Type::Array { id, .. } => WasmType::Ref(
-            crate::arrays::name(program.arrays[*id].group),
+            crate::arrays::name(program.arrays[*id].group).into(),
             Nullable::False,
         ),
         Type::String | Type::Record(_) => WasmType::Anyref,
@@ -217,7 +217,7 @@ impl Emitter<'_> {
                 let data_type = crate::arrays::data_name(group);
                 let data = self.function.add_local(
                     "$iteration_data",
-                    WasmType::Ref(data_type.clone(), Nullable::False),
+                    WasmType::Ref(data_type.clone().into(), Nullable::False),
                 );
                 let length = self.function.add_local("$iteration_length", WasmType::I32);
                 let index = self.function.add_local("$iteration_index", WasmType::I32);
@@ -245,7 +245,7 @@ impl Emitter<'_> {
                 self.emit(W::br_if(&done));
                 self.emit(W::local_get(&data));
                 self.emit(W::local_get(&index));
-                self.emit(W::ArrayGet(data_type));
+                self.emit(W::ArrayGet(data_type.into()));
                 let element = &self.program.arrays[id].element;
                 if let WasmType::Ref(_, Nullable::False) = wasm_type(element, self.program) {
                     // Only the initialized prefix can be read, and push accepts
@@ -408,7 +408,7 @@ impl Emitter<'_> {
                             self.emit(W::local_get(&temps[index]));
                         }
                     }
-                    self.emit(W::StructNew(record_name(record.group)));
+                    self.emit(W::StructNew(record_name(record.group).into()));
                 } else {
                     self.emit(W::call("$create_object"));
                     let object = self.function.add_local("$object", WasmType::Anyref);

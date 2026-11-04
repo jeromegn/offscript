@@ -262,7 +262,7 @@ impl<'a> Body<'a, '_> {
         }))
     }
 
-    fn memory(&self, label: &Option<String>, align: u64) -> Result<ast::MemArg<'a>> {
+    fn memory(&self, label: &Option<tarnik_ast::Name>, align: u64) -> Result<ast::MemArg<'a>> {
         Ok(ast::MemArg {
             align,
             offset: 0,
@@ -814,7 +814,7 @@ fn declarations(module: &tarnik_ast::WatModule) -> String {
                     .collect::<Vec<String>>()
                     .join(" ");
                 let result = signature.result.as_ref().map(|result| format!("(result {result})"));
-                let signature = [name.clone(), Some(params), result]
+                let signature = [name.as_ref().map(ToString::to_string), Some(params), result]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<String>>()

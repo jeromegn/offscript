@@ -196,7 +196,7 @@ fn scope_snapshots(cursor: &ReadCursor<'_>) -> BTreeSet<String> {
             invalid.insert(name.clone());
         }
     });
-    snapshots.difference(&invalid).cloned().collect()
+    snapshots.difference(&invalid).map(ToString::to_string).collect()
 }
 
 fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
@@ -207,7 +207,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
             if let Some(W::LocalSet(local) | W::LocalTee(local)) =
                 list.get(cursor.current_position() + 1)
             {
-                if info.scope_snapshots.contains(local) {
+                if info.scope_snapshots.contains(local.as_str()) {
                     info.known_scope_gets += 1;
                 } else if crate::binding_report::enabled() {
                     let base = local.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
@@ -222,7 +222,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                 .current_position()
                 .checked_sub(1)
                 .and_then(|at| list.get(at))
-                && info.scope_snapshots.contains(local)
+                && info.scope_snapshots.contains(local.as_str())
             {
                 info.known_scope_sets += 1;
             }
@@ -297,7 +297,7 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                         .get_call_arguments()
                         .is_some_and(|args| args.iter().any(|arg| *arg == [W::local_get("$scope")]))
                 {
-                    info.unfamiliar.insert(name.clone());
+                    info.unfamiliar.insert(name.to_string());
                 }
                 return;
             }
@@ -326,14 +326,14 @@ fn analyze(cursor: &ReadCursor<'_>, instruction: &W, info: &mut Function) {
                     name == "$new_scope" && args.as_slice() == [&[W::local_get("$parentScope")][..]];
                 let snapshot_scope = name == "$new_scope"
                     && matches!(args.as_slice(), [arg] if matches!(*arg,
-                        [W::LocalGet(local)] if info.scope_snapshots.contains(local)));
+                        [W::LocalGet(local)] if info.scope_snapshots.contains(local.as_str())));
                 // A block saves its outer scope while creating its own; the
                 // `local.get $scope` was already counted with the snapshot.
                 // (The cursor lists an argument's instructions in either order.)
                 let block_scope = name == "$new_scope"
                     && matches!(args.as_slice(), [arg] if matches!(*arg,
                         [W::LocalGet(scope), W::LocalTee(local)] | [W::LocalTee(local), W::LocalGet(scope)]
-                            if scope == "$scope" && info.scope_snapshots.contains(local)));
+                            if scope == "$scope" && info.scope_snapshots.contains(local.as_str())));
                 if block_scope {
                     info.ineligible("block scope");
                 } else if snapshot_scope {

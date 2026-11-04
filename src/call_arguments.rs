@@ -288,8 +288,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         "missing scalar frontend stub"
     );
     let mut stats = Stats::default();
-    let names: Vec<_> = entries.iter().map(String::as_str).collect();
-    let candidates = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
+    // A hole of a unit numbered like an earlier version (src/layout.rs) is
+    // an empty name: no function has its index, and its scalar entry is
+    // the fallback.
+    let names: Vec<_> = entries.iter().map(|name| name.as_str()).filter(|name| !name.is_empty()).collect();
+    let computed = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an
@@ -314,11 +317,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         ensure!(
             reserved
                 .iter()
-                .all(|name| !function.locals.contains_key(name)
+                .all(|name| !function.locals.contains_key(name.as_str())
                     && !function
                         .params
                         .iter()
-                        .any(|(param, _)| param.as_ref() == Some(name))),
+                        .any(|(param, _)| param.as_deref() == Some(name.as_str()))),
             "scalar argument local collision"
         );
         let mut used = 0;
@@ -329,13 +332,18 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         };
         Ok((name.to_owned(), parameter, eligible, used))
     }).into_iter().collect::<Result<Vec<_>>>()?;
+    let mut computed = computed.into_iter();
+    let candidates: Vec<_> = entries
+        .iter()
+        .map(|name| if name.is_empty() { (String::new(), tarnik_ast::Name::default(), None, 0) } else { computed.next().unwrap() })
+        .collect();
     let mut scalar_proofs = Vec::new();
     let mut table = Vec::new();
     for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
         let index = index + base.unwrap_or(0);
         if base.is_none() && name == "$Function_call" {
             stats.fallback += 1;
-            table.push(format!("${CALL_ENTRY}"));
+            table.push(format!("${CALL_ENTRY}").into());
             continue;
         }
         if base.is_none() && name == "$Function_invoke" {
@@ -350,7 +358,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         };
         let mut scalar = module.get_function(&name).unwrap().clone();
         let scalar_name = format!("fs_scalar_body_{}", scalar.name);
-        scalar.name = scalar_name.clone();
+        scalar.name = scalar_name.clone().into();
         change_params(&mut scalar);
         // Move the sole implementation to the scalar entry. The generic entry
         // now reads the first four elements (missing => undefined) and length.
@@ -397,7 +405,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     // independent; verify each proof against the same immutable interface.
     let proofs: std::collections::BTreeMap<_, _> = scalar_proofs.into_iter()
         .map(|(name, parameter, count, used)| (name, (parameter, count, used))).collect();
-    let names: Vec<_> = proofs.keys().map(String::as_str).collect();
+    let names: Vec<_> = proofs.keys().map(|name| name.as_str()).collect();
     for result in crate::parallel::local_functions(module, &names, |module, name| -> Result<()> {
         let (parameter, read_count, used) = &proofs[name];
         let mut cursor = module.cursor();
@@ -412,7 +420,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             TABLE.into(),
             StaticFunctionTable {
                 signature: SIGNATURE.into(),
-                functions: table,
+                functions: table.into_iter().map(Into::into).collect(),
             },
         );
         crate::wide_calls::lower(module, base, program)?;
@@ -462,7 +470,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         TABLE.into(),
         StaticFunctionTable {
             signature: SIGNATURE.into(),
-            functions: table,
+            functions: table.into_iter().map(Into::into).collect(),
         },
     );
     module.add_type(
@@ -791,7 +799,7 @@ fn flip() -> WatFunction {
         let mut handler = vec![W::local_set("$exception")];
         handler.extend(restore());
         handler.extend([W::local_get("$exception"), W::throw(tag)]);
-        (tag.to_owned(), handler)
+        (tag.into(), handler)
     };
     let mut body = vec![
         W::global_get(strictness),

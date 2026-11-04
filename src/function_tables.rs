@@ -43,10 +43,10 @@ fn contains_code_reference(ty: &T) -> bool {
 pub(crate) struct RuntimeEntries(HashMap<String, i32>);
 
 impl RuntimeEntries {
-    pub(crate) fn new(entries: &[String]) -> Result<Self> {
+    pub(crate) fn new<N: AsRef<str>>(entries: &[N]) -> Result<Self> {
         let mut indices = HashMap::with_capacity(entries.len());
         for (index, name) in entries.iter().enumerate() {
-            indices.insert(name.clone(), i32::try_from(index)?);
+            indices.insert(name.as_ref().to_owned(), i32::try_from(index)?);
         }
         Ok(Self(indices))
     }
@@ -97,7 +97,7 @@ fn visit(
     }
     while let Some((found, block)) = cursor.next_with(|instruction| {
         let found = match instruction {
-            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.clone()),
+            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.to_string()),
             W::CallRef(name) if name == SIGNATURE && indices.is_some() => Found::Dispatch,
             W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => Found::Tested,
             W::Local { ty, .. } if contains_code_reference(ty) => Found::Local,
@@ -268,7 +268,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     let mut local_count = 0;
     // Only functions that hold code references change; a unit shares every
     // other runtime function with its runtime's view.
-    let holders: Vec<String> = module
+    let holders: Vec<tarnik_ast::Name> = module
         .all_functions()
         .iter()
         .filter(|function| {
@@ -345,9 +345,24 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     let runtime_entries = runtime.map_or(0, HashMap::len);
     let base = base.unwrap_or(runtime_entries);
     ensure!(base >= runtime_entries, "unit table base precedes runtime entries");
-    for (index, name) in referenced.iter().enumerate() {
-        indices.own.insert(name.clone(), i32::try_from(base + index)?);
-        table.push(name.clone());
+    // A unit compiled with a layout record (src/layout.rs) keeps the
+    // previous version's indices; an index without a function is a hole,
+    // an empty name.
+    let numbered = (runtime.is_some() && crate::layout::active())
+        .then(|| crate::layout::code_indices(&referenced.iter().cloned().collect::<Vec<_>>(), base))
+        .flatten();
+    if let Some(numbered) = numbered {
+        let length = numbered.iter().map(|(_, index)| index - base + 1).max().unwrap_or(0);
+        table = vec![String::new(); length];
+        for (name, index) in numbered {
+            indices.own.insert(name.clone(), i32::try_from(index)?);
+            table[index - base] = name;
+        }
+    } else {
+        for (index, name) in referenced.iter().enumerate() {
+            indices.own.insert(name.clone(), i32::try_from(base + index)?);
+            table.push(name.clone());
+        }
     }
     if module.unit_table_base.is_some() {for value in indices.own.values() {let _=module.code_address(*value);}}
     stats.functions = table.len();
@@ -355,7 +370,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
         TABLE.into(),
         StaticFunctionTable {
             signature: SIGNATURE.into(),
-            functions: table,
+            functions: table.into_iter().map(Into::into).collect(),
         },
     );
     let mut cursor = module.cursor();

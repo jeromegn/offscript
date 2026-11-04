@@ -549,6 +549,18 @@ impl Options {
                 self.plain_script.set(language == Language::Js);
                 return ferroscript::units::compile_program_cached(&[&javascript], Default::default());
             }
+            // FERROSCRIPT_LAYOUT_OUT=FILE writes the unit's layout record,
+            // and FERROSCRIPT_LAYOUT_FROM=FILE numbers the unit like the one
+            // that record describes (docs/compile-reuse.md).
+            if let Some(out) = std::env::var_os("FERROSCRIPT_LAYOUT_OUT") {
+                let previous = match std::env::var_os("FERROSCRIPT_LAYOUT_FROM") {
+                    Some(path) => Some(ferroscript::layout::LayoutRecord::decode(&fs::read(&path).with_context(|| format!("reading {}", Path::new(&path).display()))?)?),
+                    None => None,
+                };
+                let (artifact, record) = ferroscript::units::compile_script_layout(&javascript, Default::default(), previous)?;
+                fs::write(&out, record.encode()?).with_context(|| format!("writing {}", Path::new(&out).display()))?;
+                return Ok(artifact);
+            }
             return ferroscript::units::compile_script(&javascript, Default::default());
         }
         ferroscript::compile_javascript_with_hints(

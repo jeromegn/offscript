@@ -385,7 +385,7 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
 
 /// Where the type of a cast's operand can be read.
 struct Operands<'f, 't> {
-    function_params: &'f [(Option<String>, WasmType)],
+    function_params: &'f [(Option<tarnik_ast::Name>, WasmType)],
     locals: &'f tarnik_ast::Locals,
     globals: &'t std::collections::HashMap<String, tarnik_ast::Global>,
     types: &'t NamedTypes<'t>,
@@ -425,13 +425,13 @@ impl Operands<'_, '_> {
     /// instructions whose type is declared in the function or the module.
     fn type_of<'b>(&'b self, instruction: &'b W) -> Option<&'b WasmType> {
         match instruction {
-            W::LocalGet(name) | W::LocalTee(name) => self.locals.get(name).or_else(|| {
+            W::LocalGet(name) | W::LocalTee(name) => self.locals.get(name.as_str()).or_else(|| {
                 self.function_params
                     .iter()
                     .find(|(param, _)| param.as_deref() == Some(name.as_str()))
                     .map(|(_, ty)| ty)
             }),
-            W::GlobalGet(name) => self.globals.get(name).map(|global| &global.ty),
+            W::GlobalGet(name) => self.globals.get(name.as_str()).map(|global| &global.ty),
             W::RefCast(ty) => Some(ty),
             W::StructGet(name, field) => match self.types.get(name)? {
                 WasmType::Struct(fields) => fields

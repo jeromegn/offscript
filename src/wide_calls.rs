@@ -165,7 +165,7 @@ pub(crate) fn lower(
         };
         let mut wide = module.get_function(name).unwrap().clone();
         let wide_name = format!("fs_scalar_body_{}", name.trim_start_matches('$'));
-        wide.name = wide_name.clone();
+        wide.name = wide_name.clone().into();
         wide.params.truncate(2);
         slots(&mut wide);
         let original = module.get_function_mut(name).unwrap();
@@ -207,7 +207,7 @@ pub(crate) fn lower(
                 && actual == used,
             "wide argument proof changed"
         );
-        table.push(format!("${wide_name}"));
+        table.push(format!("${wide_name}").into());
         // <=4 actual arguments: supply undefined for the two missing slots.
         let mut small = WatFunction::new(adapter_name);
         small.add_param("$scope", &T::r#ref("$Scope"));
@@ -236,7 +236,7 @@ pub(crate) fn lower(
             .function_tables
             .get_mut("$fs_scalar_code_table")
             .unwrap()
-            .functions[i] = format!("${}", small.name);
+            .functions[i] = format!("${}", small.name).into();
         module.add_function(small);
     }
     if base.is_none() {

@@ -22,6 +22,7 @@
 //! so such a local allocates at most one box per Number write, as the boxed
 //! local would; the loop rule keeps its extra tests off straight-line code
 //! where a write would rarely be boxed.
+use tarnik_ast::Name;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -111,7 +112,7 @@ const PAIR_NUMBER: &str = "$fs_lazy_number";
 /// `(f64, value) -> (f64, other)`: a typed call's tagged result as a pair.
 const PAIR_TAGGED: &str = "$fs_lazy_tagged";
 
-static NO_PAIRS: BTreeSet<String> = BTreeSet::new();
+static NO_PAIRS: BTreeSet<Name> = BTreeSet::new();
 
 fn pair_companion(name: &str) -> String {
     format!("{name}_pair")
@@ -121,7 +122,7 @@ fn pair_companion(name: &str) -> String {
 /// `$`), computed once and shared by the units compiled against it
 /// (`optimize`).
 #[derive(Default)]
-pub(crate) struct RuntimeArities(HashMap<String, (usize, usize), foldhash::fast::RandomState>);
+pub(crate) struct RuntimeArities(HashMap<Name, (usize, usize), foldhash::fast::RandomState>);
 
 impl RuntimeArities {
     pub(crate) fn new(module: &WatModule) -> Self {
@@ -139,8 +140,8 @@ impl RuntimeArities {
 /// started, by `$name`: the shared runtime's, when the module still has
 /// every one of them with the same counts, and the others.
 struct Calls<'a> {
-    shared: Option<&'a HashMap<String, (usize, usize), foldhash::fast::RandomState>>,
-    own: HashMap<String, (usize, usize), foldhash::fast::RandomState>,
+    shared: Option<&'a HashMap<Name, (usize, usize), foldhash::fast::RandomState>>,
+    own: HashMap<Name, (usize, usize), foldhash::fast::RandomState>,
 }
 
 impl<'a> Calls<'a> {
@@ -153,7 +154,7 @@ impl<'a> Calls<'a> {
                 if shared.get(&f.name) == Some(&arity) {
                     matched += 1;
                 } else {
-                    own.insert(format!("${}", f.name), arity);
+                    own.insert(format!("${}", f.name).into(), arity);
                 }
             }
             // Function names are unique (they are the module's ids), so
@@ -165,7 +166,7 @@ impl<'a> Calls<'a> {
         let own = module
             .all_functions()
             .iter()
-            .map(|f| (format!("${}", f.name), (f.params.len(), f.results.len())))
+            .map(|f| (format!("${}", f.name).into(), (f.params.len(), f.results.len())))
             .collect();
         Self { shared: None, own }
     }
@@ -176,13 +177,13 @@ impl<'a> Calls<'a> {
             .or_else(|| self.shared?.get(name.strip_prefix('$')?))
     }
 
-    fn insert(&mut self, name: String, arity: (usize, usize)) {
+    fn insert(&mut self, name: Name, arity: (usize, usize)) {
         self.own.insert(name, arity);
     }
 }
 
 /// The pair local a pair read's producer reads.
-fn pair_local(group: &[W]) -> String {
+fn pair_local(group: &[W]) -> Name {
     match group.first() {
         Some(W::LocalGet(name)) => name.clone(),
         _ => unreachable!("pair read"),
@@ -191,28 +192,28 @@ fn pair_local(group: &[W]) -> String {
 
 struct Pass<'a> {
     calls: &'a Calls<'a>,
-    structs: &'a BTreeMap<String, usize>,
-    numbers: &'a BTreeSet<String>,
-    unboxed: &'a BTreeSet<String>,
-    pairs: &'a BTreeSet<String>,
-    bad: BTreeSet<String>,
-    bad_pairs: BTreeSet<String>,
+    structs: &'a BTreeMap<Name, usize>,
+    numbers: &'a BTreeSet<Name>,
+    unboxed: &'a BTreeSet<Name>,
+    pairs: &'a BTreeSet<Name>,
+    bad: BTreeSet<Name>,
+    bad_pairs: BTreeSet<Name>,
     /// The lazy pairs among `pairs`; the others are arithmetic pairs.
-    lazy: &'a BTreeSet<String>,
+    lazy: &'a BTreeSet<Name>,
     /// While arithmetic pairs settle: every pair candidate, whose writes
     /// are recorded as if it were a lazy pair (`lazy_gains` and so on), to
     /// decide whether lazy pairs need an analysis of their own.
-    probe: &'a BTreeSet<String>,
+    probe: &'a BTreeSet<Name>,
     /// Arithmetic pair candidates written with a value they cannot hold.
-    bad_sums: BTreeSet<String>,
+    bad_sums: BTreeSet<Name>,
     /// Lazy pair candidates: the deepest loop of a write the boxed local
     /// would allocate a box for (a computed Number or arithmetic result).
-    lazy_gains: BTreeMap<String, usize>,
+    lazy_gains: BTreeMap<Name, usize>,
     /// Lazy pair candidates: the shallowest loop of a write of another value.
-    lazy_others: BTreeMap<String, usize>,
+    lazy_others: BTreeMap<Name, usize>,
     /// Lazy pair candidates written from a pair's read: (source, target,
     /// loop depth).
-    pair_copies: BTreeSet<(String, String, usize)>,
+    pair_copies: BTreeSet<(Name, Name, usize)>,
     /// The loop nesting depth of the current instruction.
     depth: usize,
     needed_pair_box: bool,
@@ -228,7 +229,7 @@ struct Pass<'a> {
     /// Hinted parameters of a typed entry, held as `(ref $Number)`. Their
     /// presence also lets a successful `ref.cast (ref $Number)` prove a
     /// Number; only typed entries introduce such casts into a body.
-    boxed: Option<&'a BTreeSet<String>>,
+    boxed: Option<&'a BTreeSet<Name>>,
     /// Pass proven Number arguments unboxed through the typed-call ABI
     /// (a strict caller in a program with type hints).
     typed_calls: bool,
@@ -241,18 +242,18 @@ struct Pass<'a> {
     typed_names: &'a BTreeSet<i32>,
     /// The name id each local last received (flow-insensitive: this only
     /// selects which call sites try a typed call).
-    callee_locals: BTreeMap<String, i32>,
+    callee_locals: BTreeMap<Name, i32>,
     /// Hinted typed-array locals of a typed entry and their element records.
-    views: Option<&'a BTreeMap<String, String>>,
+    views: Option<&'a BTreeMap<Name, Name>>,
     /// Numeric locals that may hold `undefined` as NaN (see
     /// `Value::undefined`); every read of them must accept it.
-    undefined: &'a BTreeSet<String>,
+    undefined: &'a BTreeSet<Name>,
     /// Numeric locals written with a value that may be `undefined`.
-    written_undefined: BTreeSet<String>,
+    written_undefined: BTreeSet<Name>,
     /// Definite assignment at the branches to each enclosing block, by
     /// label: the locals assigned on every branch seen so far (None: no
     /// branch yet).
-    labels: Vec<(String, Option<Assigned>)>,
+    labels: Vec<(Name, Option<Assigned>)>,
     /// Definite assignment at the end of the list `list_from` last
     /// processed; None when its end is unreachable.
     end: Option<Assigned>,
@@ -326,12 +327,12 @@ fn binding_name(local: &str) -> Option<i32> {
 
 #[derive(Default)]
 struct Sharing {
-    property_values: BTreeSet<String>,
-    copies: BTreeSet<(String, String)>,
+    property_values: BTreeSet<Name>,
+    copies: BTreeSet<(Name, Name)>,
 }
 
 impl Sharing {
-    fn connected(mut self) -> BTreeSet<String> {
+    fn connected(mut self) -> BTreeSet<Name> {
         loop {
             let previous = self.property_values.len();
             for (a, b) in &self.copies {
@@ -422,9 +423,9 @@ impl Pass<'_> {
         value: &Value,
         groups: &[InstructionsList],
         assigned: &Assigned,
-    ) -> Option<String> {
+    ) -> Option<Name> {
         match groups[value.producer].as_slice() {
-            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local).cloned(),
+            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local.as_str()).cloned(),
             _ => None,
         }
     }
@@ -479,7 +480,7 @@ impl Pass<'_> {
             W::StructNew(n) => (
                 *self
                     .structs
-                    .get(n)
+                    .get(n.as_str())
                     .ok_or_else(|| anyhow::anyhow!("unknown struct {n}"))?,
                 1,
             ),
@@ -562,7 +563,7 @@ impl Pass<'_> {
             let [W::LocalGet(local)] = groups[receiver].as_slice() else {
                 unreachable!("element read receiver");
             };
-            let view = self.views.unwrap()[local].clone();
+            let view = self.views.unwrap()[local.as_str()].clone();
             groups[receiver] = vec![W::local_get(view)];
             assert_eq!(groups[value.producer], [W::call("$fs_get_numeric_index")]);
             groups[value.producer] = vec![W::call(ELEMENT_GET)];
@@ -682,7 +683,7 @@ impl Pass<'_> {
         }
         // i32 locals known to be 1 here (`Value::known_true`), in this list
         // only: forgotten after any nested block or branch.
-        let mut flags = BTreeSet::<String>::new();
+        let mut flags = BTreeSet::<Name>::new();
         // Whether the current instruction can be reached. Definite
         // assignment flows through blocks, loops and ifs: after a block, the
         // locals assigned at its end and at every branch to it; after a
@@ -1003,7 +1004,7 @@ impl Pass<'_> {
                         // A pair's read, or (probing) a candidate's.
                         let source = match groups[args[0].producer].first() {
                             Some(W::LocalGet(source) | W::LocalTee(source))
-                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source)) =>
+                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source.as_str())) =>
                             {
                                 Some(source)
                             }
@@ -1013,7 +1014,7 @@ impl Pass<'_> {
                             // An arithmetic pair holds Numbers, Strings and BigInts.
                             if !(number
                                 || args[0].arithmetic
-                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source))))
+                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source.as_str()))))
                             {
                                 self.bad_sums.insert(name.clone());
                             }
@@ -1027,7 +1028,7 @@ impl Pass<'_> {
                             *shallowest = (*shallowest).min(self.depth);
                         }
                     }
-                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name)) {
+                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name.as_str())) {
                         assigned.insert(index);
                     }
                     number = args[0].number;
@@ -1170,7 +1171,7 @@ impl Pass<'_> {
                                     self.stats.removed_boxes += 1;
                                 }
                             }
-                            self.needed_bitwise.insert((name.clone(), mask));
+                            self.needed_bitwise.insert((name.to_string(), mask));
                             code = vec![
                                 W::call(bitwise_helper_name(name, mask)),
                                 W::call("$new_number"),
@@ -1241,7 +1242,7 @@ impl Pass<'_> {
                             .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element | Repr::Lazy))
                         {
                             let helper = PairHelper {
-                                operation: name.clone(),
+                                operation: name.to_string(),
                                 inputs: representations,
                                 split_result: false,
                             };
@@ -1263,7 +1264,7 @@ impl Pass<'_> {
                                 }
                                 self.stats.direct += 1;
                             } else {
-                                self.needed.insert((name.clone(), mask));
+                                self.needed.insert((name.to_string(), mask));
                                 code = vec![W::call(helper_name(name, mask))];
                             }
                             if number {
@@ -1458,7 +1459,7 @@ impl Pass<'_> {
                 },
                 W::LocalGet(name) => self
                     .callee_locals
-                    .get(name)
+                    .get(name.as_str())
                     .copied()
                     .or_else(|| binding_name(name)),
                 W::LocalSet(name) | W::LocalTee(name) => {
@@ -1876,10 +1877,10 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
 /// One function's analysis and rewrite.
 struct Outcome<O = InstructionsList> {
     output: O,
-    numbers: BTreeSet<String>,
-    unboxed: BTreeSet<String>,
+    numbers: BTreeSet<Name>,
+    unboxed: BTreeSet<Name>,
     /// Arithmetic pair locals (an f64 and its `_pair` companion).
-    pairs: BTreeSet<String>,
+    pairs: BTreeSet<Name>,
     needed_pair_box: bool,
     stats: Stats,
     needed: BTreeSet<(String, u8)>,
@@ -1906,7 +1907,7 @@ impl Outcome {
 
 struct Context<'a> {
     calls: &'a Calls<'a>,
-    structs: &'a BTreeMap<String, usize>,
+    structs: &'a BTreeMap<Name, usize>,
     additions: bool,
     typed_names: &'a BTreeSet<i32>,
 }
@@ -1914,15 +1915,15 @@ struct Context<'a> {
 impl Context<'_> {
     fn pass<'b>(
         &'b self,
-        numbers: &'b BTreeSet<String>,
-        unboxed: &'b BTreeSet<String>,
+        numbers: &'b BTreeSet<Name>,
+        unboxed: &'b BTreeSet<Name>,
         rewrite: bool,
         returns: usize,
-        boxed: Option<&'b BTreeSet<String>>,
+        boxed: Option<&'b BTreeSet<Name>>,
         typed_calls: bool,
         tagged_return: bool,
-        views: Option<&'b BTreeMap<String, String>>,
-        undefined: &'b BTreeSet<String>,
+        views: Option<&'b BTreeMap<Name, Name>>,
+        undefined: &'b BTreeSet<Name>,
     ) -> Pass<'b> {
         Pass {
             calls: self.calls,
@@ -1972,10 +1973,10 @@ impl Context<'_> {
         locals: &tarnik_ast::Locals,
         returns: usize,
         input: &[W],
-        boxed: Option<&BTreeSet<String>>,
+        boxed: Option<&BTreeSet<Name>>,
         typed_calls: bool,
         tagged_return: bool,
-        views: Option<&BTreeMap<String, String>>,
+        views: Option<&BTreeMap<Name, Name>>,
     ) -> std::result::Result<Outcome, String> {
         let mut numbers: BTreeSet<_> = locals
             .iter()
@@ -2035,14 +2036,14 @@ impl Context<'_> {
         // write is a Number, an arithmetic result or another pair local, and
         // whose every read is definitely assigned. Removing one can
         // disqualify those it copies.
-        let candidates: BTreeSet<String> = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
+        let candidates: BTreeSet<Name> = if self.additions && boxed.is_none() && !tagged_return && views.is_none() {
             locals
                 .iter()
                 .filter(|(name, ty)| {
                     **ty == T::Anyref
                         && !numbers.contains(*name)
                         && !shared.contains(*name)
-                        && !locals.contains_key(&pair_companion(name))
+                        && !locals.contains_key((&pair_companion(name)).as_str())
                 })
                 .map(|(name, _)| name.clone())
                 .collect()
@@ -2091,13 +2092,13 @@ impl Context<'_> {
             // A lazy pair pays where a write the boxed local would box sits
             // in a loop deeper than its other writes: directly, or through a
             // pair it copies from in such a loop.
-            let shallowest = |name: &String| others.get(name).map_or(-1, |depth| *depth as isize);
-            let mut useful: BTreeSet<String> = gains
+            let shallowest = |name: &Name| others.get(name).map_or(-1, |depth| *depth as isize);
+            let mut useful: BTreeSet<Name> = gains
                 .iter()
                 .filter(|(name, depth)| **depth as isize > shallowest(name))
                 .map(|(name, _)| name.clone())
                 .collect();
-            let sums: BTreeSet<&String> = pairs.iter().filter(|name| !lazy.contains(*name)).collect();
+            let sums: BTreeSet<&Name> = pairs.iter().filter(|name| !lazy.contains(*name)).collect();
             loop {
                 let before = useful.len();
                 for (source, target, depth) in &copies {
@@ -2983,15 +2984,15 @@ fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
     {
         return None;
     }
-    function.name = format!("{LOCAL_PREFIX}{bare}");
+    function.name = format!("{LOCAL_PREFIX}{bare}").into();
     Some(function)
 }
 
-fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<String, String>) {
+fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<Name, String>) {
     for instruction in list.borrow_mut().iter_mut() {
         if let W::Call(name) = instruction {
             if let Some(local) = names.get(name.as_str()) {
-                *name = local.clone();
+                *name = local.clone().into();
             }
         } else {
             for nested in tarnik_ast::rewrite::nested_lists(instruction) {
@@ -3046,7 +3047,7 @@ fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
     replaced
 }
 
-fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<String>) {
+fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<Name>) {
     for instruction in list.borrow().iter() {
         if let W::Call(name) = instruction {
             calls.insert(name.clone());
@@ -3068,7 +3069,7 @@ fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSe
 /// as its slow path, since large callers exhaust Wasmtime's inlining budget.
 /// Returns the number of helpers copied.
 pub(crate) fn localize(module: &mut WatModule) -> usize {
-    let own: Vec<String> = module.functions().iter().map(|f| f.name.clone()).collect();
+    let own: Vec<Name> = module.functions().iter().map(|f| f.name.clone()).collect();
     let mut calls = BTreeSet::new();
     for name in &own {
         let body = module.get_function(name).unwrap().body.clone();
@@ -3076,7 +3077,7 @@ pub(crate) fn localize(module: &mut WatModule) -> usize {
     }
     let mut copies = Vec::new();
     let mut names = HashMap::new();
-    let mut pending: Vec<String> = calls.into_iter().collect();
+    let mut pending: Vec<Name> = calls.into_iter().collect();
     while let Some(name) = pending.pop() {
         // The pass adds the helpers it needs under the runtime's names, which
         // the unit then imports; a copy keeps them in the unit.
@@ -3101,7 +3102,7 @@ pub(crate) fn localize(module: &mut WatModule) -> usize {
     for name in &own {
         // The pass's own definitions under the runtime's names stay as they
         // are: the unit imports those (or drops them when nothing calls them).
-        if names.contains_key(&format!("${name}")) || name == "fs_number_to_int32" {
+        if names.contains_key((&format!("${name}")).as_str()) || name == "fs_number_to_int32" {
             continue;
         }
         let body = module.get_function(name).unwrap().body.clone();

@@ -1217,3 +1217,46 @@ new initial unit and saves subsequent fresh visits; keep the promoted unit's
 native artifact to obtain that saving. It does not eliminate preparation cost,
 novel execution paths, or eval/Function translation. No global frontend cache
 or automatic eager/lazy size threshold is enabled.
+
+### Reusing compilation across script releases
+
+This is opt-in. A host can call
+`units::compile_script_layout(source, options, previous)` or
+`browser::page::compile_eager_layout(scripts, previous)` and keep the returned
+`layout::LayoutRecord` alongside the new unit. Persist `record.encode()` and
+restore with `LayoutRecord::decode()`. On the next release, consume that record
+as `previous`; replace it with the newly returned record after a successful
+compile. No previous source or parsed tree is required. The page API takes one
+record for the complete ordered script slice, including any bootstrap scripts.
+The CLI equivalent is `FERROSCRIPT_LAYOUT_OUT=FILE`, optionally with
+`FERROSCRIPT_LAYOUT_FROM=PREVIOUS`, on `compile --link runtime`.
+
+Use a logical bundle/page key that survives versioned URL changes, partitioned
+by origin and compiler/options. Use records produced by your compiler and
+kept in its host-owned cache; arbitrary placement fields are not an untrusted
+input format. Keep the usual exact source/build/options/engine keys for executable artifacts. A layout record does not authorize loading an
+old unit for new source. It chooses addresses, numbering and ordering; every
+new function is still compiled and Wasmtime decides whether its native-code
+cache key matches. An unrelated record, uncertain rename or ambiguous function
+match can cost reuse but cannot substitute old semantics. Runtime, option and
+code-table-base mismatches ignore hints. Unsupported record versions start a
+fresh layout; malformed current-format records return a decoding error, which a
+host can handle as a cache miss. Version 3 adds rename fingerprints and function
+shapes; discard version 2 records on upgrade.
+
+Records include hashes, name spellings and numbering metadata, and contain no
+function-body text or native code. The rename evidence is bounded to 65,536 names,
+2 MiB of name text, 65,536 function fingerprints and 1,048,576 references,
+scanning at most 16 MiB of source per page; exceeding a limit stops collecting
+further evidence, without limiting compilation. Other layout metadata scales
+with the unit. Apply a byte/age quota to the serialized records and retain only
+the latest useful predecessor per logical bundle. Existing memory and numbering
+waste limits restart layouts when old holes exceed half of the space. A host
+need not retain intermediate records or keep the old unit instantiated.
+
+Native reuse additionally needs Wasmtime incremental compilation enabled with
+a byte-bounded store large enough for the bundle's functions. Bowser's current
+8,192 direct-mapped slots cannot hold a YouTube player; a layout record does not
+fix that eviction limit. See `docs/compile-reuse.md` for measured rates, sizes,
+CPU costs and remaining conflicts between minifier naming domains. There are
+no changes to unit linking, fresh-instance requirements, or execution imports.

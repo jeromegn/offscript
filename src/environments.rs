@@ -254,7 +254,7 @@ fn safe_call(name: &str) -> bool {
 /// leaving the scope as it is: user code may run, but cannot see an
 /// environment no closure captured yet.
 fn straight_safe(instruction: &W) -> bool {
-    fn visit(instruction: &W, labels: &mut Vec<String>) -> bool {
+    fn visit(instruction: &W, labels: &mut Vec<tarnik_ast::Name>) -> bool {
         match instruction {
             W::Br(label) | W::BrIf(label) => labels.contains(label),
             W::Call(name) => name != "$new_function",
@@ -343,7 +343,7 @@ struct Walker<'m> {
     module: &'m WatModule,
     name: String,
     /// Locals holding scopes (and `$scope`, `$parentScope`).
-    scope_locals: BTreeSet<String>,
+    scope_locals: BTreeSet<tarnik_ast::Name>,
     /// Locals holding references made by `fs_resolve_binding`.
     reference_locals: BTreeSet<String>,
     locals: BTreeMap<String, Value>,
@@ -456,10 +456,10 @@ impl Walker<'_> {
                 straight = None;
             }
             match instruction {
-                W::LocalGet(local) if self.scope_locals.contains(local) => {
+                W::LocalGet(local) if self.scope_locals.contains(local.as_str()) => {
                     self.gets += 1;
                     if let Some(W::LocalSet(target) | W::LocalTee(target)) = list.get(at + 1)
-                        && self.scope_locals.contains(target)
+                        && self.scope_locals.contains(target.as_str())
                     {
                         self.known_gets += 1;
                         let value = self.value_of(local, &scope);
@@ -470,10 +470,10 @@ impl Walker<'_> {
                         self.pending.push(((list.as_ptr() as usize, at), context.join(" ; ")));
                     }
                 }
-                W::LocalSet(local) | W::LocalTee(local) if self.scope_locals.contains(local) => {
+                W::LocalSet(local) | W::LocalTee(local) if self.scope_locals.contains(local.as_str()) => {
                     let previous = at.checked_sub(1).map(|at| &list[at]);
                     match previous {
-                        Some(W::LocalGet(source)) if self.scope_locals.contains(source) => {}
+                        Some(W::LocalGet(source)) if self.scope_locals.contains(source.as_str()) => {}
                         // Assigned where the call is numbered.
                         Some(W::Call(name)) if name == "$new_scope" || name == "$extract_parent_scope" => {}
                         _ => self.fail(format!("scope written from {previous:?}")),
@@ -486,8 +486,8 @@ impl Walker<'_> {
                     }
                 }
                 W::LocalSet(local) | W::LocalTee(local) if local == "$parentScope" => self.fail("parentScope written"),
-                W::LocalGet(local) if self.reference_locals.contains(local) => {
-                    *self.reference_gets.entry(local.clone()).or_default() += 1;
+                W::LocalGet(local) if self.reference_locals.contains(local.as_str()) => {
+                    *self.reference_gets.entry(local.to_string()).or_default() += 1;
                 }
                 W::Call(name) => {
                     self.throwing(&scope);
@@ -515,7 +515,7 @@ impl Walker<'_> {
                 }
                 W::Block { label, instructions, .. } => {
                     window = window.filter(|_| pure(instruction));
-                    self.labels.push((label.clone(), bottom(), None));
+                    self.labels.push((label.to_string(), bottom(), None));
                     let end = self.walk(instructions, scope);
                     let (_, branches, facts) = self.labels.pop().unwrap();
                     scope = end;
@@ -534,7 +534,7 @@ impl Walker<'_> {
                     if let Some(created) = self.loop_creates.get(&number) {
                         kill(&mut self.facts, created);
                     }
-                    self.labels.push((label.clone(), bottom(), None));
+                    self.labels.push((label.to_string(), bottom(), None));
                     self.creating.push(BTreeSet::new());
                     scope = self.walk(instructions, head);
                     let created = self.creating.pop().unwrap();
@@ -660,9 +660,9 @@ impl Walker<'_> {
         let params = self.module.get_function(name).map_or(0, |function| function.params.len());
         let args = tarnik_ast::cursor::arguments_before(self.module, &list[..at], params);
         let first = match args.first().map(Vec::as_slice) {
-            Some([W::LocalGet(local)]) => First::Local(local.clone()),
+            Some([W::LocalGet(local)]) => First::Local(local.to_string()),
             Some([W::LocalGet(local), W::LocalTee(_)] | [W::LocalTee(_), W::LocalGet(local)]) => {
-                First::Saved(local.clone())
+                First::Saved(local.to_string())
             }
             _ => First::Other,
         };
@@ -694,7 +694,7 @@ impl Walker<'_> {
         let args = tarnik_ast::cursor::arguments_before(self.module, &list[..at], params);
         if args
             .iter()
-            .any(|arg| matches!(arg.as_slice(), [W::LocalGet(local)] if self.scope_locals.contains(local)))
+            .any(|arg| matches!(arg.as_slice(), [W::LocalGet(local)] if self.scope_locals.contains(local.as_str())))
         {
             self.unfamiliar.insert(name.to_owned());
         }
@@ -719,7 +719,7 @@ impl Walker<'_> {
         let summary = self.summaries[index].clone();
         let constant = |index: usize| summary.constants.get(index).copied().flatten();
         let mut operand = match &summary.first {
-            First::Local(local) if self.scope_locals.contains(local) => {
+            First::Local(local) if self.scope_locals.contains(local.as_str()) => {
                 self.known_gets += 1;
                 if self.debug {
                     self.consumed.insert((list.as_ptr() as usize, summary.start));
@@ -732,7 +732,7 @@ impl Walker<'_> {
         // list the two in either order); the get was counted with the tee.
         if name == "$new_scope"
             && let First::Saved(local) = &summary.first
-            && self.scope_locals.contains(local)
+            && self.scope_locals.contains(local.as_str())
         {
             operand = Some(local.clone());
         }
@@ -769,7 +769,7 @@ impl Walker<'_> {
                     created.insert(node);
                 }
                 match list.get(at + 1) {
-                    Some(W::LocalSet(target)) if self.scope_locals.contains(target) => {
+                    Some(W::LocalSet(target)) if self.scope_locals.contains(target.as_str()) => {
                         let target = target.clone();
                         self.assign(&target, single(node), scope);
                         if target == "$scope" {
@@ -800,7 +800,7 @@ impl Walker<'_> {
                     None => None,
                 };
                 match list.get(at + 1) {
-                    Some(W::LocalSet(target)) if self.scope_locals.contains(target) => {
+                    Some(W::LocalSet(target)) if self.scope_locals.contains(target.as_str()) => {
                         let target = target.clone();
                         self.assign(&target, parent, scope);
                     }
@@ -820,14 +820,14 @@ impl Walker<'_> {
             "$fs_resolve_binding" => {
                 // The reference goes to a local, or is used at once.
                 if let Some(W::LocalSet(local)) = list.get(at + 1)
-                    && self.reference_locals.contains(local)
+                    && self.reference_locals.contains(local.as_str())
                 {
                     let this = self.ops.len();
-                    let entry = self.references.entry(local.clone()).or_insert(Some(this));
+                    let entry = self.references.entry(local.to_string()).or_insert(Some(this));
                     if *entry != Some(this) {
                         *entry = None;
                     }
-                    self.reference_sources.entry(local.clone()).or_default().insert(this);
+                    self.reference_sources.entry(local.to_string()).or_default().insert(this);
                 }
                 Kind::Resolve
             }
@@ -916,7 +916,7 @@ fn reference_locals(list: &InstructionsListWrapped, found: &mut BTreeSet<String>
             && matches!(&list[at - 1], W::Call(name) if name == "$fs_resolve_binding" || name == "$fs_global_resolve_binding")
                 | matches!(&list[at - 1], W::RefNull(_))
         {
-            found.insert(local.clone());
+            found.insert(local.to_string());
         }
         for nested in tarnik_ast::rewrite::nested_lists(instruction) {
             reference_locals(&nested, found);
@@ -930,10 +930,10 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
     let mut reference = BTreeSet::new();
     reference_locals(&function.body, &mut reference);
     let is_scope = |ty: &WasmType| matches!(ty, WasmType::Ref(name, _) if name == "$Scope");
-    let mut scope_locals: BTreeSet<String> = function
+    let mut scope_locals: BTreeSet<tarnik_ast::Name> = function
         .locals
         .iter()
-        .filter(|(name, ty)| is_scope(ty) && !reference.contains(*name))
+        .filter(|(name, ty)| is_scope(ty) && !reference.contains((*name).as_str()))
         .map(|(name, _)| name.clone())
         .collect();
     for (param, ty) in &function.params {
@@ -1041,6 +1041,19 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
                 shared_references: shared,
             };
             analysis.layout()?;
+            // The previous version's order of a large environment, when the
+            // unit records its layout (src/layout.rs); slots are found
+            // through `slots`, so any order is the same environment.
+            if crate::layout::active() {
+                for (index, node) in analysis.nodes.iter_mut().enumerate() {
+                    let ids: Vec<i32> = node.layout.iter().map(|binding| binding.id).collect();
+                    if let Some(order) = crate::layout::environment_order(name, index, &ids).filter(|order| *order != ids) {
+                        let position: std::collections::HashMap<i32, usize> = order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+                        node.layout.sort_by_key(|binding| position[&binding.id]);
+                        node.slots = node.layout.iter().enumerate().map(|(slot, binding)| (binding.id, slot)).collect();
+                    }
+                }
+            }
             if debug() == 2 {
                 for (index, node) in analysis.nodes.iter().enumerate() {
                     eprintln!(
@@ -1809,7 +1822,12 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     };
                     start.map(|mut code| {
                         stats.skipped_reads += 1;
-                        code.push(W::i32_const(id.unwrap()));
+                        // Moving the lookup past known environments changes
+                        // only its scope. Preserve a unit's symbolic name
+                        // operand so the linker can still bind its address.
+                        let name = rewriter.output().last().expect("binding name operand");
+                        debug_assert_eq!(name.i32_identity(), id);
+                        code.push(name.clone());
                         code.push(instruction.clone());
                         code
                     })
