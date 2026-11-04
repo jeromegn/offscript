@@ -67,6 +67,7 @@ impl EagerProfile {
 }
 
 fn insert_range(ranges: &mut BTreeMap<u32, u32>, mut start: u32, mut end: u32) {
+    if start >= end { return; }
     if let Some((&left, &right)) = ranges.range(..=start).next_back() {
         if right >= end { return; }
         if right >= start { start = left; end = end.max(right); ranges.remove(&left); }
@@ -85,7 +86,7 @@ mod tests {
     #[test]
     fn ranges_merge_nested_overlaps_and_replace_changed_sources() {
         let mut ranges = BTreeMap::new();
-        for (start, end) in [(10, 20), (30, 40), (15, 35), (12, 18), (40, 50), (1, 2)] {
+        for (start, end) in [(10, 20), (30, 40), (15, 35), (12, 18), (40, 50), (1, 2), (9, 9), (40, 30)] {
             insert_range(&mut ranges, start, end);
         }
         assert_eq!(ranges, BTreeMap::from([(1, 2), (10, 50)]));
