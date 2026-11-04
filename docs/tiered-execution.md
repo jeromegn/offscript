@@ -1170,3 +1170,17 @@ creation still use the general eager fallback; there is no interpreter OSR.
 The argument fixture exercises strict and sloppy aliasing, escaped argument
 objects and later entries through healed descriptors. Final corpus, conformance
 and performance results below must establish the merge gate for this piece.
+
+The expanded interpreter initially regressed three strict self-tail recursion
+regressions at `inf` (six variants across the two compiler configurations).
+Return emission now propagates tail position through conditionals, logical
+and comma expressions. A strict identity-guarded self call snapshots its
+arguments, releases the current register window, clears its temporary roots
+and tail-enters the ordinary function descriptor. It may therefore enter an
+already compiled body on the new invocation; no active frame is replaced.
+The same receiver/new.target and call-budget behavior as the native self-tail
+path is retained. The targeted 16 threshold-inf cases now pass, with 445,062
+interpreter entries and zero compilations. Non-self calls keep the ordinary
+protocol and its existing stack/exception behavior. Temporary tail-request
+roots live only between the interpreter return and its immediate frame
+cleanup/transfer; no user code can run with a pending request.

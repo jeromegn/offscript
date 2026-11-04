@@ -12,7 +12,7 @@ function mappedTier0(a, b) {
   argsCheck(alias[0], undefined);
   return alias;
 }
-function mutateTier0Args(args) { args[1] = 19; }
+function mutateTier0Args(args) { try { args[1] = 19; } catch (error) { throw error; } }
 function strictTier0Args(a) {
   'use strict';
   var args = arguments;

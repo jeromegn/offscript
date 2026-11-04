@@ -24,6 +24,20 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
             },
         );
     }
+    for (name, ty) in [
+        ("$fs_tier0_tail_args", T::ref_null("$JSArgs")),
+        ("$fs_tier0_tail_this", T::Anyref),
+    ] {
+        module.globals.insert(
+            name.into(),
+            Global {
+                name: name.into(),
+                ty: ty.clone(),
+                mutable: true,
+                init: vec![W::ref_null(ty)],
+            },
+        );
+    }
     let (kind, _) = module.add_data(
         "RangeError"
             .encode_utf16()
@@ -84,7 +98,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
            local.get $count local.get $record i32.load offset=12 i32.lt_u
          end",
     );
-    crate::ecmascript::raw(module, "fs_tier0_backedge", &[("$record", T::I32)], None,
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_backedge",
+        &[("$record", T::I32)],
+        None,
         &[("$count", T::I32), ("$threshold", T::I32)],
         "local.get $record i32.load offset=12 local.tee $threshold i32.const -1 i32.ne
          if
@@ -95,7 +113,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
              local.get $count local.get $threshold i32.eq
              if local.get $record i32.load offset=16 call $fs_lazy_compile end
            end
-         end");
+         end",
+    );
     let rd = |offset| format!("local.get $pc i32.load16_u offset={offset} local.get $base i32.add");
     let get = |offset| format!("{} table.get $fs_tier0_registers", rd(offset));
     let mut handlers = vec![
@@ -121,20 +140,26 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
                  local.get $pc i32.load8_u offset=7 ref.null any call $fs_call_scalar local.set $acc",
                  rd(5), get(1), get(3), rd(5), rd(5), rd(5), rd(5))
     };
-    let array_call = {
-        format!("local.get $pc i32.load8_u offset=7 local.set $count
+    let copy_args = format!("local.get $pc i32.load8_u offset=7 local.set $count
                  ref.null any local.get $count array.new $JSArgs local.set $args
                  i32.const 0 local.set $index
                  block $args_done loop $copy_args
                    local.get $index local.get $count i32.ge_u br_if $args_done
                    local.get $args local.get $index {} local.get $index i32.add table.get $fs_tier0_registers array.set $JSArgs
                    local.get $index i32.const 1 i32.add local.set $index br $copy_args
-                 end end
-                 {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc", rd(5), get(1), get(3))
-    };
+                 end end", rd(5));
+    let array_call = format!(
+        "{copy_args} {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc",
+        get(1),
+        get(3)
+    );
     handlers[12] = if scalar {
-        format!("local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u if {scalar_call} else {array_call} end")
-    } else { array_call };
+        format!(
+            "local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u if {scalar_call} else {array_call} end"
+        )
+    } else {
+        array_call
+    };
     for helper in ["add", "sub", "mul", "div", "mod_op", "strict_equal"] {
         handlers.push(format!(
             "{} local.get $acc call ${helper} local.set $acc",
@@ -155,10 +180,33 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         format!("local.get $acc call $ToBoolean i31.get_s i32.eqz if {branch} end"),
         format!("local.get $acc call $ToBoolean i31.get_s if {branch} end"),
     ]);
-    for helper in ["strict_not_equal", "loose_equal", "loose_not_equal", "less_than", "less_than_or_equal", "greater_than", "greater_than_or_equal", "fs_bit_and", "fs_bit_or", "fs_bit_xor", "fs_bit_shl", "fs_bit_shr", "fs_bit_ushr"] {
-        handlers.push(format!("{} local.get $acc call ${helper} local.set $acc", get(1)));
+    for helper in [
+        "strict_not_equal",
+        "loose_equal",
+        "loose_not_equal",
+        "less_than",
+        "less_than_or_equal",
+        "greater_than",
+        "greater_than_or_equal",
+        "fs_bit_and",
+        "fs_bit_or",
+        "fs_bit_xor",
+        "fs_bit_shl",
+        "fs_bit_shr",
+        "fs_bit_ushr",
+    ] {
+        handlers.push(format!(
+            "{} local.get $acc call ${helper} local.set $acc",
+            get(1)
+        ));
     }
-    for helper in ["op_minus", "ToNumber", "logical_not", "fs_bit_not", "type_of"] {
+    for helper in [
+        "op_minus",
+        "ToNumber",
+        "logical_not",
+        "fs_bit_not",
+        "type_of",
+    ] {
         handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
     }
     handlers.push("local.get $scope local.get $pc i32.load offset=1 call $get_variable_for_typeof local.set $acc".into());
@@ -183,10 +231,28 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         format!("{} local.get $acc call $instance_of local.set $acc", get(1)),
     ]);
     handlers.push("local.get $scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
+    let ordinary_call = handlers[12].clone();
+    handlers.push(format!(
+        "global.get $global_strict_mode if
+        {} ref.test (ref $Function)
+        if
+          {} ref.cast (ref $Function) local.get $function ref.cast (ref $Function) ref.eq
+          if
+          {copy_args}
+          local.get $args global.set $fs_tier0_tail_args
+          {} global.set $fs_tier0_tail_this
+          ref.null any return
+          end
+        end
+      end {ordinary_call}",
+        get(1),
+        get(1),
+        get(3)
+    ));
     let lengths = [
-        1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5,
-        5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9,
-        5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3, 3, 5,
+        1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
+        3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
+        3, 5, 8,
     ];
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
@@ -207,6 +273,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         &[
             ("$pc", T::I32),
             ("$record", T::I32),
+            ("$function", T::Anyref),
             ("$base", T::I32),
             ("$scope", T::r#ref("$Scope")),
             ("$this", T::Anyref),
@@ -223,9 +290,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     let cleanup = "local.get $base local.get $size call $fs_tier0_pop";
     crate::ecmascript::raw(module, "fs_tier0_run",
         &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs"))], Some(T::Anyref),
-        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref)],
+        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref)],
         &format!(
-        "global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+        "global.get $current_function local.set $function
+         local.get $scope local.set $parent
+         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
          local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
          local.get $arguments array.len local.set $count
          local.get $count local.get $record i32.load offset=4 i32.gt_u
@@ -270,7 +339,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.const 32 i32.add local.get $record local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
+        "local.get $record i32.const 32 i32.add local.get $record local.get $function local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
@@ -286,7 +355,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         None,
     ));
     run.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "{cleanup} local.get $result"
+        "{cleanup}
+         global.get $fs_tier0_tail_args ref.is_null i32.eqz
+         if
+           global.get $fs_tier0_tail_args local.set $tail_args
+           global.get $fs_tier0_tail_this local.set $tail_this
+           ref.null $JSArgs global.set $fs_tier0_tail_args
+           ref.null any global.set $fs_tier0_tail_this
+           local.get $parent local.get $tail_this local.get $tail_args ref.as_non_null
+           ref.null any local.get $function local.get $record i32.load offset=16 i32.const -1
+           return_call $fs_lazy_enter
+         end
+         local.get $result"
     ))));
     Ok(())
 }

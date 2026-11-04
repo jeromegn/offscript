@@ -5,8 +5,8 @@ use oxc_ast::ast::*;
 use std::collections::HashMap;
 use tarnik_ast::WatModule;
 
-mod runtime;
 mod catalog;
+mod runtime;
 pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
@@ -51,12 +51,48 @@ enum Op {
     Equal,
     Throw,
     Resolve,
-    Jump, JumpFalse, JumpTrue,
-    NotEqual, LooseEqual, LooseNotEqual, Less, LessEqual, Greater, GreaterEqual,
-    BitAnd, BitOr, BitXor, Shl, Shr, Ushr,
-    Neg, Plus, Not, BitNot, Typeof, TypeofName,
-    Increment, Decrement, Numeric, String,
-    Object, Array, DefineNamed, DefineKey, Prototype, Element, GetKey, PutNamed, PutKey, ReferenceKey, PropertyKey, ReadReference, In, Instanceof, WriteLocal,
+    Jump,
+    JumpFalse,
+    JumpTrue,
+    NotEqual,
+    LooseEqual,
+    LooseNotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Ushr,
+    Neg,
+    Plus,
+    Not,
+    BitNot,
+    Typeof,
+    TypeofName,
+    Increment,
+    Decrement,
+    Numeric,
+    String,
+    Object,
+    Array,
+    DefineNamed,
+    DefineKey,
+    Prototype,
+    Element,
+    GetKey,
+    PutNamed,
+    PutKey,
+    ReferenceKey,
+    PropertyKey,
+    ReadReference,
+    In,
+    Instanceof,
+    WriteLocal,
+    TailCall,
 }
 
 pub(crate) struct Body {
@@ -73,20 +109,42 @@ pub(crate) struct Body {
 }
 
 enum Reference<'a> {
-    Local(u16), Binding(&'a str, u16), Named(&'a str, u16), Key(u16, u16),
+    Local(u16),
+    Binding(&'a str, u16),
+    Named(&'a str, u16),
+    Key(u16, u16),
 }
 fn binary_op(operator: &str) -> Option<Op> {
     Some(match operator {
-        "+" => Op::Add, "-" => Op::Sub, "*" => Op::Mul, "/" => Op::Div, "%" => Op::Rem,
-        "===" => Op::Equal, "!==" => Op::NotEqual, "==" => Op::LooseEqual, "!=" => Op::LooseNotEqual,
-        "<" => Op::Less, "<=" => Op::LessEqual, ">" => Op::Greater, ">=" => Op::GreaterEqual,
-        "&" => Op::BitAnd, "|" => Op::BitOr, "^" => Op::BitXor,
-        "<<" => Op::Shl, ">>" => Op::Shr, ">>>" => Op::Ushr,
-        "in" => Op::In, "instanceof" => Op::Instanceof,
+        "+" => Op::Add,
+        "-" => Op::Sub,
+        "*" => Op::Mul,
+        "/" => Op::Div,
+        "%" => Op::Rem,
+        "===" => Op::Equal,
+        "!==" => Op::NotEqual,
+        "==" => Op::LooseEqual,
+        "!=" => Op::LooseNotEqual,
+        "<" => Op::Less,
+        "<=" => Op::LessEqual,
+        ">" => Op::Greater,
+        ">=" => Op::GreaterEqual,
+        "&" => Op::BitAnd,
+        "|" => Op::BitOr,
+        "^" => Op::BitXor,
+        "<<" => Op::Shl,
+        ">>" => Op::Shr,
+        ">>>" => Op::Ushr,
+        "in" => Op::In,
+        "instanceof" => Op::Instanceof,
         _ => return None,
     })
 }
-struct Branch { breaks: Vec<usize>, continues: Vec<usize>, loop_: bool }
+struct Branch {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    loop_: bool,
+}
 
 struct Emitter<'a, 's> {
     body: Body,
@@ -128,12 +186,16 @@ impl<'a> Emitter<'a, '_> {
         let index = self.name_index(name);
         self.body.fixups.push((self.body.code.len(), index));
         self.body.code.extend(0_u32.to_le_bytes());
-        if matches!(op, Op::Get) { self.body.code.extend([0; 24]); }
+        if matches!(op, Op::Get) {
+            self.body.code.extend([0; 24]);
+        }
     }
     fn temp(&mut self) -> Option<u16> {
         let register = self.next;
         self.next = self.next.checked_add(1)?;
-        if self.next > 512 { return self.unsupported("register limit"); }
+        if self.next > 512 {
+            return self.unsupported("register limit");
+        }
         self.body.registers = self.body.registers.max(self.next);
         Some(register)
     }
@@ -148,11 +210,16 @@ impl<'a> Emitter<'a, '_> {
         }
         let register = self.temp()?;
         self.bindings.insert(symbol, register);
-        if self.body.own_scope { let key = self.name_index(name); self.body.scope_keys.push(key); }
+        if self.body.own_scope {
+            let key = self.name_index(name);
+            self.body.scope_keys.push(key);
+        }
         Some(register)
     }
     fn local(&self, id: &IdentifierReference<'a>) -> Option<u16> {
-        self.scopes.get_reference(id.reference_id.get()?).symbol_id()
+        self.scopes
+            .get_reference(id.reference_id.get()?)
+            .symbol_id()
             .and_then(|symbol| self.bindings.get(&symbol).copied())
     }
     fn jump(&mut self, op: Op) -> usize {
@@ -165,52 +232,83 @@ impl<'a> Emitter<'a, '_> {
     fn patch(&mut self, at: usize, to: usize) {
         self.body.code[at..at + 4].copy_from_slice(&(to as u32).to_le_bytes());
     }
-    fn jump_to(&mut self, to: usize) { let at = self.jump(Op::Jump); self.patch(at, to); }
+    fn jump_to(&mut self, to: usize) {
+        let at = self.jump(Op::Jump);
+        self.patch(at, to);
+    }
     fn end_branch(&mut self, continue_to: usize) {
         let branch = self.branches.pop().unwrap();
-        for at in branch.breaks { self.patch(at, self.body.code.len()); }
-        for at in branch.continues { self.patch(at, continue_to); }
+        for at in branch.breaks {
+            self.patch(at, self.body.code.len());
+        }
+        for at in branch.continues {
+            self.patch(at, continue_to);
+        }
     }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
-        if v.kind != VariableDeclarationKind::Var { return self.unsupported("lexical binding"); }
+        if v.kind != VariableDeclarationKind::Var {
+            return self.unsupported("lexical binding");
+        }
         for d in &v.declarations {
-            let BindingPattern::BindingIdentifier(id) = &d.id else { return self.unsupported("destructuring"); };
+            let BindingPattern::BindingIdentifier(id) = &d.id else {
+                return self.unsupported("destructuring");
+            };
             if let Some(init) = &d.init {
                 self.expr(init)?;
-                if self.body.own_scope { self.name(Op::WriteLocal, id.name.as_str()); }
-                else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
+                if self.body.own_scope {
+                    self.name(Op::WriteLocal, id.name.as_str());
+                } else {
+                    self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?);
+                }
             }
         }
         Some(())
     }
-    fn reference(&mut self, target: &'a SimpleAssignmentTarget<'a>, read: bool) -> Option<Reference<'a>> {
+    fn reference(
+        &mut self,
+        target: &'a SimpleAssignmentTarget<'a>,
+        read: bool,
+    ) -> Option<Reference<'a>> {
         Some(match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 if let Some(register) = self.local(id) {
                     if self.body.own_scope {
                         let scope = self.temp()?;
-                        self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+                        self.name(Op::Resolve, id.name.as_str());
+                        self.reg_op(Op::Store, scope);
                         Reference::Binding(id.name.as_str(), scope)
-                    } else { Reference::Local(register) }
-                }
-                else {
+                    } else {
+                        Reference::Local(register)
+                    }
+                } else {
                     let name = id.name.as_str();
-                    if (name == "arguments" && !self.body.own_scope) || name == "eval" || Some(name) == self.private_name { return self.unsupported("special binding"); }
+                    if (name == "arguments" && !self.body.own_scope)
+                        || name == "eval"
+                        || Some(name) == self.private_name
+                    {
+                        return self.unsupported("special binding");
+                    }
                     let scope = self.temp()?;
-                    self.name(Op::Resolve, name); self.reg_op(Op::Store, scope);
+                    self.name(Op::Resolve, name);
+                    self.reg_op(Op::Store, scope);
                     Reference::Binding(name, scope)
                 }
             }
             SimpleAssignmentTarget::StaticMemberExpression(m) if !m.optional => {
                 let receiver = self.temp()?;
-                self.expr(&m.object)?; self.reg_op(Op::Store, receiver);
+                self.expr(&m.object)?;
+                self.reg_op(Op::Store, receiver);
                 Reference::Named(m.property.name.as_str(), receiver)
             }
             SimpleAssignmentTarget::ComputedMemberExpression(m) if !m.optional => {
-                let receiver = self.temp()?; let key = self.temp()?;
-                self.expr(&m.object)?; self.reg_op(Op::Store, receiver);
+                let receiver = self.temp()?;
+                let key = self.temp()?;
+                self.expr(&m.object)?;
+                self.reg_op(Op::Store, receiver);
                 self.expr(&m.expression)?;
-                if read { self.reg_op(Op::ReferenceKey, receiver); }
+                if read {
+                    self.reg_op(Op::ReferenceKey, receiver);
+                }
                 self.reg_op(Op::Store, key);
                 Reference::Key(receiver, key)
             }
@@ -220,17 +318,35 @@ impl<'a> Emitter<'a, '_> {
     fn read_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Load, register),
-            Reference::Binding(name, scope) => { self.name(Op::ReadReference, name); self.word(scope); }
-            Reference::Named(name, receiver) => { self.reg_op(Op::Load, receiver); self.name(Op::Get, name); }
-            Reference::Key(receiver, key) => { self.reg_op(Op::Load, key); self.reg_op(Op::GetKey, receiver); }
+            Reference::Binding(name, scope) => {
+                self.name(Op::ReadReference, name);
+                self.word(scope);
+            }
+            Reference::Named(name, receiver) => {
+                self.reg_op(Op::Load, receiver);
+                self.name(Op::Get, name);
+            }
+            Reference::Key(receiver, key) => {
+                self.reg_op(Op::Load, key);
+                self.reg_op(Op::GetKey, receiver);
+            }
         }
     }
     fn write_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Store, register),
-            Reference::Binding(name, scope) => { self.name(Op::Write, name); self.word(scope); }
-            Reference::Named(name, receiver) => { self.name(Op::PutNamed, name); self.word(receiver); }
-            Reference::Key(receiver, key) => { self.reg_op(Op::PutKey, receiver); self.word(key); }
+            Reference::Binding(name, scope) => {
+                self.name(Op::Write, name);
+                self.word(scope);
+            }
+            Reference::Named(name, receiver) => {
+                self.name(Op::PutNamed, name);
+                self.word(receiver);
+            }
+            Reference::Key(receiver, key) => {
+                self.reg_op(Op::PutKey, receiver);
+                self.word(key);
+            }
         }
     }
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
@@ -239,7 +355,9 @@ impl<'a> Emitter<'a, '_> {
             Expression::StringLiteral(literal) => {
                 self.op(Op::String);
                 let units: Vec<_> = literal.value.encode_utf16().collect();
-                self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
+                self.body
+                    .string_fixups
+                    .push((self.body.code.len(), self.body.strings.len()));
                 self.body.code.extend(0u32.to_le_bytes());
                 self.body.code.extend((units.len() as u32).to_le_bytes());
                 self.body.strings.push(units);
@@ -254,25 +372,41 @@ impl<'a> Emitter<'a, '_> {
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
                 if let Some(register) = self.local(id) {
-                    if self.body.own_scope { self.name(Op::Read, name); }
-                    else { self.reg_op(Op::Load, register); }
+                    if self.body.own_scope {
+                        self.name(Op::Read, name);
+                    } else {
+                        self.reg_op(Op::Load, register);
+                    }
                 } else {
-                    if (name == "arguments" && !self.body.own_scope) || name == "eval" || Some(name) == self.private_name {
-                        return self.unsupported(if name == "arguments" { "arguments binding" } else { "special binding" });
+                    if (name == "arguments" && !self.body.own_scope)
+                        || name == "eval"
+                        || Some(name) == self.private_name
+                    {
+                        return self.unsupported(if name == "arguments" {
+                            "arguments binding"
+                        } else {
+                            "special binding"
+                        });
                     }
                     self.name(Op::Read, name);
                 }
             }
             Expression::ParenthesizedExpression(p) => self.expr(&p.expression)?,
             Expression::BinaryExpression(b) => {
-                let Some(op) = binary_op(b.operator.as_str()) else { return self.unsupported("binary operator"); };
+                let Some(op) = binary_op(b.operator.as_str()) else {
+                    return self.unsupported("binary operator");
+                };
                 self.expr(&b.left)?;
                 let left = self.temp()?;
                 self.reg_op(Op::Store, left);
                 self.expr(&b.right)?;
                 self.reg_op(op, left);
             }
-            Expression::SequenceExpression(s) => { for e in &s.expressions { self.expr(e)?; } }
+            Expression::SequenceExpression(s) => {
+                for e in &s.expressions {
+                    self.expr(e)?;
+                }
+            }
             Expression::ConditionalExpression(c) => {
                 self.expr(&c.test)?;
                 let no = self.jump(Op::JumpFalse);
@@ -284,7 +418,11 @@ impl<'a> Emitter<'a, '_> {
             }
             Expression::LogicalExpression(l) if l.operator.as_str() != "??" => {
                 self.expr(&l.left)?;
-                let done = self.jump(if l.operator.as_str() == "&&" { Op::JumpFalse } else { Op::JumpTrue });
+                let done = self.jump(if l.operator.as_str() == "&&" {
+                    Op::JumpFalse
+                } else {
+                    Op::JumpTrue
+                });
                 self.expr(&l.right)?;
                 self.patch(done, self.body.code.len());
             }
@@ -292,16 +430,29 @@ impl<'a> Emitter<'a, '_> {
                 if u.operator.as_str() == "typeof" {
                     if let Expression::Identifier(id) = &u.argument {
                         if self.local(id).is_none() {
-                            if id.name == "eval" || (id.name == "arguments" && !self.body.own_scope) || Some(id.name.as_str()) == self.private_name {
+                            if id.name == "eval"
+                                || (id.name == "arguments" && !self.body.own_scope)
+                                || Some(id.name.as_str()) == self.private_name
+                            {
                                 return self.unsupported("special binding");
                             }
                             self.name(Op::TypeofName, id.name.as_str());
-                        } else { self.expr(&u.argument)?; }
-                    } else { self.expr(&u.argument)?; }
-                } else { self.expr(&u.argument)?; }
+                        } else {
+                            self.expr(&u.argument)?;
+                        }
+                    } else {
+                        self.expr(&u.argument)?;
+                    }
+                } else {
+                    self.expr(&u.argument)?;
+                }
                 self.op(match u.operator.as_str() {
-                    "-" => Op::Neg, "+" => Op::Plus, "!" => Op::Not, "~" => Op::BitNot,
-                    "typeof" => Op::Typeof, "void" => Op::Undefined,
+                    "-" => Op::Neg,
+                    "+" => Op::Plus,
+                    "!" => Op::Not,
+                    "~" => Op::BitNot,
+                    "typeof" => Op::Typeof,
+                    "void" => Op::Undefined,
                     _ => return self.unsupported("unary operator"),
                 });
             }
@@ -310,66 +461,113 @@ impl<'a> Emitter<'a, '_> {
                 self.read_reference(&reference);
                 self.op(Op::Numeric);
                 let old = self.temp()?;
-                if !u.prefix { self.reg_op(Op::Store, old); }
-                self.op(if u.operator.as_str() == "++" { Op::Increment } else { Op::Decrement });
+                if !u.prefix {
+                    self.reg_op(Op::Store, old);
+                }
+                self.op(if u.operator.as_str() == "++" {
+                    Op::Increment
+                } else {
+                    Op::Decrement
+                });
                 self.write_reference(&reference);
-                if !u.prefix { self.reg_op(Op::Load, old); }
+                if !u.prefix {
+                    self.reg_op(Op::Load, old);
+                }
             }
             Expression::AssignmentExpression(a) => {
                 let compound = a.operator.as_str() != "=";
                 let op = if compound {
-                    let Some(op) = a.operator.as_str().strip_suffix('=').and_then(binary_op) else { return self.unsupported("assignment operator"); };
+                    let Some(op) = a.operator.as_str().strip_suffix('=').and_then(binary_op) else {
+                        return self.unsupported("assignment operator");
+                    };
                     Some(op)
-                } else { None };
+                } else {
+                    None
+                };
                 let reference = self.reference(a.left.as_simple_assignment_target()?, compound)?;
                 if let Some(op) = op {
                     self.read_reference(&reference);
-                    let left = self.temp()?; self.reg_op(Op::Store, left);
-                    self.expr(&a.right)?; self.reg_op(op, left);
-                } else { self.expr(&a.right)?; }
+                    let left = self.temp()?;
+                    self.reg_op(Op::Store, left);
+                    self.expr(&a.right)?;
+                    self.reg_op(op, left);
+                } else {
+                    self.expr(&a.right)?;
+                }
                 self.write_reference(&reference);
             }
             Expression::ObjectExpression(o) => {
-                self.op(Op::Object); self.body.code.extend((o.properties.len() as u32).to_le_bytes());
-                let object = self.temp()?; self.reg_op(Op::Store, object);
+                self.op(Op::Object);
+                self.body
+                    .code
+                    .extend((o.properties.len() as u32).to_le_bytes());
+                let object = self.temp()?;
+                self.reg_op(Op::Store, object);
                 for property in &o.properties {
-                    let ObjectPropertyKind::ObjectProperty(property) = property else { return self.unsupported("object spread"); };
-                    if property.method || property.kind != PropertyKind::Init { return self.unsupported("object method/accessor"); }
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        return self.unsupported("object spread");
+                    };
+                    if property.method || property.kind != PropertyKind::Init {
+                        return self.unsupported("object method/accessor");
+                    }
                     if !property.computed {
                         if let PropertyKey::StaticIdentifier(key) = &property.key {
                             self.expr(&property.value)?;
-                            if key.name == "__proto__" && !property.shorthand { self.reg_op(Op::Prototype, object); }
-                            else { self.name(Op::DefineNamed, key.name.as_str()); self.word(object); }
+                            if key.name == "__proto__" && !property.shorthand {
+                                self.reg_op(Op::Prototype, object);
+                            } else {
+                                self.name(Op::DefineNamed, key.name.as_str());
+                                self.word(object);
+                            }
                             continue;
                         }
                     }
                     // String/numeric literal keys also use ToPropertyKey, preserving
                     // UTF-16 surrogate keys and the runtime's canonical key interner.
-                    self.expr(property.key.as_expression()?)?; self.op(Op::PropertyKey);
-                    let key = self.temp()?; self.reg_op(Op::Store, key);
+                    self.expr(property.key.as_expression()?)?;
+                    self.op(Op::PropertyKey);
+                    let key = self.temp()?;
+                    self.reg_op(Op::Store, key);
                     self.expr(&property.value)?;
-                    if !property.computed && matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__") {
+                    if !property.computed
+                        && matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")
+                    {
                         self.reg_op(Op::Prototype, object);
-                    } else { self.reg_op(Op::DefineKey, object); self.word(key); }
+                    } else {
+                        self.reg_op(Op::DefineKey, object);
+                        self.word(key);
+                    }
                     // The key is no longer live; avoid one extra root per property.
                     self.next = key;
                 }
                 self.reg_op(Op::Load, object);
             }
             Expression::ArrayExpression(a) => {
-                self.op(Op::Array); self.body.code.extend((a.elements.len() as u32).to_le_bytes());
-                let array = self.temp()?; self.reg_op(Op::Store, array);
+                self.op(Op::Array);
+                self.body
+                    .code
+                    .extend((a.elements.len() as u32).to_le_bytes());
+                let array = self.temp()?;
+                self.reg_op(Op::Store, array);
                 for (index, element) in a.elements.iter().enumerate() {
-                    if matches!(element, ArrayExpressionElement::Elision(_)) { continue; }
-                    let Some(element) = element.as_expression() else { return self.unsupported("array spread"); };
-                    self.expr(element)?; self.reg_op(Op::Element, array); self.body.code.extend((index as u32).to_le_bytes());
+                    if matches!(element, ArrayExpressionElement::Elision(_)) {
+                        continue;
+                    }
+                    let Some(element) = element.as_expression() else {
+                        return self.unsupported("array spread");
+                    };
+                    self.expr(element)?;
+                    self.reg_op(Op::Element, array);
+                    self.body.code.extend((index as u32).to_le_bytes());
                 }
                 self.reg_op(Op::Load, array);
             }
             Expression::ComputedMemberExpression(m) if !m.optional => {
                 self.expr(&m.object)?;
-                let receiver = self.temp()?; self.reg_op(Op::Store, receiver);
-                self.expr(&m.expression)?; self.reg_op(Op::GetKey, receiver);
+                let receiver = self.temp()?;
+                self.reg_op(Op::Store, receiver);
+                self.expr(&m.expression)?;
+                self.reg_op(Op::GetKey, receiver);
             }
             Expression::StaticMemberExpression(m) if !m.optional => {
                 self.expr(&m.object)?;
@@ -391,9 +589,13 @@ impl<'a> Emitter<'a, '_> {
                     self.reg_op(Op::Store, receiver);
                     self.name(Op::Get, m.property.name.as_str());
                 } else if let Expression::ComputedMemberExpression(m) = target {
-                    if m.optional { return self.unsupported("optional member"); }
-                    self.expr(&m.object)?; self.reg_op(Op::Store, receiver);
-                    self.expr(&m.expression)?; self.reg_op(Op::GetKey, receiver);
+                    if m.optional {
+                        return self.unsupported("optional member");
+                    }
+                    self.expr(&m.object)?;
+                    self.reg_op(Op::Store, receiver);
+                    self.expr(&m.expression)?;
+                    self.reg_op(Op::GetKey, receiver);
                 } else {
                     self.op(Op::Undefined);
                     self.reg_op(Op::Store, receiver);
@@ -419,63 +621,132 @@ impl<'a> Emitter<'a, '_> {
         self.next = mark;
         Some(())
     }
+    fn returned(&mut self, expression: &'a Expression<'a>) -> Option<()> {
+        match expression {
+            Expression::ParenthesizedExpression(p) => self.returned(&p.expression)?,
+            Expression::ConditionalExpression(c) => {
+                self.expr(&c.test)?;
+                let no = self.jump(Op::JumpFalse);
+                self.returned(&c.consequent)?;
+                self.patch(no, self.body.code.len());
+                self.returned(&c.alternate)?;
+            }
+            Expression::SequenceExpression(s) => {
+                let (last, before) = s.expressions.split_last()?;
+                for expression in before {
+                    self.expr(expression)?;
+                }
+                self.returned(last)?;
+            }
+            Expression::LogicalExpression(l) if l.operator.as_str() != "??" => {
+                self.expr(&l.left)?;
+                let short = self.jump(if l.operator.as_str() == "&&" {
+                    Op::JumpFalse
+                } else {
+                    Op::JumpTrue
+                });
+                self.returned(&l.right)?;
+                self.patch(short, self.body.code.len());
+                self.op(Op::Return);
+            }
+            Expression::CallExpression(_) => {
+                self.expr(expression)?;
+                let call = self.body.code.len().checked_sub(8)?;
+                debug_assert_eq!(self.body.code[call], Op::Call as u8);
+                self.body.code[call] = Op::TailCall as u8;
+                self.op(Op::Return);
+            }
+            _ => {
+                self.expr(expression)?;
+                self.op(Op::Return);
+            }
+        }
+        Some(())
+    }
     fn statement(&mut self, statement: &'a Statement<'a>) -> Option<()> {
         match statement {
             Statement::EmptyStatement(_) => {}
             Statement::ExpressionStatement(s) => self.expr(&s.expression)?,
             Statement::ReturnStatement(s) => {
                 if let Some(expr) = &s.argument {
-                    self.expr(expr)?;
+                    self.returned(expr)?;
                 } else {
                     self.op(Op::Undefined);
+                    self.op(Op::Return);
                 }
-                self.op(Op::Return);
             }
             Statement::ThrowStatement(s) => {
                 self.expr(&s.argument)?;
                 self.op(Op::Throw);
             }
             Statement::VariableDeclaration(v) => self.variables(v)?,
-            Statement::BlockStatement(b) => { for s in &b.body { self.statement(s)?; } }
+            Statement::BlockStatement(b) => {
+                for s in &b.body {
+                    self.statement(s)?;
+                }
+            }
             Statement::IfStatement(s) => {
                 self.expr(&s.test)?;
                 let no = self.jump(Op::JumpFalse);
                 self.statement(&s.consequent)?;
                 let done = self.jump(Op::Jump);
                 self.patch(no, self.body.code.len());
-                if let Some(alternate) = &s.alternate { self.statement(alternate)?; }
+                if let Some(alternate) = &s.alternate {
+                    self.statement(alternate)?;
+                }
                 self.patch(done, self.body.code.len());
             }
             Statement::WhileStatement(s) => {
                 let start = self.body.code.len();
                 self.expr(&s.test)?;
                 let done = self.jump(Op::JumpFalse);
-                self.branches.push(Branch { breaks: vec![done], continues: vec![], loop_: true });
+                self.branches.push(Branch {
+                    breaks: vec![done],
+                    continues: vec![],
+                    loop_: true,
+                });
                 self.statement(&s.body)?;
                 self.jump_to(start);
                 self.end_branch(start);
             }
             Statement::DoWhileStatement(s) => {
                 let start = self.body.code.len();
-                self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: true });
+                self.branches.push(Branch {
+                    breaks: vec![],
+                    continues: vec![],
+                    loop_: true,
+                });
                 self.statement(&s.body)?;
                 let test = self.body.code.len();
                 self.expr(&s.test)?;
-                let branch = self.jump(Op::JumpTrue); self.patch(branch, start);
+                let branch = self.jump(Op::JumpTrue);
+                self.patch(branch, start);
                 self.end_branch(test);
             }
             Statement::ForStatement(s) => {
                 if let Some(init) = &s.init {
-                    if let ForStatementInit::VariableDeclaration(v) = init { self.variables(v)?; }
-                    else { self.expr(init.as_expression()?)?; }
+                    if let ForStatementInit::VariableDeclaration(v) = init {
+                        self.variables(v)?;
+                    } else {
+                        self.expr(init.as_expression()?)?;
+                    }
                 }
                 let start = self.body.code.len();
                 let mut breaks = vec![];
-                if let Some(test) = &s.test { self.expr(test)?; breaks.push(self.jump(Op::JumpFalse)); }
-                self.branches.push(Branch { breaks, continues: vec![], loop_: true });
+                if let Some(test) = &s.test {
+                    self.expr(test)?;
+                    breaks.push(self.jump(Op::JumpFalse));
+                }
+                self.branches.push(Branch {
+                    breaks,
+                    continues: vec![],
+                    loop_: true,
+                });
                 self.statement(&s.body)?;
                 let update = self.body.code.len();
-                if let Some(update) = &s.update { self.expr(update)?; }
+                if let Some(update) = &s.update {
+                    self.expr(update)?;
+                }
                 self.jump_to(start);
                 self.end_branch(update);
             }
@@ -485,29 +756,48 @@ impl<'a> Emitter<'a, '_> {
             }
             Statement::ContinueStatement(s) if s.label.is_none() => {
                 let at = self.jump(Op::Jump);
-                self.branches.iter_mut().rev().find(|b| b.loop_)?.continues.push(at);
+                self.branches
+                    .iter_mut()
+                    .rev()
+                    .find(|b| b.loop_)?
+                    .continues
+                    .push(at);
             }
             Statement::SwitchStatement(s) => {
                 let mark = self.next;
                 self.expr(&s.discriminant)?;
-                let value = self.temp()?; self.reg_op(Op::Store, value);
+                let value = self.temp()?;
+                self.reg_op(Op::Store, value);
                 let mut jumps = Vec::new();
                 for (index, case) in s.cases.iter().enumerate() {
                     if let Some(test) = &case.test {
-                        self.expr(test)?; self.reg_op(Op::Equal, value);
+                        self.expr(test)?;
+                        self.reg_op(Op::Equal, value);
                         jumps.push((index, self.jump(Op::JumpTrue)));
                     }
                 }
                 let no_match = self.jump(Op::Jump);
                 let default = s.cases.iter().position(|c| c.test.is_none());
-                self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: false });
+                self.branches.push(Branch {
+                    breaks: vec![],
+                    continues: vec![],
+                    loop_: false,
+                });
                 for (index, case) in s.cases.iter().enumerate() {
                     let here = self.body.code.len();
-                    for &(_, at) in jumps.iter().filter(|(i, _)| *i == index) { self.patch(at, here); }
-                    if default == Some(index) { self.patch(no_match, here); }
-                    for statement in &case.consequent { self.statement(statement)?; }
+                    for &(_, at) in jumps.iter().filter(|(i, _)| *i == index) {
+                        self.patch(at, here);
+                    }
+                    if default == Some(index) {
+                        self.patch(no_match, here);
+                    }
+                    for statement in &case.consequent {
+                        self.statement(statement)?;
+                    }
                 }
-                if default.is_none() { self.patch(no_match, self.body.code.len()); }
+                if default.is_none() {
+                    self.patch(no_match, self.body.code.len());
+                }
                 self.end_branch(0);
                 self.next = mark;
             }
@@ -522,11 +812,15 @@ fn expression_reason(expr: &Expression<'_>) -> &'static str {
         Expression::StringLiteral(_) => "string literal",
         Expression::ObjectExpression(_) => "object literal",
         Expression::ArrayExpression(_) => "array literal",
-        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => "closure creation",
+        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {
+            "closure creation"
+        }
         Expression::AssignmentExpression(_) => "assignment target/operator",
         Expression::UnaryExpression(_) => "unary operator",
         Expression::UpdateExpression(_) => "update operator",
-        Expression::LogicalExpression(_) | Expression::ConditionalExpression(_) => "expression control flow",
+        Expression::LogicalExpression(_) | Expression::ConditionalExpression(_) => {
+            "expression control flow"
+        }
         Expression::NewExpression(_) => "construction",
         Expression::ComputedMemberExpression(_) => "computed property",
         Expression::ClassExpression(_) => "class",
@@ -546,12 +840,16 @@ fn expression_reason(expr: &Expression<'_>) -> &'static str {
 fn statement_reason(statement: &Statement<'_>) -> &'static str {
     match statement {
         Statement::IfStatement(_) => "if",
-        Statement::WhileStatement(_) | Statement::ForStatement(_) | Statement::DoWhileStatement(_) => "loop",
+        Statement::WhileStatement(_)
+        | Statement::ForStatement(_)
+        | Statement::DoWhileStatement(_) => "loop",
         Statement::ForInStatement(_) | Statement::ForOfStatement(_) => "iteration",
         Statement::BlockStatement(_) => "block",
         Statement::TryStatement(_) => "try/catch/finally",
         Statement::SwitchStatement(_) => "switch",
-        Statement::LabeledStatement(_) | Statement::BreakStatement(_) | Statement::ContinueStatement(_) => "abrupt branch",
+        Statement::LabeledStatement(_)
+        | Statement::BreakStatement(_)
+        | Statement::ContinueStatement(_) => "abrupt branch",
         Statement::FunctionDeclaration(_) => "function declaration",
         Statement::ClassDeclaration(_) => "class",
         Statement::VariableDeclaration(_) => "lexical/destructured binding",
@@ -561,13 +859,28 @@ fn statement_reason(statement: &Statement<'_>) -> &'static str {
 }
 
 /// oxc owns the complete AST and scope pass; emitted bytecode owns no AST data.
-fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping) -> std::result::Result<Body, &'static str> {
+fn emit_function<'a>(
+    f: &'a Function<'a>,
+    expression: bool,
+    scopes: &oxc_semantic::Scoping,
+) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
     emit_function_inner(f, expression, scopes, &mut reason).ok_or(reason)
 }
-fn emit_function_inner<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, reason: &mut &'static str) -> Option<Body> {
-    if f.generator || f.r#async { *reason = "suspension"; return None; }
-    if f.params.rest.is_some() { *reason = "rest parameter"; return None; }
+fn emit_function_inner<'a>(
+    f: &'a Function<'a>,
+    expression: bool,
+    scopes: &oxc_semantic::Scoping,
+    reason: &mut &'static str,
+) -> Option<Body> {
+    if f.generator || f.r#async {
+        *reason = "suspension";
+        return None;
+    }
+    if f.params.rest.is_some() {
+        *reason = "rest parameter";
+        return None;
+    }
     let body = f.body.as_ref()?;
     // Only functions that observe arguments need an owned Scope at this
     // checkpoint. Non-observing leaf functions retain register-only storage.
@@ -581,7 +894,9 @@ fn emit_function_inner<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_s
         }
     }
     let mut arguments = Arguments(false);
-    for statement in &body.statements { arguments.visit_statement(statement); }
+    for statement in &body.statements {
+        arguments.visit_statement(statement);
+    }
     let mut emitter = Emitter {
         body: Body {
             code: {
@@ -612,31 +927,63 @@ fn emit_function_inner<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_s
         },
     };
     for param in &f.params.items {
-        if param.initializer.is_some() { *reason = "parameter initializer"; return None; }
-        let BindingPattern::BindingIdentifier(id) = &param.pattern else { *reason = "destructured parameter"; return None; };
-        if emitter.bindings.contains_key(&id.symbol_id.get()?) { *reason = "duplicate parameter"; return None; }
-        if emitter.binding(id).is_none() { *reason = "special parameter binding"; return None; }
+        if param.initializer.is_some() {
+            *reason = "parameter initializer";
+            return None;
+        }
+        let BindingPattern::BindingIdentifier(id) = &param.pattern else {
+            *reason = "destructured parameter";
+            return None;
+        };
+        if emitter.bindings.contains_key(&id.symbol_id.get()?) {
+            *reason = "duplicate parameter";
+            return None;
+        }
+        if emitter.binding(id).is_none() {
+            *reason = "special parameter binding";
+            return None;
+        }
         emitter.body.parameters += 1;
     }
     // Hoist all vars before resolving any identifier, including reads before
     // initialization. No scope/layout conversion is done through Boa's AST.
-    struct Hoist<'e, 'a, 's> { emitter: &'e mut Emitter<'a, 's>, failed: bool }
+    struct Hoist<'e, 'a, 's> {
+        emitter: &'e mut Emitter<'a, 's>,
+        failed: bool,
+    }
     impl<'a> Visit<'a> for Hoist<'_, 'a, '_> {
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
         fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-            if v.kind != VariableDeclarationKind::Var { self.failed = true; return; }
+            if v.kind != VariableDeclarationKind::Var {
+                self.failed = true;
+                return;
+            }
             for d in &v.declarations {
-                if let BindingPattern::BindingIdentifier(id) = &d.id { self.failed |= self.emitter.binding(id).is_none(); }
-                else { self.failed = true; }
+                if let BindingPattern::BindingIdentifier(id) = &d.id {
+                    self.failed |= self.emitter.binding(id).is_none();
+                } else {
+                    self.failed = true;
+                }
             }
         }
     }
-    let mut hoist = Hoist { emitter: &mut emitter, failed: false };
-    for statement in &body.statements { hoist.visit_statement(statement); }
-    if hoist.failed { *reason = "lexical/destructured binding"; return None; }
+    let mut hoist = Hoist {
+        emitter: &mut emitter,
+        failed: false,
+    };
     for statement in &body.statements {
-        if emitter.statement(statement).is_none() { *reason = emitter.failure.unwrap_or("parameters/binding"); return None; }
+        hoist.visit_statement(statement);
+    }
+    if hoist.failed {
+        *reason = "lexical/destructured binding";
+        return None;
+    }
+    for statement in &body.statements {
+        if emitter.statement(statement).is_none() {
+            *reason = emitter.failure.unwrap_or("parameters/binding");
+            return None;
+        }
     }
     emitter.op(Op::Undefined);
     emitter.op(Op::Return);
@@ -668,9 +1015,17 @@ pub(crate) fn place(
             .iter()
             .map(|name| translator.name_key(name))
             .collect();
-        let literals: Vec<_> = body.strings.iter().map(|units| {
-            if units.is_empty() { -1 } else { translator.insert_data(units).0 }
-        }).collect();
+        let literals: Vec<_> = body
+            .strings
+            .iter()
+            .map(|units| {
+                if units.is_empty() {
+                    -1
+                } else {
+                    translator.insert_data(units).0
+                }
+            })
+            .collect();
         for (at, index) in body.string_fixups {
             body.code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
         }
@@ -693,7 +1048,9 @@ pub(crate) fn place(
         );
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
-        for index in body.scope_keys { body.code.extend(keys[index as usize].to_le_bytes()); }
+        for index in body.scope_keys {
+            body.code.extend(keys[index as usize].to_le_bytes());
+        }
         for jump in body.jumps {
             let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
             body.code[jump..jump + 4].copy_from_slice(&(target + at as u32).to_le_bytes());
@@ -918,19 +1275,30 @@ mod tests {
     }
 }
 
-
 pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
-    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() { return Ok(()); }
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
+        return Ok(());
+    }
     let mut code_bytes = 0;
     let mut code_functions = 0;
     let mut data_bytes = 0;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         match payload? {
-            wasmparser::Payload::CodeSectionEntry(body) => { code_bytes += body.get_binary_reader().bytes_remaining(); code_functions += 1; }
-            wasmparser::Payload::DataSection(data) => { for segment in data { data_bytes += segment?.data.len(); } }
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                code_bytes += body.get_binary_reader().bytes_remaining();
+                code_functions += 1;
+            }
+            wasmparser::Payload::DataSection(data) => {
+                for segment in data {
+                    data_bytes += segment?.data.len();
+                }
+            }
             _ => {}
         }
     }
-    eprintln!("ferroscript-tier0-coverage: {}", serde_json::json!({"scripts":coverage,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes}));
+    eprintln!(
+        "ferroscript-tier0-coverage: {}",
+        serde_json::json!({"scripts":coverage,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
+    );
     Ok(())
 }
