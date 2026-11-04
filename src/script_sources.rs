@@ -183,6 +183,7 @@ pub(crate) fn register_identified(identity: (u64, u32), text: &str) {
 }
 
 /// A registered script's text, shared with the registry.
+#[derive(Clone)]
 pub struct Registered(Arc<Script>);
 
 impl Registered {

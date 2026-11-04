@@ -5,6 +5,10 @@ copied from the lane documents; where a lane document disagrees with its code,
 this one follows the code and says so. Verified at trunk `3662c9dc`, plus the
 pending branches named in the next section at the heads given there.
 
+The [later-loaded lazy classic-script contract](#later-loaded-lazy-classic-scripts)
+is updated for this lane's current APIs, including independent placement,
+worker snapshots, host-owned batch caching, layout records and learned grouping.
+
 This is what an embedder of Ferroscript output must or may implement: the
 Wasm imports a compiled module declares, the exports it calls, the state it
 keeps per store, and what a program sees when a piece is missing. It was
@@ -1312,3 +1316,116 @@ too. `WASMTIME_FUNCTION_CACHE_PROFILE=1` enables phase clocks;
 and worker CPU nanoseconds on 64-bit Linux (elapsed nanoseconds elsewhere).
 Leave these clocks off in production. See `docs/wasm-function-cache.md` for
 measurements, bounds, fallback cases and the remaining release-pair costs.
+
+### Later-loaded lazy classic scripts
+
+After `embedding::enable_dynamic`, Bowser can use the same lazy policy for
+network-loaded classic scripts as for its initial page. Do not instantiate a
+second initial page unit. Use a monotonically assigned script index in the
+page's original source list, including later scripts, for promotion hints:
+
+```rust,ignore
+use ferroscript::{embedding, lazy::LazyOptions};
+let lazy = LazyOptions { batch_bytes: 1024, ..Default::default() };
+let snapshot = embedding::snapshot_independent_lazy_script_unit(
+    &mut store, &source, script_index, &lazy)?;
+// A worker may receive LazyScriptSnapshot::decode(&snapshot.encode()?).
+let unit = embedding::compile_lazy_script_snapshot(&snapshot)?;
+let module = ferroscript::units::quick_module(&engine, &unit.unit.wasm)?;
+// Retain/persist unit.link_metadata() with this native artifact. On a hit:
+// let unit = embedding::LazyScriptUnit::restore(wasm, &metadata, &source)?;
+let entry = embedding::link_lazy_script_unit(&mut store, &unit, &module)?;
+// Enter the script's realm, then use Bowser's existing linked-entry runner
+// (including exception reporting and the microtask checkpoint).
+```
+
+`LazyScriptSnapshot::independent(variant, options, source, script_index, lazy)`
+needs no live store and is the source-only worker equivalent. For an absolute
+snapshot tied to the current state, use `snapshot_lazy_script_unit` and the
+same compile/link functions; `compile_lazy_script_unit` combines those first
+two steps. Absolute units reject changed data/table/name state before placing
+anything. Independent units resolve canonical names, descriptor addresses,
+code indices and lazy IDs at link time and can reuse the same native Module
+in differently laid out Stores. Each successful link pins its descriptors in
+that Store until it drops; dropping the worker result is then safe. Keep one
+dynamic State enabled for the lifetime of the runtime. Script units and their
+batches are permanent code for that Store, unlike releasable eval units.
+
+Always call `link_lazy_script_unit` on the wrapper, including cache hits.
+`link_script_unit(&unit.unit, ...)` cannot pin its descriptors or bind its
+namespace. Restore requires the exact source, because descriptors contain
+ranges rather than text. A native-only hit may pass an empty `wasm` as with
+`ScriptUnit::restore`; keeping Wasm is necessary for a literal-name fallback
+that needs the Wasm operand census. The metadata and Module must come from the
+same compilation and trusted host-owned cache entry. Lazy linking also checks
+compiler variant/options and the unit Module's runtime namespace. Follow the
+existing exact runtime-instance/build contract when enabling the compiler.
+
+Key executable entries by SHA-256 of `snapshot.cache_key_material()`, compiler
+build/runtime, engine configuration and origin. This material is compact,
+source-bound, deterministic across worker serialization, includes all lazy
+options and the script index, and excludes live placement for independent
+units. Bound bytes/count/age of both native artifacts and metadata. No CLI disk
+cache is required: set `Host::dynamic_disk_cache()` false and implement
+`Host::compile_native(engine, wasm, full)` with Bowser's existing byte-bounded
+native cache/worker. It sees every newly translated batch; key by exact Wasm,
+engine and `full`. This native hook does not skip Ferroscript translation.
+Placement changes can miss; a native artifact never carries a guest instance.
+
+`compile_lazy_script_snapshot_layout(&snapshot, previous)` additionally returns
+a `layout::LayoutRecord`. Persist the latest record by logical bundle, origin,
+compiler and policy; include its hash in a compile request's cache key when
+using it. The record guides virtual strings, literals, environments and code
+numbering, while every function is recompiled and physical addresses are still
+bound at link time. Linked lazy source descriptors remain private, and
+independent property-site blocks are freshly placed; these fields currently
+receive no predecessor placement reuse. Existing layout waste/size limits
+apply. Ordinary compilation opens no layout session.
+
+`eager_scripts`, `eager_prefix` and source-bound `eager_profile` refer to the
+host-supplied `script_index`, even though this worker compiles one source.
+`enable_lazy_promotion` / `take_lazy_eager_profile` now cover the initial unit
+and all later lazy scripts, including successful native hits. Assign a new
+index to a second load of the same text. Reordering or changing text ignores
+stale hints. Merge drained hints before the next visit as described above.
+
+The default `BatchPolicy::SourceOrder` preserves the legacy byte target.
+The opt-in `BatchPolicy::Adaptive { target_batches: 64, max_bytes: 131072 }`
+raises a script's byte target only when it has at least 256 KiB of deferred
+text, to `max(batch_bytes, min(ceil(deferred_bytes/target_batches), max_bytes))`.
+Small scripts retain their original byte target and acquire no minimum stall.
+A single large function is indivisible, so this is a target, not a hard CPU or
+byte ceiling. `FERROSCRIPT_LAZY_BATCH_BYTES` explicitly selects that policy; optionally add
+`FERROSCRIPT_LAZY_TARGET_BATCHES` (0 means legacy) and
+`FERROSCRIPT_LAZY_MAX_BATCH_BYTES`. The adaptive settings participate in code
+identities. Grouping remains deterministic and never crosses script boundaries.
+
+For returning visits, prefer source-bound grouping of learned loaded code:
+
+```rust,ignore
+lazy.batch_policy = ferroscript::lazy::BatchPolicy::Profiled { hot_bytes: 32768 };
+lazy.batch_profile = Some(std::sync::Arc::new(previous_loaded_profile.clone()));
+// Enable promotion recording on the previous visit and merge the result of
+// take_lazy_eager_profile() into previous_loaded_profile. Leave eager_profile
+// unset to keep these functions deferred, or use eager_profile to promote them.
+```
+
+Profiled grouping places previously loaded functions together in larger batches,
+while unseen functions keep `batch_bytes`. It never executes a function early.
+The same script-index/source-hash validation applies as to promotion. With no
+valid hints it uses the legacy policy. Both hints and `hot_bytes` are in code
+identities. The equivalent CLI controls are `FERROSCRIPT_LAZY_BATCH_PROFILE`
+(JSON from `EagerProfile`) and `FERROSCRIPT_LAZY_PROFILE_BATCH_BYTES` (32768 by
+default). Hosts merge profiles across visits, including paths that disappear
+from the hook after grouping, and apply their usual byte/age quotas. Loaded
+neighbors are conservative hints, not proof of an actual call. The first cold
+visit without hints still has the legacy compile count; adaptive grouping trades
+more unused compiled code for fewer requests and is not the default because
+our player replay made it slower.
+
+`enable_lazy_profiling(true)` exposes `take_lazy_totals()` for uncapped batch,
+translation-attempt and compile/link CPU totals (process CPU on Linux; zero
+elsewhere). `take_lazy_profiles()` remains capped at 128 entries per drain;
+entries now include script index, local function ID, namespace and source byte
+range. These are first batch requests, not a complete function-call trace:
+loaded neighbors bypass the compiler. Disabled profiling reads no CPU clocks.

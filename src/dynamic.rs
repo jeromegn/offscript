@@ -8,6 +8,8 @@
 //! source as a unit against the runtime and the program's link state,
 //! places the unit's data, makes its names canonical, instantiates it in the
 //! same store and returns its entry, which the runtime calls.
+mod lazy_script;
+pub use lazy_script::*;
 use crate::embedding::Host as _;
 use anyhow::{Context, Result, bail, ensure};
 use tarnik_ast::{Global, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
@@ -1283,6 +1285,7 @@ pub(crate) struct State {
     /// The lazily compiled program linked into this store (lazy.rs), found
     /// and pinned at instantiation, before its first lazy call.
     pub(crate) lazy: Option<std::sync::Arc<crate::lazy::Program>>,
+    pub(crate) lazy_scripts: Vec<lazy_script::Linked>,
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
@@ -1327,6 +1330,7 @@ impl State {
             digest_read: 0,
             modules: Default::default(),
             lazy: None,
+            lazy_scripts: Vec::new(),
             releasable: Vec::new(),
             release_pending: 0,
             release_kept: 0,
@@ -2026,21 +2030,26 @@ fn compile_lazy<T: crate::embedding::Host>(
         .get(&mut *caller)
         .i64()
         .context("lazy key type")? as u64;
-    let program = {
+    let (program, id_base, script_index) = {
         let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-        match &state.lazy {
-            Some(program) if program.key == key => program.clone(),
+        let at = state.lazy_scripts.partition_point(|script| script.base <= id);
+        if let Some(script) = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at))
+            .filter(|script| (id - script.base) < script.program.functions() as u32) {
+            (script.program.clone(), script.base, Some(script.script_index))
+        } else { match &state.lazy {
+            Some(program) if program.key == key => (program.clone(), 0, None),
             _ => {
                 let Some(program) = crate::lazy::lookup(key) else {
                     crate::units::report(&anyhow::anyhow!("no lazily compiled program {key:016x}"));
                     return Err(Failure::Report(UNSUPPORTED));
                 };
                 state.lazy = Some(program.clone());
-                program
+                (program, 0, None)
             }
-        }
+        } }
     };
-    let Some(batch) = program.function_batch(id as usize) else {
+    let local_id = id - id_base;
+    let Some(batch) = program.function_batch(local_id as usize) else {
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
         return Err(Failure::Report(UNSUPPORTED));
     };
@@ -2060,6 +2069,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     let mut lookup_time = std::time::Duration::ZERO;
     let mut translation_time = std::time::Duration::ZERO;
     let profiling = caller.data().ferroscript().lazy_profiles.is_some();
+    let mut translation_cpu_ms = 0.;
     let mut phases = Vec::new();
     let mut attempts = 0;
     let compiling = std::time::Instant::now();
@@ -2084,6 +2094,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             #[cfg(test)]
             { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
+            let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
             let (entry, _) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
                 &cached.module, |offset| cached.record.is_value(offset), None)?;
             if crate::lazy::stats() {
@@ -2093,19 +2104,25 @@ fn compile_lazy<T: crate::embedding::Host>(
                     lookup_time.as_secs_f64() * 1e3, linking.elapsed().as_secs_f64() * 1e3,
                     cached.record.data().len(), cached.record.names().len());
             }
-            caller.data_mut().ferroscript_mut().record_lazy_batch(batch, program.batches());
+            let host = caller.data_mut().ferroscript_mut();
+            host.record_linked_lazy_batch(id_base, batch, program.batches());
+            if profiling {
+                host.lazy_totals.compilations += 1;
+                host.lazy_totals.link_cpu_ms += crate::timings::cpu_ms() - link_cpu;
+            }
             return Ok(entry);
         }
         lookup_time += lookup.elapsed();
         if request.is_none() {
             let names = link_names(caller, runtime, memory)?;
             let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-            request = Some(crate::lazy::LazyRequest { program: program.clone(), batch, names,
+            request = Some(crate::lazy::LazyRequest { id_base, program: program.clone(), batch, names,
                 names_key: (state.id, state.names_generation), data_start, table_length });
         }
         let request = request.as_mut().unwrap();
         request.data_start = data_start;
         let translation = std::time::Instant::now();
+        let translation_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
         attempts += 1;
         #[cfg(test)]
         { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
@@ -2123,6 +2140,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         })?;
         phases.extend(measured.into_iter().take(256 - phases.len()));
         translation_time += translation.elapsed();
+        if profiling { translation_cpu_ms += crate::timings::cpu_ms() - translation_cpu; }
         let unit = match reply {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message) | DynamicError::Unsupported(message)) => {
@@ -2139,23 +2157,36 @@ fn compile_lazy<T: crate::embedding::Host>(
         }
         reserve = unit.unit.data.len() + 4096;
     };
-    let crate::units::CompiledLazyUnit { unit, dependencies } = unit;
+    let crate::units::CompiledLazyUnit { unit, dependencies, .. } = unit;
     let compiled = compiling.elapsed();
     drop(request);
     let native = std::time::Instant::now();
+    let native_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
     let module = compile_unit_module(caller, &unit, program.full_tier())?;
+    let native_cpu = if profiling { crate::timings::cpu_ms() - native_cpu } else { 0. };
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
+    let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
     let (entry, _) = link_unit_module(caller, runtime, memory, &unit, &module)?;
     let link_time = linking.elapsed();
-    caller.data_mut().ferroscript_mut().record_lazy_batch(batch, program.batches());
+    if profiling {
+        let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
+        totals.compilations += 1;
+        totals.translations += attempts;
+        totals.translation_cpu_ms += translation_cpu_ms;
+        totals.native_cpu_ms += native_cpu;
+        totals.link_cpu_ms += crate::timings::cpu_ms() - link_cpu;
+    }
+    caller.data_mut().ferroscript_mut().record_linked_lazy_batch(id_base, batch, program.batches());
     let persist = std::time::Instant::now();
     if let Some(cache) = cache { cache.store(&module, &unit, &dependencies); }
     let persist_time = persist.elapsed();
     if let Some(profiles) = caller.data_mut().ferroscript_mut().lazy_profiles.as_mut()
         && profiles.len() < 128 {
+        let candidate = &program.function(local_id as usize).expect("validated lazy function").candidate;
         profiles.push(crate::embedding::LazyCompilation {
-            function: id, batch, functions: ids.len(), source_bytes: text,
+            namespace: id_base, script: script_index.unwrap_or(candidate.script as usize), start: candidate.start, end: candidate.end,
+            function: local_id, batch, functions: ids.len(), source_bytes: text,
             translation_ms: translation_time.as_secs_f64() * 1e3,
             native_ms: native_time.as_secs_f64() * 1e3,
             link_ms: link_time.as_secs_f64() * 1e3,
@@ -2491,13 +2522,19 @@ pub fn link_script_unit<T: crate::embedding::Host>(
     unit: &ScriptUnit,
     module: &wasmtime::Module,
 ) -> Result<wasmtime::Func> {
+    link_script_unit_with_lazy(store, unit, module, None)
+}
+fn link_script_unit_with_lazy<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, unit: &ScriptUnit, module: &wasmtime::Module,
+    lazy: Option<(&LazyScriptUnit, u32)>,
+) -> Result<wasmtime::Func> {
     let _link_phase = crate::timings::phase("script link");
     if unit.position_independent {
         let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
         let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
         let data_start = u32::try_from(memory.data_size(&*store))?;
         let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
-        return link_independent_script(store, runtime, memory, data_start, table_length, unit, module);
+        return link_independent_script(store, runtime, memory, data_start, table_length, unit, module, lazy);
     }
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
     ensure!(
@@ -2508,8 +2545,14 @@ pub fn link_script_unit<T: crate::embedding::Host>(
     let filter = global_i32(store, runtime, "fs_interned_filter")? as usize;
     let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
         .map_err(|name| anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
+    let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, Ok)).transpose()?;
     let mut imports = Vec::new();
     for import in module.imports() {
+        if import.module() == "ferroscript:unit" && import.name() == "fs_unit_lazy_base" {
+            let base = lazy.context("lazy namespace missing")?.1;
+            imports.push(wasmtime::Global::new(&mut *store, wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const), wasmtime::Val::I32(base as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into());
+            continue;
+        }
         imports.push(
             runtime
                 .get_export(&mut *store, import.name())
@@ -2521,6 +2564,7 @@ pub fn link_script_unit<T: crate::embedding::Host>(
     memory
         .write(&mut *store, data_start as usize, &unit.data)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if let Some((lazy, base)) = lazy { lazy_script::patch_sites(store, memory, data_start, lazy, base)?; }
     if let Some(kept) = &names {
         let kept: std::collections::HashSet<u32> = kept.iter().map(|(offset, _)| *offset).collect();
         let omitted: std::collections::HashSet<u32> =
@@ -2544,15 +2588,19 @@ pub fn link_script_unit<T: crate::embedding::Host>(
         .get_typed_func::<(), ()>(&mut *store, "ferroscript.dynamic.link")
         .and_then(|link| link.call(&mut *store, ()))
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    instance
-        .get_func(&mut *store, "ferroscript.dynamic")
-        .context("script unit entry")
+    let entry = instance.get_func(&mut *store, "ferroscript.dynamic").context("script unit entry")?;
+    if let Some(program) = bound {
+        let (lazy, base) = lazy.unwrap();
+        lazy_script::pin(store, program, base, lazy.script_index);
+    }
+    Ok(entry)
 }
 
 /// Bind a source-only native module to this realm without recompiling code.
 fn link_independent_script<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>,runtime:wasmtime::Instance,memory:wasmtime::Memory,
     data_start:u32,table_length:u32,unit:&ScriptUnit,module:&wasmtime::Module,
+    lazy: Option<(&LazyScriptUnit, u32)>,
 )->Result<wasmtime::Func> {
     use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
     let names_phase = crate::timings::phase("script link: names");
@@ -2618,7 +2666,8 @@ fn link_independent_script<T:crate::embedding::Host>(
     let imports=runtime_imports_with(store,runtime,module, |store,import| {
         if import.module()=="ferroscript:unit" {
             let name=import.name();
-            let value=if name=="fs_unit_table_base" {table_length}
+            let value=if name=="fs_unit_lazy_base" {lazy.context("lazy namespace missing")?.1}
+            else if name=="fs_unit_table_base" {table_length}
             else if name=="fs_unit_key_table" {data_end}
             else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}
             else if let Some(offset)=name.strip_prefix("fs_unit_source_") {address(offset.parse()?)?}
@@ -2630,6 +2679,9 @@ fn link_independent_script<T:crate::embedding::Host>(
         }else {Ok(None)}
     })?;
     drop(imports_phase);
+    let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, |key| {
+        if key >= 0 && key as u32 >= unit.data_start && (key as u64) < u64::from(unit.data_start) + unit.data.len() as u64 { Ok(i32::try_from(address(key as u32)?)?) } else { Ok(key) }
+    })).transpose()?;
     let data_phase = crate::timings::phase("script link: data and registration");
     let pages=u64::from(table_end-data_start).div_ceil(65536).max(1);
     let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;
@@ -2638,6 +2690,7 @@ fn link_independent_script<T:crate::embedding::Host>(
         let table=memory.data_mut(&mut *store).get_mut(data_end as usize..table_end as usize).context("unit key table out of bounds")?;
         for (word,key) in table.chunks_exact_mut(4).zip(&keys) {word.copy_from_slice(&key.to_le_bytes());}
     }
+    if let Some((lazy, base)) = lazy { lazy_script::patch_sites(store, memory, data_start, lazy, base)?; }
     set_arena(store,runtime,table_end,end)?;
     register_names(store,runtime,memory,added.iter().copied())?;
     drop(data_phase);
@@ -2646,7 +2699,12 @@ fn link_independent_script<T:crate::embedding::Host>(
     recycle_runtime_imports(store,runtime,imports);
     let instance=instance.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     instance.get_typed_func::<(),()>(&mut *store,"ferroscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-    instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")
+    let entry = instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")?;
+    if let Some(program) = bound {
+        let (lazy, base) = lazy.unwrap();
+        lazy_script::pin(store, program, base, lazy.script_index);
+    }
+    Ok(entry)
 }
 
 /// A script unit's link record for the cache: everything but its Wasm.
