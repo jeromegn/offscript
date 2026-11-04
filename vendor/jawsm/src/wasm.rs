@@ -6868,8 +6868,9 @@ pub fn generate_module() -> WatModule {
             let map: Nullable<PropertyMap> = fs_existing_propertymap(source);
             if ref_test!(map, null) { return 1; }
             let properties: PropertyMap = map as PropertyMap;
-            if ref_test!(fs_map_interner(properties), null) { return 1; }
-            return ((fs_map_interner(properties) as Interner).sym_size == 0) as i32;
+            let cold: Nullable<Interner> = fs_map_interner(properties);
+            if ref_test!(cold, null) { return 1; }
+            return ((cold as Interner).sym_size == 0) as i32;
         }
 
         // Object.defineProperties over [[OwnPropertyKeys]] for sources that the
