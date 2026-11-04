@@ -2,11 +2,19 @@ use crate::units::{testing, Variant};
 
 fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOptions, prelink: bool) -> String {
     let initial = testing::units(Variant::Script, options, &[""]).remove(0);
-    let (mut store, _, result) = testing::start(options, &initial, true);
+    let (mut store, runtime, result) = testing::start(options, &initial, true);
     assert_eq!(result.unwrap(), 0);
     let mut entries = Vec::new();
     let call = |store: &mut wasmtime::Store<crate::host::Host>, index, entry: wasmtime::Func| {
         if let Err(error) = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
+            if let Some(exception) = store.take_pending_exception()
+                && let Ok(wasmtime::Val::AnyRef(value)) = exception.field(&mut *store, 0)
+            {
+                let args = runtime.get_typed_func::<Option<wasmtime::Rooted<wasmtime::AnyRef>>, wasmtime::Rooted<wasmtime::ArrayRef>>(
+                    &mut *store, "func/create_arguments_1").unwrap().call(&mut *store, value).unwrap();
+                runtime.get_typed_func::<(i32, wasmtime::Rooted<wasmtime::ArrayRef>), ()>(
+                    &mut *store, "func/fs_write_values").unwrap().call(&mut *store, (1, args)).unwrap();
+            }
             panic!("part {index}: {error:#}\n{}", String::from_utf8_lossy(&store.data().stdout));
         }
     };
