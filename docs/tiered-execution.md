@@ -1,7 +1,8 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: design with opt-in phase-0 measurement tools; the dispatch stop criteria
-were exceeded (see "Phase 0 results"). No shipping interpreter tier is implemented. The note asks what
+Status: an opt-in straight-line tier-0 checkpoint is implemented (see "Phase 1
+checkpoint"). The phase-0 dispatch stop criteria were exceeded; their results
+remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
 to V8 jitless (2.6x fewer instructions today). Its answer is that both
 problems come from one property of the design: every function is compiled
@@ -844,3 +845,99 @@ dependency, environment switch or altered default runtime output. The strict
 score gate needs a quiet-host rerun before a gated handoff can be called
 clear. Phase 1 and two-tier conformance remain unapproved by the measured
 stop decision.
+
+## Phase 1 checkpoint (2026-11-04)
+
+The user replaced the phase-0 dispatch stop with three acceptance gates:
+correctness across tiers at thresholds 0, `inf`, and 2; a complete cold
+YouTube base-page load within 2 seconds on one CPU; and tiered Zoo steady
+execution within 5% of eager execution by instructions. The phase-0 no-go
+above remains the historical result under its original limits. This checkpoint
+starts integration under the new gate; it does **not** complete ES5 phase 1.
+
+### Executable scope
+
+`run --tiered file.js` is opt-in. `FERROSCRIPT_TIER_THRESHOLD` accepts an
+unsigned integer or `inf`; the flag defaults to 1000. Setting the variable
+also enables the in-process unit path used by Test262. Zero selects eager
+bodies. The existing whole-module compiler, `compile`, modules, pages, dynamic
+`eval`/Function units and default execution retain their existing policies.
+`--tiered` currently supports the same single classic-script inputs as `--lazy`.
+
+The oxc 0.157.0 emitter produces executable compact accumulator/register
+bytecode directly from a supported ordinary function's AST. Supported bodies
+have simple unique parameters, `var` declarations, expressions, return and
+throw; expressions include numbers, booleans, null, `this`, binding reads and
+assignments, named reads with private 24-byte property cells, arithmetic
+(`+ - * / %`), strict equality, and calls with up to four arguments. Calls
+preserve method receivers, evaluation order and missing arguments. Captured
+bindings use the existing Scope name lookup, including its TDZ/const checks.
+A flat var/parameter binder hoists locals; this is not an oxc semantic/scope
+analysis for arbitrary JavaScript.
+
+Selection rejects an entire unsupported body, including unreachable syntax,
+and continues looking for supported children in the eagerly compiled parent.
+Nested closure creation, loops, branches, object/array literals, strings,
+computed properties, `try`/`catch`/`finally`, `arguments`, duplicate/default/rest
+parameters and other syntax remain eager. In particular, the top level is
+still compiled. Boa still parses/checks the entire unit and supplies the
+existing conservative lazy selection and Scope retention. oxc reparses each
+candidate's source range; no AST conversion to Boa is introduced. Replacing
+the main parse and emitting top-level/control-flow/object bytecode are required
+before this can deliver the page-load goal.
+
+The interpreter lives in the precompiled runtime and uses `loop`/`br_table`.
+Registers occupy recursive windows of an initially empty Wasm `anyref` table,
+grown geometrically to at most 65,536 references. A JS throw or generator-return
+exception crosses a structured handler that clears the frame and rethrows;
+normal returns clear the frame too. Calls use the existing scalar frontend
+when enabled; the unoptimized fallback materializes a JSArgs. The call budget
+uses the existing protocol and landing-pad restoration. There is no second
+host call protocol, per-op host crossing or per-frame GC array.
+
+An entry counter lives in each bytecode header. Threshold 2 interprets the
+first entry and compiles before the second; `inf` never requests a native body.
+A finite threshold enters the existing in-process lazy batch compiler, with
+one function per default batch. Its descriptor installation heals existing
+closures; the existing shared factory gives later closures installed code.
+There are no back-edge counters yet because loops are eager, and no OSR.
+Tier policy participates in lazy/native cache identity; an eager/lazy artifact
+cannot satisfy a tiered cache lookup with a different threshold.
+
+### Cost and retention audit
+
+Interpreter work is per cold operation and entry; bytecode preparation is once
+per selected function. Names are interned once per function and resolved to
+canonical runtime keys once per unique name, then integer fixups patch the
+bytecode. The emitter reserves the header in its original Vec and transfers
+that allocation into the unit's raw data: it does not clone bytecode into a
+second header/code buffer, intern mutable headers as strings, or retain oxc
+ASTs. Each candidate's parse arena and source wrapper die after emission.
+Unsupported candidate arenas/partially emitted code die immediately.
+
+A header is 16 bytes, the directory 4 bytes per emitted stub, and registers
+use 4-byte table elements on this Wasmtime build. Opcodes have no record
+padding; register operands are u16 and addresses u32. Each named-read cell is
+24 mutable bytes within its bytecode. Headers/bytecode/cells are copied into
+linear memory with the existing passive unit data and remain for the unit's
+lifetime, including after tier-up. There is no new descriptor mirror, cache,
+queue or guest wrapper object. `LazyOptions` grows 48 to 56 bytes on this
+64-bit host; `Program` remains 176 bytes.
+
+Zero initial table capacity avoids backing storage when tiering is unused.
+Popped references are cleared even across nested/reentrant JS exceptions.
+Wasm tables cannot shrink: high-water backing capacity, at most 256 KiB plus
+metadata, remains until Store teardown and is scanned as roots. Native traps
+cannot be caught by guest EH; the CLI destroys the Store on failure. Reusing
+an embedding Store after an unhandled native trap needs a host reset policy
+before tiering can be offered as a general embedding API. Captured lookups
+still walk Scope storage; numeric results outside the shared small-number
+pool still box; unoptimized calls still allocate argument arrays. These costs
+are not claims of lower RSS. The extra runtime native-code size and end-to-end
+memory need measurement alongside the page timing.
+
+### Validation and gate receipt
+
+The implementation checkpoint is `cb82a8df`; `git merge test262/trunk` reported
+already up to date at `328ad430`. Final gate measurements and subsequent
+corrections are recorded below before handoff.

@@ -2274,8 +2274,8 @@ mod tests {
         let after = std::mem::size_of::<super::Program>();
         eprintln!("lazy-coalesce layout: Program {before}->{after} B; LazyOptions {} B", std::mem::size_of::<super::LazyOptions>());
         assert!(after <= before + std::mem::align_of::<super::Program>());
-        // The embedding API also retains the eager setup-script prefix.
-        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 6 * std::mem::size_of::<usize>());
+        // The optional tier threshold adds eight bytes on this 64-bit host.
+        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 7 * std::mem::size_of::<usize>());
     }
 
     #[test]
