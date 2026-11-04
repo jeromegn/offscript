@@ -43,7 +43,7 @@ impl StackElement {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockArmType {
     Try,
-    Catch(String),
+    Catch(crate::Name),
     CatchAll,
     If,
     Else,
@@ -1193,7 +1193,7 @@ impl InstructionsCursor<'_> {
                 }
 
                 WatInstruction::LocalGet(name) => {
-                    if let Some(ty) = self.current_function().locals.get(name) {
+                    if let Some(ty) = self.current_function().locals.get(name.as_str()) {
                         state.push(ty.clone());
                     }
                 }
@@ -1229,7 +1229,7 @@ impl InstructionsCursor<'_> {
                 WatInstruction::Nop => (),
                 WatInstruction::Local { name: _, ty: _ } => (),
                 WatInstruction::GlobalGet(name) => {
-                    if let Some(global) = self.module.globals.get(name) {
+                    if let Some(global) = self.module.globals.get(name.as_str()) {
                         state.push(global.ty.clone());
                     }
                 }
@@ -1582,7 +1582,7 @@ impl InstructionsCursor<'_> {
                 }
                 WatInstruction::Identifier(_) => (),
                 WatInstruction::LocalTee(name) => {
-                    if let Some(ty) = self.current_function().locals.get(name) {
+                    if let Some(ty) = self.current_function().locals.get(name.as_str()) {
                         state.pop(); // Pop the value
                         state.push(ty.clone()); // Push it back
                     }

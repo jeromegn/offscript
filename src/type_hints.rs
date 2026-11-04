@@ -421,7 +421,7 @@ fn calls(list: &[W], out: &mut BTreeSet<String>) {
     for w in list {
         match w {
             W::Call(name) | W::ReturnCall(name) => {
-                out.insert(name.clone());
+                out.insert(name.to_string());
             }
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {
                 calls(&instructions.borrow(), out)
@@ -546,7 +546,7 @@ fn written(list: &[W], out: &mut BTreeSet<String>) {
     for w in list {
         match w {
             W::LocalSet(name) | W::LocalTee(name) => {
-                out.insert(name.clone());
+                out.insert(name.to_string());
             }
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {
                 written(&instructions.borrow(), out)
@@ -579,12 +579,12 @@ fn written(list: &[W], out: &mut BTreeSet<String>) {
 fn rename(list: &[W], names: &BTreeMap<String, String>) -> InstructionsList {
     let wrap =
         |list: &InstructionsListWrapped| Rc::new(RefCell::new(rename(&list.borrow(), names)));
-    let local = |name: &String| names.get(name).unwrap_or(name).clone();
+    let local = |name: &tarnik_ast::Name| names.get(name.as_str()).map_or_else(|| name.clone(), |name| name.into());
     list.iter()
         .map(|w| match w {
-            W::LocalGet(name) => W::LocalGet(local(name)),
-            W::LocalSet(name) => W::LocalSet(local(name)),
-            W::LocalTee(name) => W::LocalTee(local(name)),
+            W::LocalGet(name) => W::LocalGet(local(name).into()),
+            W::LocalSet(name) => W::LocalSet(local(name).into()),
+            W::LocalTee(name) => W::LocalTee(local(name).into()),
             W::Block {
                 label,
                 signature,
@@ -629,10 +629,10 @@ fn copied_locals(list: &[W], out: &mut BTreeMap<String, Vec<Option<String>>>) {
     for (at, w) in list.iter().enumerate() {
         if let W::LocalSet(local) | W::LocalTee(local) = w {
             let source = match at.checked_sub(1).map(|i| &list[i]) {
-                Some(W::LocalGet(source)) => Some(source.clone()),
+                Some(W::LocalGet(source)) => Some(source.to_string()),
                 _ => None,
             };
-            let sources = out.entry(local.clone()).or_default();
+            let sources = out.entry(local.to_string()).or_default();
             if !sources.contains(&source) {
                 sources.push(source);
             }
@@ -680,7 +680,7 @@ fn lexical_name(local: &str) -> Option<i32> {
     })
 }
 
-fn parameter_read(window: &[W]) -> Option<(usize, &String)> {
+fn parameter_read(window: &[W]) -> Option<(usize, &tarnik_ast::Name)> {
     if let [
         W::LocalGet(arguments),
         W::I32Const(index),
@@ -738,7 +738,7 @@ pub(crate) fn specialize(
             reads.push((index, local.clone()));
             let fact = hint.facts.get(index).copied().flatten();
             if fact.is_some()
-                && function.locals.get(local) == Some(&WasmType::Anyref)
+                && function.locals.get(local.as_str()) == Some(&WasmType::Anyref)
                 && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
             {
                 match fact {
@@ -769,7 +769,7 @@ pub(crate) fn specialize(
             }
             if let W::LocalSet(local) = w
                 && let Some(fact) = lexical_name(local).and_then(|id| wanted.get(&id))
-                && function.locals.get(local) == Some(&WasmType::Anyref)
+                && function.locals.get(local.as_str()) == Some(&WasmType::Anyref)
                 && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
             {
                 match fact {
@@ -781,12 +781,12 @@ pub(crate) fn specialize(
         }
     }
     let (prologue, rest) = body.split_at(split);
-    let constant = |(index, _): &&(usize, String)| *index == usize::MAX;
+    let constant = |(index, _): &&(usize, tarnik_ast::Name)| *index == usize::MAX;
     // A typed-array parameter stays proven only while it holds the
     // argument the guard tested.
     let mut reassigned = BTreeSet::new();
     written(rest, &mut reassigned);
-    arrays.retain(|(_, local)| !reassigned.contains(local));
+    arrays.retain(|(_, local)| !reassigned.contains(local.as_str()));
     // Its guard and record read run on every call, and generic element
     // reads that feed arithmetic are already unboxed: only a body that
     // repeats work (a loop) earns them back. `numeric_locals` also drops
@@ -846,10 +846,10 @@ pub(crate) fn specialize(
         && function.params.len() == 4
         && !any(&body, &|w| match w {
             W::GlobalGet(g) | W::GlobalSet(g) => PROTOCOL_GLOBALS.contains(&g.as_str()),
-            W::Call(name) | W::ReturnCall(name) => readers.contains(name),
+            W::Call(name) | W::ReturnCall(name) => readers.contains(name.as_str()),
             _ => false,
         });
-    let hinted = |local: &String| parameters.iter().any(|(_, p)| p == local);
+    let hinted = |local: &str| parameters.iter().any(|(_, p)| p == local);
     if separate {
         return Some(typed_function(
             function,
@@ -882,7 +882,7 @@ pub(crate) fn specialize(
         typed.extend([
             W::local_get(parameter),
             W::ref_cast(WasmType::r#ref("$Number")),
-            W::local_set(&names[parameter]),
+            W::local_set(&names[parameter.as_str()]),
         ]);
     }
     for name in initialized
@@ -895,7 +895,7 @@ pub(crate) fn specialize(
     // array's internal slots never change.
     let mut views = BTreeMap::new();
     for (_, array) in &arrays {
-        let renamed = &names[array];
+        let renamed = &names[array.as_str()];
         let mut view = format!("{renamed}_view");
         while function.locals.contains_key(&view) {
             view.push('_');
@@ -933,7 +933,7 @@ pub(crate) fn specialize(
     written(&copy, &mut reassigned);
     let boxed: BTreeSet<String> = parameters
         .iter()
-        .map(|(_, p)| names[p].clone())
+        .map(|(_, p)| names[p.as_str()].clone())
         .filter(|p| !reassigned.contains(p))
         .collect();
     // Only the cast at the start of the typed copy writes these; it
@@ -968,7 +968,7 @@ pub(crate) fn specialize(
 }
 
 /// One test per hinted parameter local: whether it holds a Number box.
-fn number_guard(parameters: &[(usize, String)]) -> Vec<W> {
+fn number_guard(parameters: &[(usize, tarnik_ast::Name)]) -> Vec<W> {
     let mut guard = Vec::new();
     for (i, (_, parameter)) in parameters.iter().enumerate() {
         guard.extend([
@@ -986,11 +986,11 @@ fn typed_function(
     function: &WatFunction,
     prologue: &[W],
     rest: &[W],
-    parameters: &[(usize, String)],
-    reads: &[(usize, String)],
+    parameters: &[(usize, tarnik_ast::Name)],
+    reads: &[(usize, tarnik_ast::Name)],
     copied: usize,
 ) -> TypedEntry {
-    let hinted = |local: &String| parameters.iter().any(|(_, p)| p == local);
+    let hinted = |local: &str| parameters.iter().any(|(_, p)| p == local);
     // The prologue as it runs, reading each argument from its slot: the
     // hinted ones are tagged Numbers, which the numeric pass keeps unboxed.
     let mut head = Vec::new();

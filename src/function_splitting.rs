@@ -142,8 +142,8 @@ impl ExceptionLiveness {
     fn before(&mut self, code: &[W], mut live: LiveSet, exceptional: &LiveSet) -> LiveSet {
         for instruction in code.iter().rev() {
             match instruction {
-                W::LocalGet(name) => { if let Some(&id)=self.index.get(name) { live.insert(id); } }
-                W::LocalSet(name) | W::LocalTee(name) => { if let Some(&id)=self.index.get(name) { live.remove(id); } }
+                W::LocalGet(name) => { if let Some(&id)=self.index.get(name.as_str()) { live.insert(id); } }
+                W::LocalSet(name) | W::LocalTee(name) => { if let Some(&id)=self.index.get(name.as_str()) { live.remove(id); } }
                 W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
                     let mut target = live.clone();
                     if matches!(instruction, W::Loop { .. }) {
@@ -153,10 +153,10 @@ impl ExceptionLiveness {
                         }
                         if contains_raw(&instructions.borrow()) { target.union(&self.all); }
                     }
-                    let previous = self.labels.insert(label.clone(), target);
+                    let previous = self.labels.insert(label.to_string(), target);
                     live = self.before(&instructions.borrow(), live, exceptional);
-                    if let Some(previous) = previous { self.labels.insert(label.clone(), previous); }
-                    else { self.labels.remove(label); }
+                    if let Some(previous) = previous { self.labels.insert(label.to_string(), previous); }
+                    else { self.labels.remove(label.as_str()); }
                 }
                 W::If { then, r#else } => {
                     let mut before = self.before(&then.borrow(), live.clone(), exceptional);
@@ -165,8 +165,8 @@ impl ExceptionLiveness {
                     } else { live });
                     live = before;
                 }
-                W::Br(label) => { live = self.labels.get(label).unwrap_or(&self.all).clone(); }
-                W::BrIf(label) => { live.union(self.labels.get(label).unwrap_or(&self.all)); }
+                W::Br(label) => { live = self.labels.get(label.as_str()).unwrap_or(&self.all).clone(); }
+                W::BrIf(label) => { live.union(self.labels.get(label.as_str()).unwrap_or(&self.all)); }
                 W::Try { try_block, catches, catch_all } => {
                     let mut handlers = exceptional.clone();
                     for arm in catches.iter().map(|(_, arm)| arm).chain(catch_all.iter()) {
@@ -197,11 +197,11 @@ fn local_counts(code: &[W]) -> HashMap<String, Counts> {
         for instruction in code {
             match instruction {
                 W::LocalGet(name) => {
-                    let entry = counts.entry(name.clone()).or_default();
+                    let entry = counts.entry(name.to_string()).or_default();
                     entry.uses += 1;
                     entry.reads += 1;
                 }
-                W::LocalSet(name) | W::LocalTee(name) => counts.entry(name.clone()).or_default().uses += 1,
+                W::LocalSet(name) | W::LocalTee(name) => counts.entry(name.to_string()).or_default().uses += 1,
                 _ => {},
             }
             for list in tarnik_ast::rewrite::nested_lists(instruction) { scan(&list.borrow(), counts); }
@@ -271,7 +271,7 @@ fn split_nested(
             }
             chunks.extend(outlined);
         }
-        if let W::LocalSet(name) | W::LocalTee(name) = instruction { initialized.insert(name); }
+        if let W::LocalSet(name) | W::LocalTee(name) = instruction { initialized.insert(name.to_string()); }
     }
 }
 
@@ -320,7 +320,7 @@ fn scan(list: &[W], locals: &Locals<'_>, labels: &mut Vec<String>, usage: &mut U
             W::Return => usage.returns = true,
             W::ReturnCall(_) | W::Identifier(_) | W::Local { .. } | W::Log => usage.unsupported = true,
             W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
-                labels.push(label.clone());
+                labels.push(label.to_string());
                 scan(&instructions.borrow(), locals, labels, usage);
                 labels.pop();
             }
@@ -693,7 +693,7 @@ mod tests {
         fn scan(code: &[W], declared: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
             for instruction in code {
                 if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = instruction {
-                    if !declared(name) { out.push(name.clone()); }
+                    if !declared(name) { out.push(name.to_string()); }
                 }
                 for list in tarnik_ast::rewrite::nested_lists(instruction) { scan(&list.borrow(), declared, out); }
             }

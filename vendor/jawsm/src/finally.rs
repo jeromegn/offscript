@@ -13,7 +13,7 @@ pub fn lower(
 /// Whether a branch in `body` targets a label defined outside it, leaving the
 /// construct without reaching its normal exit. Raw text that may branch counts.
 pub fn branches_out(body: &[W]) -> bool {
-    fn visit(body: &[W], labels: &mut Vec<String>) -> bool {
+    fn visit(body: &[W], labels: &mut Vec<tarnik_ast::Name>) -> bool {
         body.iter().any(|instruction| match instruction {
             W::Br(label) | W::BrIf(label) => !labels.contains(label),
             W::Identifier(text) => text.contains("br"),
@@ -131,8 +131,8 @@ fn rewrite(
     kind: &str,
     value: &str,
     done: &str,
-    labels: &mut Vec<String>,
-    branches: &mut Vec<String>,
+    labels: &mut Vec<tarnik_ast::Name>,
+    branches: &mut Vec<tarnik_ast::Name>,
 ) -> InstructionsList {
     let mut result = Vec::new();
     for instruction in body {

@@ -326,7 +326,7 @@ fn dispatch(tagged: bool, mask: u8, flags: usize) -> Vec<W> {
                 W::ref_cast(T::r#ref("$Function")),
                 W::local_tee(temporary("function")),
                 W::struct_get("$Function", "$func"),
-                W::I32Load8U(Some(format!("offset={flags}"))),
+                W::I32Load8U(Some(format!("offset={flags}").into())),
                 W::local_tee(temporary("required")),
                 W::r#if(check, None),
             ],

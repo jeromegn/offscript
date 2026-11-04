@@ -53,7 +53,7 @@ pub(crate) fn constants(module: &WatModule) -> BTreeMap<String, i32> {
 fn pair(args: &[InstructionsList], constants: &BTreeMap<String, i32>) -> Option<(i32, i32)> {
     let value = |arg: &InstructionsList| match arg.as_slice() {
         [W::I32Const(n)] => Some(*n),
-        [W::GlobalGet(name)] => constants.get(name).copied(),
+        [W::GlobalGet(name)] => constants.get(name.as_str()).copied(),
         _ => None,
     };
     Some((value(args.get(1)?)?, value(args.get(3)?)?))

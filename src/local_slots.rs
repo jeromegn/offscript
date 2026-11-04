@@ -138,7 +138,7 @@ fn rewrite(list: &mut InstructionsList, replacements: &HashMap<&str, &str>) {
         match instruction {
             W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) => {
                 if let Some(&replacement) = replacements.get(name.as_str()) {
-                    *name = replacement.to_owned();
+                    *name = replacement.to_owned().into();
                 }
             }
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {

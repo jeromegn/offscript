@@ -76,11 +76,11 @@ impl Environments {
             W::LocalSet(local) | W::LocalTee(local)
                 if local != "$scope" && previous == Some(&W::local_get("$scope")) =>
             {
-                self.saved = Some(local.clone());
+                self.saved = Some(local.to_string());
             }
             W::Call(target) if target == "$new_scope" && next == Some(&W::local_set("$scope")) => {
                 let snapshot = match previous {
-                    Some(W::LocalGet(local) | W::LocalTee(local)) if local != "$scope" => Some(local.clone()),
+                    Some(W::LocalGet(local) | W::LocalTee(local)) if local != "$scope" => Some(local.to_string()),
                     _ => self.saved.clone(),
                 };
                 let snapshot = snapshot.unwrap_or_default();

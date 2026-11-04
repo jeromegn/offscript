@@ -317,7 +317,7 @@ impl<'a> Compiler<'a> {
                 }
                 W::Br(label) => Some(End::Goto(
                     labels
-                        .get(label)
+                        .get(label.as_str())
                         .with_context(|| format!("unknown branch {label}"))?
                         .clone(),
                 )),
@@ -326,7 +326,7 @@ impl<'a> Compiler<'a> {
                     let after =
                         self.sequence(rest, stack.clone(), next, handler.clone(), labels)?;
                     Some(End::Branch(
-                        labels.get(label).context("branch label")?.clone(),
+                        labels.get(label.as_str()).context("branch label")?.clone(),
                         Target::all(after, stack.len()),
                     ))
                 }
@@ -371,7 +371,7 @@ impl<'a> Compiler<'a> {
                     let after = self.sequence(rest, output, next, handler.clone(), labels)?;
                     let mut labels = labels.clone();
                     labels.insert(
-                        label.clone(),
+                        label.to_string(),
                         Target {
                             node: after,
                             base: stack.len(),
@@ -395,7 +395,7 @@ impl<'a> Compiler<'a> {
                         self.sequence(rest, stack.clone(), next, handler.clone(), labels)?;
                     let head = self.reserve(stack.clone(), handler.clone());
                     let mut labels = labels.clone();
-                    labels.insert(label.clone(), Target::all(head, stack.len()));
+                    labels.insert(label.to_string(), Target::all(head, stack.len()));
                     let body = self.sequence(
                         &instructions.borrow(),
                         stack.clone(),
@@ -530,7 +530,7 @@ impl<'a> Compiler<'a> {
                 node.code
                     .iter()
                     .filter_map(|op| match op {
-                        W::LocalGet(name) => Some(name.clone()),
+                        W::LocalGet(name) => Some(name.to_string()),
                         _ => None,
                     })
                     .collect()
@@ -714,8 +714,8 @@ impl<'a> Compiler<'a> {
             .collect();
         for op in code {
             if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = &op {
-                if !self.fields.contains_key(name) {
-                    f.add_local_exact(name, self.original.locals[name].clone());
+                if !self.fields.contains_key(name.as_str()) {
+                    f.add_local_exact(name, self.original.locals[name.as_str()].clone());
                     body.push(op);
                     continue;
                 }
@@ -724,7 +724,7 @@ impl<'a> Compiler<'a> {
                 W::LocalGet(name) => body.extend(self.get(&name)),
                 W::LocalSet(ref name) | W::LocalTee(ref name) => {
                     let tmp = format!("$tmp{name}");
-                    f.add_local_exact(&tmp, self.fields[name].clone());
+                    f.add_local_exact(&tmp, self.fields[name.as_str()].clone());
                     body.extend([
                         W::local_set(&tmp),
                         W::local_get("$frame"),
@@ -867,7 +867,7 @@ impl<'a> Compiler<'a> {
     fn effect(&self, op: &W, stack: &mut Vec<T>) -> Result<()> {
         let (count, result): (usize, Option<T>) = match op {
             W::Nop | W::Empty => (0, None),
-            W::LocalGet(n) => (0, Some(self.fields[n].clone())),
+            W::LocalGet(n) => (0, Some(self.fields[n.as_str()].clone())),
             W::LocalSet(_) | W::GlobalSet(_) | W::Drop => (1, None),
             W::LocalTee(_) => return Ok(()),
             W::GlobalGet(n) => (
@@ -875,7 +875,7 @@ impl<'a> Compiler<'a> {
                 Some(
                     self.module
                         .globals
-                        .get(n)
+                        .get(n.as_str())
                         .context("async global")?
                         .ty
                         .clone(),

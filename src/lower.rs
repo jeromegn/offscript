@@ -245,7 +245,7 @@ impl Emitter<'_> {
                 self.emit(W::br_if(&done));
                 self.emit(W::local_get(&data));
                 self.emit(W::local_get(&index));
-                self.emit(W::ArrayGet(data_type));
+                self.emit(W::ArrayGet(data_type.into()));
                 let element = &self.program.arrays[id].element;
                 if let WasmType::Ref(_, Nullable::False) = wasm_type(element, self.program) {
                     // Only the initialized prefix can be read, and push accepts
@@ -408,7 +408,7 @@ impl Emitter<'_> {
                             self.emit(W::local_get(&temps[index]));
                         }
                     }
-                    self.emit(W::StructNew(record_name(record.group)));
+                    self.emit(W::StructNew(record_name(record.group).into()));
                 } else {
                     self.emit(W::call("$create_object"));
                     let object = self.function.add_local("$object", WasmType::Anyref);

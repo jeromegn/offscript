@@ -799,7 +799,7 @@ fn flip() -> WatFunction {
         let mut handler = vec![W::local_set("$exception")];
         handler.extend(restore());
         handler.extend([W::local_get("$exception"), W::throw(tag)]);
-        (tag.to_owned(), handler)
+        (tag.into(), handler)
     };
     let mut body = vec![
         W::global_get(strictness),

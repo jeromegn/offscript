@@ -106,11 +106,11 @@ fn save_at(list: &[W], at: usize, states: &HashMap<String, Vec<String>>) -> Opti
     let (Some(W::StructNew(ty)), Some(W::LocalSet(state))) = (list.get(end), list.get(end + 1)) else {
         return None;
     };
-    let fields = states.get(ty)?;
+    let fields = states.get(ty.as_str())?;
     let matches = state == "$state"
         && fields.len() == end - start
         && fields.iter().zip(&list[start..end]).all(|(field, get)| matches!(get, W::LocalGet(name) if name == field));
-    matches.then(|| (ty.clone(), end + 2 - at))
+    matches.then(|| (ty.to_string(), end + 2 - at))
 }
 
 fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<String>>) {
@@ -151,11 +151,11 @@ fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<Str
             }
             match &list[at] {
                 W::LocalGet(name) => {
-                    used.insert(name.clone());
+                    used.insert(name.to_string());
                 }
                 W::LocalSet(name) | W::LocalTee(name) => {
-                    used.insert(name.clone());
-                    written.insert(name.clone());
+                    used.insert(name.to_string());
+                    written.insert(name.to_string());
                 }
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => {
                     scan(&instructions.borrow(), states, ty, 0..0, used, written)
@@ -235,7 +235,7 @@ fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<Str
     let restores: Vec<W> = list.drain(restore_start..).collect();
     for triple in restores.chunks(3) {
         if let W::LocalSet(local) = &triple[2] {
-            if used.contains(local) {
+            if used.contains(local.as_str()) {
                 list.extend(triple.iter().cloned());
             }
         }
@@ -584,7 +584,7 @@ fn stack_effect(
         W::F32Const(_) => stack.push(WasmType::F32),
         W::F64Const(_) | W::F64Inf | W::F64NegInf | W::F64Nan => stack.push(WasmType::F64),
         W::LocalGet(name) => {
-            let ty = function.locals.get(name).cloned().or_else(|| {
+            let ty = function.locals.get(name.as_str()).cloned().or_else(|| {
                 function.params.iter().find(|(n, _)| n.as_deref() == Some(name)).map(|(_, t)| t.clone())
             })?;
             stack.push(ty);
@@ -592,9 +592,9 @@ fn stack_effect(
         W::LocalSet(_) | W::GlobalSet(_) | W::Drop | W::BrIf(_) => pop(stack, 1)?,
         W::LocalTee(name) => {
             pop(stack, 1)?;
-            stack.push(function.locals.get(name)?.clone());
+            stack.push(function.locals.get(name.as_str())?.clone());
         }
-        W::GlobalGet(name) => stack.push(module.globals.get(name)?.ty.clone()),
+        W::GlobalGet(name) => stack.push(module.globals.get(name.as_str())?.ty.clone()),
         W::Call(name) => {
             if is_generator_suspension(name) || name == "$__await__" || name == "$__await_drop__" {
                 pop(stack, 1)?;
@@ -918,7 +918,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     self.cursor.exit_block();
                 }
                 W::BrIf(label) => {
-                    if let Some(func_name) = self.label_to_func.get(&label) {
+                    if let Some(func_name) = self.label_to_func.get(label.as_str()) {
                         let old_position = self.cursor.current_position();
                         self.cursor.replace_current(vec![W::r#if(
                             vec![
@@ -934,7 +934,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     }
                 }
                 W::Br(label) => {
-                    if let Some(func_name) = self.label_to_func.get(&label) {
+                    if let Some(func_name) = self.label_to_func.get(label.as_str()) {
                         let old_position = self.cursor.current_position();
                         self.cursor.replace_current(vec![
                             ..self.save_state_instructions(),
@@ -983,7 +983,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
                             self.try_blocks_stack.push_back((
                                 try_block.borrow().clone(),
-                                catch_label,
+                                catch_label.to_string(),
                                 catch_instructions.borrow().clone(),
                             ));
                         } else {
@@ -1014,7 +1014,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     self.cursor.exit_block();
                 }
                 W::Call(name) if name == "$__await__" || name == "$__await_drop__" => {
-                    let function = self.split_at_await(name);
+                    let function = self.split_at_await(name.to_string());
 
                     let key = self.add_split_function(function);
                     additional_keys.push(key);
@@ -1043,7 +1043,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                         ]);
                         continue;
                     }
-                    let function = self.split_at_yield(name);
+                    let function = self.split_at_yield(name.to_string());
 
                     let key = self.add_split_function(function);
                     additional_keys.push(key);
@@ -1084,8 +1084,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 } => {
                     let start = self.split_name(loop_start_name(&self.func_name, &label));
                     let end = self.split_name(loop_end_name(&self.func_name, &label));
-                    self.label_to_func.insert(label.clone(), start.clone());
-                    self.split_loop(label, instructions, start, end, &mut additional_keys);
+                    self.label_to_func.insert(label.to_string(), start.clone());
+                    self.split_loop(label.to_string(), instructions, start, end, &mut additional_keys);
                 }
                 W::Block {
                     signature: _,
@@ -1093,8 +1093,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     instructions: block_instructions,
                 } => {
                     let end = self.split_name(block_end_name(&self.func_name, &block_label));
-                    self.label_to_func.insert(block_label.clone(), end.clone());
-                    self.split_block(block_label, block_instructions, end, &mut additional_keys);
+                    self.label_to_func.insert(block_label.to_string(), end.clone());
+                    self.split_block(block_label.to_string(), block_instructions, end, &mut additional_keys);
                 }
                 _ => {}
             }

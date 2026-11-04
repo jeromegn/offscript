@@ -717,9 +717,9 @@ mod tests {
     fn function(name: &str, local: &str, callee: &str, value: i32) -> WatFunction {
         let mut function = WatFunction::new(name);
         function.add_param(local, &tarnik_ast::WasmType::I32);
-        function.add_instruction(W::LocalGet(format!("${local}")));
+        function.add_instruction(W::LocalGet(format!("${local}").into()));
         function.add_instruction(W::I32Const(value));
-        function.add_instruction(W::Call(format!("${callee}")));
+        function.add_instruction(W::Call(format!("${callee}").into()));
         function
     }
 

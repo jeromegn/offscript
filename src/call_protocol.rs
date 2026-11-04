@@ -275,9 +275,9 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usiz
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
                 facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
-                if let Some(&callee) = index.get(name) {
+                if let Some(&callee) = index.get(name.as_str()) {
                     facts.callees.push(callee);
-                } else if imported.contains(name) {
+                } else if imported.contains(name.as_str()) {
                     facts.observes = true;
                 }
             }
@@ -700,8 +700,8 @@ fn direct_calls(
                         _ => None,
                     };
                     match id {
-                        Some(id) if targets.contains_key(&id) => callees.insert(local.clone(), id),
-                        _ => callees.remove(local),
+                        Some(id) if targets.contains_key(&id) => callees.insert(local.to_string(), id),
+                        _ => callees.remove(local.as_str()),
                     };
                 }
                 W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL) && !callees.is_empty() => {
@@ -712,7 +712,7 @@ fn direct_calls(
                                 && rest.iter().all(|a| duplicable(a)) =>
                         {
                             match *func {
-                                [W::LocalGet(local)] => callees.get(local).and_then(|id| targets.get(id)),
+                                [W::LocalGet(local)] => callees.get(local.as_str()).and_then(|id| targets.get(id)),
                                 _ => None,
                             }
                         }
@@ -907,7 +907,7 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
         for instruction in list.borrow_mut().iter_mut() {
             if let W::Call(name) = instruction {
                 if let Some((_, local)) = renames.iter().find(|(from, _)| from == name) {
-                    *name = (*local).to_owned();
+                    *name = (*local).to_owned().into();
                     *used = true;
                 }
             } else {

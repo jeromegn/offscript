@@ -402,13 +402,13 @@ fn volatile_globals<'a>(
         for instruction in body {
             match instruction {
                 W::Call(name) | W::ReturnCall(name) => {
-                    facts.calls.insert(name.clone());
+                    facts.calls.insert(name.to_string());
                 }
                 W::RefFunc(name) => {
-                    facts.taken.insert(name.clone());
+                    facts.taken.insert(name.to_string());
                 }
                 W::GlobalSet(name) => {
-                    facts.writes.insert(name.clone());
+                    facts.writes.insert(name.to_string());
                 }
                 W::Identifier(text) => words(text, facts),
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => {

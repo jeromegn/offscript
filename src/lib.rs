@@ -557,3 +557,37 @@ fn compile_in_region(source: &str, benchmark: Option<&str>) -> Result<Comparison
 pub fn intl_use_system_locale() {
     ferroscript_intl_host::use_system_locale();
 }
+
+#[cfg(test)]
+mod interned_names_tests {
+    use std::{collections::{BTreeSet, HashMap}, hash::{Hash, Hasher}};
+    use tarnik_ast::{Name, WatInstruction};
+
+    #[test]
+    fn shared_names_keep_textual_identity_across_workers() {
+        let name = Name::from("$local");
+        let copy = name.clone();
+        assert!(std::ptr::eq(name.as_str(), copy.as_str()));
+        let separate = std::thread::spawn(|| Name::from("$local")).join().unwrap();
+        assert_eq!(name, separate);
+        // Entries can be evicted or created on another worker; neither affects
+        // textual lookup, ordering, or a name's lifetime.
+        for i in 0..10_000 { let _ = Name::from(format!("$eviction-{i}")); }
+        assert_eq!(name, Name::from("$local"));
+        let hash = |value: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            value(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash(&|h| name.hash(h)), hash(&|h| "$local".hash(h)));
+        let mut map = HashMap::new();
+        map.insert(name.clone(), 1);
+        assert_eq!(map.get("$local"), Some(&1));
+        map.insert(separate, 2);
+        assert_eq!(map.len(), 1);
+        let sorted: BTreeSet<_> = [Name::from("$z"), name, Name::from("$a")].into_iter().collect();
+        assert_eq!(sorted.into_iter().map(String::from).collect::<Vec<_>>(), ["$a", "$local", "$z"]);
+        assert_eq!(std::mem::size_of::<Name>(), 16);
+        assert_eq!(std::mem::size_of::<WatInstruction>(), 48);
+    }
+}

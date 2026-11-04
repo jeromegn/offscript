@@ -314,20 +314,20 @@ impl FromStr for WasmType {
 pub enum WatInstruction {
     Nop,
     Local {
-        name: String,
+        name: Name,
         ty: Box<WasmType>,
     },
-    GlobalGet(String),
-    GlobalSet(String),
-    LocalGet(String),
-    LocalSet(String),
+    GlobalGet(Name),
+    GlobalSet(Name),
+    LocalGet(Name),
+    LocalSet(Name),
     /// Resolved local operands used after all named-local compiler passes.
     LocalGetSlot(u32),
     LocalSetSlot(u32),
     LocalTeeSlot(u32),
-    Call(String),
-    CallRef(String),
-    CallIndirect { table: String, signature: String },
+    Call(Name),
+    CallRef(Name),
+    CallIndirect { table: Name, signature: Name },
 
     I32Const(i32),
     I64Const(i64),
@@ -467,42 +467,42 @@ pub enum WatInstruction {
     I31GetS,
     I31GetU,
 
-    I32Store(Option<String>),
-    I64Store(Option<String>),
-    F32Store(Option<String>),
-    F64Store(Option<String>),
-    I32Store8(Option<String>),
-    I32Store16(Option<String>),
-    I64Store8(Option<String>),
-    I64Store16(Option<String>),
-    I64Store32(Option<String>),
+    I32Store(Option<Name>),
+    I64Store(Option<Name>),
+    F32Store(Option<Name>),
+    F64Store(Option<Name>),
+    I32Store8(Option<Name>),
+    I32Store16(Option<Name>),
+    I64Store8(Option<Name>),
+    I64Store16(Option<Name>),
+    I64Store32(Option<Name>),
 
-    I32Load(Option<String>),
-    I64Load(Option<String>),
-    F32Load(Option<String>),
-    F64Load(Option<String>),
-    I32Load8S(Option<String>),
-    I32Load8U(Option<String>),
-    I32Load16S(Option<String>),
-    I32Load16U(Option<String>),
-    I64Load8S(Option<String>),
-    I64Load8U(Option<String>),
-    I64Load16S(Option<String>),
-    I64Load16U(Option<String>),
-    I64Load32S(Option<String>),
-    I64Load32U(Option<String>),
+    I32Load(Option<Name>),
+    I64Load(Option<Name>),
+    F32Load(Option<Name>),
+    F64Load(Option<Name>),
+    I32Load8S(Option<Name>),
+    I32Load8U(Option<Name>),
+    I32Load16S(Option<Name>),
+    I32Load16U(Option<Name>),
+    I64Load8S(Option<Name>),
+    I64Load8U(Option<Name>),
+    I64Load16S(Option<Name>),
+    I64Load16U(Option<Name>),
+    I64Load32S(Option<Name>),
+    I64Load32U(Option<Name>),
 
-    StructNew(String),
-    StructGet(String, String),
-    StructSet(String, String),
-    ArrayNew(String),
-    ArrayNewFixed(String, u16),
+    StructNew(Name),
+    StructGet(Name, Name),
+    StructSet(Name, Name),
+    ArrayNew(Name),
+    ArrayNewFixed(Name, u16),
     ArrayLen,
-    ArrayGet(String),
-    ArrayGetU(String),
-    ArraySet(String),
-    ArrayCopy(String, String),
-    ArrayFill(String),
+    ArrayGet(Name),
+    ArrayGetU(Name),
+    ArraySet(Name),
+    ArrayCopy(Name, Name),
+    ArrayFill(Name),
     RefNull(WasmType),
     RefCast(WasmType),
     RefTest(WasmType),
@@ -510,13 +510,13 @@ pub enum WatInstruction {
     /// (Ferroscript's `late_cleanup`), so passes that model the stack need
     /// not know it.
     RefAsNonNull,
-    Ref(String),
-    RefFunc(String),
-    Type(String),
+    Ref(Name),
+    RefFunc(Name),
+    Type(Name),
     Return,
-    ReturnCall(String),
+    ReturnCall(Name),
     Block {
-        label: String,
+        label: Name,
         // A signature is much larger than the ordinary instruction payloads.
         // Boxing it (and the rarely emitted Local's type) keeps every slot in
         // the instruction vectors small, including constants and local reads.
@@ -524,25 +524,25 @@ pub enum WatInstruction {
         instructions: InstructionsListWrapped,
     },
     Loop {
-        label: String,
+        label: Name,
         instructions: InstructionsListWrapped,
     },
     If {
         then: InstructionsListWrapped,
         r#else: Option<InstructionsListWrapped>,
     },
-    BrIf(String),
-    Br(String),
+    BrIf(Name),
+    Br(Name),
     Empty,
     Log,
     Identifier(String),
     Drop,
-    LocalTee(String),
+    LocalTee(Name),
     RefI31,
-    Throw(String),
+    Throw(Name),
     Try {
         try_block: InstructionsListWrapped,
-        catches: Vec<(String, InstructionsListWrapped)>,
+        catches: Vec<(Name, InstructionsListWrapped)>,
         catch_all: Option<InstructionsListWrapped>,
     },
     RefEq,
@@ -604,38 +604,38 @@ impl WatInstruction {
         }
     }
 
-    pub fn local(name: impl Into<String>, ty: WasmType) -> Self {
+    pub fn local(name: impl Into<Name>, ty: WasmType) -> Self {
         Self::Local {
             name: name.into(),
             ty: Box::new(ty),
         }
     }
 
-    pub fn global_get(name: impl Into<String>) -> Self {
+    pub fn global_get(name: impl Into<Name>) -> Self {
         Self::GlobalGet(name.into())
     }
 
-    pub fn global_set(name: impl Into<String>) -> Self {
+    pub fn global_set(name: impl Into<Name>) -> Self {
         Self::GlobalSet(name.into())
     }
 
-    pub fn local_get(name: impl Into<String>) -> Self {
+    pub fn local_get(name: impl Into<Name>) -> Self {
         Self::LocalGet(name.into())
     }
 
-    pub fn local_set(name: impl Into<String>) -> Self {
+    pub fn local_set(name: impl Into<Name>) -> Self {
         Self::LocalSet(name.into())
     }
 
-    pub fn local_tee(name: impl Into<String>) -> Self {
+    pub fn local_tee(name: impl Into<Name>) -> Self {
         Self::LocalTee(name.into())
     }
 
-    pub fn call(name: impl Into<String>) -> Self {
+    pub fn call(name: impl Into<Name>) -> Self {
         Self::Call(name.into())
     }
 
-    pub fn call_ref(name: impl Into<String>) -> Self {
+    pub fn call_ref(name: impl Into<Name>) -> Self {
         Self::CallRef(name.into())
     }
 
@@ -655,31 +655,31 @@ impl WatInstruction {
         Self::F64Const(value)
     }
 
-    pub fn struct_new(name: impl Into<String>) -> Self {
+    pub fn struct_new(name: impl Into<Name>) -> Self {
         Self::StructNew(name.into())
     }
 
-    pub fn struct_get(name: impl Into<String>, field_name: impl Into<String>) -> Self {
+    pub fn struct_get(name: impl Into<Name>, field_name: impl Into<Name>) -> Self {
         Self::StructGet(name.into(), field_name.into())
     }
 
-    pub fn struct_set(name: impl Into<String>, field_name: impl Into<String>) -> Self {
+    pub fn struct_set(name: impl Into<Name>, field_name: impl Into<Name>) -> Self {
         Self::StructSet(name.into(), field_name.into())
     }
 
-    pub fn array_new(name: impl Into<String>) -> Self {
+    pub fn array_new(name: impl Into<Name>) -> Self {
         Self::ArrayNew(name.into())
     }
 
-    pub fn array_get(name: impl Into<String>) -> Self {
+    pub fn array_get(name: impl Into<Name>) -> Self {
         Self::ArrayGet(name.into())
     }
 
-    pub fn array_get_u(name: impl Into<String>) -> Self {
+    pub fn array_get_u(name: impl Into<Name>) -> Self {
         Self::ArrayGetU(name.into())
     }
 
-    pub fn array_set(name: impl Into<String>) -> Self {
+    pub fn array_set(name: impl Into<Name>) -> Self {
         Self::ArraySet(name.into())
     }
 
@@ -691,7 +691,7 @@ impl WatInstruction {
         Self::RefNull(WasmType::Anyref)
     }
 
-    pub fn ref_func(name: impl Into<String>) -> Self {
+    pub fn ref_func(name: impl Into<Name>) -> Self {
         Self::RefFunc(name.into())
     }
 
@@ -703,7 +703,7 @@ impl WatInstruction {
         Self::RefTest(t)
     }
 
-    pub fn type_(name: impl Into<String>) -> Self {
+    pub fn type_(name: impl Into<Name>) -> Self {
         Self::Type(name.into())
     }
 
@@ -711,12 +711,12 @@ impl WatInstruction {
         Self::Return
     }
 
-    pub fn return_call(name: impl Into<String>) -> Self {
+    pub fn return_call(name: impl Into<Name>) -> Self {
         Self::ReturnCall(name.into())
     }
 
     pub fn block(
-        label: impl Into<String>,
+        label: impl Into<Name>,
         signature: Signature,
         instructions: InstructionsList,
     ) -> Self {
@@ -727,7 +727,7 @@ impl WatInstruction {
         }
     }
 
-    pub fn r#loop(label: impl Into<String>, instructions: InstructionsList) -> Self {
+    pub fn r#loop(label: impl Into<Name>, instructions: InstructionsList) -> Self {
         Self::Loop {
             label: label.into(),
             instructions: Rc::new(RefCell::new(instructions)),
@@ -741,11 +741,11 @@ impl WatInstruction {
         }
     }
 
-    pub fn br_if(label: impl Into<String>) -> Self {
+    pub fn br_if(label: impl Into<Name>) -> Self {
         Self::BrIf(label.into())
     }
 
-    pub fn br(label: impl Into<String>) -> Self {
+    pub fn br(label: impl Into<Name>) -> Self {
         Self::Br(label.into())
     }
 
@@ -765,17 +765,17 @@ impl WatInstruction {
         Self::RefI31
     }
 
-    pub fn throw(label: impl Into<String>) -> Self {
+    pub fn throw(label: impl Into<Name>) -> Self {
         Self::Throw(label.into())
     }
 
-    pub fn r#type(name: impl Into<String>) -> Self {
+    pub fn r#type(name: impl Into<Name>) -> Self {
         Self::Type(name.into())
     }
 
     pub fn r#try(
         try_block: InstructionsList,
-        catches: Vec<(String, InstructionsList)>,
+        catches: Vec<(Name, InstructionsList)>,
         catch_all: Option<InstructionsList>,
     ) -> Self {
         Self::Try {
@@ -824,7 +824,7 @@ impl WatInstruction {
         matches!(self, Self::Try { .. })
     }
 
-    pub fn block_label(&self) -> Option<String> {
+    pub fn block_label(&self) -> Option<Name> {
         match self {
             WatInstruction::Block { label, .. } => Some(label.clone()),
             WatInstruction::Loop { label, .. } => Some(label.clone()),
@@ -832,7 +832,7 @@ impl WatInstruction {
         }
     }
 
-    pub fn loop_label(&self) -> Option<String> {
+    pub fn loop_label(&self) -> Option<Name> {
         match self {
             WatInstruction::Block { label, .. } => Some(label.clone()),
             WatInstruction::Loop { label, .. } => Some(label.clone()),
@@ -1652,7 +1652,7 @@ impl WatModule {
     fn unit_constant(&mut self,kind:&str,id:i32,value:i32)->WatInstruction {
         let name=format!("$fs_unit_{kind}_{id}");
         self.globals.entry(name.clone()).or_insert_with(||Global{name:name.clone(),ty:WasmType::I32,mutable:false,init:vec![WatInstruction::I32Const(value)]});
-        WatInstruction::GlobalGet(name)
+        WatInstruction::GlobalGet(name.into())
     }
     pub fn add_data(&mut self, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
@@ -1965,7 +1965,7 @@ pub fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borro
     merged
 }
 
-fn memory_op(f: &mut Formatter<'_>, instr: &str, label: &Option<String>) -> fmt::Result {
+fn memory_op(f: &mut Formatter<'_>, instr: &str, label: &Option<Name>) -> fmt::Result {
     if let Some(label) = label {
         writeln!(f, "{instr} {label}")
     } else {

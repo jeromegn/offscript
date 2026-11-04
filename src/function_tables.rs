@@ -97,7 +97,7 @@ fn visit(
     }
     while let Some((found, block)) = cursor.next_with(|instruction| {
         let found = match instruction {
-            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.clone()),
+            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.to_string()),
             W::CallRef(name) if name == SIGNATURE && indices.is_some() => Found::Dispatch,
             W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => Found::Tested,
             W::Local { ty, .. } if contains_code_reference(ty) => Found::Local,

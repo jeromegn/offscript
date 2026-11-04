@@ -2657,7 +2657,7 @@ impl WasmTranslator {
             W::local_get(&arguments),
             W::ref_cast(WasmType::r#ref("$JSArgs")),
             W::ref_null_any(),
-            W::ReturnCall(format!("${function}")),
+            W::ReturnCall(format!("${function}").into()),
         ]);
         instructions
     }
@@ -4895,7 +4895,7 @@ impl WasmTranslator {
                     for (index, argument) in arguments.iter().enumerate() {
                         tail.extend([W::local_get(&args_buffer), W::ref_cast(WasmType::r#ref("$JSArgs")), W::i32_const(index as i32), W::local_get(argument), W::array_set("$JSArgs")]);
                     }
-                    tail.extend([W::local_get("$parentScope"), call_this.clone(), W::local_get(&args_buffer), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function))]);
+                    tail.extend([W::local_get("$parentScope"), call_this.clone(), W::local_get(&args_buffer), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function).into())]);
                     let mut fallback = vec![W::local_get(&function_local), call_this.clone()];
                     for i in 0..width { fallback.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any)); }
                     fallback.extend([W::i32_const(arguments.len() as i32), new_target.clone(), W::call(frontend), W::r#return()]);
@@ -5016,7 +5016,7 @@ impl WasmTranslator {
                         same.extend([
                             W::local_get("$parentScope"), call_this.clone(),
                             W::local_get(&call_arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
-                            W::ref_null_any(), W::ReturnCall(format!("${}", target.function)),
+                            W::ref_null_any(), W::ReturnCall(format!("${}", target.function).into()),
                         ]);
                         instructions.extend([W::local_get(&function_local), W::call("$fs_is_current_function"), W::r#if(same, Some(fallback))]);
                     } else {
@@ -7163,7 +7163,7 @@ impl WasmTranslator {
         if let Some(target) = tail_target {
             let fallback = vec![W::local_get(&function), call_this.clone(), W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::call("$call_function"), W::r#return()];
             let mut same = Vec::new();
-            same.extend([W::local_get("$parentScope"), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function))]);
+            same.extend([W::local_get("$parentScope"), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function).into())]);
             result.extend([W::local_get(&function), W::call("$fs_is_current_function"), W::r#if(same, Some(fallback))]);
         } else {
             result.extend([W::local_get(&function), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::call("$call_function")]);
@@ -7327,7 +7327,7 @@ impl WasmTranslator {
                 W::local_get(&step), W::ref_null_any(), W::local_set(&step),
                 W::call(yield_call), W::local_set(&resume_value),
             ],
-            yield_catches,
+            yield_catches.into_iter().map(|(name, body)| (name.into(), body)).collect(),
             None,
         );
 
@@ -7438,11 +7438,11 @@ impl WasmTranslator {
             ],
             vec![
                 (
-                    "$JSException".to_string(),
+                    "$JSException".into(),
                     vec![W::local_set(&resume_value), W::i32_const(1), W::local_set(&mode)],
                 ),
                 (
-                    "$GeneratorReturn".to_string(),
+                    "$GeneratorReturn".into(),
                     vec![W::local_set(&resume_value), W::i32_const(2), W::local_set(&mode)],
                 ),
             ],

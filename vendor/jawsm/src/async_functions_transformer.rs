@@ -147,7 +147,7 @@ fn transform_async_function(
         W::call("$new_function"),
         W::global_get("$current_home_object"),
         W::call("$fs_set_function_execution_context"),
-        W::ArrayNewFixed("$JSArgs".to_string(), 1),
+        W::ArrayNewFixed("$JSArgs".into(), 1),
         // meta
         W::ref_null_any(),
         W::call("$call_function"),

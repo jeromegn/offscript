@@ -262,7 +262,7 @@ impl<'a> Body<'a, '_> {
         }))
     }
 
-    fn memory(&self, label: &Option<String>, align: u64) -> Result<ast::MemArg<'a>> {
+    fn memory(&self, label: &Option<tarnik_ast::Name>, align: u64) -> Result<ast::MemArg<'a>> {
         Ok(ast::MemArg {
             align,
             offset: 0,

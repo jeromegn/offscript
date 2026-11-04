@@ -2,10 +2,11 @@
 //! Consuming a unique tree moves strings and vectors; shared lists are detached.
 use super::{InstructionsList, InstructionsListWrapped, WatInstruction as W, WasmType, Signature};
 use std::{rc::Rc, cell::RefCell};
+use crate::Name;
 
 /// Move-only trees keep strings as they are. Encoding trees can instead use
 /// dense function-scoped symbols; neither format contains Rc or RefCell.
-pub type OwnedInstructions = InstructionTree<String>;
+pub type OwnedInstructions = InstructionTree<Name>;
 pub type CompactInstructions = InstructionTree<Symbol>;
 #[derive(Clone, Debug)]
 pub struct InstructionTree<N: Operand> { body: OwnedBody<N>, names: N::Table }
@@ -17,41 +18,41 @@ pub struct Symbol(u32);
 #[doc(hidden)]
 #[derive(Default, Clone, Debug)]
 pub struct Symbols {
-    index: std::collections::HashMap<String, (u32, u32), foldhash::fast::RandomState>,
-    names: Vec<(String, u32)>,
+    index: std::collections::HashMap<Name, (u32, u32), foldhash::fast::RandomState>,
+    names: Vec<(Name, u32)>,
     local_slots: Vec<Option<u32>>,
 }
 /// Operand storage for detached worker jobs. The table belongs to one tree.
 pub trait Operand: Clone + std::fmt::Debug {
     type Table: Default + Clone + std::fmt::Debug;
-    fn intern(name: String, table: &mut Self::Table) -> Self;
+    fn intern(name: Name, table: &mut Self::Table) -> Self;
     fn finish(table: &mut Self::Table);
-    fn restore(self, table: &mut Self::Table) -> String;
+    fn restore(self, table: &mut Self::Table) -> Name;
     fn symbol_count(table: &Self::Table) -> usize;
     fn local_slot(&self, _: &Self::Table) -> Option<u32> { None }
 }
-impl Operand for String {
+impl Operand for Name {
     type Table = ();
-    fn intern(name: String, _: &mut ()) -> Self { name }
+    fn intern(name: Name, _: &mut ()) -> Self { name }
     fn finish(_: &mut ()) {}
-    fn restore(self, _: &mut ()) -> String { self }
+    fn restore(self, _: &mut ()) -> Name { self }
     fn symbol_count(_: &()) -> usize { 0 }
 }
 impl Operand for Symbol {
     type Table = Symbols;
-    fn intern(name: String, table: &mut Symbols) -> Self {
+    fn intern(name: Name, table: &mut Symbols) -> Self {
         let next = u32::try_from(table.index.len()).expect("too many instruction symbols");
         let entry = table.index.entry(name).or_insert((next, 0));
         entry.1 = entry.1.checked_add(1).expect("too many references to instruction symbol");
         Self(entry.0)
     }
     fn finish(table: &mut Symbols) {
-        table.names = (0..table.index.len()).map(|_|(String::new(), 0)).collect();
+        table.names = (0..table.index.len()).map(|_|(Name::default(), 0)).collect();
         for (name, (id, count)) in table.index.drain() { table.names[id as usize] = (name, count); }
         // Drop the hashing allocation before the tree enters the worker queue.
         table.index = Default::default();
     }
-    fn restore(self, table: &mut Symbols) -> String {
+    fn restore(self, table: &mut Symbols) -> Name {
         let (name, remaining) = &mut table.names[self.0 as usize];
         *remaining -= 1;
         if *remaining == 0 { std::mem::take(name) } else { name.clone() }
@@ -64,7 +65,7 @@ impl InstructionTree<Symbol> {
     /// the emission copy only; its untouched input remains available on failure.
     pub fn resolve_locals(&mut self, locals: impl IntoIterator<Item = (String, u32)>) {
         let locals: std::collections::HashMap<_,_,foldhash::fast::RandomState> = locals.into_iter().collect();
-        self.names.local_slots = self.names.names.iter().map(|(name,_)| locals.get(name).copied()).collect();
+        self.names.local_slots = self.names.names.iter().map(|(name,_)| locals.get(name.as_str()).copied()).collect();
     }
 }
 fn unwrap(list: InstructionsListWrapped) -> InstructionsList {
@@ -650,7 +651,7 @@ impl<N: Operand> OwnedInstruction<N> {
     }
 }
 
-const _: () = assert!(std::mem::size_of::<OwnedInstruction<String>>() <= 56);
+const _: () = assert!(std::mem::size_of::<OwnedInstruction<Name>>() <= 56);
 const _: () = assert!(std::mem::size_of::<OwnedInstruction<Symbol>>() <= 48);
 
 /// A function detached from the module for a local compiler pass. Signatures

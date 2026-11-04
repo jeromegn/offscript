@@ -112,7 +112,7 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
             forward.push(W::i32_const(i32::try_from(slot)?));
             forward.push(W::CallIndirect {
                 table: TABLE.into(),
-                signature: signature.clone(),
+                signature: signature.clone().into(),
             });
             *module.get_function_mut(&internal).unwrap().body.borrow_mut() = forward.clone();
 

@@ -1,8 +1,41 @@
 //! Immutable IR names. Equality and ordering are textual, independent of allocation
 //! addresses and worker scheduling; cloning shares the bytes across worker trees.
-use std::{borrow::Borrow, cmp::Ordering, fmt, ops::Deref, sync::Arc};
+use std::{borrow::Borrow, cell::RefCell, cmp::Ordering, fmt, hash::BuildHasher, ops::Deref, sync::Arc};
 
-#[derive(Clone, Default, Eq, Hash)]
+// A direct-mapped thread-local cache avoids a process-wide lock. It holds at
+// most 4,096 names and 128 KiB of text; long names bypass it. Worker caches die
+// with their worker, while an idle compiler thread retains this fixed bound.
+const CACHE_SLOTS: usize = 4096;
+const CACHE_BYTES: usize = 128 * 1024;
+const MAX_CACHED_NAME: usize = 128;
+struct Cache {
+    slots: Box<[Option<Arc<str>>]>,
+    bytes: usize,
+    hash: foldhash::fast::RandomState,
+}
+impl Default for Cache {
+    fn default() -> Self {
+        Self { slots: vec![None; CACHE_SLOTS].into_boxed_slice(), bytes: 0, hash: Default::default() }
+    }
+}
+impl Cache {
+    fn intern(&mut self, text: &str) -> Arc<str> {
+        let slot = (self.hash.hash_one(text) as usize) & (CACHE_SLOTS - 1);
+        if let Some(name) = &self.slots[slot] {
+            if name.as_ref() == text { return name.clone(); }
+        }
+        let name: Arc<str> = Arc::from(text);
+        let old_bytes = self.slots[slot].as_ref().map_or(0, |name| name.len());
+        if self.bytes - old_bytes + text.len() <= CACHE_BYTES {
+            self.bytes = self.bytes - old_bytes + text.len();
+            self.slots[slot] = Some(name.clone());
+        }
+        name
+    }
+}
+thread_local! { static CACHE: RefCell<Cache> = RefCell::new(Cache::default()); }
+
+#[derive(Clone, Eq, Hash)]
 pub struct Name(Arc<str>);
 
 impl Name {
@@ -14,10 +47,17 @@ impl Deref for Name {
 }
 impl Borrow<str> for Name { fn borrow(&self) -> &str { self.as_str() } }
 impl AsRef<str> for Name { fn as_ref(&self) -> &str { self.as_str() } }
-impl From<&str> for Name { fn from(s: &str) -> Self { Self(Arc::from(s)) } }
+impl Default for Name { fn default() -> Self { Self::from("") } }
+impl From<&str> for Name {
+    fn from(s: &str) -> Self {
+        if s.len() > MAX_CACHED_NAME { Self(Arc::from(s)) }
+        else { CACHE.with(|cache| Self(cache.borrow_mut().intern(s))) }
+    }
+}
 impl From<String> for Name { fn from(s: String) -> Self { Self::from(s.as_str()) } }
 impl From<&String> for Name { fn from(s: &String) -> Self { Self::from(s.as_str()) } }
 impl From<&Name> for Name { fn from(s: &Name) -> Self { s.clone() } }
+impl From<&Name> for String { fn from(s: &Name) -> Self { s.as_str().to_owned() } }
 impl From<Name> for String { fn from(s: Name) -> Self { s.as_str().to_owned() } }
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self.as_str(), f) }

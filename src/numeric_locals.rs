@@ -184,7 +184,7 @@ impl<'a> Calls<'a> {
 /// The pair local a pair read's producer reads.
 fn pair_local(group: &[W]) -> String {
     match group.first() {
-        Some(W::LocalGet(name)) => name.clone(),
+        Some(W::LocalGet(name)) => name.to_string(),
         _ => unreachable!("pair read"),
     }
 }
@@ -424,7 +424,7 @@ impl Pass<'_> {
         assigned: &Assigned,
     ) -> Option<String> {
         match groups[value.producer].as_slice() {
-            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local).cloned(),
+            [W::LocalGet(local)] if self.assigned(assigned, local) => self.views?.get(local.as_str()).cloned(),
             _ => None,
         }
     }
@@ -443,7 +443,7 @@ impl Pass<'_> {
         assigned: &Assigned,
     ) -> bool {
         match w {
-            W::LocalSet(name) | W::LocalTee(name) => self.numbers.contains(name),
+            W::LocalSet(name) | W::LocalTee(name) => self.numbers.contains(name.as_str()),
             W::Drop => true,
             W::Call(name) => match name.as_str() {
                 "$sub"
@@ -479,7 +479,7 @@ impl Pass<'_> {
             W::StructNew(n) => (
                 *self
                     .structs
-                    .get(n)
+                    .get(n.as_str())
                     .ok_or_else(|| anyhow::anyhow!("unknown struct {n}"))?,
                 1,
             ),
@@ -562,7 +562,7 @@ impl Pass<'_> {
             let [W::LocalGet(local)] = groups[receiver].as_slice() else {
                 unreachable!("element read receiver");
             };
-            let view = self.views.unwrap()[local].clone();
+            let view = self.views.unwrap()[local.as_str()].clone();
             groups[receiver] = vec![W::local_get(view)];
             assert_eq!(groups[value.producer], [W::call("$fs_get_numeric_index")]);
             groups[value.producer] = vec![W::call(ELEMENT_GET)];
@@ -578,7 +578,7 @@ impl Pass<'_> {
         } else if self.boxed.is_some()
             && (producer.last() == Some(&W::ref_cast(T::r#ref("$Number")))
                 || matches!(producer.as_slice(), [W::LocalGet(name)]
-                    if self.boxed.is_some_and(|boxed| boxed.contains(name))))
+                    if self.boxed.is_some_and(|boxed| boxed.contains(name.as_str()))))
         {
             producer.push(W::struct_get("$Number", "$value"));
         } else {
@@ -601,7 +601,7 @@ impl Pass<'_> {
                 unreachable!("pair read")
             };
             groups[value.producer] = vec![W::local_get(&name), W::local_get(pair_companion(&name))];
-            if self.lazy.contains(&name) { Repr::Lazy } else { Repr::Sum }
+            if self.lazy.contains(name.as_str()) { Repr::Lazy } else { Repr::Sum }
         } else if let Some((operation, inputs)) = value.addition {
             // This value has one stack consumer, which accepts the pair. No
             // actual operation or operand evaluation moves from its old site.
@@ -750,7 +750,7 @@ impl Pass<'_> {
                         "block values"
                     );
                     ensure!(stack.is_empty(), "live stack across block");
-                    self.labels.push((label.clone(), None));
+                    self.labels.push((label.to_string(), None));
                     let body = self.list(&instructions.borrow(), assigned.clone())?;
                     let (_, branches) = self.labels.pop().unwrap();
                     let after = meet(self.end.take(), branches);
@@ -773,7 +773,7 @@ impl Pass<'_> {
                     ensure!(stack.is_empty(), "live stack across loop");
                     // Branches to the loop's label go to its start: shadow
                     // any enclosing block of the same name.
-                    self.labels.push((label.clone(), None));
+                    self.labels.push((label.to_string(), None));
                     self.depth += 1;
                     let body = self.list(&instructions.borrow(), assigned.clone());
                     self.depth -= 1;
@@ -880,10 +880,10 @@ impl Pass<'_> {
             for index in refused {
                 if let Some(W::LocalGet(name) | W::LocalTee(name)) =
                     groups[args[index].producer].first()
-                    && self.numbers.contains(name)
+                    && self.numbers.contains(name.as_str())
                 {
                     debug_assert!(!self.rewrite, "{name} may hold undefined");
-                    self.bad.insert(name.clone());
+                    self.bad.insert(name.to_string());
                 }
                 args[index].number = false;
                 args[index].undefined = false;
@@ -906,12 +906,12 @@ impl Pass<'_> {
                             && self.view(&args[0], &groups, &assigned).is_some()) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
-                            self.sharing.property_values.insert(name);
+                            self.sharing.property_values.insert(name.to_string());
                         }
                     }
                     W::LocalSet(name) | W::LocalTee(name) if name.starts_with("$assigned-") => {
                         if let Some(source) = assignment(&args[0]) {
-                            self.sharing.copies.insert((source, name.clone()));
+                            self.sharing.copies.insert((source.to_string(), name.to_string()));
                         }
                     }
                     _ => {}
@@ -966,19 +966,19 @@ impl Pass<'_> {
                     }
                 }
                 W::LocalGet(name) => {
-                    known_true = flags.contains(name);
-                    number = self.numbers.contains(name);
-                    undefined = number && self.undefined.contains(name);
+                    known_true = flags.contains(name.as_str());
+                    number = self.numbers.contains(name.as_str());
+                    undefined = number && self.undefined.contains(name.as_str());
                     if number && !self.assigned(&assigned, name) {
-                        self.bad.insert(name.clone());
+                        self.bad.insert(name.to_string());
                     }
-                    if self.rewrite && self.unboxed.contains(name) {
+                    if self.rewrite && self.unboxed.contains(name.as_str()) {
                         code.push(W::call("$new_number"));
                     }
-                    if self.pairs.contains(name) {
+                    if self.pairs.contains(name.as_str()) {
                         pair = true;
                         if !self.assigned(&assigned, name) {
-                            self.bad_pairs.insert(name.clone());
+                            self.bad_pairs.insert(name.to_string());
                         }
                         if self.rewrite {
                             code = self.pair_read(name);
@@ -988,22 +988,22 @@ impl Pass<'_> {
                 }
                 W::LocalSet(name) | W::LocalTee(name) => {
                     if args[0].known_true {
-                        flags.insert(name.clone());
+                        flags.insert(name.to_string());
                     } else {
-                        flags.remove(name);
+                        flags.remove(name.as_str());
                     }
                     known_true = args[0].known_true;
                     if !args[0].number {
-                        self.bad.insert(name.clone());
+                        self.bad.insert(name.to_string());
                     }
-                    let sum = self.pairs.contains(name) && !self.lazy.contains(name);
-                    let probed = self.lazy.contains(name) || (!sum && self.probe.contains(name));
+                    let sum = self.pairs.contains(name.as_str()) && !self.lazy.contains(name.as_str());
+                    let probed = self.lazy.contains(name.as_str()) || (!sum && self.probe.contains(name.as_str()));
                     if (sum || probed) && !self.rewrite {
                         let number = args[0].number && !args[0].undefined;
                         // A pair's read, or (probing) a candidate's.
                         let source = match groups[args[0].producer].first() {
                             Some(W::LocalGet(source) | W::LocalTee(source))
-                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source)) =>
+                                if args[0].pair || (!self.probe.is_empty() && self.probe.contains(source.as_str())) =>
                             {
                                 Some(source)
                             }
@@ -1013,34 +1013,34 @@ impl Pass<'_> {
                             // An arithmetic pair holds Numbers, Strings and BigInts.
                             if !(number
                                 || args[0].arithmetic
-                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source))))
+                                || (args[0].pair && source.is_some_and(|source| !self.lazy.contains(source.as_str()))))
                             {
-                                self.bad_sums.insert(name.clone());
+                                self.bad_sums.insert(name.to_string());
                             }
                         } else if let Some(source) = source {
-                            self.pair_copies.insert((source.clone(), name.clone(), self.depth));
+                            self.pair_copies.insert((source.to_string(), name.to_string(), self.depth));
                         } else if (number && !args[0].literal) || args[0].arithmetic || args[0].tagged {
-                            let deepest = self.lazy_gains.entry(name.clone()).or_default();
+                            let deepest = self.lazy_gains.entry(name.to_string()).or_default();
                             *deepest = (*deepest).max(self.depth);
                         } else if !number {
-                            let shallowest = self.lazy_others.entry(name.clone()).or_insert(usize::MAX);
+                            let shallowest = self.lazy_others.entry(name.to_string()).or_insert(usize::MAX);
                             *shallowest = (*shallowest).min(self.depth);
                         }
                     }
-                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name)) {
+                    if let Some(index) = self.locals.and_then(|locals| locals.get_index_of(name.as_str())) {
                         assigned.insert(index);
                     }
                     number = args[0].number;
                     undefined = args[0].undefined;
                     if undefined {
-                        self.written_undefined.insert(name.clone());
+                        self.written_undefined.insert(name.to_string());
                     }
-                    if self.rewrite && self.unboxed.contains(name) {
+                    if self.rewrite && self.unboxed.contains(name.as_str()) {
                         self.unbox(args[0], &mut groups);
                         if matches!(w, W::LocalTee(_)) {
                             code.push(W::call("$new_number"));
                         }
-                    } else if self.rewrite && self.pairs.contains(name) && !self.lazy.contains(name) {
+                    } else if self.rewrite && self.pairs.contains(name.as_str()) && !self.lazy.contains(name.as_str()) {
                         let companion = pair_companion(name);
                         let store = if args[0].number {
                             self.unbox(args[0], &mut groups);
@@ -1062,11 +1062,11 @@ impl Pass<'_> {
                         } else {
                             code = store;
                         }
-                    } else if self.pairs.contains(name) && !self.rewrite {
+                    } else if self.pairs.contains(name.as_str()) && !self.rewrite {
                         if matches!(w, W::LocalTee(_)) && !number {
                             pair = true;
                         }
-                    } else if self.pairs.contains(name) {
+                    } else if self.pairs.contains(name.as_str()) {
                         let companion = pair_companion(name);
                         let mut store = Vec::new();
                         if args[0].number {
@@ -1170,7 +1170,7 @@ impl Pass<'_> {
                                     self.stats.removed_boxes += 1;
                                 }
                             }
-                            self.needed_bitwise.insert((name.clone(), mask));
+                            self.needed_bitwise.insert((name.to_string(), mask));
                             code = vec![
                                 W::call(bitwise_helper_name(name, mask)),
                                 W::call("$new_number"),
@@ -1241,7 +1241,7 @@ impl Pass<'_> {
                             .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element | Repr::Lazy))
                         {
                             let helper = PairHelper {
-                                operation: name.clone(),
+                                operation: name.to_string(),
                                 inputs: representations,
                                 split_result: false,
                             };
@@ -1263,7 +1263,7 @@ impl Pass<'_> {
                                 }
                                 self.stats.direct += 1;
                             } else {
-                                self.needed.insert((name.clone(), mask));
+                                self.needed.insert((name.to_string(), mask));
                                 code = vec![W::call(helper_name(name, mask))];
                             }
                             if number {
@@ -1458,13 +1458,13 @@ impl Pass<'_> {
                 },
                 W::LocalGet(name) => self
                     .callee_locals
-                    .get(name)
+                    .get(name.as_str())
                     .copied()
                     .or_else(|| binding_name(name)),
                 W::LocalSet(name) | W::LocalTee(name) => {
                     match args[0].callee {
-                        Some(id) => self.callee_locals.insert(name.clone(), id),
-                        None => self.callee_locals.remove(name),
+                        Some(id) => self.callee_locals.insert(name.to_string(), id),
+                        None => self.callee_locals.remove(name.as_str()),
                     };
                     args[0].callee
                 }
@@ -2991,7 +2991,7 @@ fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<Stri
     for instruction in list.borrow_mut().iter_mut() {
         if let W::Call(name) = instruction {
             if let Some(local) = names.get(name.as_str()) {
-                *name = local.clone();
+                *name = local.clone().into();
             }
         } else {
             for nested in tarnik_ast::rewrite::nested_lists(instruction) {
@@ -3049,7 +3049,7 @@ fn inline_int32(list: &tarnik_ast::InstructionsListWrapped) -> bool {
 fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut BTreeSet<String>) {
     for instruction in list.borrow().iter() {
         if let W::Call(name) = instruction {
-            calls.insert(name.clone());
+            calls.insert(name.to_string());
         } else {
             for nested in tarnik_ast::rewrite::nested_lists(instruction) {
                 collect_calls(&nested, calls);
