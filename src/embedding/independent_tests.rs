@@ -1,0 +1,45 @@
+use crate::units::{testing, Variant};
+
+fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOptions) -> String {
+    let initial = testing::units(Variant::Script, options, &[""]).remove(0);
+    let (mut store, _, result) = testing::start(options, &initial, true);
+    assert_eq!(result.unwrap(), 0);
+    for (index, source) in parts.iter().enumerate() {
+        eprintln!("part {index}: {} bytes", source.len());
+        let unit = if independent {
+            super::compile_script_snapshot(&super::snapshot_independent_script_unit(&mut store, source).unwrap())
+        } else {
+            super::compile_script_unit(&mut store, source)
+        }.unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
+        let entry = super::link_script_unit(&mut store, &unit, &module).unwrap();
+        if let Err(error) = entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
+            panic!("part {index}: {error:#}\n{}", String::from_utf8_lossy(&store.data().stdout));
+        }
+    }
+    String::from_utf8(store.data().stdout.clone()).unwrap()
+}
+
+#[test]
+fn independent_parameter_body_var_names() {
+    let parts = vec!["var priorName = 7;".into(),
+        include_str!("../../tests/js/independent-parameter-body-vars.js").into()];
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for independent in [false, true] {
+            assert_eq!(run_parts(&parts, independent, options), "independent body vars passed\n");
+        }
+    }
+}
+
+/// Local corpus files are deliberately not bundled in the test binary. The
+/// manifest lists complete classic scripts, including a benchmark driver.
+#[test]
+#[ignore = "manual independent-script corpus probe; FERROSCRIPT_INDEPENDENT_PARTS is a JSON path list"]
+fn independent_script_corpus() {
+    let paths: Vec<String> = serde_json::from_str(&std::fs::read_to_string(
+        std::env::var("FERROSCRIPT_INDEPENDENT_PARTS").unwrap()).unwrap()).unwrap();
+    let parts: Vec<_> = paths.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect();
+    let independent = std::env::var("FERROSCRIPT_INDEPENDENT_MODE").as_deref() != Ok("stateful");
+    let output = run_parts(&parts, independent, crate::JavascriptOptions::default());
+    print!("{output}");
+}
