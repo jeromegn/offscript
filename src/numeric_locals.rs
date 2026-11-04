@@ -2416,7 +2416,12 @@ pub(crate) fn optimize(
     // analyze against the same immutable arities and struct facts. Detach
     // ownership first: only recursively exclusive trees may cross threads.
     let mut parallel_outcomes = HashMap::new();
-    if hints.is_empty() && names.len() >= 4096 && crate::parallel::threads() > 1
+    // A linked unit already shares the runtime arities. Large generated
+    // functions (Mandreel has fewer than 4096 functions) can dominate this
+    // pass even with a smaller function count. Keep small whole-runtime
+    // builds on the original threshold.
+    let enough_functions = names.len() >= 4096 || (runtime.is_some() && names.len() >= 512);
+    if hints.is_empty() && enough_functions && crate::parallel::threads() > 1
         && names.iter().collect::<BTreeSet<_>>().len() == names.len()
     {
         use tarnik_ast::owned::ExclusiveInstructions as Owned;
