@@ -944,3 +944,156 @@ memory need measurement alongside the page timing.
 The implementation checkpoint is `cb82a8df`; `git merge test262/trunk` reported
 already up to date at `328ad430`. Final gate measurements and subsequent
 corrections are recorded below before handoff.
+
+The corrected executable source is **`8c4a7af3`**. The full threshold-mode
+corpus found three issues beyond the initial boundary fixtures: duplicated
+stubs for one source body, nested scalar calls exposing stale unused argument
+slots, and resolving assignment references after RHS side effects. Bytecode
+and its counter/cells are now shared for duplicate stubs; scalar calls clear
+only their unused slots with `table.fill`; free-name assignments save the
+resolved nullable Scope before evaluating the RHS. The cache policy family is
+versioned for the revised bytecode. The corpus host enables shared memory,
+as the CLI does, so the Atomics fixtures exercise their ordinary host support.
+
+The final source was merged with `test262/trunk` again (`Already up to date`,
+`328ad430271bda27eebdf408ef8aff8dedd8e1e7`) before the final gate:
+
+* The exact selected Rust/JS merge command passes: library **295**, with 16
+  intentional ignores; JS **588/588** (294 files, default and unoptimized);
+  pipeline 9, retained 6, buffers 5, modules 20, CLI 12, benchmark 4.
+* The linked-unit JS corpus passes **588/588** at each of `inf` and `2`.
+  `inf` records **357,636 interpreter entries and zero compilations**;
+  `2` records **1,540 interpreter entries and 996 compilations**. The check
+  asserts that register windows are empty after every script and compares
+  exact `.stdout` files. Ordinary whole-module regressions alone would not
+  establish interpreter coverage.
+* Shipping stratified Test262 at thresholds **0, inf and 2** and ordinary
+  shipping/unoptimized samples each run **2,072 variants**, with **2,069
+  passing** and the **same passing set**. There are zero passing-to-nonpassing
+  changes against the `328ad430` ledger. Sloppy `tco-non-eval-with.js` already
+  fails; both variants of `language/comments/S7.4_A5.js` already crash on
+  trunk (the shipping runs time out instead). Shipping measurements were
+  recorded only through `scripts/test262-progress.py record` in new files.
+* `scripts/agents.py check --path .`, Python syntax compilation, and
+  `git diff --check` pass. The production source remains fixed during these
+  final runs. An intermediate gate overlapped a same-worktree rebuild and
+  reported missing spawned-self executables/cache misses; that run is not
+  the passing final gate. Earlier corpus failures are retained in the receipt.
+
+**Correctness gate: checkpoint passes; full ES5 gate remains incomplete.**
+The boundary fixtures prove healing, compiled owners' Scope storage shared
+with interpreted closures, exceptions crossing both ways, reentry/GC and
+reflection. Interpreted creation of captured scopes/closures, handler tables,
+`arguments` and the exhaustive requested ES5-directory matrix remain undone.
+A randomized tier-at-call differential mode is not implemented. Passing eager
+fallback cases does not extend interpreter coverage.
+
+**Cold-load gate: fails.** On CPU 10, with
+`FERROSCRIPT_COMPILER_THREADS=1`, `RAYON_NUM_THREADS=1`,
+`FERROSCRIPT_QUICK_UNITS=1`, and a fresh private cache containing only the
+binary's prepared shared runtime, dom-shim + base.js reaches the load-end
+marker correctly in every run. Three final process runs:
+
+| Policy | Source-to-load-end seconds | Instructions, median | Process peak RSS range |
+| --- | --- | ---: | ---: |
+| Eager reference | 15.470, 15.985, 15.600 | 156.600 G | 746–750 MiB |
+| Tiered, default threshold 1000 | 22.844, 27.792, 26.507 | 197.105 G | 773–807 MiB |
+
+The tiered median is **26.507 seconds**, versus the **2-second** gate. All
+six digests are `object,object,object,undefined`. The current emitter selects
+401 stubs on this input (about 40 KiB of headers/bytecode and a 1,604-byte
+directory). The large top-level/fallback code still goes through Boa,
+lowering, passes and Wasmtime. The lazy bootstrap retains its full native
+tier; `FERROSCRIPT_QUICK_UNITS` selects quick native compilation for ordinary
+units, not that bootstrap. This policy difference is included in the numbers;
+no latency win or isolated emitter slowdown is inferred from the comparison.
+An earlier loaded-host series is retained separately in the receipt.
+
+These process peaks include compiler memory and mapped native code. They do
+not measure a resident-memory reduction from table registers. The separately
+prepared shared runtime grows from **1,469,285 to 1,470,938 Wasm bytes**, and
+from **11,870,128 to 11,883,848 serialized native artifact bytes**. Its native
+`.text` grows **8,192 bytes** (8,294,400 to 8,302,592). This fixed code cost is
+separate from source, live GC data, retained table capacity and cold compiler
+peaks above. The existing program registry remains bounded to 256 programs
+and 64 MiB of convenience-cache weight; live Artifact/Store owners pin their
+own descriptors/source.
+
+**Steady-state instruction gate: passes at threshold 2.** The release probe
+runs the exact Zoo RNG/setup/run/teardown drivers from `perf-gate.py`, warms
+twice before an acknowledged perf FIFO window, then subtracts a separately
+warmed zero-iteration driver. Three fresh processes per policy/driver, median
+instructions, one CPU and an 8-MiB initial heap. All windows assert zero host
+compilations; tiered warmup records 3–24 real compilations per workload. Both
+policies link against the same current shared runtime: eager compiles every
+function, tiered compiles supported functions at threshold 2. This is linked
+unit steady execution, not whole-module execution or cold latency.
+
+| Zoo | Eager instructions | Tiered instructions | Change | Eager / tiered wall score |
+| --- | ---: | ---: | ---: | ---: |
+| RayTrace | 1,836,992,608 | 1,839,732,605 | +0.149% | 3367 / 3108 |
+| Richards | 1,279,654,649 | 1,281,118,018 | +0.114% | 1885 / 1899 |
+| Navier-Stokes | 2,139,108,394 | 2,136,228,476 | −0.135% | 5112 / 5227 |
+| DeltaBlue | 1,574,094,674 | 1,598,722,679 | **+1.565%** | 1909 / 1876 |
+| Splay | 1,763,416,863 | 1,764,076,111 | +0.037% | 5533 / 5167 |
+| Crypto | 1,214,160,259 | 1,214,144,650 | −0.001% | 2274 / 2242 |
+
+Scores are single ordinary CLI Zoo runs in each policy, reported alongside
+rather than substituted for instruction counts. RayTrace and Splay's scores
+fall 7.7% and 6.6% on this host despite the small instruction deltas; the user
+specified the 5% tiered gate on instructions. The earlier un-subtracted guest
+windows and all raw repeats are retained, not used instead of the final
+setup-subtracted counts.
+
+Reproduction uses only the worktree's agent wrapper for builds, with release
+`rustc --release --target-dir ...` passthrough under a host build-slot lock:
+
+```sh
+# Release CLI and example in a private target directory, as in Phase 0.
+# Counter windows exclude runtime preparation, unit/native compilation and warmup.
+python3 bench/tier0/steady.py \
+  --probe target/tier0-candidate/release/examples/tier0_steady \
+  --cli target/tier0-candidate/release/ferroscript --cpu 10 --repetitions 3 \
+  --output target/tier0-steady-net.json
+python3 bench/tier0/e2e.py \
+  --reference target/tier0-reference/release/ferroscript \
+  --candidate target/tier0-candidate/release/ferroscript \
+  --cpu 10 --repetitions 3 --work target/tier0-corrected-e2e
+FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- \
+  tier0::tests::tier0_js_corpus --ignored --nocapture
+# Repeat with FERROSCRIPT_TIER_THRESHOLD=2.
+```
+
+The next checkpoint must emit control flow, objects/arrays and captured Scope
+creation from one whole-script oxc parse, then add interpreter catch tables
+and `arguments`. The giant eager fallback must be addressed before claiming
+the 2-second goal; completing leaf functions alone cannot remove its native
+compile. Full ES5-directory three-threshold conformance and randomized tier
+schedules remain required before declaring phase 1 complete. The current
+checkpoint is deliberately opt-in; phase 1 as a whole is not ready.
+
+The **final ordinary release Zoo merge gate passes** on CPUs 10/11, one score
+repetition, seven compile samples, with the user's stricter 5% score and 15%
+compile-time limits (including 5% for byte-identical outputs). All seven Wasm
+hashes/sizes match the reference exactly. Runtime instruction deltas range
+−0.00034% to +0.00469%; compile instructions grow at most **0.513%**, maximum
+compile CPU growth is **0.477%**, worst score change **−2.013%**, and string
+append scaling is **3.99975**. No gate script or budget was weakened.
+
+Both earlier attempts used three compile samples and the same strict budgets.
+One failed RayTrace score (−6.419%), the next Richards compile CPU (+15.612%).
+Their output hashes are also identical and instruction counts within 0.005%.
+They remain in the receipt; the final quieter-host rerun increases the number
+of compile samples, retains one score repetition, and passes every check.
+The CLI executable itself grows 712,792 bytes (88,824,192 to 89,536,984), with
+468,736 additional host `.text` bytes including the Rust frontend. That is
+separate from the 8-KiB guest runtime `.text` increase and unchanged ordinary
+whole-module Wasm outputs.
+
+This opt-in leaf-function checkpoint is mergeable under the ordinary gate.
+It is **not** completion of phase 1: the cold-load gate is red and the full
+ES5 coverage/conformance gate is incomplete. No default-policy change or
+promotion to a general embedding tier is proposed. The
+[verification receipt](benchmarks/tier0-phase1-2026-11-04.json) includes final
+and intermediate measurements, binary/source identities, all standard Zoo
+scores, the threshold-mode corpus counts and the four shipping sample records.
