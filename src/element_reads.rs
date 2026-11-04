@@ -12,6 +12,7 @@ use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 /// (the key is a proven Number, an f64) or `$get_property_or_array_value`.
 pub(crate) fn split_name(original: &str) -> Option<&'static str> {
     match original {
+        "$fs_call_scalar" => Some(crate::numeric_returns::CALL),
         "$fs_get_numeric_index" => Some("$fs_element_split_index"),
         "$get_property_or_array_value" => Some("$fs_element_split_key"),
         // A call-site intrinsic's split variant (src/intrinsics.rs).

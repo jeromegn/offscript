@@ -273,7 +273,7 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usiz
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
-                facts.scalar_calls |= matches!(w, W::Call(_)) && name == "$fs_call_scalar";
+                facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
                 } else if imported.contains(name) {
@@ -632,6 +632,7 @@ fn binding_name(local: &str) -> Option<i32> {
 
 const DIRECT_CALLEE: &str = "$fs_direct_callee";
 const DIRECT_RESULT: &str = "$fs_direct_result";
+const DIRECT_NUMBER: &str = "$fs_direct_number";
 
 /// Call a marked function directly where the callee is read through a name
 /// that only one marked function has (a function declaration, mostly): the
@@ -659,6 +660,11 @@ fn direct_calls(
     if targets.is_empty() {
         return 0;
     }
+    let numeric: BTreeSet<String> = if module.get_function(crate::numeric_returns::CALL).is_some() {
+        targets.values().filter(|(_, scalar)| crate::numeric_returns::available(module, scalar))
+            .map(|(_, scalar)| scalar.clone()).collect()
+    } else { BTreeSet::new() };
+    let mut numeric_used = BTreeSet::new();
     let names: Vec<String> = scalar_functions
         .iter()
         .filter(|name| !module.is_frozen(name))
@@ -695,7 +701,7 @@ fn direct_calls(
                         _ => callees.remove(local),
                     };
                 }
-                W::Call(call) if call == "$fs_call_scalar" && !callees.is_empty() => {
+                W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL) && !callees.is_empty() => {
                     let arguments = rewriter.argument_slices(&instruction);
                     let target = match arguments.as_slice() {
                         [func, this, rest @ ..]
@@ -709,9 +715,11 @@ fn direct_calls(
                         }
                         _ => None,
                     };
-                    if let Some((code, scalar)) = target {
+                    let split = call == crate::numeric_returns::CALL;
+                    if let Some((code, scalar)) = target.filter(|(_, scalar)| !split || numeric.contains(scalar)) {
                         let mut generic: Vec<W> = arguments.iter().flat_map(|operand| operand.iter().cloned()).collect();
                         generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
+                        if split { generic.push(W::local_set(DIRECT_NUMBER)); }
                         let mut direct = vec![
                             W::local_get(DIRECT_CALLEE),
                             W::struct_get("$Function", "$scope"),
@@ -719,7 +727,16 @@ fn direct_calls(
                         ];
                         // The operands after the callee and the receiver.
                         direct.extend(arguments[2..].iter().flat_map(|operand| operand.iter().cloned()));
-                        direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+                        if split {
+                            numeric_used.insert(scalar.clone());
+                            direct.extend([
+                                W::call(format!("${}", crate::numeric_returns::body_name(scalar))),
+                                W::call(crate::numeric_returns::SPLIT),
+                                W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
+                            ]);
+                        } else {
+                            direct.extend([W::call(format!("${scalar}")), W::local_set(DIRECT_RESULT)]);
+                        }
                         let mut code_list = arguments[0].to_vec();
                         code_list.extend([
                             if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
@@ -727,8 +744,9 @@ fn direct_calls(
                             W::local_tee(DIRECT_CALLEE),
                             W::ref_test(tarnik_ast::WasmType::NullRef),
                             W::r#if(generic, Some(direct)),
-                            W::local_get(DIRECT_RESULT),
                         ]);
+                        if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
+                        code_list.push(W::local_get(DIRECT_RESULT));
                         rewriter.replace_call_with_arguments(&instruction, code_list);
                         sites += 1;
                         return None;
@@ -742,9 +760,11 @@ fn direct_calls(
             let function = module.get_function_mut(&name).unwrap();
             function.add_local_exact(DIRECT_CALLEE, tarnik_ast::WasmType::ref_null("$Function"));
             function.add_local_exact(DIRECT_RESULT, tarnik_ast::WasmType::Anyref);
+            function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
             total += sites;
         }
     }
+    crate::numeric_returns::lower(module, &numeric_used);
     total
 }
 

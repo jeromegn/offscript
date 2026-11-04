@@ -102,6 +102,7 @@ pub(crate) fn install_stub(module: &mut WatModule) {
     ]);
     function.set_body(body);
     module.add_function(function);
+    crate::numeric_returns::install(module);
 }
 
 /// Prove every use of the argument parameter is a recognized read. Writes,

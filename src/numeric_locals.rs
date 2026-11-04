@@ -930,7 +930,9 @@ impl Pass<'_> {
                 && matches!(groups[args[0].producer].as_slice(), [W::F64Const(_)]);
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
-                || jawsm::intrinsics::split_name(name).is_some());
+                || jawsm::intrinsics::split_name(name).is_some()
+                || (name == "$fs_call_scalar" && args[0].callee.is_some()
+                    && self.calls.get(crate::numeric_returns::CALL).is_some()));
             match w {
                 W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
                     known_true = true;
@@ -1442,7 +1444,7 @@ impl Pass<'_> {
             }
             // Only typed callers need to know which name a callee came from.
             let callee = match w {
-                _ if !self.typed_calls => None,
+                _ if !self.typed_calls && self.calls.get(crate::numeric_returns::CALL).is_none() => None,
                 W::Call(name) if matches!(name.as_str(), "$get_variable" | "$fs_get_call_property") => {
                     match groups[args[1].producer].as_slice() {
                         [W::I32Const(id)] => Some(*id),
@@ -2816,7 +2818,7 @@ fn tag_fields() -> Vec<tarnik_ast::StructField> {
 
 /// Install the number tag and the tagged-pair helpers. Returns false when
 /// the tag's type would not be unique, which disables typed calls.
-fn install_tagged_helpers(module: &mut WatModule) -> bool {
+pub(crate) fn install_tagged_helpers(module: &mut WatModule) -> bool {
     if module.get_function(TAG_VALUE.trim_start_matches('$')).is_some() {
         return true;
     }
