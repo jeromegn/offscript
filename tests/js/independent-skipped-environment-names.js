@@ -1,5 +1,5 @@
-// The possible eval keeps global names on the general scope lookup path.
-if (false) eval('');
+// A same-named binding elsewhere keeps this name on general scope lookup.
+function independentGlobalShadow(independentSkippedGlobal) { return independentSkippedGlobal; }
 var independentSkippedGlobal = 61;
 function independentSkippedRead() {
     let independentCapturedLexical = 1;
