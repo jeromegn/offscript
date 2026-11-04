@@ -1822,7 +1822,12 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     };
                     start.map(|mut code| {
                         stats.skipped_reads += 1;
-                        code.push(W::i32_const(id.unwrap()));
+                        // Moving the lookup past known environments changes
+                        // only its scope. Preserve a unit's symbolic name
+                        // operand so the linker can still bind its address.
+                        let name = rewriter.output().last().expect("binding name operand");
+                        debug_assert_eq!(name.i32_identity(), id);
+                        code.push(name.clone());
                         code.push(instruction.clone());
                         code
                     })

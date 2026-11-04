@@ -99,7 +99,11 @@ impl<'a> HoistingTransformer<'a> {
                         for declaration in variables.chunks(5) {
                             assert_eq!(declaration.len(), 5, "unexpected hoisted var shape");
                             assert_eq!(declaration[0], WatInstruction::local_get("$scope"));
-                            assert!(matches!(declaration[1], WatInstruction::I32Const(_)));
+                            // Independent units carry canonical-name addresses
+                            // as immutable imports. Keep that symbolic operand:
+                            // its identity is for analysis, its address is bound
+                            // only when this unit links into a realm.
+                            assert!(declaration[1].i32_identity().is_some());
                             body_vars.extend([
                                 declaration[0].clone(), declaration[1].clone(),
                                 WatInstruction::call("$fs_declare_body_var"),
@@ -125,7 +129,7 @@ fn partition_declarations(declarations: Vec<InstructionsList>) -> (InstructionsL
     let mut functions = Vec::new();
     for declaration in declarations {
         if declaration[declaration.len() - 2] == WatInstruction::I32Const(4) {
-            if let WatInstruction::I32Const(id) = declaration[1] {
+            if let Some(id) = declaration[1].i32_identity() {
                 if !seen.insert(id) { continue; }
             }
             variables.extend(declaration);

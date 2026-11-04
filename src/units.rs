@@ -929,7 +929,7 @@ fn compile_unit(
     // that version placed.
     if crate::layout::active() && lazy.is_none() {
         let table_base = manifest.tables.get("$fs_js_code_table").map_or(0, |table| table.functions.len());
-        if let Some(hints) = crate::layout::begin_unit(&manifest.id, option_bits(runtime.options), table_base, manifest.data_end as usize) {
+        if let Some(hints) = crate::layout::begin_unit(&manifest.id, option_bits(runtime.options), table_base, manifest.data_end as usize, &scripts, sources) {
             translator.module.data_hints = Some(hints.strings);
             translator.module.raw_hints = Some(hints.raw);
             translator.module.data_offset = translator.module.data_offset.max(hints.start);
@@ -5285,7 +5285,10 @@ print([lib.add(2, 3), lib.maker().map(function (f) { return f(3); }).join(""), l
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
             let mut previous: Option<crate::layout::LayoutRecord> = None;
             let mut records = Vec::new();
-            for source in [first, second, first] {
+            // Cyclic property renames, also used by literal strings and
+            // reflection, must only permute placement, never meaning.
+            let renamed = second.replace("keyAa", "TEMP_KEY").replace("keyBb", "keyAa").replace("TEMP_KEY", "keyBb");
+            for source in [first, second, renamed.as_str(), first] {
                 crate::script_sources::register_unhashed(source);
                 let (unit, record) = on_compiler_thread(|| {
                     let runtime = runtime(Variant::Script, options)?;
@@ -5306,6 +5309,13 @@ print([lib.add(2, 3), lib.maker().map(function (f) { return f(3); }).join(""), l
             let (one, two) = (descriptors(&records[0]), descriptors(&records[1]));
             let kept = one.iter().filter(|(key, address)| two.get(*key) == Some(*address)).count();
             assert!(kept >= 3, "{kept} of {} descriptors kept their addresses ({options:?})", one.len());
+            let address = |record: &crate::layout::LayoutRecord, name: &str| {
+                let bytes: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                let key = tarnik_ast::data_hint_key(&bytes);
+                record.strings.iter().find(|(k, _)| *k == key).unwrap().1
+            };
+            assert_eq!(address(&records[1], "keyAa"), address(&records[2], "keyBb"), "a cyclic rename follows its predecessor");
+            assert_eq!(address(&records[1], "keyBb"), address(&records[2], "keyAa"));
             // A page of two scripts, the first updated.
             let mut previous: Option<crate::layout::LayoutRecord> = None;
             for library in [first, second] {

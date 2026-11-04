@@ -274,8 +274,9 @@ code (0.26-0.39 s); peak memory moved from 834 to 850 MiB.
   would hold them.
 - **Keep layout records.** Call `browser::page::compile_eager_layout`
   (or `units::compile_script_layout`) with the record of the previous
-  version of the page's scripts, and store the new record (about 2 MB
-  for `base.js`, postcard) next to the cached unit. A record only helps the
+  version of the page's scripts, and store the new record (version 2 was
+  about 2 MB for `base.js`, postcard; version 3 sizes are below) next to the
+  cached unit. A record only helps the
   next version of the same scripts; YouTube's player URL contains its
   version (`/s/player/<id>/...`), so the key should be the page or the
   script URL without such a segment (or the record of the most similar
@@ -285,15 +286,11 @@ code (0.26-0.39 s); peak memory moved from 834 to 850 MiB.
 
 ## What is left
 
-- **Following renames.** For YouTube, 54-66% of the code differs only in
-  renamed properties and globals, which compile to different name
-  addresses. A record could also keep, for each function, the names it
-  referenced in order; the next version would then match functions by their
-  code with names abstracted, infer the renaming (Closure renames
-  consistently), and place each renamed name at its predecessor's address
-  (names are unit data, so any permutation is valid). That would make about
-  85% of the player's functions reusable (the "+ every `i32.const`" column),
-  at the cost of a JavaScript-level function matcher in the compiler.
+- **Following renames.** Implemented by the next lane below. The estimate
+  of about 85% reuse from abstracting every integer was an upper bound;
+  real naming-domain conflicts and numbering differences leave a gap. See
+  [Following renames](#following-renames-lane-rename-reuse) for the measured
+  results and remaining costs.
 - **Floors.** Even with every function hit, Wasmtime still translates each
   function to CLIF to compute its key: the quick tier's 11-12 CPU-seconds for
   `base.js` go down to 3.5-4.6, not to zero. Skipping translation would need a
@@ -325,3 +322,249 @@ unchanged (whole modules are byte-identical; only units change). The first
 run failed only `navier-stokes.score` (-36%, with deltablue +36% and richards
 +27% in the same run: the host's noise); the rerun passed every metric
 (scores -5.5% to +0.6%).
+
+## Following renames (lane: rename-reuse)
+
+Based on `bf13b73b` (including compile-reuse's layout records). All changes are
+behind the existing layout-record APIs; ordinary compilation does not collect
+fingerprints or consult rename maps. The runtime and compiler IR name
+representations are unchanged.
+
+### Inference and placement
+
+Version 3 records add a dictionary of source name spellings and per-function
+own-body fingerprints. The real parser supplies function-body spans; immediate
+nested bodies become placeholders. A small heuristic tokenizer keeps literals
+exact and numbers identifier occurrences in first-use order, separating
+properties from variables. It is deliberately not another JavaScript parser:
+unusual syntax can lose matches or suggest an unhelpful permutation, while
+code generation still uses the fully parsed new source. Only structural hashes
+unique in both versions vote. Each distinct referenced name gets one vote per
+matched function. Property and variable votes compete in the single runtime
+name-address namespace; descending vote count and dictionary order choose a
+deterministic injective assignment. If fewer than 5% of the property votes
+change spelling, the compiler keeps exact-name hints: scope-local variable
+renames are insufficient evidence for a bundle-wide permutation. This avoids
+moving the stable names of bundles such as Vue and React DOM. Inputs with no
+property votes can still infer identifier-only permutations. No hash-table
+iteration order affects the result.
+
+A renamed name can occupy its predecessor's allocation when its UTF-16 bytes
+fit there. All claimed addresses are removed from exact-byte hints before the
+new hints are installed, so cycles work independently of first-use order.
+Non-fitting names, unknown names and names whose old allocation was runtime
+rather than unit data keep the general placement path. Every allocated address
+is still used once. The new bytes, their actual lengths, literal values,
+reflection metadata and function source descriptors always come from the new
+script. A wrong inference only chooses a different valid layout.
+
+Function layout matching now reserves exact post-pass code matches first, then
+pairs remaining functions by their Wasm instruction shape with `i32.const`
+values abstracted, in order. This preserves code-table entries, declared-function positions,
+property-site blocks and source descriptors when a remaining name or numbering
+difference would otherwise move all of those too. Exact and shape hashes share
+one instruction traversal, local/label maps and formatting buffer. The record
+keeps exact identities separately from persistent layout identities, so a
+shape match cannot masquerade as unchanged code on the next compile. Changed
+constants and ambiguous shape groups can share layout choices; no body or
+optimization result is taken from the predecessor.
+
+### Work and retention
+
+Fingerprint collection visits the already parsed AST once, sorts body spans,
+then scans each body's own bytes once. Immediate-child lists avoid quadratic
+rescanning of deeply nested functions. Sparse UTF-8 corrections translate
+parser positions without an eight-byte entry for every ASCII character in a
+minified Unicode-containing bundle. The name dictionary borrows source slices
+during collection and copies each retained spelling once. Span collection
+stops at its function limit; UTF-16 hint hashing shares one scratch buffer
+rather than allocating two byte vectors per accepted name pair. The inference uses
+bounded maps over fingerprints and references, sorts the candidate edges once,
+and releases the previous evidence after placement. No process-global cache,
+previous source buffer, parsed AST or guest root is retained.
+
+Limits per record: 65,536 names, 2 MiB of spelling bytes, 65,536 fingerprints,
+1,048,576 references, 4,096 distinct references per fingerprint, and 16 MiB of
+source scanned across the page. Limits only reduce evidence; compilation and
+the old exact-hint fallback continue. The other record fields scale with the
+compiled unit, as before. Hosts still bound serialized-record size and age.
+Version 2 records are ignored on decode rather than failing a compile.
+
+### Reproducing the measurements
+
+`scripts/rename-reuse-probe.py --base BASE --candidate CANDIDATE --probe PROBE
+--out DIRECTORY` uses the sources listed above. It warms each CLI's runtime
+cache, records fresh predecessor layouts, and independently follows them for
+all five consecutive YouTube pairs, `0229cd64` → `4a1e575f` (16 days), Vue and
+React DOM. It retains every unit, record, compile log, `perf stat` instruction
+count, CPU/peak-memory measurement and a `compiles.json` in the output directory.
+It does not build or fetch anything. `--kinds candidate` reruns just the
+candidate while preserving base measurements and units in an existing output
+directory.
+
+`unit_reuse_probe reuse OLD NEW` is a streaming comparison of exact Wasm bodies
+and bodies with direct calls to defined functions abstracted (their targets are
+relocations in Wasmtime's key). Other immediates and function signatures remain
+exact. This is conservative about module type indices and is separate from
+actual native-cache hits. `cache --quick --bowser` uses the quick tier, fuel,
+epoch interruption, no inlining and Bowser's heap/stack settings. The same probe
+and a fresh in-memory cache per pair measure base and candidate units. Cold
+compiles can hit duplicate bodies within the first unit too; cache percentages
+below count all functions/trampolines, as in the earlier lane's tables.
+
+### Release-pair results
+
+Measured 2026-11-03/04, release builds of base `bf13b73b` and candidate `8b11259b`,
+Ryzen 9 7950X, shared host. Base was archived inside this worktree and built
+with `scripts/cargo.sh build --release`, with separate `target/release-base`
+and `target/release-candidate` directories; no other checkout was modified.
+The matrix ran on CPUs 14,15, with 8 Rayon threads, warmed runtime caches and
+independent fresh predecessor layouts. All ten fresh recorded units are
+byte-identical between base and candidate; only following a record changes
+the emitted unit.
+
+All entries below are percentages, base → candidate. Exact and call-normalized
+columns count defined Wasm functions (including compiler helpers); the byte
+column weights the call-normalized matches by body size. Actual cache hits
+include Wasmtime trampolines too.
+
+| Pair | Exact Wasm functions | + defined-call relocations | Body bytes at that level | Native cache hits |
+| --- | ---: | ---: | ---: | ---: |
+| `57bae81f` → `0229cd64` | 17.6 → 27.1 | 30.3 → 41.9 | 6.3 → 8.4 | 31.2 → 42.6 |
+| `0229cd64` → `cbcfbf2f` | 17.8 → 30.8 | 37.5 → 53.3 | 9.5 → 12.4 | 38.2 → 53.8 |
+| `cbcfbf2f` → `11a45ffb` | 20.9 → 35.0 | 38.6 → 56.8 | 10.9 → 15.7 | 40.8 → 58.9 |
+| `11a45ffb` → `ef321720` | 24.6 → 37.8 | 48.8 → 64.2 | 15.3 → 19.0 | 50.8 → 66.1 |
+| `ef321720` → `4a1e575f` | 27.5 → 39.0 | 59.0 → 72.8 | 21.2 → 25.4 | 59.5 → 73.3 |
+| `0229cd64` → `4a1e575f` | 16.8 → 28.9 | 29.0 → 43.9 | 6.7 → 9.4 | 31.5 → 46.5 |
+| `vue-old` → `vue-new` | 48.4 → 51.2 | 88.9 → 92.0 | 70.2 → 71.0 | 25.0 → 25.1 |
+| `react-old` → `react-new` | 40.1 → 55.7 | 40.9 → 56.1 | 14.0 → 15.8 | 55.4 → 69.7 |
+
+The four updates separated by at most six days hit **53.8–73.3%**, versus
+38.2–59.5% before. The 17-day first pair and 16-day direct pair remain below
+half. The earlier 85% estimate is not achieved: it abstracted *all* integer
+immediates, whereas some name permutations conflict, some names belong to the
+fixed runtime, changed name lengths do not always fit, and post-pass numbering
+can still differ. Most reused functions are small; even the closest pair
+reuses only 25.4% of body bytes at the call-normalized level.
+
+Vue's 92% body-function match does not mean 92% native hits: its padded
+function imports grow from 256 to 384 between these releases, moving
+Wasmtime's context offsets. This predates rename inference. Keeping exact
+name hints in bundles with mostly stable properties avoids the initial Vue
+regression; final Vue and React DOM cache rates both improve.
+
+### Compiler and storage costs
+
+Compile instruction counts are primary; CPU and wall times varied sharply with
+host load. Instructions below are billions, record sizes decimal MB, and
+compiler peaks MiB (`wait4` maximum RSS, including temporary copies and retained
+allocator capacity). Unit growth compares with the base's following unit /
+with a fresh candidate unit of the same new source.
+
+| Pair | Compile instructions, base → candidate | New record MB | Unit growth: base-follow / fresh | Compiler peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| `57bae81f` → `0229cd64` | 66.27 → 66.92 (+0.98%) | 3.084 | +1.75% / +2.64% | 931 → 928 |
+| `0229cd64` → `cbcfbf2f` | 66.69 → 67.09 (+0.60%) | 3.089 | +1.43% / +2.19% | 909 → 945 |
+| `cbcfbf2f` → `11a45ffb` | 67.34 → 67.98 (+0.94%) | 3.119 | +0.79% / +1.87% | 961 → 941 |
+| `11a45ffb` → `ef321720` | 67.59 → 68.05 (+0.68%) | 3.124 | +0.54% / +1.88% | 916 → 906 |
+| `ef321720` → `4a1e575f` | 67.40 → 68.15 (+1.11%) | 3.126 | +0.29% / +1.87% | 937 → 877 |
+| `0229cd64` → `4a1e575f` | 67.40 → 68.16 (+1.13%) | 3.130 | +1.54% / +2.23% | 939 → 912 |
+| `vue-old` → `vue-new` | 3.87 → 3.92 (+1.42%) | 0.227 | -0.10% / +1.43% | 137 → 138 |
+| `react-old` → `react-new` | 2.34 → 2.36 (+1.21%) | 0.142 | -0.10% / +2.14% | 101 → 98 |
+
+Recording a fresh layout costs 0.5–0.8% more compile instructions for
+YouTube and 1.2–1.9% for the smaller bundles in this series; following adds 0.6–1.1% for YouTube (about 0.4–0.8 G instructions),
+1.2–1.4% for the smaller bundles. Fingerprint collection took 44–242 ms wall
+and inference 7–34 ms in the sampled YouTube logs; timings include host
+contention. Whole compile CPU was roughly 12–15 s for YouTube in the final
+matrix. Per-function normalization maps, anchor/identity maps and serialization
+still allocate; all are compilation-scoped, and the extra shape hash shares
+existing traversal work. No front-end results or semantic analyses are cached.
+
+YouTube records grow from about 2.0 MB encoded to 3.05–3.13 MB. These are
+serialized sizes, not decoded resident sizes; vectors, strings, maps and
+serialization buffers coexist during a compile. The measured compiler peaks
+above count that work. Their run-to-run spread exceeds most differences, so
+this is not evidence of a resident-memory reduction. The runtime/code carried
+by ordinary whole modules is unchanged: the minimal Zoo output remains
+965,300 bytes, and all seven gate outputs have identical byte sizes.
+
+Address-space retention is distinct from serialized size: fresh YouTube
+layouts occupy 4.20–4.27 MiB of unit data arena; following these predecessors
+occupies 6.10–7.05 MiB, with 29.9–40.4% holes. The base's following layouts span
+7.32–7.64 MiB, so the new placement reduces that retained span by
+0.5–1.3 MiB. These are linear-memory address spans, not a measurement of every
+hole page's physical residency. Existing 50% waste limits restart the next
+layout when necessary; this matrix uses independent predecessor records and
+does not measure a long cumulative record chain. Following Vue spans 0.24 MiB
+versus 0.18 MiB fresh; React DOM 0.21 versus 0.15 MiB.
+
+### Quick-tier native CPU
+
+To reduce the matrix's timing noise, base and candidate were remeasured
+alternately on CPUs 12–15,28–31 (four physical cores with SMT), with eight
+Rayon threads and a new in-memory incremental store per pair. The table uses
+medians of three repetitions; the uncertain October-30, 16-day and Vue pairs
+were repeated nine times. Every repeated hit count is identical. CPU is process
+CPU summed across workers; wall time is reported only. The ratio divides the
+new unit's native CPU by the same run's cold predecessor CPU; those cold units
+are byte-identical for base and candidate.
+
+| Pair | Repetitions | Native CPU seconds, base → candidate | CPU / cold CPU | Wall seconds, base → candidate |
+| --- | ---: | ---: | ---: | ---: |
+| `57bae81f` → `0229cd64` | 3 | 21.263 → 20.613 | 0.978 → 0.947 | 4.723 → 3.964 |
+| `0229cd64` → `cbcfbf2f` | 3 | 20.420 → 20.108 | 0.924 → 0.872 | 4.073 → 4.824 |
+| `cbcfbf2f` → `11a45ffb` | 3 | 20.611 → 19.729 | 0.926 → 0.865 | 4.737 → 4.454 |
+| `11a45ffb` → `ef321720` | 9 | 18.435 → 17.789 | 0.879 → 0.833 | 3.391 → 3.608 |
+| `ef321720` → `4a1e575f` | 3 | 18.692 → 17.517 | 0.838 → 0.800 | 4.828 → 4.362 |
+| `0229cd64` → `4a1e575f` | 9 | 19.967 → 19.818 | 0.950 → 0.938 | 4.008 → 4.097 |
+| `vue-old` → `vue-new` | 9 | 1.561 → 1.548 | 0.887 → 0.870 | 0.327 → 0.285 |
+| `react-old` → `react-new` | 3 | 0.872 → 0.864 | 0.839 → 0.802 | 0.313 → 0.269 |
+
+The five consecutive YouTube pairs save 0.3–1.2 native CPU-seconds by these
+medians (about 1.5–6.3%), while our own compile adds roughly 1% of its
+12–15 CPU-seconds. The 16-day pair saves only 0.15 native CPU-seconds, close
+to the estimated extra compiler work; a net CPU saving there is not established.
+Vue and React DOM changes are small enough to be within timing noise. This is
+not an 85%-hit or multi-fold speedup: translation to CLIF still runs on hits,
+and the newly reused functions are mostly small. The three-run CPU ranges for
+`cbcfbf2f` → `11a45ffb`, for example, overlap: base 19.1–20.7 s and candidate
+17.7–21.1 s. Raw measurements, including every cold compile and range, are in
+`target/rename-measure/releases/repeat-*.log` and `native-summary.json`; the
+matrix's compilation CPU, wall, instructions and peaks are in `compiles.json`.
+
+### Validation and remaining work
+
+At `8b11259b`, after merging `test262/trunk` (already at `bf13b73b`): the full
+requested `FERROSCRIPT_JS_VARIANTS=default,unoptimized` command passes, including
+267 library tests (14 ignored), 570 JavaScript cases, 20 module tests, 5 buffer
+checks, 12 CLI tests, 4 benchmark tests, 6 retained checks and 9 pipeline tests.
+Both stratified Test262 samples pass 559/559 variants. The shipping sample is
+recorded with `scripts/test262-progress.py record`; no shared ledgers or gates
+were edited. `scripts/agents.py check --path .` passes.
+
+The requested release Zoo gate on CPUs 16,17 with one repetition passes. Earlier
+runs failed only noisy wall metrics (`crypto.score`, then
+`minimal.compile_seconds`); final runtime instruction changes are below 0.02%,
+compile instructions decrease about 0.1–0.2%, and output sizes are unchanged.
+The final test jobs were kept off CPUs 0,1,16,17 (including SMT siblings).
+
+The 85% estimate and majority reuse on the two longer gaps remain unfinished.
+A shared name-address namespace cannot represent every independently renamed
+minifier domain: on the closest pair, unique matching source bodies voted
+`O` → `O` 387 times and `Q` → `O` 151 times. Both new spellings need one
+canonical key, so both predecessor addresses cannot be preserved by an
+injective placement. Runtime-owned names cannot be permuted at all. Some
+remaining numbering changes and ambiguous body groups also lose matches.
+
+A broader solution would give name references relocations or an indirection
+whose slots can survive such aliases, and address import/type bucket cliffs
+such as Vue's. That crosses the IR/runtime representation boundary and needs
+runtime instruction and memory measurements; this lane leaves it to work
+coordinated with interned-names. It does not add a per-function front-end cache,
+change Bowser, increase its cache capacity, or claim 85% reuse. A host still
+needs the record contract in `docs/host-contract.md` and a byte-bounded native
+cache with enough entries; the measured two-version stores hold roughly
+180–200 MB of keys and serialized values for YouTube with fuel and epoch
+interruption enabled. That payload count excludes the probe's hash-map and
+allocator overhead and Wasmtime's live compilation/module state.

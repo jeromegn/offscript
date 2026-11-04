@@ -115,6 +115,9 @@ pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
 }
 
 #[cfg(test)]
+mod independent_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn weak_record_quota_includes_live_and_undrained_records() {
