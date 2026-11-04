@@ -94,6 +94,7 @@ enum Op {
     Instanceof,
     WriteLocal,
     TailCall,
+    Construct,
 }
 
 pub(crate) struct Body {
@@ -618,6 +619,27 @@ impl<'a> Emitter<'a, '_> {
                 self.op(Op::Call);
                 self.word(callee);
                 self.word(receiver);
+                self.word(first);
+                self.body.code.push(c.arguments.len() as u8);
+            }
+            Expression::NewExpression(c) if c.arguments.len() <= 255 => {
+                let callee = self.temp()?;
+                self.expr(&c.callee)?;
+                self.reg_op(Op::Store, callee);
+                let first = self.next;
+                for _ in &c.arguments { self.temp()?; }
+                for (index, argument) in c.arguments.iter().enumerate() {
+                    let Some(argument) = argument.as_expression() else {
+                        return self.unsupported("argument spread");
+                    };
+                    self.expr(argument)?;
+                    self.reg_op(Op::Store, first + index as u16);
+                }
+                // Same compact argument-vector operands as Call; no receiver
+                // is read. The runtime validates the constructor after args.
+                self.op(Op::Construct);
+                self.word(callee);
+                self.word(0);
                 self.word(first);
                 self.body.code.push(c.arguments.len() as u8);
             }

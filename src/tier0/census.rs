@@ -51,7 +51,6 @@ impl<'a> Visit<'a> for Scan {
         match node {
             Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => self.block("closure creation"),
             Expression::ClassExpression(_) => self.block("class"),
-            Expression::NewExpression(_) => self.block("construction"),
             Expression::RegExpLiteral(_) => self.block("regexp"),
             Expression::TemplateLiteral(_) | Expression::TaggedTemplateExpression(_) => self.block("template"),
             Expression::AwaitExpression(_) | Expression::YieldExpression(_) => self.block("suspension"),
@@ -72,6 +71,7 @@ impl<'a> Visit<'a> for Scan {
             Expression::CallExpression(c) => {
                 if c.arguments.len() > 255 { self.block("call arity"); }
             }
+            Expression::NewExpression(c) if c.arguments.len() > 255 => self.block("call arity"),
             Expression::Identifier(id) if id.name == "eval" => self.block("eval"),
             _ => {}
         }

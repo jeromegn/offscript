@@ -1294,28 +1294,28 @@ padding and trampolines; the serialized module is 49,545,824 bytes.
 
 | Blocker | Functions affected | Wasm bytes affected | Machine bytes affected | Single-feature functions / Wasm bytes |
 | --- | ---: | ---: | ---: | ---: |
-| construction | 2,026 | 4,138,838 | 16,182,214 | 511 / 347,268 |
-| lexical binding | 1,486 | 3,421,458 | 14,734,245 | 247 / 175,719 |
-| optional chain | 1,212 | 3,072,946 | 11,748,797 | 416 / 235,576 |
-| closure creation | 1,602 | 2,862,005 | 11,514,095 | 622 / 224,447 |
+| construction | 2,026 | 4,138,838 | 16,182,214 | 454 / 311,108 |
+| lexical binding | 1,486 | 3,421,458 | 14,734,245 | 246 / 175,468 |
+| optional chain | 1,212 | 3,072,946 | 11,748,797 | 413 / 234,244 |
+| closure creation | 1,602 | 2,862,005 | 11,514,095 | 604 / 215,913 |
 | for-of | 638 | 2,127,122 | 8,622,456 | 6 / 7,942 |
 | template | 556 | 2,084,116 | 8,523,287 | 128 / 67,840 |
-| try/catch/finally | 366 | 1,870,713 | 8,285,336 | 65 / 29,610 |
+| try/catch/finally | 366 | 1,870,713 | 8,285,336 | 63 / 28,738 |
 | spread | 274 | 1,546,355 | 5,952,505 | 24 / 18,037 |
-| nullish coalescing | 230 | 1,479,958 | 5,373,277 | 31 / 11,975 |
-| destructuring | 145 | 1,448,308 | 5,335,753 | 11 / 5,377 |
+| nullish coalescing | 230 | 1,479,958 | 5,373,277 | 30 / 10,699 |
+| destructuring | 145 | 1,448,308 | 5,335,753 | 10 / 4,984 |
 | labelled branch | 116 | 1,399,594 | 5,097,078 | 7 / 7,925 |
 | suspension | 185 | 787,476 | 4,898,061 | 45 / 65,484 |
 | regexp | 122 | 1,185,043 | 4,137,011 | 39 / 17,793 |
-| super | 1,114 | 1,178,129 | 3,958,579 | 562 / 190,105 |
+| super | 1,114 | 1,178,129 | 3,958,579 | 311 / 60,981 |
+| class constructor context | 1,095 | 1,122,275 | 3,758,082 | 290 / 56,057 |
 | object method/accessor | 13 | 1,025,008 | 3,450,177 | 0 / 0 |
 | class | 2 | 1,008,980 | 3,392,657 | 1 / 150 |
 | binding register limit | 1 | 1,008,830 | 3,392,006 | 0 / 0 |
 | arrow | 2,802 | 691,851 | 2,881,013 | 2,021 / 244,280 |
-| parameter initializer | 617 | 640,130 | 2,529,643 | 254 / 83,285 |
+| parameter initializer | 617 | 640,130 | 2,529,643 | 231 / 76,271 |
 | delete | 84 | 132,726 | 592,649 | 20 / 6,448 |
 | for-in | 83 | 105,080 | 504,238 | 3 / 3,472 |
-| selection context | 290 | 56,057 | 165,976 | 290 / 56,057 |
 | rest parameter | 66 | 31,342 | 157,996 | 4 / 795 |
 | destructured parameter | 33 | 39,158 | 153,947 | 1 / 763 |
 | binary operator | 13 | 12,009 | 48,145 | 5 / 1,134 |
@@ -1369,3 +1369,33 @@ healing at threshold 2. All 300 library tests and the new fixture at inf/2 pass.
 This is storage groundwork: interpreted factories and stable captured layouts
 across those factories are still pending, and the outer IIFE stays eager for
 its remaining joint syntax bundle. It does not increase base.js coverage.
+
+The storage step’s three cold tiered runs are **28.310, 32.487, 32.921 s**:
+median **32.487 s / 172.584 G instructions**, versus eager **22.574 s /
+156.825 G** in that series. Coverage remains **6,792 initial interpreted /
+8,659 initial eager**, plus one 614-byte hot batch: **8,660 / 15,451 base
+functions compiled by load end**, **7,451,090 complete-unit Wasm code bytes**.
+The root is still eager. The previous 25.086 s baseline was recorded on a
+different host-load interval; instruction work remains essentially unchanged.
+
+Construction is the next coverage piece. Bytecode evaluates the callee and all
+arguments in order, then uses the native runtime’s constructibility check,
+prototype lookup, bound target handling and constructor metadata. Proxy and
+derived constructors allocate their own receiver. Ordinary constructors retain
+constructor-result semantics. It allocates one exact-size JSArgs vector, not
+an intermediate JS array or observable Reflect arguments-list wrapper, and
+clears the temporary vector root immediately after the call. Unsupported
+spread and excessive argument counts retain fallback. Tests cover five-argument
+calls, bound/Proxy/derived/intrinsic constructors, native new.target, primitive
+and object returns, argument ordering, healing and exceptions in both
+directions. The fixture passes both variants at inf (**200 interpreted entries,
+zero compilations**) and at 2 (**26 entries, 26 compilations**).
+
+Accounting for class-constructor translation context refines the first gross
+construction estimate: **454** ordinary functions have construction as their
+only blocker (**311,108 Wasm / 1,051,368 machine bytes**); another 57 also need
+class-constructor metadata support. Class constructor bodies cannot be treated
+as ordinary functions just because their body expressions are supported. The
+weighted table includes that explicit context dependency. Measurements and the
+complete gate reruns below determine actual release rather than assuming the
+gross opportunity equals the final unit delta.

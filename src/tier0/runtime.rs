@@ -153,6 +153,26 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         get(1),
         get(3)
     );
+    // Mirror native uncached construction without materializing a JS array or
+    // going through Reflect.construct's observable arguments-list conversion.
+    // Proxies/derived constructors allocate their own receiver. Bound targets
+    // and intrinsic constructors retain the runtime's existing metadata path.
+    crate::ecmascript::raw(module, "fs_tier0_construct",
+        &[("$value", T::Anyref), ("$arguments", T::r#ref("$JSArgs"))], Some(T::Anyref),
+        &[("$constructor", T::r#ref("$Function")), ("$defer", T::I32),
+          ("$instance", T::ref_null("$Object")), ("$prototype", T::Anyref), ("$result", T::Anyref)],
+        "local.get $value call $fs_require_constructor local.tee $constructor
+         call $fs_should_defer_receiver_allocation local.set $defer
+         local.get $defer i32.eqz if
+           local.get $constructor call $fs_constructor_prototype local.set $prototype
+           call $create_object local.tee $instance ref.as_non_null local.get $prototype call $initialize_instance_prototype
+         end
+         local.get $constructor local.get $instance local.get $arguments
+         local.get $constructor call $fs_create_constructor_metadata call $call_function local.set $result
+         local.get $defer i32.eqz if
+           local.get $result local.get $instance ref.as_non_null call $constructor_result local.set $result
+         end
+         local.get $result");
     handlers[12] = if scalar {
         format!(
             "local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u if {scalar_call} else {array_call} end"
@@ -249,11 +269,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         get(1),
         get(3)
     ));
+    handlers.push(format!("{copy_args} {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
-        3, 5, 8,
+        3, 5, 8, 8,
     ];
+    debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
         (0..handlers.len())

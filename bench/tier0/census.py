@@ -37,6 +37,10 @@ def main():
     origins = {name: (positions[left], positions[right]) for name, _, left, right in census['origins']}
     rows = [r for c in census['coverage'] for r in c.get('census', []) if a.start <= r['start'] and r['end'] <= a.end]
     classes = {end:(start, ctor) for c in census['coverage'] for start,end,ctor in c.get('classes', [])}
+    constructors = {tuple(ctor) for _, ctor in classes.values() if ctor is not None}
+    for row in rows:
+        if not row['interpreted'] and (row['start'], row['end']) in constructors:
+            row['details']['blockers']['class constructor context'] = 1
     synthetic = []
     by_end = collections.defaultdict(list)
     for r in rows:
