@@ -650,6 +650,19 @@ pub(crate) fn optimize(
     optimize_lazy(module, names, suspended, &Lazy::default()).0
 }
 
+/// Only signature metadata and this function's body are read here.
+fn analyze_environments(module: &WatModule, name: &str, info: &mut Function) {
+    match crate::environments::analyze(module, name) {
+        Ok(analysis) => {
+            info.opaque = false;
+            info.opaque_why = None;
+            info.sealed = analysis.sealed_root_ids().unwrap_or_default();
+            info.env = Some(analysis);
+        }
+        Err(why) => info.env_failure = Some(why),
+    }
+}
+
 /// What lazy compilation (lazy.rs) tells the binding optimizer.
 #[derive(Default)]
 pub(crate) struct Lazy {
@@ -679,10 +692,16 @@ pub(crate) fn optimize_lazy(
         .iter()
         .find(|(_, b)| b == &arguments)
         .map(|(o, _)| *o as i32);
+    // Follow independent environments while the function is on its worker,
+    // before the parent/capture fixed point. Reuse that body ownership instead
+    // of detaching it for a second pass. The uncommon newly-ineligible parent
+    // cases are handled after graph construction below.
+    let environments = std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0");
     let mut functions = BTreeMap::<String, Function>::new();
     let top = crate::backend::top_level(module);
     {
-        for name in names.iter().chain(&top).map(String::as_str) {
+        let names: Vec<_> = names.iter().chain(&top).map(String::as_str).collect();
+        let analyzed = crate::parallel::functions(module, &names, |module, name| {
             let prefix = [
                 W::local_get("$parentScope"),
                 W::call("$new_scope"),
@@ -737,8 +756,12 @@ pub(crate) fn optimize_lazy(
             }
             info.lazy_outer = lazy.outer.get(name).cloned();
             info.free = info.uses.clone();
-            functions.insert(name.into(), info);
-        }
+            if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name) {
+                analyze_environments(module, name, &mut info);
+            }
+            info
+        });
+        functions.extend(names.into_iter().map(str::to_owned).zip(analyzed));
     }
     let edges: Vec<_> = functions
         .iter()
@@ -761,20 +784,12 @@ pub(crate) fn optimize_lazy(
     // Functions that keep their environments: follow them. Those this
     // models expose no binding to code the pass cannot see.
     // FERROSCRIPT_ENVIRONMENTS=0 leaves them as before, for comparisons.
-    let environments = std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0");
     let analysis_phase = crate::timings::phase("environments: analysis");
-    for (name, info) in functions.iter_mut() {
-        if !environments || info.eligible || !info.ordinary_entry || suspended.contains(name) {
-            continue;
-        }
-        match crate::environments::analyze(module, name) {
-            Ok(analysis) => {
-                info.opaque = false;
-                info.opaque_why = None;
-                info.sealed = analysis.sealed_root_ids().unwrap_or_default();
-                info.env = Some(analysis);
-            }
-            Err(why) => info.env_failure = Some(why),
+    for (name, info) in &mut functions {
+        if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name)
+            && info.env.is_none() && info.env_failure.is_none()
+        {
+            analyze_environments(module, name, info);
         }
     }
     drop(analysis_phase);
