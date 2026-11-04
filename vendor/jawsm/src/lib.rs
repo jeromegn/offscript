@@ -3706,6 +3706,7 @@ impl WasmTranslator {
             .chain(body_lexical_names.iter())
             .map(|name| name.sym())
             .collect();
+        drop(body_lexical_names);
         let simple_defaults = params.as_ref().iter().enumerate().all(|(index, parameter)| {
             parameter.is_identifier()
                 && parameter.init().is_none_or(|expression| match expression {
