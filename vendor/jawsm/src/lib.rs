@@ -2110,22 +2110,16 @@ impl WasmTranslator {
         }
     }
 
-    fn add_new_symbol(&mut self, sym: Sym, value: &[u16]) -> i32 {
-        if let Some(offset) = self.identifiers_map.get(&(sym.get() as i32)) {
-            *offset
-        } else {
-            let (offset, _) = self.module.add_data(bytemuck::cast_slice(value).to_vec());
-            self.identifiers_map.insert(sym.get() as i32, offset as i32);
-            offset as i32
-        }
-    }
-
     fn add_symbol(&mut self, sym: Sym) -> i32 {
         if let Some(offset) = self.identifiers_map.get(&(sym.get() as i32)) {
             return *offset;
         }
-        let value = self.interner.resolve_expect(sym).utf16().to_vec();
-        self.add_new_symbol(sym, &value)
+        // Copy the interned UTF-16 bytes directly into the module's owned data;
+        // no intermediate Vec<u16> or second lookup in identifiers_map.
+        let bytes = bytemuck::cast_slice(self.interner.resolve_expect(sym).utf16()).to_vec();
+        let (offset, _) = self.module.add_data(bytes);
+        self.identifiers_map.insert(sym.get() as i32, offset as i32);
+        offset as i32
     }
 
     pub fn add_identifier(&mut self, identifier: &Identifier) -> i32 {
@@ -3600,11 +3594,10 @@ impl WasmTranslator {
             && !generator_boundary
             && !self.async_generator_functions.contains(&function_name)
             && self.native_async_locals;
-        self.enter_lexical_function(
-            (!suspends || frame_locals)
-                && !contains_eval_identifier_for_arguments_mapping(params)
-                && !contains_eval_identifier_for_arguments_mapping(body),
-        );
+        let eval_in_body = ((!suspends || frame_locals)
+            && !contains_eval_identifier_for_arguments_mapping(params))
+            .then(|| contains_eval_identifier_for_arguments_mapping(body));
+        self.enter_lexical_function(eval_in_body == Some(false));
         let self_tail_target = if ordinary
                     && own_arguments
                     && !async_boundary
@@ -3681,8 +3674,9 @@ impl WasmTranslator {
         });
         let parameter_names = boa_ast::operations::bound_names(params);
         let body_vars = boa_ast::operations::var_declared_names(body);
+        let body_lexical_names = lexical_names_in_statement_list(body.statement_list());
         let mut function_lexical_names: HashSet<Identifier> = parameter_names.iter().copied().collect();
-        function_lexical_names.extend(lexical_names_in_statement_list(body.statement_list()));
+        function_lexical_names.extend(body_lexical_names.iter().copied());
         if own_arguments && !parameter_names.iter().any(|name| *name == Sym::ARGUMENTS) {
             // FunctionDeclarationInstantiation appends "arguments" to
             // parameterNames when the arguments object is created, which makes a
@@ -3709,7 +3703,7 @@ impl WasmTranslator {
         // expression, or a pattern, stays on checked paths.
         let body_names: HashSet<Sym> = body_vars
             .iter()
-            .chain(lexical_names_in_statement_list(body.statement_list()).iter())
+            .chain(body_lexical_names.iter())
             .map(|name| name.sym())
             .collect();
         let simple_defaults = params.as_ref().iter().enumerate().all(|(index, parameter)| {
@@ -3862,7 +3856,7 @@ impl WasmTranslator {
             && !body_shadows_arguments;
         let needs_mapped_arguments = mapping_eligible
             && (boa_ast::operations::contains_arguments(body)
-                || contains_eval_identifier_for_arguments_mapping(body));
+                || eval_in_body.unwrap_or_else(|| contains_eval_identifier_for_arguments_mapping(body)));
         if needs_mapped_arguments {
             use boa_ast::declaration::Binding;
             self.current_function().add_instructions(vec![
