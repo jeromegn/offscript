@@ -49,3 +49,17 @@ for (let i = 0; i < 20; i++) { parent = Object.create(parent); deep.push(parent)
 for (let i = 0; i < 10; i++) read(parent);
 out(read(parent)); deep[8].x = 81; out(read(parent));
 delete deep[8].x; out(read(parent));
+const directA = {x: 1, m() { return 11; }};
+const directB = {x: 2, m() { return 22; }};
+const receiverA = Object.create(directA), receiverB = Object.create(directB);
+for (let i = 0; i < 12; i++) { read(receiverA); call(receiverA); read(receiverB); call(receiverB); }
+out(read(receiverA), call(receiverA), read(receiverB), call(receiverB));
+Object.defineProperty(directA, 'x', {get() { return 31; }, configurable: true});
+out(read(receiverA), read(receiverB));
+Object.defineProperty(directA, 'm', {get() { return function () { return 41; }; }, configurable: true});
+out(call(receiverA), call(receiverB));
+String.prototype.x = 91;
+out(read('s'), read(receiverA), read('t'), read(receiverB));
+delete String.prototype.x;
+Object.setPrototypeOf(receiverA, directB);
+out(read(receiverA), call(receiverA));

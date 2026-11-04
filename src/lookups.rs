@@ -593,6 +593,22 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
         watched = 1 << 30,
         keys = 64,
     );
+    // A direct compact data holder is cheaper than a validity-table probe:
+    // the receiver shape proves absence and the holder shape fixes slot/flags.
+    let direct_holder = "(block $direct_miss
+         local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $direct_miss
+         local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
+         (block $direct_object (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $direct_object anyref (ref $Object)
+           drop br $direct_miss)
+         local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $direct_miss
+         local.get $holder struct.get $PropertyMap $shape br_on_null $direct_miss
+         struct.get $PropertyShape $id i32.const 1 i32.add
+         local.get $site i32.load offset=16 i32.ne br_if $direct_miss
+         local.get $holder struct.get $PropertyMap $values
+         local.get $site i32.load offset=4 array.get $PropertyValuesArray return)";
     let compact_string = compact_string_holder("$string_miss");
     for (name, store) in [("fs_read_secondary_property_at", false), ("fs_store_secondary_property_at", true)] {
         let mut function = WatFunction::new(name);
@@ -637,6 +653,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    (block $inherited
                      {}
                    )
+                   {direct_holder}
                    {secondary_read}
                    {inherited}
                  )
@@ -712,6 +729,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      return_call $fs_read_function_at)
                    local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
                    {dictionary}
+                   {direct_holder}
                    (block $inherited
                      {}
                    )

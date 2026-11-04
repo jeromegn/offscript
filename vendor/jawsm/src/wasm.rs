@@ -29645,6 +29645,7 @@ pub fn generate_module() -> WatModule {
                                                     let keys: I32Array = (held_shape as PropertyShape).keys;
                                                     if keys[hint] == name {
                                                         let values: PropertyValuesArray = held.values;
+                                                        fs_cache_compact_holder(object, holder, hint, site);
                                                         return fs_compact_value(held, hint, target);
                                                     }
                                                 } else {
@@ -29820,7 +29821,7 @@ pub fn generate_module() -> WatModule {
             memory::<i32>[site + 16] = fs_watch_epoch;
             // A direct prototype's holder needs no chain: the site's
             // cheapest record (mode 1) validates it on every read.
-            if mode == 257 { memory::<i32>[site + 20] = 1; }
+            if mode == 257 { memory::<i32>[site + 20] = 1; memory::<i32>[site + 16] = 0; }
             else { memory::<i32>[site + 20] = mode; }
             return mode;
         }
@@ -30108,6 +30109,7 @@ pub fn generate_module() -> WatModule {
                 let keys: I32Array = (held.shape as PropertyShape).keys;
                 if keys[hint] != name { return fs_inherited_miss; }
                 let values: PropertyValuesArray = held.values;
+                fs_cache_compact_holder(object, holder, hint, site);
                 return fs_compact_value(held, hint, object);
             }
             let entries: PropertyEntriesArray = held.entries;
@@ -30124,6 +30126,7 @@ pub fn generate_module() -> WatModule {
         // cache, for receivers of the shape at other sites.
         fn fs_record_holder(object: Object, level: i32, compact_path: i32, name: i32, site: i32) {
             if level == 1 || (level <= 3 && compact_path) {
+                if level == 1 { memory::<i32>[site + 16] = 0; }
                 memory::<i32>[site + 20] = level;
                 fs_watch_levels(object, level, 256 + level, name, site);
             } else if !fs_watch_chain(object, level, 256 + level, name, site) {
@@ -30140,6 +30143,10 @@ pub fn generate_module() -> WatModule {
             if (fs_shape_flags(shape, slot) & 24) != 0 { return; }
             let mode: i32 = memory::<i32>[site + 20];
             if mode <= 0 { return; }
+            if mode == 1 {
+                memory::<i32>[site + 16] = shape.id + 1;
+                return;
+            }
             let first: anyref = object.own_prototype;
             if !ref_test!(first, Object) { return; }
             let identity: i32 = (first as Object).identity;
