@@ -331,9 +331,24 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     let runtime_entries = runtime.map_or(0, HashMap::len);
     let base = base.unwrap_or(runtime_entries);
     ensure!(base >= runtime_entries, "unit table base precedes runtime entries");
-    for (index, name) in referenced.iter().enumerate() {
-        indices.own.insert(name.clone(), i32::try_from(base + index)?);
-        table.push(name.clone());
+    // A unit compiled with a layout record (src/layout.rs) keeps the
+    // previous version's indices; an index without a function is a hole,
+    // an empty name.
+    let numbered = (runtime.is_some() && crate::layout::active())
+        .then(|| crate::layout::code_indices(&referenced.iter().cloned().collect::<Vec<_>>(), base))
+        .flatten();
+    if let Some(numbered) = numbered {
+        let length = numbered.iter().map(|(_, index)| index - base + 1).max().unwrap_or(0);
+        table = vec![String::new(); length];
+        for (name, index) in numbered {
+            indices.own.insert(name.clone(), i32::try_from(index)?);
+            table[index - base] = name;
+        }
+    } else {
+        for (index, name) in referenced.iter().enumerate() {
+            indices.own.insert(name.clone(), i32::try_from(base + index)?);
+            table.push(name.clone());
+        }
     }
     if module.unit_table_base.is_some() {for value in indices.own.values() {let _=module.code_address(*value);}}
     stats.functions = table.len();

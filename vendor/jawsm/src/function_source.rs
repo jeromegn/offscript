@@ -354,6 +354,167 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
     Ok(shared)
 }
 
+/// Where an earlier version of a unit placed its function source headers
+/// and descriptors (ferroscript's layout records): a header by its script's
+/// index, a descriptor by the function whose code creates the closure and
+/// how many creations precede it in that function.
+pub trait Placement {
+    fn header(&self, script: usize) -> Option<usize>;
+    fn descriptor(&self, function: &str, ordinal: u32) -> Option<usize>;
+}
+
+/// Where `resolve_placed` put the headers (by script) and the descriptors.
+#[derive(Default)]
+pub struct Placed {
+    pub headers: Vec<usize>,
+    pub descriptors: Vec<(String, u32, usize)>,
+}
+
+/// `resolve` for an ordinary unit, keeping the addresses `placement` gives
+/// where they are free: a descriptor stays where its creation was, holding
+/// its new text range and its distance from the header of its script. The
+/// rest go in a block after the module's data, as `resolve` places them.
+/// The caller keeps the earlier version's addresses clear of other data.
+pub fn resolve_placed(module: &mut WatModule, table: &SourceTable, placement: &dyn Placement) -> Result<Placed, String> {
+    let mut placed = Placed::default();
+    if table.sites.is_empty() {
+        return Ok(placed);
+    }
+    // The first creation of each descriptor, in function order.
+    let mut keys: Vec<Option<(String, u32)>> = vec![None; table.sites.len()];
+    for key in module.function_keys().into_iter().skip(table.runtime_functions) {
+        let function = module.get_function_by_key_unchecked(key);
+        let name = function.name.clone();
+        let mut ordinal = 0;
+        creations(&function.body.borrow(), &mut |placeholder| {
+            if let Some(slot) = keys.get_mut(!placeholder as usize) {
+                if slot.is_none() {
+                    *slot = Some((name.clone(), ordinal));
+                }
+            }
+            ordinal += 1;
+        });
+    }
+    let mut used = std::collections::HashSet::new();
+    let headers: Vec<Option<usize>> = (0..table.scripts.len()).map(|script| placement.header(script).filter(|address| used.insert(*address))).collect();
+    let mut addresses: Vec<Option<usize>> = vec![None; table.sites.len()];
+    for (index, site) in table.sites.iter().enumerate() {
+        let (Some((function, ordinal)), Some(header)) = (&keys[index], headers[site.script]) else { continue };
+        if site.lazy.is_some() {
+            continue;
+        }
+        if let Some(address) = placement.descriptor(function, *ordinal).filter(|address| *address > header && *address <= ADDRESS_LIMIT && used.insert(*address)) {
+            addresses[index] = Some(address);
+        }
+    }
+    // The rest, with the headers of scripts that had none, in one block.
+    let mut blob = Vec::new();
+    let base = module.data_offset;
+    let mut header_addresses = vec![0usize; table.scripts.len()];
+    for (script, &(hash, length)) in table.scripts.iter().enumerate() {
+        let header = match headers[script] {
+            Some(address) => address,
+            None => {
+                let at = base + blob.len();
+                blob.extend_from_slice(&header_bytes(hash, length));
+                at
+            }
+        };
+        header_addresses[script] = header;
+        for (index, site) in table.sites.iter().enumerate().filter(|(_, site)| site.script == script) {
+            if addresses[index].is_none() {
+                addresses[index] = Some(base + blob.len());
+                blob.extend_from_slice(&[0; DESCRIPTOR_BYTES]);
+            }
+            let address = addresses[index].unwrap();
+            if address > ADDRESS_LIMIT || address < header {
+                return Err("function source descriptors lie beyond the addressable data".into());
+            }
+            let _ = site;
+        }
+    }
+    // Fill in the descriptors and place what kept an earlier address.
+    for (script, &(hash, length)) in table.scripts.iter().enumerate() {
+        if headers[script].is_some() {
+            let address = header_addresses[script];
+            module.raw_data.insert(address);
+            module.data.push((address, header_bytes(hash, length).to_vec()));
+        }
+    }
+    for (index, site) in table.sites.iter().enumerate() {
+        let address = addresses[index].unwrap();
+        let header = header_addresses[site.script];
+        let mut bytes = Vec::with_capacity(DESCRIPTOR_BYTES);
+        bytes.extend_from_slice(&site.start.to_le_bytes());
+        bytes.extend_from_slice(&site.end.to_le_bytes());
+        bytes.extend_from_slice(&((address - header) as u32).to_le_bytes());
+        bytes.extend_from_slice(&site.arity.to_le_bytes());
+        if address >= base && address < base + blob.len() {
+            blob[address - base..address - base + DESCRIPTOR_BYTES].copy_from_slice(&bytes);
+        } else {
+            module.raw_data.insert(address);
+            module.data.push((address, bytes));
+        }
+    }
+    if !blob.is_empty() {
+        module.add_raw_data(blob);
+    }
+    let addresses: Vec<i32> = addresses.iter().map(|address| address.unwrap() as i32).collect();
+    let keys_list = module.function_keys();
+    let mut cursor = module.cursor();
+    for key in keys_list.into_iter().skip(table.runtime_functions) {
+        cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
+        patch(&mut cursor, &addresses, None)?;
+    }
+    placed.headers = header_addresses;
+    placed.descriptors = keys
+        .into_iter()
+        .zip(&addresses)
+        .filter_map(|(key, address)| key.map(|(function, ordinal)| (function, ordinal, *address as usize)))
+        .collect();
+    Ok(placed)
+}
+
+fn header_bytes(hash: u64, length: u32) -> [u8; HEADER_BYTES] {
+    let mut bytes = [0; HEADER_BYTES];
+    bytes[0..4].copy_from_slice(&(hash as u32).to_le_bytes());
+    bytes[4..8].copy_from_slice(&((hash >> 32) as u32).to_le_bytes());
+    bytes[8..12].copy_from_slice(&length.to_le_bytes());
+    bytes
+}
+
+/// Calls `found` with the placeholder of each closure creation in `list`, in order.
+fn creations(list: &[W], found: &mut impl FnMut(i32)) {
+    for (at, instruction) in list.iter().enumerate() {
+        match instruction {
+            W::Call(name) if name == SITE_CALL => {
+                if let Some(W::I32Const(placeholder)) = at.checked_sub(1).map(|at| &list[at]) {
+                    if *placeholder < 0 {
+                        found(*placeholder);
+                    }
+                }
+            }
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => creations(&instructions.borrow(), found),
+            W::If { then, r#else } => {
+                creations(&then.borrow(), found);
+                if let Some(other) = r#else {
+                    creations(&other.borrow(), found);
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                creations(&try_block.borrow(), found);
+                for (_, arm) in catches {
+                    creations(&arm.borrow(), found);
+                }
+                if let Some(arm) = catch_all {
+                    creations(&arm.borrow(), found);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn patch(cursor: &mut InstructionsCursor<'_>, addresses: &[i32], relocation_base:Option<usize>) -> Result<(), String> {
     while let Some(instruction) = cursor.next() {
         let position = cursor.current_position();

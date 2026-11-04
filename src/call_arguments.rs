@@ -279,6 +279,12 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     let mut candidates = Vec::new();
     let mut stats = Stats::default();
     for name in &entries {
+        // A hole of a unit numbered like an earlier version (src/layout.rs):
+        // no function has its index, and its scalar entry is the fallback.
+        if name.is_empty() {
+            candidates.push((name.clone(), String::new(), None, 0));
+            continue;
+        }
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an

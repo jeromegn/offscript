@@ -1393,10 +1393,33 @@ pub struct WatModule {
     /// Declare function tables without a maximum, so that separately
     /// compiled units can append to them.
     pub growable_tables: bool,
+    /// Where an earlier version of this unit placed each string
+    /// (ferroscript's layout records): a string placed for the first time
+    /// goes there instead of after the data. The caller keeps every hinted
+    /// range clear of other placements (it starts `data_offset` after them).
+    /// Keyed by `data_hint_key` of the bytes; a hint is followed only for
+    /// bytes of the length it was recorded for.
+    pub data_hints: Option<Rc<std::collections::HashMap<(u64, u32), usize>>>,
+    /// The same for raw data placed with `add_raw_data_hinted`: each
+    /// content's earlier addresses, used once each.
+    pub raw_hints: Option<Rc<RefCell<std::collections::HashMap<(u64, u32), Vec<usize>>>>>,
+    /// Hinted addresses already given out: two strings whose keys collide
+    /// never share one.
+    pub data_hints_taken: std::collections::HashSet<usize>,
     /// Position-independent unit constants; ordinary programs leave these unset.
     pub unit_data_base: Option<usize>,
     pub unit_table_base: Option<usize>,
     pub unit_initializers: Vec<WatInstruction>,
+}
+
+/// The key of `bytes` in `WatModule::data_hints`: a hash and the length.
+pub fn data_hint_key(bytes: &[u8]) -> (u64, u32) {
+    // FNV-1a, 64 bits: stable across builds and processes.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash, bytes.len() as u32)
 }
 
 impl WatModule {
@@ -1418,6 +1441,9 @@ impl WatModule {
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             growable_tables: false,
+            data_hints: None,
+            raw_hints: None,
+            data_hints_taken: Default::default(),
             unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(),
             function_keys: Default::default(),
             function_names: HashMap::new(),
@@ -1626,6 +1652,15 @@ impl WatModule {
         let offset = self.data_offset;
         if let Some(offset) = self.data_offset_of(&content) {
             (offset, len)
+        } else if let Some(hinted) = self
+            .data_hints
+            .as_ref()
+            .and_then(|hints| hints.get(&data_hint_key(&content)).copied())
+            .filter(|hinted| self.data_hints_taken.insert(*hinted))
+        {
+            self.data_offsets.insert(content.clone(), hinted);
+            self.data.push((hinted, content));
+            (hinted, len)
         } else {
             self._add_data_raw(offset, content)
         }
@@ -1664,6 +1699,24 @@ impl WatModule {
         self.raw_data.insert(offset);
         self.data_offset += len.max(1).next_multiple_of(4);
         offset
+    }
+
+    /// `add_raw_data`, at an address `raw_hints` keeps for these bytes if
+    /// one is left.
+    pub fn add_raw_data_hinted(&mut self, content: Vec<u8>) -> usize {
+        let hinted = self
+            .raw_hints
+            .as_ref()
+            .and_then(|hints| hints.borrow_mut().get_mut(&data_hint_key(&content)).and_then(Vec::pop))
+            .filter(|hinted| self.data_hints_taken.insert(*hinted));
+        match hinted {
+            Some(offset) => {
+                self.data.push((offset, content));
+                self.raw_data.insert(offset);
+                offset
+            }
+            None => self.add_raw_data(content),
+        }
     }
 
     /// Whether the segment at `offset` is a string (not `raw_data`).

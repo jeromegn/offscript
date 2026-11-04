@@ -12,3 +12,7 @@ Local changes:
 - Add fixed typed function tables, active element initialization, and
   `call_indirect`, including its argument/index stack effects. Ferroscript's
   function-table pass uses these after the original lowering passes.
+- `WatModule::data_hints`, `raw_hints` and `add_raw_data_hinted`: place a
+  string or raw data at the address an earlier version of a unit gave the
+  same bytes (`data_hint_key`), each address at most once, for Ferroscript's
+  layout records (docs/compile-reuse.md). Unset, nothing changes.

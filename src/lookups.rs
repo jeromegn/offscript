@@ -283,6 +283,65 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     Ok(next)
 }
 
+/// `place_read_sites` for a unit numbered like an earlier version
+/// (src/layout.rs): a function whose block of sites the earlier version had,
+/// with as many sites, keeps it; the others' blocks follow `start`. Returns
+/// the end of the new blocks and each function's block (first address and
+/// count).
+pub(crate) fn place_read_sites_placed(
+    module: &mut WatModule,
+    functions: &[String],
+    start: usize,
+    placement: impl Fn(&str, usize) -> Option<usize>,
+) -> Result<(usize, Vec<(String, usize, usize)>)> {
+    ensure!(start % 4 == 0, "read sites must be aligned");
+    ensure!(module.unit_data_base.is_none(), "placed read sites in a relocatable unit");
+    let mut next = start;
+    let top = crate::backend::top_level(module);
+    let mut blocks = Vec::new();
+    let mut taken = std::collections::HashSet::new();
+    for name in functions.iter().chain(&top).map(String::as_str) {
+        let Some(function) = module.get_function(name) else { continue };
+        let count = count_sites(&function.body.borrow());
+        if count == 0 {
+            continue;
+        }
+        let mut address = match placement(name, count).filter(|address| *address % 4 == 0 && *address + count * 24 <= start && taken.insert(*address)) {
+            Some(address) => address,
+            None => {
+                let address = next;
+                next += count * 24;
+                address
+            }
+        };
+        blocks.push((name.to_string(), address, count));
+        let mut cursor = module.cursor();
+        cursor.set_current_function(name)?;
+        sites(&mut cursor, &mut address, false)?;
+    }
+    ensure!(next <= i32::MAX as usize, "read sites exceed address space");
+    Ok((next, blocks))
+}
+
+fn count_sites(list: &[W]) -> usize {
+    list.iter()
+        .map(|instruction| {
+            let own = usize::from(matches!(instruction, W::Call(name)
+                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value")));
+            own + match instruction {
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => count_sites(&instructions.borrow()),
+                W::If { then, r#else } => count_sites(&then.borrow()) + r#else.as_ref().map_or(0, |other| count_sites(&other.borrow())),
+                W::Try { try_block, catches, catch_all } => {
+                    count_sites(&try_block.borrow())
+                        + catches.iter().map(|(_, arm)| count_sites(&arm.borrow())).sum::<usize>()
+                        + catch_all.as_ref().map_or(0, |arm| count_sites(&arm.borrow()))
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool) -> Result<()> {
     while let Some(instruction) = cursor.next() {
         let site = if instruction == W::call("$fs_read_named_property") {
