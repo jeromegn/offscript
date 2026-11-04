@@ -40,6 +40,27 @@ fn table_function(name: &str) -> WatFunction {
     f.add_result(T::Anyref);
     f
 }
+
+// A wider signature can increase spill traffic throughout a long-running
+// loop, while removing its one entry buffer saves very little. Keep that ABI
+// until loop liveness can establish that the extra slots die before the loop.
+fn keep_argument_abi(body: &[W], name: &str) -> bool {
+    body.iter().any(|instruction| match instruction {
+        W::Loop { .. } => true,
+        W::ReturnCall(target) => target == name,
+        W::Block { instructions, .. } => keep_argument_abi(&instructions.borrow(), name),
+        W::If { then, r#else } => {
+            keep_argument_abi(&then.borrow(), name)
+                || r#else.as_ref().is_some_and(|body| keep_argument_abi(&body.borrow(), name))
+        }
+        W::Try { try_block, catches, catch_all } => {
+            keep_argument_abi(&try_block.borrow(), name)
+                || catches.iter().any(|(_, body)| keep_argument_abi(&body.borrow(), name))
+                || catch_all.as_ref().is_some_and(|body| keep_argument_abi(&body.borrow(), name))
+        }
+        _ => false,
+    })
+}
 fn buffer(f: &mut WatFunction) -> Vec<W> {
     f.add_local_exact("$buffer", T::ref_null("$JSArgs"));
     let mut body = vec![
@@ -127,7 +148,7 @@ pub(crate) fn lower(
         let original = module.get_function(name).unwrap();
         // Self tail calls must retain the JSFunc ABI: a scalar adapter in
         // their cycle adds a frame on every iteration.
-        if crate::call_arguments::contains_self_return_call(&original.body.borrow(), name) {
+        if keep_argument_abi(&original.body.borrow(), name) {
             table.push(FALLBACK.into());
             continue;
         }

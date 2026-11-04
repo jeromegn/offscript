@@ -34,4 +34,7 @@ check(parsed.a[0], 2); check(seen.join(','), 'x:1,0:2,a:,:');
 check(f(...[1,2,3,4,5,6,7]), '1:2:3:4:5:6');
 function tail(n,a,b,c,d,e) { 'use strict'; if (!n) return e; return tail(n-1,a,b,c,d,e); }
 check(tail(10000,1,2,3,4,5),5);
+function looped(a,b,c,d,e,f) { var s = 0; for (var i = 0; i < a; i++) s += e + f; return s; }
+check(looped(10,0,0,0,2,3),50);
+check(looped(1,0,0,0,2),NaN);
 print('ok');
