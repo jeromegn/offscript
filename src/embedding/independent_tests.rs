@@ -31,6 +31,17 @@ fn independent_parameter_body_var_names() {
     }
 }
 
+#[test]
+fn independent_address_operands_after_prior_script() {
+    let parts = vec!["var priorAddressName = { priorProperty: 7 };".into(),
+        include_str!("../../tests/js/independent-address-operands.js").into()];
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for independent in [false, true] {
+            assert_eq!(run_parts(&parts, independent, options), "independent addresses passed\n");
+        }
+    }
+}
+
 /// Local corpus files are deliberately not bundled in the test binary. The
 /// manifest lists complete classic scripts, including a benchmark driver.
 #[test]

@@ -37,10 +37,12 @@ def main():
                         f'{text}\n;return module.exports; }}).call(this);\n')
             elif part.get('wrap') == 'iife':
                 text = f'(function () {{\n{text}\n}}).call(this);\n'
+            if not text.endswith('\n'):
+                text += '\n'
             if part['file'] == 'input-begin.js' or fragments:
                 fragments.append(text)
                 if part['file'] == 'input-end.js':
-                    parts.append('\n'.join(fragments))
+                    parts.append(''.join(fragments))
                     fragments.clear()
             else:
                 parts.append(text)
