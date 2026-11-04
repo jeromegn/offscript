@@ -16676,7 +16676,8 @@ pub fn generate_module() -> WatModule {
                             let indexed_slot: i32 = fs_compact_slot(indexed_map, offset);
                             if indexed_slot >= 0 {
                                 let indexed_values: PropertyValuesArray = indexed_map.values;
-                                return fs_compact_value(indexed_map, indexed_slot, target);
+                                if ref_test!((indexed_map.shape as PropertyShape).attributes, null) { return indexed_values[indexed_slot]; }
+                                    return fs_compact_value(indexed_map, indexed_slot, target);
                             }
                             compact_read = 1;
                         }
@@ -29458,6 +29459,7 @@ pub fn generate_module() -> WatModule {
                                 let keys: I32Array = (shape as PropertyShape).keys;
                                 if keys[slot] == name {
                                     let values: PropertyValuesArray = map.values;
+                                    if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
                                     return fs_compact_value(map, slot, target);
                                 }
                             }
@@ -29486,6 +29488,7 @@ pub fn generate_module() -> WatModule {
                                 let keys: I32Array = (shape as PropertyShape).keys;
                                 if keys[slot] == name {
                                     let values: PropertyValuesArray = map.values;
+                                    if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
                                     return fs_compact_value(map, slot, target);
                                 }
                             }
@@ -29539,6 +29542,7 @@ pub fn generate_module() -> WatModule {
                                 let keys: I32Array = (shape as PropertyShape).keys;
                                 if keys[slot] == name {
                                     let values: PropertyValuesArray = map.values;
+                                    if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
                                     return fs_compact_value(map, slot, target);
                                 }
                             }
@@ -29662,10 +29666,19 @@ pub fn generate_module() -> WatModule {
                                 let slot: i32 = fs_compact_slot(map, name);
                                 if slot >= 0 {
                                     memory::<i32>[site] = slot;
+                                    if ref_test!(shape.attributes, null) {
+                                        if memory::<i32>[site + 24] == 0 {
+                                            memory::<i32>[site + 24] = shape.id + 1;
+                                            memory::<i32>[site + 28] = slot;
+                                        }
+                                        let values: PropertyValuesArray = map.values;
+                                        return values[slot];
+                                    }
                                     if (fs_shape_flags(shape, slot) & 24) == 0 {
                                         fs_cache_own_shape(site, shape.id + 1, slot);
                                     }
                                     let values: PropertyValuesArray = map.values;
+                                    if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
                                     return fs_compact_value(map, slot, target);
                                 }
                                 // Inherited: another site may have recorded
@@ -30262,7 +30275,8 @@ pub fn generate_module() -> WatModule {
                     let slot: i32 = fs_compact_slot(map, offset);
                     if slot >= 0 {
                         let values: PropertyValuesArray = map.values;
-                        return fs_compact_value(map, slot, target);
+                        if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
+                                    return fs_compact_value(map, slot, target);
                     }
                 }
             }
@@ -30364,7 +30378,8 @@ pub fn generate_module() -> WatModule {
                         let slot: i32 = fs_compact_slot(map, name);
                         if slot >= 0 {
                             let values: PropertyValuesArray = map.values;
-                            return fs_compact_value(map, slot, target);
+                            if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
+                                    return fs_compact_value(map, slot, target);
                         }
                         current = object.own_prototype;
                         continue;
@@ -31365,6 +31380,7 @@ pub fn generate_module() -> WatModule {
                                 let keyed_slot: i32 = fs_compact_slot(keyed_map, key_offset);
                                 if keyed_slot >= 0 {
                                     let keyed_values: PropertyValuesArray = keyed_map.values;
+                                    if ref_test!((keyed_map.shape as PropertyShape).attributes, null) { return keyed_values[keyed_slot]; }
                                     return fs_compact_value(keyed_map, keyed_slot, target);
                                 }
                             }

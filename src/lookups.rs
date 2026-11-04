@@ -577,7 +577,18 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
            br_on_cast $direct_object anyref (ref $Object)
            drop br $direct_miss)
          local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $direct_miss
-         local.get $holder struct.get $PropertyMap $shape br_on_null $direct_miss local.set $held_shape
+         (block $compact_holder (result (ref $PropertyShape))
+           local.get $holder struct.get $PropertyMap $shape br_on_non_null $compact_holder
+           ;; Large prototypes (notably parsers) remain dictionaries. Validate
+           ;; their live entry directly, just as the original method path did.
+           local.get $holder struct.get $PropertyMap $size
+           local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $direct_miss
+           local.get $holder struct.get $PropertyMap $entries local.get $hint
+           array.get $PropertyEntriesArray br_on_null $direct_miss local.tee $property
+           struct.get $Property $key local.get $name i32.ne br_if $direct_miss
+           local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $direct_miss
+           local.get $property struct.get $Property $value return)
+         local.set $held_shape
          (block $direct_hint
            local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add
            local.get $site i32.load offset=16 i32.ne br_if $direct_hint
