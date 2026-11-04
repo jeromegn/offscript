@@ -355,6 +355,20 @@ fn count_sites(list: &[W]) -> usize {
         .sum()
 }
 
+/// Compact String.prototype uses the same guarded slot hint as its entries
+/// form. Reject accessors here; the general path supplies the string receiver.
+fn compact_string_holder(miss: &str) -> String {
+    format!(r#"(block $string_dictionary
+        local.get $held struct.get $PropertyMap $shape br_on_null $string_dictionary local.set $shape
+        local.get $held struct.get $PropertyMap $size
+        local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if {miss}
+        local.get $shape struct.get $PropertyShape $keys local.get $hint array.get $I32Array
+        local.get $name i32.ne br_if {miss}
+        local.get $held struct.get $PropertyMap $values local.get $hint array.get $PropertyValuesArray local.tee $compact_value
+        ref.test (ref $AccessorMethod) br_if {miss}
+        local.get $compact_value return)"#)
+}
+
 /// Small enough to inline in a script unit; validates the current realm's
 /// live prototype entry, retaining the general method path on every miss.
 fn string_method_path() -> tarnik_ast::WatFunction {
@@ -363,7 +377,9 @@ fn string_method_path() -> tarnik_ast::WatFunction {
     for (name, ty) in [("$target", WasmType::Anyref), ("$name", WasmType::I32), ("$site", WasmType::I32)] { f.add_param(name, &ty); }
     f.add_result(WasmType::Anyref);
     for (name, ty) in [("$held", WasmType::r#ref("$PropertyMap")), ("$hint", WasmType::I32), ("$property", WasmType::ref_null("$Property"))] { f.add_local_exact(name, ty); }
-    f.add_instruction(W::Identifier(r#"(block $miss
+    f.add_local_exact("$shape", WasmType::r#ref("$PropertyShape"));
+    f.add_local_exact("$compact_value", WasmType::Anyref);
+    f.add_instruction(W::Identifier(format!(r#"(block $miss
                        local.get $site i32.load offset=8 i32.const -3 i32.ne br_if $miss
                        local.get $target ref.test (ref $String)
                        local.get $target ref.test (ref $StaticString) i32.or i32.eqz br_if $miss
@@ -375,7 +391,7 @@ fn string_method_path() -> tarnik_ast::WatFunction {
                        ref.test (ref $ProxyRecord) br_if $miss
                        ;; String.prototype is normally a dictionary. Compact
                        ;; maps retain the general holder path.
-                       local.get $held struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $miss
+                       {compact}
                        local.get $held struct.get $PropertyMap $size
                        local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $miss
                        local.get $held struct.get $PropertyMap $entries local.get $hint
@@ -384,7 +400,7 @@ fn string_method_path() -> tarnik_ast::WatFunction {
                        local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
                        local.get $property struct.get $Property $value return)
 
-    local.get $target local.get $name local.get $site return_call $fs_read_method_at"#.into()));
+    local.get $target local.get $name local.get $site return_call $fs_read_method_at"#, compact = compact_string_holder("$miss"))));
     f
 }
 
@@ -441,14 +457,18 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
     // Keep its slot separate from the legacy hint used by other receiver kinds.
     let own = |value: &str| {
         format!(
-            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
-             (block $secondary
-               local.get $shape_word local.get $site i32.load offset=24 i32.ne br_if $secondary
-               local.get $site i32.load offset=28 local.set $slot
-               {value})
+            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+             local.get $site i32.load offset=24 i32.ne br_if $miss
+             local.get $site i32.load offset=28 local.set $slot
+             {value}"
+        )
+    };
+    let secondary = |value: &str| {
+        format!(r#"local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+             (block $megamorphic
              local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u
              i32.const 5 i32.shl global.get $fs_poly_cache_offset i32.add local.set $row
-             local.get $row i32.load local.get $site i32.ne br_if $miss
+             local.get $row i32.load local.get $site i32.ne br_if $megamorphic
              (block $third
                local.get $row i32.load offset=4 local.get $shape_word i32.ne br_if $third
                local.get $row i32.load offset=8 local.set $slot
@@ -457,10 +477,18 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                local.get $row i32.load offset=12 local.get $shape_word i32.ne br_if $fourth
                local.get $row i32.load offset=16 local.set $slot
                {value})
-             local.get $row i32.load offset=20 local.get $shape_word i32.ne br_if $miss
+             local.get $row i32.load offset=20 local.get $shape_word i32.ne br_if $megamorphic
              local.get $row i32.load offset=24 local.set $slot
-             {value}"
-        )
+             {value})
+             ;; Megamorphic sites often keep this key at the same slot in
+             ;; many layouts. Preserve the original validated-hint fallback.
+             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
+             local.get $map struct.get $PropertyMap $size
+             local.get $site i32.load local.tee $slot i32.le_u br_if $miss
+             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+             local.get $name i32.ne br_if $miss
+             local.get $site local.get $shape_word local.get $slot call $fs_cache_own_shape
+             {value}"#)
     };
     // An Object without an internal value and with a compact map.
     let receiver = "(block $object_case (result (ref $Object))
@@ -565,6 +593,40 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
         watched = 1 << 30,
         keys = 64,
     );
+    let compact_string = compact_string_holder("$string_miss");
+    for (name, store) in [("fs_read_secondary_property_at", false), ("fs_store_secondary_property_at", true)] {
+        let mut function = WatFunction::new(name);
+        function.add_param("$object", &reference("$Object"));
+        function.add_param("$shape", &reference("$PropertyShape"));
+        function.add_param("$name", &WasmType::I32);
+        if store { function.add_param("$value", &WasmType::Anyref); }
+        else { function.add_result(WasmType::Anyref); }
+        function.add_param("$site", &WasmType::I32);
+        for (local, ty) in [
+            ("$map", reference("$PropertyMap")), ("$slot", WasmType::I32),
+            ("$row", WasmType::I32), ("$shape_word", WasmType::I32),
+            ("$hint", WasmType::I32), ("$next", reference("$PropertyShape")),
+            ("$values", reference("$PropertyValuesArray")), ("$grown", reference("$PropertyValuesArray")),
+        ] { function.add_local_exact(local, ty); }
+        let body = if store {
+            format!("local.get $object local.set $map
+(block $miss (block $add {}) {add})
+local.get $object local.get $name local.get $value local.get $site return_call $set_property_value_miss",
+                secondary("local.get $map struct.get $PropertyMap $values local.get $slot local.get $value array.set $PropertyValuesArray return").replace("br_if $miss", "br_if $add"))
+        } else {
+            format!("local.get $object local.set $map
+(block $miss {})
+local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss",
+                secondary("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return"))
+        };
+        function.add_instruction(W::Identifier(body));
+        module.add_function(function);
+    }
+    let secondary_read = "local.get $site i32.load offset=8
+        local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne
+        if
+          local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_secondary_property_at
+        end";
     let functions = [
         (
             "fs_read_named_property_at",
@@ -575,6 +637,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                    (block $inherited
                      {}
                    )
+                   {secondary_read}
                    {inherited}
                  )
                  local.get $target local.get $name local.get $site
@@ -593,7 +656,8 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                    (block $add
                      {}
                    )
-                   {add}
+                   local.get $object local.get $shape local.get $name local.get $value local.get $site
+                   return_call $fs_store_secondary_property_at
                  )
                  local.get $target local.get $name local.get $value local.get $site
                  return_call $set_property_value_miss",
@@ -629,7 +693,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                        ref.test (ref $ProxyRecord) br_if $string_miss
                        ;; String.prototype is normally a dictionary. Compact
                        ;; maps retain the general holder path.
-                       local.get $held struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $string_miss
+                       {compact_string}
                        local.get $held struct.get $PropertyMap $size
                        local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $string_miss
                        local.get $held struct.get $PropertyMap $entries local.get $hint
@@ -651,6 +715,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                    (block $inherited
                      {}
                    )
+                   {secondary_read}
                    {inherited}
                  )
                  local.get $target local.get $name local.get $site
@@ -676,6 +741,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
             ("$shape", reference("$PropertyShape")),
             ("$slot", WasmType::I32),
             ("$shape_word", WasmType::I32),
+            ("$compact_value", WasmType::Anyref),
             ("$row", WasmType::I32),
             ("$entry", WasmType::I32),
             ("$key", WasmType::I32),

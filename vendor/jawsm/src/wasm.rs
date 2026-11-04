@@ -15324,7 +15324,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(promise_prototype, null) || ref_test!(fs_promise_shim_constructor, null) || ref_test!(symbol_species, null) { return; }
             if !ref_test!(then_function, Function) || !ref_test!(species_getter, Function) { return; }
             let map: PropertyMap = (promise_prototype as Object);
-            if !ref_test!(map.shape, null) { return; }
+            // This protector retains mutable descriptor identities. Materialize
+            // this intrinsic's map once when those records are requested.
+            fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
             let found: i32 = 0;
             let i: i32 = 0;
@@ -17683,6 +17685,7 @@ pub fn generate_module() -> WatModule {
             let object: Object = create_object();
             object.own_prototype = fs_regexp_prototype;
             object.value = record;
+            fs_materialize_propertymap(object);
             propertymap_set(object, data!("lastIndex"), Property { value: new_number(0.0), flags: PROPERTY_WRITABLE, key: 0 });
             return object;
         }
@@ -18051,6 +18054,7 @@ pub fn generate_module() -> WatModule {
         // RegExpAlloc's own lastIndex property for a constructed receiver.
         fn fs_regexp_alloc(object: anyref) {
             let target: Object = object as Object;
+            fs_materialize_propertymap(target);
             propertymap_set(target, data!("lastIndex"), Property { value: null, flags: PROPERTY_WRITABLE, key: 0 });
         }
 
@@ -19242,7 +19246,9 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_protect(prototype: Object) {
             fs_regexp_protector = 0;
             let map: PropertyMap = prototype;
-            if !ref_test!(map.shape, null) { return; }
+            // This protector retains mutable descriptor identities. Materialize
+            // this intrinsic's map once when those records are requested.
+            fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
             let cells: AnyrefArray = [null; 10];
             let values: AnyrefArray = [null; 10];
@@ -32720,8 +32726,35 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_compact_store(map: PropertyMap, key: i32, value: anyref) -> i32 {
-            if ref_test!(value, AccessorMethod) { return 0; }
-            return fs_compact_define(map, key, value, 7);
+            if key <= 0 || ref_test!(map.shape, null) || ref_test!(value, AccessorMethod) { return 0; }
+            let slot: i32 = fs_compact_slot(map, key);
+            let values: PropertyValuesArray = map.values;
+            if slot >= 0 {
+                if !ref_test!((map.shape as PropertyShape).attributes, null) {
+                    return fs_compact_define(map, key, value, 7);
+                }
+                values[slot] = value;
+                return 1;
+            }
+            let next: Nullable<PropertyShape> = fs_property_transition(map.shape as PropertyShape, key);
+            if ref_test!(next, null) { return 0; }
+            // fs_compact_append, inlined: literals and constructors add here.
+            let size: i32 = map.size;
+            let capacity: i32 = len!(values);
+            if size >= capacity {
+                let new_capacity: i32 = capacity * 2;
+                if new_capacity == 0 { new_capacity = 3; }
+                if new_capacity > FS_SHAPE_KEYS { new_capacity = FS_SHAPE_KEYS; }
+                let grown: PropertyValuesArray = [null; new_capacity];
+                array_copy(PropertyValuesArray, PropertyValuesArray, grown, 0, values, 0, size);
+                map.values = grown;
+                values = grown;
+            }
+            values[size] = value;
+            map.shape = next;
+            map.size = size + 1;
+            if (map.identity & FS_MAP_WATCHED) != 0 { fs_watch_bump(); }
+            return 1;
         }
 
         fn fs_compact_define(map: PropertyMap, key: i32, value: anyref, flags: i32) -> i32 {
@@ -33113,7 +33146,11 @@ pub fn generate_module() -> WatModule {
                 let registered: i32 = fs_runtime_name(current_string_lookup as String);
                 if registered > 0 { key_param = registered; }
             }
-            if fs_compact_define(map, key_param, value.value, value.flags) { return key_param; }
+            if value.flags == 7 && !ref_test!(value.value, AccessorMethod) {
+                if fs_compact_store(map, key_param, value.value) { return key_param; }
+            } else {
+                if fs_compact_define(map, key_param, value.value, value.flags) { return key_param; }
+            }
             fs_materialize_propertymap(map);
             let key: i32 = key_param;
             if key == 0 {
