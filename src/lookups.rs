@@ -1,6 +1,8 @@
 //! Immutable UTF-16 name index and guarded, bounded runtime map-slot caches.
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
+pub(crate) const SITE_BYTES: usize = 32;
+
 use tarnik_ast::{Global, WasmType, WatInstruction as W, WatModule, cursor::InstructionsCursor};
 
 /// Reuse the existing offset/length table for reverse lookup. Sorting is stable:
@@ -251,14 +253,14 @@ pub(crate) fn small_index_names(module: &mut WatModule) -> Result<Vec<u8>> {
 }
 
 /// Give each named property read, method lookup and store in `functions`
-/// private slot hints: zero-initialized 24-byte cells reserved after the data
+/// private slot hints: zero-initialized 32-byte cells reserved after the data
 /// so far, passed to the `_at` variants (see fs_read_named_property_miss).
 /// Returns the number of sites.
 pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result<usize> {
     let start = module.data_offset.checked_add(3).context("read site alignment overflow")? & !3;
     let next = place_read_sites(module, functions, start)?;
     module.data_offset = next;
-    Ok((next - start) / 24)
+    Ok((next - start) / SITE_BYTES)
 }
 
 /// `read_sites` with the cells from `start` (4-aligned) on, without
@@ -283,7 +285,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
-    if relocatable {for address in (start..next).step_by(24) {let _=module.data_address(i32::try_from(address)?);}}
+    if relocatable {for address in (start..next).step_by(SITE_BYTES) {let _=module.data_address(i32::try_from(address)?);}}
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok(next)
 }
@@ -316,11 +318,11 @@ pub(crate) fn place_read_sites_placed(
         if count == 0 {
             continue;
         }
-        let mut address = match placement(name, count).filter(|address| *address % 4 == 0 && *address + count * 24 <= start && taken.insert(*address)) {
+        let mut address = match placement(name, count).filter(|address| *address % 4 == 0 && *address + count * SITE_BYTES <= start && taken.insert(*address)) {
             Some(address) => address,
             None => {
                 let address = next;
-                next += count * 24;
+                next += count * SITE_BYTES;
                 address
             }
         };
@@ -408,7 +410,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if let Some(target) = site {
             let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
             cursor.replace_current(vec![address, W::call(target)]);
-            *next += 24;
+            *next += SITE_BYTES;
         }
         if block {
             let mut arms = cursor.enter_block().unwrap();
@@ -434,15 +436,14 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
     use tarnik_ast::{Nullable, WatFunction};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
     let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
-    // The receiver's own compact slot at the cell's first word, or the miss.
+    // A site records a shape id only after proving this name is an own data
+    // property (and writable at a store). IDs are immutable and never reused.
+    // Keep its slot separate from the legacy hint used by other receiver kinds.
     let own = |value: &str| {
         format!(
-            "local.get $map struct.get $PropertyMap $size
-             local.get $site i32.load local.tee $slot
-             i32.le_u br_if $miss
-             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-             local.get $name i32.ne br_if $miss
-             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
+            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+             local.get $site i32.load offset=24 i32.ne br_if $miss
+             local.get $site i32.load offset=28 local.set $slot
              {value}"
         )
     };
@@ -556,13 +557,9 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                    {receiver}
                    local.get $value ref.test (ref $AccessorMethod) br_if $miss
                    (block $add
-                     local.get $map struct.get $PropertyMap $size
-                     local.get $site i32.load local.tee $slot
-                     i32.le_u br_if $add
-                     local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-                     local.get $name i32.ne br_if $add
-                     local.get $shape local.get $slot call $fs_shape_flags i32.const 25 i32.and
-                     i32.const 1 i32.ne br_if $miss
+                     local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+                     local.get $site i32.load offset=24 i32.ne br_if $add
+                     local.get $site i32.load offset=28 local.set $slot
                      local.get $map struct.get $PropertyMap $values local.get $slot
                      local.get $value array.set $PropertyValuesArray return)
                    {add}

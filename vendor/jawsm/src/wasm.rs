@@ -29634,6 +29634,10 @@ pub fn generate_module() -> WatModule {
                                 let slot: i32 = fs_compact_slot(map, name);
                                 if slot >= 0 {
                                     memory::<i32>[site] = slot;
+                                    if (fs_shape_flags(shape, slot) & 24) == 0 {
+                                        memory::<i32>[site + 24] = shape.id + 1;
+                                        memory::<i32>[site + 28] = slot;
+                                    }
                                     let values: PropertyValuesArray = map.values;
                                     return fs_compact_value(map, slot, target);
                                 }
@@ -32159,6 +32163,8 @@ pub fn generate_module() -> WatModule {
                                         return;
                                     }
                                     memory::<i32>[site] = slot;
+                                    memory::<i32>[site + 24] = shape.id + 1;
+                                    memory::<i32>[site + 28] = slot;
                                     let values: PropertyValuesArray = map.values;
                                     values[slot] = value;
                                     return;

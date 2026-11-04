@@ -2105,7 +2105,7 @@ fn layout_memory(
         }
     }
     // The cells of the sites placed after the data, and of each kept block.
-    let mut cells: Vec<(usize, usize)> = blocks.iter().filter(|(_, address, _)| *address < data_end).map(|(_, address, count)| (*address, count * 24)).collect();
+    let mut cells: Vec<(usize, usize)> = blocks.iter().filter(|(_, address, _)| *address < data_end).map(|(_, address, count)| (*address, count * crate::lookups::SITE_BYTES)).collect();
     if sites_end > data_end {
         cells.push((data_end, sites_end - data_end));
     }
