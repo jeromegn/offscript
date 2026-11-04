@@ -2021,7 +2021,7 @@
      let tunables = engine.tunables();
 
      // First a `ModuleEnvironment` is created which records type information
-@@ -85,11 +88,27 @@
+@@ -85,11 +88,40 @@
      )
      .translate(parser, wasm)
      .context("failed to parse WebAssembly module")?;
@@ -2034,6 +2034,19 @@
 +        let effects = wasmtime_environ::non_collecting_functions(wasm)?;
 +        for (index, function) in translation.module.functions.iter_mut() {
 +            function.non_collecting = effects.get(index.as_u32() as usize).copied().unwrap_or(false);
++        }
++    }
++    // Ferroscript shared adapters snapshot an internal dispatch channel on
++    // entry. StoreHookState prevents epoch/call hooks from reentering or
++    // collecting. Guest-debug hooks and unproven collector prologues cannot
++    // honor that ABI; the source compiler can use ordinary unshared entries.
++    if tunables.debug_guest || !matches!(tunables.collector, Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::MarkCompact | wasmtime_environ::Collector::Generational)) {
++        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
++            if let wasmparser::Payload::CustomSection(section) = payload? {
++                if section.name() == "ferroscript.non-reentrant-entries.v1" {
++                    bail!("configuration cannot honor the Ferroscript non-reentrant entry ABI; disable scalar call-argument optimization");
++                }
++            }
 +        }
 +    }
      prepare_translation(engine, compiler, &mut translation, &mut types);
@@ -2051,7 +2064,7 @@
      let PreLinkOutput {
          needs_gc_heap,
          compiled_funcs,
-@@ -115,6 +134,7 @@
+@@ -115,6 +147,7 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -2059,7 +2072,7 @@
          compiled_funcs,
          std::iter::once(translation).collect(),
          dwarf_package,
-@@ -186,7 +206,8 @@
+@@ -186,7 +219,8 @@
              (i, &*translation, functions)
          }),
      );
@@ -2069,7 +2082,7 @@
 
      let PreLinkOutput {
          needs_gc_heap,
-@@ -214,6 +235,7 @@
+@@ -214,6 +248,7 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -2077,7 +2090,7 @@
          compiled_funcs,
          module_translations,
          None, // TODO: Support dwarf packages for components.
-@@ -277,6 +299,10 @@
+@@ -277,6 +312,10 @@
 
      // Only present when `self.key` is a `FuncKey::DefinedWasmFunction(..)`.
      func_body: Option<wasmparser::FunctionBody<'a>>,
@@ -2088,7 +2101,7 @@
  }
 
  /// Inputs to our inlining heuristics.
-@@ -309,11 +335,16 @@
+@@ -309,11 +348,16 @@
          types: &'a ModuleTypesBuilder,
          translation: &'a ModuleTranslation<'a>,
          functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
@@ -2106,7 +2119,7 @@
 
          ret
      }
-@@ -337,7 +368,7 @@
+@@ -337,7 +381,7 @@
 
          let mut ret = CompileInputs { inputs: vec![] };
 
@@ -2115,7 +2128,7 @@
          let tunables = engine.tunables();
 
          for i in component
-@@ -370,6 +401,7 @@
+@@ -370,6 +414,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -2123,7 +2136,7 @@
                      })
                  });
              }
-@@ -400,6 +432,7 @@
+@@ -400,6 +445,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -2131,7 +2144,7 @@
                      })
                  });
              }
-@@ -430,6 +463,7 @@
+@@ -430,6 +476,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -2139,7 +2152,7 @@
                      })
                  });
              }
-@@ -478,8 +512,21 @@
+@@ -478,8 +525,21 @@
                  PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
              ),
          >,
@@ -2161,7 +2174,7 @@
              for (def_func_index, func_body_data) in functions {
                  self.push_input(move |compiler| {
                      let key = FuncKey::DefinedWasmFunction(module, def_func_index);
-@@ -506,6 +553,7 @@
+@@ -506,6 +566,7 @@
                      let data = func_body.get_binary_reader();
                      let offset = data.original_position();
                      let start_srcloc = FilePos::new(u32::try_from(offset).unwrap());
@@ -2169,7 +2182,7 @@
                      let function = compiler
                          .compile_function(translation, key, func_body_data, types, &symbol)
                          .with_context(|| format!("failed to compile: {symbol}"))?;
-@@ -517,11 +565,14 @@
+@@ -517,11 +578,14 @@
                          start_srcloc,
                          translation: Some(translation),
                          func_body: Some(func_body),
@@ -2185,7 +2198,7 @@
                      self.push_input(move |compiler| {
                          let key = FuncKey::ArrayToWasmTrampoline(module, def_func_index);
                          let func_index = translation.module.func_index(def_func_index);
-@@ -540,6 +591,7 @@
+@@ -540,6 +604,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -2193,7 +2206,7 @@
                          })
                      });
                  }
-@@ -560,6 +612,7 @@
+@@ -560,6 +625,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -2201,7 +2214,7 @@
                          })
                      });
                  }
-@@ -588,6 +641,7 @@
+@@ -588,6 +654,7 @@
                      start_srcloc: FilePos::default(),
                      translation: None,
                      func_body: None,
@@ -2209,7 +2222,7 @@
                  })
              });
          }
-@@ -598,9 +652,10 @@
+@@ -598,9 +665,10 @@
      fn compile(
          self,
          engine: &Engine,
@@ -2221,7 +2234,7 @@
 
          if self.inputs.len() > 0 && cfg!(miri) {
              bail!(
-@@ -621,8 +676,8 @@
+@@ -621,8 +689,8 @@
          }
 
          let mut raw_outputs = if let Some(inlining_compiler) = compiler.inlining_compiler() {
@@ -2232,7 +2245,7 @@
              } else {
                  // Inlining compiler but inlining is disabled: compile each
                  // input and immediately finish its output in parallel, skipping
-@@ -657,7 +712,7 @@
+@@ -657,7 +725,7 @@
          // wasmtime-builtin functions are necessary. If so those need to be
          // collected and then those trampolines additionally need to be
          // compiled.
@@ -2241,7 +2254,7 @@
 
          // Sort the outputs by their `FuncKey` which enables deterministically
          // linking this output by function kind.
-@@ -672,11 +727,72 @@
+@@ -672,11 +740,72 @@
          engine: &Engine,
          compiler: &dyn Compiler,
          inlining_compiler: &dyn InliningCompiler,
@@ -2317,7 +2330,7 @@
 
          // A map from a `FuncKey` to its index in our unlinked outputs.
          //
-@@ -707,7 +823,10 @@
+@@ -707,7 +836,10 @@
 
                  // Get this function's call graph edges as `FuncKey`s.
                  func_keys.clear();
@@ -2329,7 +2342,7 @@
 
                  // Translate each of those to keys to output indices, which is
                  // what we actually need.
-@@ -738,6 +857,7 @@
+@@ -738,6 +870,7 @@
              is_inlining_function(key)
          }));
          let mut layer_outputs = vec![];
@@ -2337,7 +2350,7 @@
          for layer in strata.layers() {
              // Temporarily take this layer's outputs out of our unlinked outputs
              // list so that we can mutate these outputs (by inlining callee
-@@ -745,14 +865,28 @@
+@@ -745,14 +878,28 @@
              // unlinked outputs list (finding the callee functions we will
              // inline).
              debug_assert!(layer_outputs.is_empty());
@@ -2368,7 +2381,7 @@
 
                      let caller_key = output.key;
                      let caller_needs_gc_heap =
-@@ -764,6 +898,12 @@
+@@ -764,6 +911,12 @@
                      inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
                          log::trace!("  --> considering call to {callee_key:?}");
                          let callee_output_index: OutputIndex = key_to_output[&callee_key];
@@ -2381,7 +2394,7 @@
 
                          // NB: If the callee is not inside `outputs`, then it is
                          // in the same `Strata` layer as the caller (and
-@@ -796,24 +936,44 @@
+@@ -796,24 +949,44 @@
                          } else {
                              None
                          }
@@ -2436,7 +2449,7 @@
              Ok(output)
          })
      }
-@@ -938,8 +1098,31 @@
+@@ -938,8 +1111,31 @@
              return true;
          }
 
@@ -2470,7 +2483,7 @@
      }
  }
 
-@@ -994,10 +1177,10 @@
+@@ -994,10 +1190,10 @@
 
  fn compile_required_builtins<'a>(
      engine: &Engine,
@@ -2482,7 +2495,7 @@
      let mut builtins = HashSet::new();
      let mut new_inputs: Vec<CompileInput<'_>> = Vec::new();
 
-@@ -1025,6 +1208,7 @@
+@@ -1025,6 +1221,7 @@
                  start_srcloc: FilePos::default(),
                  translation: None,
                  func_body: None,
@@ -2490,7 +2503,7 @@
              })
          })
      };
-@@ -1129,6 +1313,7 @@
+@@ -1129,6 +1326,7 @@
          self,
          mut obj: object::write::Object<'static>,
          engine: &'a Engine,
@@ -2498,7 +2511,7 @@
          compiled_funcs: Vec<(String, FuncKey, Box<dyn Any + Send + Sync>)>,
          translations: PrimaryMap<StaticModuleIndex, ModuleTranslation<'_>>,
          dwarf_package_bytes: Option<&[u8]>,
-@@ -1138,7 +1323,6 @@
+@@ -1138,7 +1336,6 @@
          // The result is a vector parallel to `compiled_funcs` where
          // `symbol_ids_and_locs[i]` is the symbol ID and function location of
          // `compiled_funcs[i]`.

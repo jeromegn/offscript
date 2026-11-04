@@ -327,11 +327,11 @@
     "src/runtime/vm/vmcontext.rs",
     "src/runtime/vm/vmcontext/vm_host_func_context.rs"
   ],
-  "patch_sha256": "5d8141165ddfe43eabc0b8e627909061747bb2f4423c4f6df21560d1fb5150cb",
+  "patch_sha256": "6d86f798f6dda770eb89490f56fcfa472639853dc51dc2919715189a6bf9eb78",
   "patched_sha256": {
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
     "src/compile/runtime.rs": "af94b80251f901707abf46dc219705bd053e94c3712ddf22145af4f9bc109974",
-    "src/compile.rs": "638c9054ddf3e9f45c5099c3f9032e80645a4bbbf6baa8fd4114edc44c099413",
+    "src/compile.rs": "65892dbe6a7766409bc0905bb5e1a646b7af9c13f8a41b766f68985f6c30d651",
     "src/config.rs": "55808c31a14630c0a505685d410fd973120c7f12f4e8c9449c9e3e2e895957cd",
     "src/engine/serialization.rs": "8c342508ea544302994c02ceec8f30216efaa55cc8eedb87ab831b0356eed875",
     "src/engine.rs": "30b730ca86b5740f292d93b9771c034d534dbb09933faed82adc6cc3c8197d62",

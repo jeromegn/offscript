@@ -2701,6 +2701,10 @@ fn emit_unit(
     baseline_globals: &HashSet<String>,
     entry: Entry<'_>,
 ) -> Result<(String, Vec<u8>)> {
+    let shared = module.functions().iter().any(|function| {
+        function.name.starts_with("fs_args_entry_") && matches!(function.body.borrow().as_slice(),
+            [W::GlobalGet(code), W::LocalSet(_), ..] if code == "$fs_scalar_code")
+    });
     let encoding = crate::encode::enabled();
     let text = !encoding || crate::encode::check() || std::env::var_os("FERROSCRIPT_UNITS_DUMP").is_some();
     let printed = crate::timings::time("print", || print_unit(module, manifest, baseline_globals, &entry, text))?;
@@ -2802,6 +2806,14 @@ fn emit_unit(
             name: "ferroscript.non-collecting-imports.v1".into(),
             data: requirements.into(),
         }.encode(&mut wasm);
+    }
+    // Shared entries use an internal integer channel. Epoch/call hooks only
+    // receive StoreHookState and cannot mutate Wasm state; guest-debug hooks
+    // have a stronger interface and are incompatible with this entry ABI.
+    if shared {
+        use wasm_encoder::Encode as _;
+        wasm.push(0);
+        wasm_encoder::CustomSection { name: "ferroscript.non-reentrant-entries.v1".into(), data: (&[][..]).into() }.encode(&mut wasm);
     }
     // Binary-only diagnostics avoid printing a large WAT tree, and preserve
     // invalid output for inspection before the embedder's validation rejects it.

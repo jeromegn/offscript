@@ -29,8 +29,10 @@ fn publish(list: &mut InstructionsList) {
         children(&list[at], |body| publish(body));
         match &mut list[at] {
             W::CallIndirect { table, .. } if table == TABLE => {
-                list.splice(at..at, [W::global_set(CODE), W::global_get(CODE)]);
-                at += 2;
+                if !matches!(list.get(at.wrapping_sub(1)), Some(W::GlobalGet(name)) if name == CODE) {
+                    list.splice(at..at, [W::global_set(CODE), W::global_get(CODE)]);
+                    at += 2;
+                }
             }
             W::Identifier(text) if text.contains("call_indirect $fs_js_code_table") => {
                 // The lazy entry is the only raw generic dispatch. The code

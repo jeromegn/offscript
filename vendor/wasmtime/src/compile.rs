@@ -99,6 +99,19 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
             function.non_collecting = effects.get(index.as_u32() as usize).copied().unwrap_or(false);
         }
     }
+    // Ferroscript shared adapters snapshot an internal dispatch channel on
+    // entry. StoreHookState prevents epoch/call hooks from reentering or
+    // collecting. Guest-debug hooks and unproven collector prologues cannot
+    // honor that ABI; the source compiler can use ordinary unshared entries.
+    if tunables.debug_guest || !matches!(tunables.collector, Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::MarkCompact | wasmtime_environ::Collector::Generational)) {
+        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+            if let wasmparser::Payload::CustomSection(section) = payload? {
+                if section.name() == "ferroscript.non-reentrant-entries.v1" {
+                    bail!("configuration cannot honor the Ferroscript non-reentrant entry ABI; disable scalar call-argument optimization");
+                }
+            }
+        }
+    }
     prepare_translation(engine, compiler, &mut translation, &mut types);
     let functions = mem::take(&mut translation.function_body_inputs);
 
