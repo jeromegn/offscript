@@ -1,4 +1,6 @@
 pub mod owned;
+mod name;
+pub use name::Name;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{self, Formatter, Write as _};
@@ -9,7 +11,7 @@ pub use indexmap::IndexMap;
 /// A function's locals by name, in declaration order. Looked up for every
 /// local an instruction names, so hashed with foldhash rather than SipHash
 /// (the order is the insertion order either way).
-pub type Locals = IndexMap<String, WasmType, foldhash::fast::RandomState>;
+pub type Locals = IndexMap<Name, WasmType, foldhash::fast::RandomState>;
 use slotmap::SlotMap;
 
 slotmap::new_key_type! {
@@ -66,7 +68,7 @@ impl fmt::Display for Nullable {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct StructField {
-    pub name: Option<String>,
+    pub name: Option<Name>,
     pub ty: WasmType,
     pub mutable: bool,
 }
@@ -81,7 +83,7 @@ impl fmt::Display for StructField {
         };
         // TODO: it would be nice to actually fix it downstream
         if !name.starts_with("$") {
-            name = format!("${name}");
+            name = format!("${name}").into();
         }
         write!(f, "(field {name} {ty})")
     }
@@ -89,7 +91,7 @@ impl fmt::Display for StructField {
 
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct Signature {
-    pub params: Vec<(Option<String>, WasmType)>,
+    pub params: Vec<(Option<Name>, WasmType)>,
     pub result: Option<WasmType>,
 }
 
@@ -104,18 +106,18 @@ pub enum WasmType {
     I31Ref,
     Anyref,
     NullRef,
-    Ref(String, Nullable),
+    Ref(Name, Nullable),
     Array {
         mutable: bool,
         ty: Box<WasmType>,
     },
     Struct(Vec<StructField>),
     Func {
-        name: Option<String>,
+        name: Option<Name>,
         signature: Box<Signature>,
     },
     Tag {
-        name: String,
+        name: Name,
         signature: Box<Signature>,
     },
 }
@@ -126,11 +128,11 @@ impl WasmType {
         matches!(self, I32 | I64 | F32 | I8 | I16 | I31Ref)
     }
 
-    pub fn r#ref(name: impl Into<String>) -> Self {
+    pub fn r#ref(name: impl Into<Name>) -> Self {
         Self::Ref(name.into(), Nullable::False)
     }
 
-    pub fn ref_null(name: impl Into<String>) -> Self {
+    pub fn ref_null(name: impl Into<Name>) -> Self {
         Self::Ref(name.into(), Nullable::True)
     }
 
@@ -209,8 +211,8 @@ impl WasmType {
     }
 
     pub fn func(
-        name: Option<String>,
-        params: Vec<(Option<String>, WasmType)>,
+        name: Option<Name>,
+        params: Vec<(Option<Name>, WasmType)>,
         result: Option<WasmType>,
     ) -> WasmType {
         WasmType::Func {
@@ -298,7 +300,7 @@ impl FromStr for WasmType {
             "bool" => Self::I32,
             _ => {
                 // for now just handle custom types
-                Self::Ref(format!("${s}"), Nullable::False)
+                Self::Ref(format!("${s}").into(), Nullable::False)
             }
         };
 
@@ -312,20 +314,20 @@ impl FromStr for WasmType {
 pub enum WatInstruction {
     Nop,
     Local {
-        name: String,
+        name: Name,
         ty: Box<WasmType>,
     },
-    GlobalGet(String),
-    GlobalSet(String),
-    LocalGet(String),
-    LocalSet(String),
+    GlobalGet(Name),
+    GlobalSet(Name),
+    LocalGet(Name),
+    LocalSet(Name),
     /// Resolved local operands used after all named-local compiler passes.
     LocalGetSlot(u32),
     LocalSetSlot(u32),
     LocalTeeSlot(u32),
-    Call(String),
-    CallRef(String),
-    CallIndirect { table: String, signature: String },
+    Call(Name),
+    CallRef(Name),
+    CallIndirect { table: Name, signature: Name },
 
     I32Const(i32),
     I64Const(i64),
@@ -465,42 +467,42 @@ pub enum WatInstruction {
     I31GetS,
     I31GetU,
 
-    I32Store(Option<String>),
-    I64Store(Option<String>),
-    F32Store(Option<String>),
-    F64Store(Option<String>),
-    I32Store8(Option<String>),
-    I32Store16(Option<String>),
-    I64Store8(Option<String>),
-    I64Store16(Option<String>),
-    I64Store32(Option<String>),
+    I32Store(Option<Name>),
+    I64Store(Option<Name>),
+    F32Store(Option<Name>),
+    F64Store(Option<Name>),
+    I32Store8(Option<Name>),
+    I32Store16(Option<Name>),
+    I64Store8(Option<Name>),
+    I64Store16(Option<Name>),
+    I64Store32(Option<Name>),
 
-    I32Load(Option<String>),
-    I64Load(Option<String>),
-    F32Load(Option<String>),
-    F64Load(Option<String>),
-    I32Load8S(Option<String>),
-    I32Load8U(Option<String>),
-    I32Load16S(Option<String>),
-    I32Load16U(Option<String>),
-    I64Load8S(Option<String>),
-    I64Load8U(Option<String>),
-    I64Load16S(Option<String>),
-    I64Load16U(Option<String>),
-    I64Load32S(Option<String>),
-    I64Load32U(Option<String>),
+    I32Load(Option<Name>),
+    I64Load(Option<Name>),
+    F32Load(Option<Name>),
+    F64Load(Option<Name>),
+    I32Load8S(Option<Name>),
+    I32Load8U(Option<Name>),
+    I32Load16S(Option<Name>),
+    I32Load16U(Option<Name>),
+    I64Load8S(Option<Name>),
+    I64Load8U(Option<Name>),
+    I64Load16S(Option<Name>),
+    I64Load16U(Option<Name>),
+    I64Load32S(Option<Name>),
+    I64Load32U(Option<Name>),
 
-    StructNew(String),
-    StructGet(String, String),
-    StructSet(String, String),
-    ArrayNew(String),
-    ArrayNewFixed(String, u16),
+    StructNew(Name),
+    StructGet(Name, Name),
+    StructSet(Name, Name),
+    ArrayNew(Name),
+    ArrayNewFixed(Name, u16),
     ArrayLen,
-    ArrayGet(String),
-    ArrayGetU(String),
-    ArraySet(String),
-    ArrayCopy(String, String),
-    ArrayFill(String),
+    ArrayGet(Name),
+    ArrayGetU(Name),
+    ArraySet(Name),
+    ArrayCopy(Name, Name),
+    ArrayFill(Name),
     RefNull(WasmType),
     RefCast(WasmType),
     RefTest(WasmType),
@@ -508,13 +510,13 @@ pub enum WatInstruction {
     /// (Ferroscript's `late_cleanup`), so passes that model the stack need
     /// not know it.
     RefAsNonNull,
-    Ref(String),
-    RefFunc(String),
-    Type(String),
+    Ref(Name),
+    RefFunc(Name),
+    Type(Name),
     Return,
-    ReturnCall(String),
+    ReturnCall(Name),
     Block {
-        label: String,
+        label: Name,
         // A signature is much larger than the ordinary instruction payloads.
         // Boxing it (and the rarely emitted Local's type) keeps every slot in
         // the instruction vectors small, including constants and local reads.
@@ -522,25 +524,25 @@ pub enum WatInstruction {
         instructions: InstructionsListWrapped,
     },
     Loop {
-        label: String,
+        label: Name,
         instructions: InstructionsListWrapped,
     },
     If {
         then: InstructionsListWrapped,
         r#else: Option<InstructionsListWrapped>,
     },
-    BrIf(String),
-    Br(String),
+    BrIf(Name),
+    Br(Name),
     Empty,
     Log,
     Identifier(String),
     Drop,
-    LocalTee(String),
+    LocalTee(Name),
     RefI31,
-    Throw(String),
+    Throw(Name),
     Try {
         try_block: InstructionsListWrapped,
-        catches: Vec<(String, InstructionsListWrapped)>,
+        catches: Vec<(Name, InstructionsListWrapped)>,
         catch_all: Option<InstructionsListWrapped>,
     },
     RefEq,
@@ -602,38 +604,38 @@ impl WatInstruction {
         }
     }
 
-    pub fn local(name: impl Into<String>, ty: WasmType) -> Self {
+    pub fn local(name: impl Into<Name>, ty: WasmType) -> Self {
         Self::Local {
             name: name.into(),
             ty: Box::new(ty),
         }
     }
 
-    pub fn global_get(name: impl Into<String>) -> Self {
+    pub fn global_get(name: impl Into<Name>) -> Self {
         Self::GlobalGet(name.into())
     }
 
-    pub fn global_set(name: impl Into<String>) -> Self {
+    pub fn global_set(name: impl Into<Name>) -> Self {
         Self::GlobalSet(name.into())
     }
 
-    pub fn local_get(name: impl Into<String>) -> Self {
+    pub fn local_get(name: impl Into<Name>) -> Self {
         Self::LocalGet(name.into())
     }
 
-    pub fn local_set(name: impl Into<String>) -> Self {
+    pub fn local_set(name: impl Into<Name>) -> Self {
         Self::LocalSet(name.into())
     }
 
-    pub fn local_tee(name: impl Into<String>) -> Self {
+    pub fn local_tee(name: impl Into<Name>) -> Self {
         Self::LocalTee(name.into())
     }
 
-    pub fn call(name: impl Into<String>) -> Self {
+    pub fn call(name: impl Into<Name>) -> Self {
         Self::Call(name.into())
     }
 
-    pub fn call_ref(name: impl Into<String>) -> Self {
+    pub fn call_ref(name: impl Into<Name>) -> Self {
         Self::CallRef(name.into())
     }
 
@@ -653,31 +655,31 @@ impl WatInstruction {
         Self::F64Const(value)
     }
 
-    pub fn struct_new(name: impl Into<String>) -> Self {
+    pub fn struct_new(name: impl Into<Name>) -> Self {
         Self::StructNew(name.into())
     }
 
-    pub fn struct_get(name: impl Into<String>, field_name: impl Into<String>) -> Self {
+    pub fn struct_get(name: impl Into<Name>, field_name: impl Into<Name>) -> Self {
         Self::StructGet(name.into(), field_name.into())
     }
 
-    pub fn struct_set(name: impl Into<String>, field_name: impl Into<String>) -> Self {
+    pub fn struct_set(name: impl Into<Name>, field_name: impl Into<Name>) -> Self {
         Self::StructSet(name.into(), field_name.into())
     }
 
-    pub fn array_new(name: impl Into<String>) -> Self {
+    pub fn array_new(name: impl Into<Name>) -> Self {
         Self::ArrayNew(name.into())
     }
 
-    pub fn array_get(name: impl Into<String>) -> Self {
+    pub fn array_get(name: impl Into<Name>) -> Self {
         Self::ArrayGet(name.into())
     }
 
-    pub fn array_get_u(name: impl Into<String>) -> Self {
+    pub fn array_get_u(name: impl Into<Name>) -> Self {
         Self::ArrayGetU(name.into())
     }
 
-    pub fn array_set(name: impl Into<String>) -> Self {
+    pub fn array_set(name: impl Into<Name>) -> Self {
         Self::ArraySet(name.into())
     }
 
@@ -689,7 +691,7 @@ impl WatInstruction {
         Self::RefNull(WasmType::Anyref)
     }
 
-    pub fn ref_func(name: impl Into<String>) -> Self {
+    pub fn ref_func(name: impl Into<Name>) -> Self {
         Self::RefFunc(name.into())
     }
 
@@ -701,7 +703,7 @@ impl WatInstruction {
         Self::RefTest(t)
     }
 
-    pub fn type_(name: impl Into<String>) -> Self {
+    pub fn type_(name: impl Into<Name>) -> Self {
         Self::Type(name.into())
     }
 
@@ -709,12 +711,12 @@ impl WatInstruction {
         Self::Return
     }
 
-    pub fn return_call(name: impl Into<String>) -> Self {
+    pub fn return_call(name: impl Into<Name>) -> Self {
         Self::ReturnCall(name.into())
     }
 
     pub fn block(
-        label: impl Into<String>,
+        label: impl Into<Name>,
         signature: Signature,
         instructions: InstructionsList,
     ) -> Self {
@@ -725,7 +727,7 @@ impl WatInstruction {
         }
     }
 
-    pub fn r#loop(label: impl Into<String>, instructions: InstructionsList) -> Self {
+    pub fn r#loop(label: impl Into<Name>, instructions: InstructionsList) -> Self {
         Self::Loop {
             label: label.into(),
             instructions: Rc::new(RefCell::new(instructions)),
@@ -739,11 +741,11 @@ impl WatInstruction {
         }
     }
 
-    pub fn br_if(label: impl Into<String>) -> Self {
+    pub fn br_if(label: impl Into<Name>) -> Self {
         Self::BrIf(label.into())
     }
 
-    pub fn br(label: impl Into<String>) -> Self {
+    pub fn br(label: impl Into<Name>) -> Self {
         Self::Br(label.into())
     }
 
@@ -763,17 +765,17 @@ impl WatInstruction {
         Self::RefI31
     }
 
-    pub fn throw(label: impl Into<String>) -> Self {
+    pub fn throw(label: impl Into<Name>) -> Self {
         Self::Throw(label.into())
     }
 
-    pub fn r#type(name: impl Into<String>) -> Self {
+    pub fn r#type(name: impl Into<Name>) -> Self {
         Self::Type(name.into())
     }
 
     pub fn r#try(
         try_block: InstructionsList,
-        catches: Vec<(String, InstructionsList)>,
+        catches: Vec<(Name, InstructionsList)>,
         catch_all: Option<InstructionsList>,
     ) -> Self {
         Self::Try {
@@ -822,7 +824,7 @@ impl WatInstruction {
         matches!(self, Self::Try { .. })
     }
 
-    pub fn block_label(&self) -> Option<String> {
+    pub fn block_label(&self) -> Option<Name> {
         match self {
             WatInstruction::Block { label, .. } => Some(label.clone()),
             WatInstruction::Loop { label, .. } => Some(label.clone()),
@@ -830,7 +832,7 @@ impl WatInstruction {
         }
     }
 
-    pub fn loop_label(&self) -> Option<String> {
+    pub fn loop_label(&self) -> Option<Name> {
         match self {
             WatInstruction::Block { label, .. } => Some(label.clone()),
             WatInstruction::Loop { label, .. } => Some(label.clone()),
@@ -1190,11 +1192,11 @@ impl<W: fmt::Write + ?Sized> fmt::Write for Indented<'_, W> {
 
 #[derive(Debug, Clone)]
 pub struct WatFunction {
-    pub name: String,
-    pub params: Vec<(Option<String>, WasmType)>,
+    pub name: Name,
+    pub params: Vec<(Option<Name>, WasmType)>,
     pub results: Vec<WasmType>,
     pub locals: Locals,
-    pub locals_counters: HashMap<String, u32>,
+    pub locals_counters: HashMap<Name, u32>,
     pub body: InstructionsListWrapped,
 }
 
@@ -1209,7 +1211,7 @@ impl PartialEq for WatFunction {
 }
 
 impl WatFunction {
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<Name>) -> Self {
         WatFunction {
             name: name.into(),
             params: Vec::new(),
@@ -1233,7 +1235,7 @@ impl WatFunction {
         self.body = other.body;
     }
 
-    pub fn add_param(&mut self, name: impl Into<String>, type_: &WasmType) {
+    pub fn add_param(&mut self, name: impl Into<Name>, type_: &WasmType) {
         self.params.push((Some(name.into()), type_.clone()));
     }
 
@@ -1241,16 +1243,16 @@ impl WatFunction {
         self.results = results;
     }
 
-    pub fn add_local_exact(&mut self, name: impl Into<String>, r#type: WasmType) {
+    pub fn add_local_exact(&mut self, name: impl Into<Name>, r#type: WasmType) {
         self.locals.insert(name.into(), r#type);
     }
 
-    pub fn add_local(&mut self, name: impl Into<String>, r#type: WasmType) -> String {
+    pub fn add_local(&mut self, name: impl Into<Name>, r#type: WasmType) -> Name {
         let name = name.into();
 
         let counter = self.locals_counters.entry(name.clone()).or_insert(0);
         *counter += 1;
-        let name = format!("{name}-{counter}");
+        let name: Name = format!("{name}-{counter}").into();
         self.locals.insert(name.clone(), r#type);
 
         name
@@ -1294,7 +1296,7 @@ impl fmt::Display for WatFunction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "  (func ${}", self.name)?;
         for (name, type_) in &self.params {
-            let param_str = vec![name.clone(), Some(type_.to_string())]
+            let param_str = vec![name.as_ref().map(ToString::to_string), Some(type_.to_string())]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<String>>()
@@ -1329,8 +1331,8 @@ pub struct Global {
 
 #[derive(Debug, Clone)]
 pub enum TypeDefinition {
-    Rec(Vec<(String, WasmType)>),
-    Type(String, WasmType),
+    Rec(Vec<(Name, WasmType)>),
+    Type(Name, WasmType),
 }
 
 impl fmt::Display for TypeDefinition {
@@ -1351,13 +1353,13 @@ impl fmt::Display for TypeDefinition {
 /// A fixed, fully initialized table of functions with one concrete signature.
 #[derive(Debug, Clone)]
 pub struct StaticFunctionTable {
-    pub signature: String,
-    pub functions: Vec<String>,
+    pub signature: Name,
+    pub functions: Vec<Name>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct WatModule {
-    pub tags: IndexMap<String, String>,
+    pub tags: IndexMap<Name, Name>,
     pub types: Vec<TypeDefinition>,
     pub imports: Vec<(String, String, WasmType)>,
     /// Shared between clones until one changes a function (copy on
@@ -1367,13 +1369,13 @@ pub struct WatModule {
     /// Name (without `$`) to key. Functions are renamed only before insertion
     /// or by `WatFunction::replace` with a function of the same name.
     /// By name; looked up for every call a pass inspects, never iterated.
-    function_names: HashMap<String, FunctionKey, foldhash::fast::RandomState>,
+    function_names: HashMap<Name, FunctionKey, foldhash::fast::RandomState>,
     /// The first `frozen` functions belong to a separately compiled unit: they
     /// can be inspected by name, but are neither walked nor emitted.
     frozen: usize,
     frozen_keys: std::collections::HashSet<FunctionKey, foldhash::fast::RandomState>,
     // TODO: changet it to a struct
-    pub exports: Vec<(String, String, String)>,
+    pub exports: Vec<(String, String, Name)>,
     pub globals: HashMap<String, Global>,
     pub data: Vec<(usize, Vec<u8>)>,
     /// Offsets of the segments in `data` that hold bytes other than a
@@ -1393,8 +1395,8 @@ pub struct WatModule {
     /// Optional per-unit dependency collection. Forked/cloned modules share
     /// the collector so later lowering cannot lose a canonical data lookup.
     data_lookups: Option<Rc<std::cell::RefCell<std::collections::HashSet<usize>>>>,
-    pub memories: HashMap<String, (i32, Option<i32>)>,
-    pub function_tables: IndexMap<String, StaticFunctionTable>,
+    pub memories: HashMap<Name, (i32, Option<i32>)>,
+    pub function_tables: IndexMap<Name, StaticFunctionTable>,
     /// Declare function tables without a maximum, so that separately
     /// compiled units can append to them.
     pub growable_tables: bool,
@@ -1555,7 +1557,7 @@ impl WatModule {
         let key = self
             .get_function_key_any(from)
             .ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
-        let to = to.strip_prefix('$').unwrap_or(to).to_string();
+        let to: Name = to.strip_prefix('$').unwrap_or(to).into();
         Rc::make_mut(&mut self.functions[key]).name = to.clone();
         self.function_names.remove(from.strip_prefix('$').unwrap_or(from));
         self.function_names.insert(to, key);
@@ -1616,7 +1618,7 @@ impl WatModule {
         self.functions.get_mut(key).map(Rc::make_mut)
     }
 
-    pub fn add_type(&mut self, name: impl Into<String>, ty: WasmType) {
+    pub fn add_type(&mut self, name: impl Into<Name>, ty: WasmType) {
         self.types.push(TypeDefinition::Type(name.into(), ty));
     }
 
@@ -1656,7 +1658,7 @@ impl WatModule {
         if !self.globals.contains_key(&name) {
             self.globals.insert(name.clone(),Global{name:name.clone(),ty:WasmType::I32,mutable:false,init:vec![WatInstruction::I32Const(value)]});
         }
-        WatInstruction::GlobalGet(name)
+        WatInstruction::GlobalGet(name.into())
     }
     pub fn add_data(&mut self, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
@@ -1755,7 +1757,7 @@ impl WatModule {
         (offset, len)
     }
 
-    pub fn add_memory(&mut self, label: impl Into<String>, size: i32, max_size: Option<i32>) {
+    pub fn add_memory(&mut self, label: impl Into<Name>, size: i32, max_size: Option<i32>) {
         self.memories.insert(label.into(), (size, max_size));
     }
 
@@ -1763,7 +1765,7 @@ impl WatModule {
         &mut self,
         export_name: impl Into<String>,
         export_type: impl Into<String>,
-        name: impl Into<String>,
+        name: impl Into<Name>,
     ) {
         self.exports
             .push((export_name.into(), export_type.into(), name.into()));
@@ -1832,7 +1834,7 @@ impl fmt::Display for WatModule {
                         .result
                         .as_ref()
                         .map(|result| format!("(result {result})"));
-                    let signature_str = vec![name.clone(), Some(params_str), result_option]
+                    let signature_str = vec![name.as_ref().map(ToString::to_string), Some(params_str), result_option]
                         .into_iter()
                         .flatten()
                         .collect::<Vec<String>>()
@@ -1969,7 +1971,7 @@ pub fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borro
     merged
 }
 
-fn memory_op(f: &mut Formatter<'_>, instr: &str, label: &Option<String>) -> fmt::Result {
+fn memory_op(f: &mut Formatter<'_>, instr: &str, label: &Option<Name>) -> fmt::Result {
     if let Some(label) = label {
         writeln!(f, "{instr} {label}")
     } else {

@@ -192,9 +192,9 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
     }
     for (&name, uses) in &names {
         module.globals.insert(
-            record(name),
+            record(name).into(),
             Global {
-                name: record(name),
+                name: record(name).into(),
                 ty: T::ref_null("$Property"),
                 init: vec![W::ref_null(T::ref_null("$Property"))],
                 mutable: true,
@@ -202,8 +202,8 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         );
         // The runtime's epoch starts at 1 and only grows.
         module.globals.insert(
-            epoch(name),
-            Global { name: epoch(name), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
+            epoch(name).into(),
+            Global { name: epoch(name).into(), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
         );
         // A reference read is the reader's read.
         if uses.read || uses.assign {
@@ -228,7 +228,7 @@ fn global_references(list: &[W], references: &mut BTreeSet<String>) {
         if let [W::Call(callee), W::LocalSet(local)] = pair
             && callee == RESOLVE
         {
-            references.insert(local.clone());
+            references.insert(local.to_string());
         }
     }
     for instruction in list {
@@ -281,7 +281,7 @@ impl Rewrite<'_> {
                     if let [.., W::LocalGet(reference), W::I32Const(name)] = out.as_slice()
                         && *name > 0
                         && !self.lexical.contains(name)
-                        && self.references.contains(reference)
+                        && self.references.contains(reference.as_str())
                     {
                         let name = *name;
                         out.pop();
@@ -298,7 +298,7 @@ impl Rewrite<'_> {
                     let at = (out.len().saturating_sub(4)..out.len().saturating_sub(1)).rev().find(|&at| {
                         at > 0
                             && matches!(&out[at], W::I32Const(name) if *name > 0 && !self.lexical.contains(name))
-                            && matches!(&out[at - 1], W::LocalGet(reference) if self.references.contains(reference))
+                            && matches!(&out[at - 1], W::LocalGet(reference) if self.references.contains(reference.as_str()))
                             && out[at + 1..].iter().all(|w| matches!(w, W::LocalGet(_) | W::Call(_)))
                     });
                     if let Some(at) = at

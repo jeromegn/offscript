@@ -42,7 +42,7 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
     let mut trampolines = Vec::new();
     let mut signatures = BTreeMap::new();
     for (engine, spec) in ENGINES.iter().enumerate() {
-        let stubs: Vec<(String, String)> = module
+        let stubs: Vec<(String, tarnik_ast::Name)> = module
             .exports
             .iter()
             .filter(|(name, kind, _)| kind == "func" && name.starts_with(spec.function_prefix))
@@ -112,7 +112,7 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
             forward.push(W::i32_const(i32::try_from(slot)?));
             forward.push(W::CallIndirect {
                 table: TABLE.into(),
-                signature: signature.clone(),
+                signature: signature.clone().into(),
             });
             *module.get_function_mut(&internal).unwrap().body.borrow_mut() = forward.clone();
 
@@ -134,13 +134,13 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
             ]);
             trampoline.add_instructions(forward);
             module.add_function(trampoline);
-            trampolines.push(format!("${name}"));
+            trampolines.push(format!("${name}").into());
 
             let global = format!("$fs_engine_slot_{slot}");
             module.globals.insert(
-                global.clone(),
+                global.clone().into(),
                 Global {
-                    name: global.clone(),
+                    name: global.clone().into(),
                     ty: T::I32,
                     init: vec![W::I32Const(i32::try_from(slot)?)],
                     mutable: false,

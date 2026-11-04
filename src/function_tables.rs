@@ -43,10 +43,10 @@ fn contains_code_reference(ty: &T) -> bool {
 pub(crate) struct RuntimeEntries(HashMap<String, i32>);
 
 impl RuntimeEntries {
-    pub(crate) fn new(entries: &[String]) -> Result<Self> {
+    pub(crate) fn new<N: AsRef<str>>(entries: &[N]) -> Result<Self> {
         let mut indices = HashMap::with_capacity(entries.len());
         for (index, name) in entries.iter().enumerate() {
-            indices.insert(name.clone(), i32::try_from(index)?);
+            indices.insert(name.as_ref().to_owned(), i32::try_from(index)?);
         }
         Ok(Self(indices))
     }
@@ -97,7 +97,7 @@ fn visit(
     }
     while let Some((found, block)) = cursor.next_with(|instruction| {
         let found = match instruction {
-            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.clone()),
+            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.to_string()),
             W::CallRef(name) if name == SIGNATURE && indices.is_some() => Found::Dispatch,
             W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => Found::Tested,
             W::Local { ty, .. } if contains_code_reference(ty) => Found::Local,
@@ -268,7 +268,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     let mut local_count = 0;
     // Only functions that hold code references change; a unit shares every
     // other runtime function with its runtime's view.
-    let holders: Vec<String> = module
+    let holders: Vec<tarnik_ast::Name> = module
         .all_functions()
         .iter()
         .filter(|function| {
@@ -370,7 +370,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
         TABLE.into(),
         StaticFunctionTable {
             signature: SIGNATURE.into(),
-            functions: table,
+            functions: table.into_iter().map(Into::into).collect(),
         },
     );
     let mut cursor = module.cursor();

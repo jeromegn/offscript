@@ -131,7 +131,7 @@ struct CreationSite {
 /// The module's direct call graph and each function's own facts, from one
 /// scan of every body; names map to indices without per-edge allocations.
 struct Graph {
-    scalar_functions: Vec<String>,
+    scalar_functions: Vec<tarnik_ast::Name>,
     index: HashMap<String, usize>,
     facts: Vec<Facts>,
     /// Whether each function can observe the protocol's state for its caller.
@@ -275,9 +275,9 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<String, usiz
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
                 facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL);
-                if let Some(&callee) = index.get(name) {
+                if let Some(&callee) = index.get(name.as_str()) {
                     facts.callees.push(callee);
-                } else if imported.contains(name) {
+                } else if imported.contains(name.as_str()) {
                     facts.observes = true;
                 }
             }
@@ -561,7 +561,7 @@ fn patch_saved(graph: &Graph, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i3
 /// function `$f-N` is named `f`; only names with one such function count.
 fn direct_targets(
     module: &WatModule,
-    entries: &[String],
+    entries: &[tarnik_ast::Name],
     base: usize,
     marks: &BTreeMap<i32, i32>,
 ) -> HashMap<i32, (i32, String)> {
@@ -645,12 +645,12 @@ const DIRECT_NUMBER: &str = "$fs_direct_number";
 /// rebinds the name. Returns the sites rewritten.
 fn direct_calls(
     module: &mut WatModule,
-    entries: &[String],
+    entries: &[tarnik_ast::Name],
     base: usize,
     marks: &BTreeMap<i32, i32>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
-    scalar_functions: &[String],
+    scalar_functions: &[tarnik_ast::Name],
 ) -> usize {
     // A unit sees the runtime's helpers through its manifest only.
     if module.get_function("fs_call_scalar").is_none()
@@ -668,7 +668,7 @@ fn direct_calls(
     } else { BTreeSet::new() };
     let mut numeric_used = BTreeSet::new();
     let split_result = crate::numeric_returns::direct_split(base != 0);
-    let names: Vec<String> = scalar_functions
+    let names: Vec<tarnik_ast::Name> = scalar_functions
         .iter()
         .filter(|name| !module.is_frozen(name))
         // In a whole program, only its own functions (and their scalar
@@ -700,8 +700,8 @@ fn direct_calls(
                         _ => None,
                     };
                     match id {
-                        Some(id) if targets.contains_key(&id) => callees.insert(local.clone(), id),
-                        _ => callees.remove(local),
+                        Some(id) if targets.contains_key(&id) => callees.insert(local.to_string(), id),
+                        _ => callees.remove(local.as_str()),
                     };
                 }
                 W::Call(call) if (call == "$fs_call_scalar" || call == crate::numeric_returns::CALL) && !callees.is_empty() => {
@@ -712,7 +712,7 @@ fn direct_calls(
                                 && rest.iter().all(|a| duplicable(a)) =>
                         {
                             match *func {
-                                [W::LocalGet(local)] => callees.get(local).and_then(|id| targets.get(id)),
+                                [W::LocalGet(local)] => callees.get(local.as_str()).and_then(|id| targets.get(id)),
                                 _ => None,
                             }
                         }
@@ -907,7 +907,7 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
         for instruction in list.borrow_mut().iter_mut() {
             if let W::Call(name) = instruction {
                 if let Some((_, local)) = renames.iter().find(|(from, _)| from == name) {
-                    *name = (*local).to_owned();
+                    *name = (*local).to_owned().into();
                     *used = true;
                 }
             } else {
@@ -917,7 +917,7 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
             }
         }
     }
-    let own: Vec<String> = module.functions().iter().map(|f| f.name.clone()).collect();
+    let own: Vec<tarnik_ast::Name> = module.functions().iter().map(|f| f.name.clone()).collect();
     let mut used = false;
     for name in &own {
         let body = module.get_function(name).unwrap().body.clone();
@@ -1020,13 +1020,13 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
         .map(|(_, _, function)| function.trim_start_matches('$').to_owned())
         .collect();
     // Decided with shared access: a function is copied only if it changes.
-    let names: Vec<String> = module
+    let names: Vec<tarnik_ast::Name> = module
         .all_functions()
         .iter()
         .filter(|function| !module.is_frozen(&function.name))
         .filter(|function| {
             function.locals.contains_key(LEVEL)
-                || exports.contains(&function.name)
+                || exports.contains(function.name.as_str())
                 || has_try(&function.body.borrow())
         })
         .map(|function| function.name.clone())
@@ -1040,7 +1040,7 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
             count(function);
             stats.counted += 1;
         }
-        let export = exports.contains(&name);
+        let export = exports.contains(name.as_str());
         if !export && !has_try(&function.body.borrow()) {
             continue;
         }
@@ -1317,7 +1317,7 @@ mod tests {
         let bytes = |name: &str| name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
         let mut module = WatModule::new();
         let entries = ["$inheritedTarget-1", "$ambiguousTarget-1", "$ambiguousTarget-2", "$unmarkedTarget-1"]
-            .map(str::to_owned);
+            .map(tarnik_ast::Name::from);
         for name in &entries {
             module.add_function(tarnik_ast::WatFunction::new(format!("fs_scalar_body_{}", name.trim_start_matches('$'))));
         }

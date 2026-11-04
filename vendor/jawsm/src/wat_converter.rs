@@ -62,7 +62,7 @@ pub fn parse_wat_function(wat_func: &str) -> WatFunction {
                             .iter()
                             .map(|(id, _, valtype)| {
                                 (
-                                    id.map(|id| with_dollar(id.name())),
+                                    id.map(|id| with_dollar(id.name()).into()),
                                     convert_wasm_type(valtype),
                                 )
                             })
@@ -116,7 +116,7 @@ fn convert_ref_type(ref_type: &RefType) -> WasmType {
             _ => todo!(),
         },
         wast::core::HeapType::Concrete(idx) => {
-            WasmType::Ref(with_dollar(&get_id_from_index(idx).unwrap()), nullable)
+            WasmType::Ref(with_dollar(&get_id_from_index(idx).unwrap()).into(), nullable)
         }
     }
 }
@@ -163,7 +163,7 @@ impl WatConverter {
                 let label = block_type.label.unwrap().name();
                 let instructions = Rc::new(RefCell::new(Vec::new()));
                 let block = W::Block {
-                    label: with_dollar(label),
+                    label: with_dollar(label).into(),
                     signature: Box::default(),
                     instructions: instructions.clone(),
                 };
@@ -193,7 +193,7 @@ impl WatConverter {
                 let label = with_dollar(block_type.label.unwrap().name());
                 let instructions = Rc::new(RefCell::new(Vec::new()));
                 let loop_instr = W::Loop {
-                    label,
+                    label: label.into(),
                     instructions: instructions.clone(),
                 };
 
@@ -265,7 +265,7 @@ impl WatConverter {
                             let instruction = W::Try {
                                 try_block: try_instructions,
                                 catches: vec![(
-                                    catch_label.unwrap_or_default(),
+                                    catch_label.unwrap_or_default().into(),
                                     catch_instructions,
                                 )],
                                 catch_all: None,
@@ -293,56 +293,56 @@ impl WatConverter {
 
             // Local operations
             Instruction::LocalGet(idx) => {
-                Some(W::LocalGet(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::LocalGet(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
             Instruction::LocalSet(idx) => {
-                Some(W::LocalSet(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::LocalSet(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
             Instruction::LocalTee(idx) => {
-                Some(W::LocalTee(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::LocalTee(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
 
             // Branch instructions
-            Instruction::Br(idx) => Some(W::Br(with_dollar(&get_id_from_index(&idx).unwrap()))),
-            Instruction::BrIf(idx) => Some(W::BrIf(with_dollar(&get_id_from_index(&idx).unwrap()))),
+            Instruction::Br(idx) => Some(W::Br(with_dollar(&get_id_from_index(&idx).unwrap()).into())),
+            Instruction::BrIf(idx) => Some(W::BrIf(with_dollar(&get_id_from_index(&idx).unwrap()).into())),
 
             // Function calls
-            Instruction::Call(idx) => Some(W::Call(with_dollar(&get_id_from_index(&idx).unwrap()))),
+            Instruction::Call(idx) => Some(W::Call(with_dollar(&get_id_from_index(&idx).unwrap()).into())),
             Instruction::CallIndirect(_) => todo!(),
 
             // Reference instructions
             Instruction::RefNull(heap_type) => Some(W::RefNull(convert_heap_type(&heap_type))),
             Instruction::RefFunc(idx) => {
-                Some(W::RefFunc(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::RefFunc(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
 
             // Struct/Array operations
             Instruction::StructNew(idx) => Some(W::StructNew(format!(
                 "${}",
                 get_id_from_index(&idx).unwrap()
-            ))),
+            ).into())),
             Instruction::StructGet(access) => Some(W::StructGet(
-                with_dollar(&get_id_from_index(&access.r#struct).unwrap()),
-                with_dollar(&get_id_from_index(&access.field).unwrap()),
+                with_dollar(&get_id_from_index(&access.r#struct).unwrap()).into(),
+                with_dollar(&get_id_from_index(&access.field).unwrap()).into(),
             )),
             Instruction::ArrayNew(idx) => {
-                Some(W::ArrayNew(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::ArrayNew(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
             Instruction::BrTable(_) => Some(W::Empty),
             Instruction::ReturnCall(idx) => Some(W::ReturnCall(with_dollar(
                 &get_id_from_index(&idx).unwrap(),
-            ))),
+            ).into())),
             Instruction::ReturnCallIndirect(_) => Some(W::Empty),
             Instruction::CallRef(idx) => {
-                Some(W::CallRef(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::CallRef(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
             Instruction::ReturnCallRef(_) => Some(W::Empty),
             Instruction::Select(_) => Some(W::Empty),
             Instruction::GlobalGet(idx) => {
-                Some(W::GlobalGet(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::GlobalGet(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
             Instruction::GlobalSet(idx) => {
-                Some(W::GlobalSet(with_dollar(&get_id_from_index(&idx).unwrap())))
+                Some(W::GlobalSet(with_dollar(&get_id_from_index(&idx).unwrap()).into()))
             }
             Instruction::TableGet(_) => Some(W::Empty),
             Instruction::TableSet(_) => Some(W::Empty),
@@ -684,7 +684,7 @@ fn convert_heap_type(heap_type: &wast::core::HeapType) -> WasmType {
             _ => todo!(),
         },
         wast::core::HeapType::Concrete(idx) => WasmType::Ref(
-            format!("${}", get_id_from_index(&idx).unwrap()),
+            format!("${}", get_id_from_index(&idx).unwrap()).into(),
             Nullable::False,
         ),
     }

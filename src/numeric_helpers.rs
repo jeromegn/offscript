@@ -13,7 +13,7 @@ pub(crate) struct Stats {
     pub updates: usize,
 }
 
-fn rewrite(cursor: &mut InstructionsCursor<'_>, temp: &mut Option<String>, stats: &mut Stats) {
+fn rewrite(cursor: &mut InstructionsCursor<'_>, temp: &mut Option<tarnik_ast::Name>, stats: &mut Stats) {
     while let Some(instruction) = cursor.next() {
         if let W::Call(name) = &instruction {
             if name == "$new_number" {

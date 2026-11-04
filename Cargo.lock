@@ -3003,6 +3003,8 @@ dependencies = [
  "anyhow",
  "foldhash 0.2.0",
  "indexmap 2.14.2",
+ "proc-macro2",
+ "quote",
  "similar",
  "slotmap",
  "utf16string",

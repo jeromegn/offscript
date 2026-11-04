@@ -27,7 +27,7 @@ impl<'a> GeneratorFunctionsTransformer<'a> {
         let mut cursor = self.module.cursor();
         for key in keys {
             let name = cursor.get_function_by_key_unchecked(key).name.clone();
-            if self.translator.generator_functions.contains(&name) {
+            if self.translator.generator_functions.iter().any(|n| n == &name) {
                 cursor.set_current_function_by_key(key).unwrap();
                 let func = cursor.get_function_by_key_unchecked_mut(key);
                 // we can't pass a mutable module further down as `cursor_for_function` borrows it
@@ -38,9 +38,9 @@ impl<'a> GeneratorFunctionsTransformer<'a> {
                 let constructor_local =
                     func.add_local("$constructor", WasmType::ref_null("$Function"));
                 let locals = func.locals.clone();
-                let asynchronous = self.translator.async_generator_functions.contains(&name);
+                let asynchronous = self.translator.async_generator_functions.iter().any(|n| n == &name);
                 let function = transform_generator_function(
-                    constructor_local,
+                    constructor_local.to_string(),
                     locals,
                     &mut cursor,
                     self.translator,
@@ -98,7 +98,7 @@ fn transform_generator_function(
     // copied below. A yield snapshots every local, including the non-nullable
     // scope locals of a try, loop, switch or class that has not been entered
     // yet, so seed them all in the callback itself.
-    let try_scope_locals: Vec<String> = locals
+    let try_scope_locals: Vec<tarnik_ast::Name> = locals
         .iter()
         .filter(|(name, ty)| *name != "$scope" && **ty == WasmType::r#ref("$Scope"))
         .map(|(name, _)| name.clone())

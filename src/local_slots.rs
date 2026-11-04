@@ -138,7 +138,7 @@ fn rewrite(list: &mut InstructionsList, replacements: &HashMap<&str, &str>) {
         match instruction {
             W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) => {
                 if let Some(&replacement) = replacements.get(name.as_str()) {
-                    *name = replacement.to_owned();
+                    *name = replacement.to_owned().into();
                 }
             }
             W::Block { instructions, .. } | W::Loop { instructions, .. } => {
@@ -170,7 +170,7 @@ fn rewrite(list: &mut InstructionsList, replacements: &HashMap<&str, &str>) {
 #[cfg(test)]
 fn compact(function: &mut WatFunction) -> usize { compact_mode(function, true) }
 fn compact_mode(function: &mut WatFunction, final_pass: bool) -> usize {
-    let names: Vec<_> = function.locals.keys().map(String::as_str).collect();
+    let names: Vec<_> = function.locals.keys().map(|name| name.as_str()).collect();
     let mut scan = Scan {
         index: names.iter().enumerate().map(|(i, &n)| (n, i)).collect(),
         uses: (0..names.len()).map(|_| Use::default()).collect(),

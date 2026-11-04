@@ -38,7 +38,7 @@ pub(crate) struct Stats {
 /// Outline the statement blocks of every function that has them.
 pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
-    let names: Vec<String> = module
+    let names: Vec<tarnik_ast::Name> = module
         .functions()
         .into_iter()
         .filter(|function| has_split_blocks(&function.body.borrow()))
@@ -47,7 +47,7 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
     if names.is_empty() {
         return Ok(stats);
     }
-    let mut taken: HashSet<String> = module.all_functions().iter().map(|f| f.name.clone()).collect();
+    let mut taken: HashSet<tarnik_ast::Name> = module.all_functions().iter().map(|f| f.name.clone()).collect();
     for name in names {
         let function = module.get_function_mut(&name).expect("listed function");
         let mut global = local_counts(&function.body.borrow());
@@ -99,9 +99,9 @@ fn has_split_blocks(body: &[W]) -> bool {
 /// Captured JavaScript bindings remain shared through Scope cells as before.
 #[derive(Default)]
 struct Context {
-    external: HashSet<String>,
-    forbidden: HashSet<String>,
-    initialized: HashSet<String>,
+    external: HashSet<tarnik_ast::Name>,
+    forbidden: HashSet<tarnik_ast::Name>,
+    initialized: HashSet<tarnik_ast::Name>,
 }
 
 #[derive(Default)]
@@ -121,13 +121,13 @@ impl LiveSet {
 }
 
 struct ExceptionLiveness {
-    index: HashMap<String,usize>,
+    index: HashMap<tarnik_ast::Name,usize>,
     all: LiveSet,
     handlers: HashMap<usize, LiveSet>,
-    labels: HashMap<String, LiveSet>,
+    labels: HashMap<tarnik_ast::Name, LiveSet>,
 }
 impl ExceptionLiveness {
-    fn new(names: impl IntoIterator<Item=String>) -> Self {
+    fn new(names: impl IntoIterator<Item=tarnik_ast::Name>) -> Self {
         let mut index=HashMap::new();
         for name in names { let id=index.len();index.entry(name).or_insert(id); }
         let mut all=LiveSet::default();for id in 0..index.len() { all.insert(id); }
@@ -142,8 +142,8 @@ impl ExceptionLiveness {
     fn before(&mut self, code: &[W], mut live: LiveSet, exceptional: &LiveSet) -> LiveSet {
         for instruction in code.iter().rev() {
             match instruction {
-                W::LocalGet(name) => { if let Some(&id)=self.index.get(name) { live.insert(id); } }
-                W::LocalSet(name) | W::LocalTee(name) => { if let Some(&id)=self.index.get(name) { live.remove(id); } }
+                W::LocalGet(name) => { if let Some(&id)=self.index.get(name.as_str()) { live.insert(id); } }
+                W::LocalSet(name) | W::LocalTee(name) => { if let Some(&id)=self.index.get(name.as_str()) { live.remove(id); } }
                 W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
                     let mut target = live.clone();
                     if matches!(instruction, W::Loop { .. }) {
@@ -156,7 +156,7 @@ impl ExceptionLiveness {
                     let previous = self.labels.insert(label.clone(), target);
                     live = self.before(&instructions.borrow(), live, exceptional);
                     if let Some(previous) = previous { self.labels.insert(label.clone(), previous); }
-                    else { self.labels.remove(label); }
+                    else { self.labels.remove(label.as_str()); }
                 }
                 W::If { then, r#else } => {
                     let mut before = self.before(&then.borrow(), live.clone(), exceptional);
@@ -165,8 +165,8 @@ impl ExceptionLiveness {
                     } else { live });
                     live = before;
                 }
-                W::Br(label) => { live = self.labels.get(label).unwrap_or(&self.all).clone(); }
-                W::BrIf(label) => { live.union(self.labels.get(label).unwrap_or(&self.all)); }
+                W::Br(label) => { live = self.labels.get(label.as_str()).unwrap_or(&self.all).clone(); }
+                W::BrIf(label) => { live.union(self.labels.get(label.as_str()).unwrap_or(&self.all)); }
                 W::Try { try_block, catches, catch_all } => {
                     let mut handlers = exceptional.clone();
                     for arm in catches.iter().map(|(_, arm)| arm).chain(catch_all.iter()) {
@@ -192,8 +192,8 @@ fn contains_raw(code: &[W]) -> bool {
         || tarnik_ast::rewrite::nested_lists(instruction).iter().any(|list| contains_raw(&list.borrow())))
 }
 
-fn local_counts(code: &[W]) -> HashMap<String, Counts> {
-    fn scan(code: &[W], counts: &mut HashMap<String, Counts>) {
+fn local_counts(code: &[W]) -> HashMap<tarnik_ast::Name, Counts> {
+    fn scan(code: &[W], counts: &mut HashMap<tarnik_ast::Name, Counts>) {
         for instruction in code {
             match instruction {
                 W::LocalGet(name) => {
@@ -216,11 +216,11 @@ fn local_counts(code: &[W]) -> HashMap<String, Counts> {
 fn split_nested(
     function: &mut WatFunction,
     list: &InstructionsListWrapped,
-    global: &mut HashMap<String, Counts>,
-    initialized: &HashSet<String>,
+    global: &mut HashMap<tarnik_ast::Name, Counts>,
+    initialized: &HashSet<tarnik_ast::Name>,
     exceptional: &LiveSet,
     liveness: &ExceptionLiveness,
-    taken: &mut HashSet<String>,
+    taken: &mut HashSet<tarnik_ast::Name>,
     stats: &mut Stats,
     chunks: &mut Vec<WatFunction>,
 ) {
@@ -271,7 +271,7 @@ fn split_nested(
             }
             chunks.extend(outlined);
         }
-        if let W::LocalSet(name) | W::LocalTee(name) = instruction { initialized.insert(name); }
+        if let W::LocalSet(name) | W::LocalTee(name) = instruction { initialized.insert(name.clone()); }
     }
 }
 
@@ -299,7 +299,7 @@ impl<'a> Locals<'a> {
     }
 }
 
-fn scan(list: &[W], locals: &Locals<'_>, labels: &mut Vec<String>, usage: &mut Usage) {
+fn scan(list: &[W], locals: &Locals<'_>, labels: &mut Vec<tarnik_ast::Name>, usage: &mut Usage) {
     for instruction in list {
         usage.size += 1;
         match instruction {
@@ -374,7 +374,7 @@ fn default_value(ty: &WasmType) -> Option<W> {
 
 /// Rewrite `return` in a chunk: keep the function's results, then return
 /// a nonzero status, the results and the shared locals the chunk writes.
-fn rewrite_returns(list: &mut InstructionsList, results: &[String], outputs: &[String]) {
+fn rewrite_returns(list: &mut InstructionsList, results: &[tarnik_ast::Name], outputs: &[tarnik_ast::Name]) {
     let mut index = 0;
     while index < list.len() {
         match &list[index] {
@@ -425,10 +425,10 @@ fn unwrap_into(out: &mut InstructionsList, instruction: W) {
     }
 }
 
-fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats: &mut Stats, context: &Context) -> Vec<WatFunction> {
+fn split_function(function: &mut WatFunction, taken: &mut HashSet<tarnik_ast::Name>, stats: &mut Stats, context: &Context) -> Vec<WatFunction> {
     let body = std::mem::take(&mut *function.body.borrow_mut());
     // Every local and parameter by index, with its type.
-    let mut types: Vec<(String, WasmType)> = function
+    let mut types: Vec<(tarnik_ast::Name, WasmType)> = function
         .params
         .iter()
         .filter_map(|(name, ty)| name.clone().map(|name| (name, ty.clone())))
@@ -462,7 +462,7 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
     }
     drop(locals);
     let results = function.results.clone();
-    let mut return_locals: Vec<String> = Vec::new();
+    let mut return_locals: Vec<tarnik_ast::Name> = Vec::new();
     let mut new_body = Vec::with_capacity(body.len());
     let mut chunks = Vec::new();
     let mut chunk_users = vec![0u32; types.len()];
@@ -548,7 +548,7 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
             continue;
         }
         let mut name = format!("{}_split{}", function.name, chunks.len());
-        while !taken.insert(name.clone()) {
+        while !taken.insert(name.clone().into()) {
             name.push('_');
         }
         let mut chunk = WatFunction::new(name.clone());
@@ -563,14 +563,14 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
                 chunk.add_local_exact(local.clone(), ty.clone());
             }
         }
-        let output_names: Vec<String> = outputs.iter().map(|&id| types[id as usize].0.clone()).collect();
+        let output_names: Vec<tarnik_ast::Name> = outputs.iter().map(|&id| types[id as usize].0.clone()).collect();
         let mut chunk_results = Vec::new();
         let mut code = Vec::with_capacity(size);
         for (instruction, _) in run {
             unwrap_into(&mut code, instruction);
         }
         if returns {
-            let result_names: Vec<String> = (0..results.len()).map(|i| format!("$fs_split_result{i}")).collect();
+            let result_names: Vec<tarnik_ast::Name> = (0..results.len()).map(|i| format!("$fs_split_result{i}").into()).collect();
             for (local, ty) in result_names.iter().zip(&results) {
                 chunk.add_local_exact(local.clone(), ty.clone());
             }
@@ -583,7 +583,7 @@ fn split_function(function: &mut WatFunction, taken: &mut HashSet<String>, stats
                 for (i, ty) in results.iter().enumerate() {
                     let local = format!("$fs_split_return{i}");
                     function.add_local_exact(local.clone(), ty.clone());
-                    return_locals.push(local);
+                    return_locals.push(local.into());
                 }
             }
         }
@@ -689,8 +689,8 @@ mod tests {
 
     fn statement(code: Vec<W>) -> W { W::block(jawsm::SPLIT_BLOCK_LABEL, Default::default(), code) }
 
-    fn undeclared(function: &WatFunction) -> Vec<String> {
-        fn scan(code: &[W], declared: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
+    fn undeclared(function: &WatFunction) -> Vec<tarnik_ast::Name> {
+        fn scan(code: &[W], declared: &dyn Fn(&str) -> bool, out: &mut Vec<tarnik_ast::Name>) {
             for instruction in code {
                 if let W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) = instruction {
                     if !declared(name) { out.push(name.clone()); }

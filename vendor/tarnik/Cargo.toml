@@ -15,7 +15,7 @@ proc-macro2 = "1.0.92"
 quote = "1.0.37"
 syn = { version = "2.0.90", features = ["full", "extra-traits"] }
 convert_case = "0.6"
-tarnik-ast = { path = "../tarnik-ast", version = "0.1.0" }
+tarnik-ast = { path = "../tarnik-ast", version = "0.1.0", features = ["tokens"] }
 regex = "1"
 indexmap = "2.6"
 anyhow = "1"

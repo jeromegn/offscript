@@ -32,8 +32,8 @@ pub fn emit_types_and_helpers(program: &Program, translator: &mut WasmTranslator
         } else {
             W::ref_null(storage.clone())
         };
-        let data_ref = WasmType::Ref(data_name(id), Nullable::False);
-        let array_ref = WasmType::Ref(name(id), Nullable::False);
+        let data_ref = WasmType::Ref(data_name(id).into(), Nullable::False);
+        let array_ref = WasmType::Ref(name(id).into(), Nullable::False);
         translator.module.add_type(
             data_name(id),
             WasmType::Array {
@@ -61,9 +61,9 @@ pub fn emit_types_and_helpers(program: &Program, translator: &mut WasmTranslator
         new.add_instructions(vec![
             default.clone(),
             W::i32_const(8),
-            W::ArrayNew(data_name(id)),
+            W::ArrayNew(data_name(id).into()),
             W::i32_const(0),
-            W::StructNew(name(id)),
+            W::StructNew(name(id).into()),
         ]);
         translator.module.add_function(new);
         let mut push = WatFunction::new(push_name(id).trim_start_matches('$'));
@@ -98,14 +98,14 @@ pub fn emit_types_and_helpers(program: &Program, translator: &mut WasmTranslator
                     W::local_get("$capacity"),
                     W::i32_const(2),
                     W::I32Mul,
-                    W::ArrayNew(data_name(id)),
+                    W::ArrayNew(data_name(id).into()),
                     W::local_set("$grown"),
                     W::local_get("$grown"),
                     W::i32_const(0),
                     W::local_get("$data"),
                     W::i32_const(0),
                     W::local_get("$length"),
-                    W::ArrayCopy(data_name(id), data_name(id)),
+                    W::ArrayCopy(data_name(id).into(), data_name(id).into()),
                     W::local_get("$array"),
                     W::local_get("$grown"),
                     W::struct_set(name(id), "$data"),
@@ -117,7 +117,7 @@ pub fn emit_types_and_helpers(program: &Program, translator: &mut WasmTranslator
             W::local_get("$data"),
             W::local_get("$length"),
             W::local_get("$value"),
-            W::ArraySet(data_name(id)),
+            W::ArraySet(data_name(id).into()),
             W::local_get("$array"),
             W::local_get("$length"),
             W::i32_const(1),

@@ -1020,7 +1020,7 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
 fn install_eval_declarations(module: &mut WatModule) -> Result<()> {
     let original = module.get_function("fs_declare_binding").context("declare binding")?.clone();
     ensure!(original.params.len() == 5, "declaration signature changed");
-    let params: Vec<String> = original.params.iter().map(|(name, _)| name.clone().unwrap_or_default()).collect();
+    let params: Vec<tarnik_ast::Name> = original.params.iter().map(|(name, _)| name.clone().unwrap_or_default()).collect();
     let [scope, name, value, flag, metadata] = [&params[0], &params[1], &params[2], &params[3], &params[4]];
     module.rename_function("fs_declare_binding", "fs_declare_binding_shared")?;
     let deletable = VARIABLE_DELETABLE;

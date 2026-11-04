@@ -121,11 +121,11 @@ impl GlobalScope {
                 &*namespace,
                 &*name,
                 WasmType::func(
-                    Some(format!("${}", function.name)),
+                    Some(format!("${}", function.name).into()),
                     function
                         .parameters
                         .iter()
-                        .map(|p| (Some(p.name.clone()), p.ty.clone()))
+                        .map(|p| (Some(p.name.as_str().into()), p.ty.clone()))
                         .collect(),
                     function.return_type.clone(),
                 ),
@@ -149,7 +149,7 @@ impl GlobalScope {
         let (name, ty) = parse_type_def(input)?;
         self.module
             .types
-            .push(TypeDefinition::Type(name.clone(), ty));
+            .push(TypeDefinition::Type(name.clone().into(), ty));
         if let Some(export_name) = export_next {
             self.module
                 .add_export(&*export_name, "type", format!("${}", name));
@@ -167,7 +167,7 @@ impl GlobalScope {
         let (name, ty) = parse_struct(&mut input)?;
         self.module
             .types
-            .push(TypeDefinition::Type(format!("${name}"), ty));
+            .push(TypeDefinition::Type(format!("${name}").into(), ty));
         if let Some(export_name) = export_next {
             self.module
                 .add_export(&*export_name, "type", format!("${}", name));
@@ -334,7 +334,7 @@ impl GlobalScope {
 
                 let tag_name = format!("${}", idents[0]);
                 let type_name = format!("${}", idents[1]);
-                self.module.tags.insert(tag_name.clone(), type_name);
+                self.module.tags.insert(tag_name.clone().into(), type_name.into());
                 if let Some(export_name) = export_next {
                     self.module.add_export(&*export_name, "tag", tag_name);
                     *export_next = None;
@@ -347,10 +347,10 @@ impl GlobalScope {
                         while !input.is_empty() {
                             if input.peek(Token![type]) {
                                 let (name, ty) = parse_type_def(&mut input)?;
-                                types.push((name.to_string(), ty));
+                                types.push((name.as_str().into(), ty));
                             } else {
                                 let (name, ty) = parse_struct(&mut input)?;
-                                types.push((format!("${name}"), ty));
+                                types.push((format!("${name}").into(), ty));
                             }
                         }
 
@@ -411,9 +411,9 @@ impl GlobalScope {
         let name = format!("${}", ident);
 
         self.module.globals.insert(
-            name.clone(),
+            name.clone().into(),
             Global {
-                name,
+                name: name.into(),
                 ty,
                 init,
                 mutable,
@@ -590,7 +590,7 @@ fn parse_struct(input: &mut ParseStream) -> Result<(String, WasmType)> {
         fields.push(StructField {
             mutable: field.mutable,
             ty: field.ty,
-            name: field.ident.map(|i| i.to_string()),
+            name: field.ident.map(|i| i.to_string().into()),
         });
     }
 
@@ -1695,7 +1695,7 @@ fn get_type(
         WatInstruction::GlobalGet(name) => Some(
             module
                 .globals
-                .get(name)
+                .get(name.as_str())
                 .ok_or(anyhow!("Could not find local {name}"))
                 .unwrap()
                 .clone()
@@ -1706,11 +1706,11 @@ fn get_type(
         WatInstruction::LocalGet(name) => Some(
             function
                 .locals
-                .get(name)
+                .get(name.as_str())
                 .or(function
                     .params
                     .iter()
-                    .find(|(param_name, _)| param_name.as_ref().unwrap_or(&String::new()) == name)
+                    .find(|(param_name, _)| param_name.as_deref().unwrap_or("") == name)
                     .map(|p| &p.1))
                 .ok_or(anyhow!("Could not find local {name}"))
                 .unwrap()
@@ -1965,7 +1965,7 @@ fn get_struct_type(
         .ok_or(anyhow!("Couldn't find a struct with name {name}"))?;
 
     match ty {
-        WasmType::Ref(name, _) => Ok(name.clone()),
+        WasmType::Ref(name, _) => Ok(name.to_string()),
         _ => anyhow::bail!("Tried to use type {name} as a struct type"),
     }
 }
@@ -1979,7 +1979,7 @@ fn get_array_type(
         .ok_or(anyhow!("Couldn't find array with name {name}"))?;
 
     match ty {
-        WasmType::Ref(name, _) => Ok(name.clone()),
+        WasmType::Ref(name, _) => Ok(name.to_string()),
         _ => anyhow::bail!("Tried to use type {name} as an array type"),
     }
 }
@@ -2210,7 +2210,7 @@ fn translate_lit(
                 .map(|b| WatInstruction::I32Const(*b as i32))
                 .collect();
             instructions.push(WatInstruction::ArrayNewFixed(
-                typeidx.clone(),
+                typeidx.clone().into(),
                 instructions.len() as u16,
             ));
             instructions
@@ -2275,15 +2275,15 @@ fn get_label_type(module: &WatModule, function: &WatFunction, label: &str) -> Op
         label.into()
     };
 
-    if module.memories.contains_key(&label) {
+    if module.memories.contains_key(label.as_str()) {
         Some(LabelType::Memory)
-    } else if module.globals.contains_key(&label) {
+    } else if module.globals.contains_key(label.as_str()) {
         Some(LabelType::Global)
-    } else if function.locals.contains_key(&label)
+    } else if function.locals.contains_key(label.as_str())
         || function
             .params
             .iter()
-            .any(|(name, _)| name.as_ref().unwrap_or(&String::new()) == &label)
+            .any(|(name, _)| name.as_deref().unwrap_or("") == &label)
     {
         Some(LabelType::Local)
     } else if module
@@ -2308,19 +2308,19 @@ fn get_type_for_a_label(
         label.into()
     };
 
-    if module.globals.contains_key(&label) {
-        module.globals.get(&label).map(|g| g.ty.clone())
-    } else if function.locals.contains_key(&label) {
-        function.locals.get(&label).cloned()
+    if module.globals.contains_key(label.as_str()) {
+        module.globals.get(label.as_str()).map(|g| g.ty.clone())
+    } else if function.locals.contains_key(label.as_str()) {
+        function.locals.get(label.as_str()).cloned()
     } else if function
         .params
         .iter()
-        .any(|(name, _)| name.as_ref().unwrap_or(&String::new()) == &label)
+        .any(|(name, _)| name.as_deref().unwrap_or("") == &label)
     {
         let ty = function
             .params
             .iter()
-            .find(|(name, _)| name.as_ref().unwrap_or(&String::new()) == &label)
+            .find(|(name, _)| name.as_deref().unwrap_or("") == &label)
             .map(|(_, ty)| ty)
             .cloned();
 
@@ -2407,7 +2407,7 @@ fn translate_expression(
                     )?;
                 }
                 current_block.push(WatInstruction::ArrayNewFixed(
-                    typeidx.to_string(),
+                    typeidx.to_string().into(),
                     length as u16,
                 ));
             } else {
@@ -2480,15 +2480,15 @@ fn translate_expression(
                                 match ty {
                                     MemoryAccessType::I32 => {
                                         current_block
-                                            .push(WatInstruction::I32Store(Some(target_name)));
+                                            .push(WatInstruction::I32Store(Some(target_name.into())));
                                     }
                                     MemoryAccessType::I8 => {
                                         current_block
-                                            .push(WatInstruction::I32Store8(Some(target_name)));
+                                            .push(WatInstruction::I32Store8(Some(target_name.into())));
                                     }
                                     MemoryAccessType::U16 => {
                                         current_block
-                                            .push(WatInstruction::I32Store16(Some(target_name)));
+                                            .push(WatInstruction::I32Store16(Some(target_name.into())));
                                     }
                                     t => {
                                         todo!("memory access not implemented");
@@ -2668,7 +2668,7 @@ fn translate_expression(
                     "break is only supported inside a loop",
                 ));
             };
-            current_block.push(WatInstruction::Br(labels.break_label.to_string()));
+            current_block.push(WatInstruction::Br(labels.break_label.to_string().into()));
         }
         Expr::Call(expr_call) => {
             if let Expr::Path(syn::ExprPath { path, .. }) = expr_call.func.deref() {
@@ -2735,7 +2735,7 @@ fn translate_expression(
                     for (argument, ty) in expr_call.args.iter().skip(1).zip(&types) {
                         translate_expression(module, function, current_block, argument, None, Some(ty))?;
                     }
-                    current_block.push(WatInstruction::ArrayFill(typeidx));
+                    current_block.push(WatInstruction::ArrayFill(typeidx.into()));
                 } else if func_name == "array_copy" {
                     if expr_call.args.len() != 7 {
                         return Err(syn::Error::new_spanned(
@@ -2763,7 +2763,7 @@ fn translate_expression(
                             types.get(i),
                         )?;
                     }
-                    current_block.push(WatInstruction::ArrayCopy(typeidx1, typeidx2));
+                    current_block.push(WatInstruction::ArrayCopy(typeidx1.into(), typeidx2.into()));
                 } else if let Some(label) = get_label_type(module, function, &func_name) {
                     match label {
                         LabelType::Global => {
@@ -3067,7 +3067,7 @@ fn translate_expression(
                     "continue is only supported inside a loop",
                 ));
             };
-            current_block.push(WatInstruction::Br(labels.continue_label.to_string()));
+            current_block.push(WatInstruction::Br(labels.continue_label.to_string().into()));
         }
         Expr::Field(expr_field) => {
             translate_expression(
@@ -3175,18 +3175,18 @@ fn translate_expression(
                         let memory_type = get_memory_type(path)?;
                         match memory_type {
                             Some(MemoryAccessType::I32) => {
-                                current_block.push(WatInstruction::I32Load(target_name.into()));
+                                current_block.push(WatInstruction::I32Load(Some(target_name.into())));
                             }
                             Some(MemoryAccessType::I8) => {
-                                current_block.push(WatInstruction::I32Load8S(target_name.into()));
+                                current_block.push(WatInstruction::I32Load8S(Some(target_name.into())));
                             }
                             Some(MemoryAccessType::U16) => {
-                                current_block.push(WatInstruction::I32Load16U(target_name.into()));
+                                current_block.push(WatInstruction::I32Load16U(Some(target_name.into())));
                             }
                             Some(ty) => todo!("memory access other type"),
                             None => {
                                 // default to i32
-                                current_block.push(WatInstruction::I32Load(target_name.into()));
+                                current_block.push(WatInstruction::I32Load(Some(target_name.into())));
                             }
                         }
                     }
@@ -3375,7 +3375,7 @@ impl ToTokens for OurWasmType {
                     tarnik_ast::Nullable::True => quote! {tarnik_ast::Nullable::True},
                     tarnik_ast::Nullable::False => quote! { tarnik_ast::Nullable::False },
                 };
-                quote! { tarnik_ast::WasmType::Ref(#r.to_string(), #nullable) }
+                { let r = r.as_str(); quote! { tarnik_ast::WasmType::Ref(#r.into(), #nullable) } }
             }
             WasmType::Array { mutable, ty } => {
                 let ty = OurWasmType(*ty.clone());
@@ -3385,7 +3385,7 @@ impl ToTokens for OurWasmType {
                 let fields = s.iter().map(|field| {
                     let ty = OurWasmType(field.ty.clone());
                     let name = if let Some(name) = &field.name {
-                        quote! { Some(#name.to_string()) }
+                        quote! { Some(#name.into()) }
                     } else {
                         quote! { None }
                     };
@@ -3399,7 +3399,7 @@ impl ToTokens for OurWasmType {
             }
             WasmType::Func { name, signature } => {
                 let name = if let Some(name) = &name {
-                    quote! { Some(#name.to_string()) }
+                    quote! { Some(#name.into()) }
                 } else {
                     quote! { None }
                 };
@@ -3413,7 +3413,7 @@ impl ToTokens for OurWasmType {
                 let params = params.iter().map(|(name, ty)| {
                     let ty = OurWasmType(ty.clone());
                     let name = if let Some(name) = &name {
-                        quote! { Some(#name.to_string()) }
+                        quote! { Some(#name.into()) }
                     } else {
                         quote! { None }
                     };
@@ -3438,7 +3438,7 @@ impl ToTokens for OurWasmType {
                 let params = params.iter().map(|(name, ty)| {
                     let ty = OurWasmType(ty.clone());
                     let name = if let Some(name) = &name {
-                        quote! { Some(#name.to_string()) }
+                        quote! { Some(#name.into()) }
                     } else {
                         quote! { None }
                     };
@@ -3446,7 +3446,7 @@ impl ToTokens for OurWasmType {
                 });
 
                 quote! {
-                    tarnik_ast::WasmType::Tag { name: #name.to_string(), signature: Box::new(tarnik_ast::Signature { params: vec![#(#params),*], result: #result }) }
+                    tarnik_ast::WasmType::Tag { name: #name.into(), signature: Box::new(tarnik_ast::Signature { params: vec![#(#params),*], result: #result }) }
                 }
             }
         };
@@ -3468,7 +3468,7 @@ impl ToTokens for OurSignature {
         let params = signature.params.iter().map(|(maybe_name, ty)| {
             let ty = OurWasmType(ty.clone());
             let name_q = if let Some(name) = maybe_name {
-                quote! { Some(#name.to_string()) }
+                quote! { Some(#name.into()) }
             } else {
                 quote! { None }
             };
@@ -3487,10 +3487,10 @@ impl ToTokens for OurSignature {
     }
 }
 
-fn quote_memory_op(name: &str, label: &Option<String>) -> proc_macro2::TokenStream {
+fn quote_memory_op(name: &str, label: &Option<tarnik_ast::Name>) -> proc_macro2::TokenStream {
     let ident = Ident::new(name, Span::call_site());
     let label_q = if let Some(label) = label {
-        quote! { Some(#label.to_string()) }
+        { let label = label.as_str(); quote! { Some(#label.into()) } }
     } else {
         quote! { None }
     };
@@ -3509,18 +3509,20 @@ impl ToTokens for OurWatInstruction {
             Local { .. } => {
                 todo!("impl ToTokens for OurWatInstruction: WatInstruction::Local ")
             }
-            GlobalGet(name) => quote! { #w::GlobalGet(#name.to_string()) },
-            GlobalSet(name) => quote! { #w::GlobalSet(#name.to_string()) },
-            LocalGet(name) => quote! { #w::LocalGet(#name.to_string()) },
-            LocalSet(name) => quote! { #w::LocalSet(#name.to_string()) },
+            GlobalGet(name) => { let name = name.as_str(); quote! { #w::GlobalGet(#name.into()) } },
+            GlobalSet(name) => { let name = name.as_str(); quote! { #w::GlobalSet(#name.into()) } },
+            LocalGet(name) => { let name = name.as_str(); quote! { #w::LocalGet(#name.into()) } },
+            LocalSet(name) => { let name = name.as_str(); quote! { #w::LocalSet(#name.into()) } },
             LocalGetSlot(slot) => quote! { #w::LocalGetSlot(#slot) },
             LocalSetSlot(slot) => quote! { #w::LocalSetSlot(#slot) },
             LocalTeeSlot(slot) => quote! { #w::LocalTeeSlot(#slot) },
 
-            Call(name) => quote! { #w::Call(#name.to_string()) },
-            CallRef(name) => quote! { #w::CallRef(#name.to_string()) },
-            CallIndirect { table, signature } => quote! {
-                #w::CallIndirect { table: #table.to_string(), signature: #signature.to_string() }
+            Call(name) => { let name = name.as_str(); quote! { #w::Call(#name.into()) } },
+            CallRef(name) => { let name = name.as_str(); quote! { #w::CallRef(#name.into()) } },
+            CallIndirect { table, signature } => {
+                let table = table.as_str();
+                let signature = signature.as_str();
+                quote! { #w::CallIndirect { table: #table.into(), signature: #signature.into() } }
             },
 
             F64Floor => quote! { #w::F64Floor },
@@ -3543,19 +3545,30 @@ impl ToTokens for OurWatInstruction {
             F32Eqz => quote! { #w::F32Eqz },
             F64Eqz => quote! { #w::F64Eqz },
 
-            StructNew(type_name) => quote! { #w::StructNew(#type_name.to_string()) },
+            StructNew(type_name) => { let type_name = type_name.as_str(); quote! { #w::StructNew(#type_name.into()) } },
             StructGet(type_name, field_name) => {
-                quote! { #w::StructGet(#type_name.to_string(), #field_name.to_string() ) }
+                let type_name = type_name.as_str();
+                let field_name = field_name.as_str();
+
+                quote! { #w::StructGet(#type_name.into(), #field_name.into() ) }
             }
             StructSet(type_name, field_name) => {
-                quote! { #w::StructSet(#type_name.to_string(), #field_name.to_string() ) }
+                let type_name = type_name.as_str();
+                let field_name = field_name.as_str();
+
+                quote! { #w::StructSet(#type_name.into(), #field_name.into() ) }
             }
-            ArrayNew(typeidx) => quote! { #w::ArrayNew(#typeidx.to_string()) },
+            ArrayNew(typeidx) => { let typeidx = typeidx.as_str(); quote! { #w::ArrayNew(#typeidx.into()) } },
             ArrayCopy(typeidx1, typeidx2) => {
-                quote! { #w::ArrayCopy(#typeidx1.to_string(), #typeidx2.to_string()) }
+                let typeidx1 = typeidx1.as_str();
+                let typeidx2 = typeidx2.as_str();
+
+                quote! { #w::ArrayCopy(#typeidx1.into(), #typeidx2.into()) }
             }
             ArrayFill(typeidx) => {
-                quote! { #w::ArrayFill(#typeidx.to_string()) }
+                let typeidx = typeidx.as_str();
+
+                quote! { #w::ArrayFill(#typeidx.into()) }
             }
             RefNull(ty) => {
                 let ty = OurWasmType(ty.clone());
@@ -3565,7 +3578,9 @@ impl ToTokens for OurWatInstruction {
                 todo!("impl ToTokens for OurWatInstruction: WatInstruction::Ref(_) ")
             }
             RefFunc(name) => {
-                quote! { #w::RefFunc(#name.to_string()) }
+                let name = name.as_str();
+
+                quote! { #w::RefFunc(#name.into()) }
             }
             Type(_) => {
                 todo!("impl ToTokens for OurWatInstruction: WatInstruction::Type(_) ")
@@ -3579,6 +3594,7 @@ impl ToTokens for OurWatInstruction {
                 signature,
                 instructions,
             } => {
+                let label = label.as_str();
                 let borrowed = instructions.borrow();
                 let instructions = borrowed.iter().map(|i| OurWatInstruction(i.clone()));
                 let signature = OurSignature((**signature).clone());
@@ -3590,6 +3606,7 @@ impl ToTokens for OurWatInstruction {
                 label,
                 instructions,
             } => {
+                let label = label.as_str();
                 let borrowed = instructions.borrow();
                 let instructions = borrowed.iter().map(|i| OurWatInstruction(i.clone()));
                 quote! {
@@ -3611,8 +3628,8 @@ impl ToTokens for OurWatInstruction {
                     #w::r#if(vec![#(#then_instructions),*], #else_code)
                 }
             }
-            BrIf(label) => quote! { #w::br_if(#label) },
-            Br(label) => quote! { #w::br(#label) },
+            BrIf(label) => { let label = label.as_str(); quote! { #w::br_if(#label) } },
+            Br(label) => { let label = label.as_str(); quote! { #w::br(#label) } },
             Empty => {
                 todo!("impl ToTokens for OurWatInstruction: WatInstruction::Empty ")
             }
@@ -3625,11 +3642,11 @@ impl ToTokens for OurWatInstruction {
             Drop => {
                 quote! { #w::Drop }
             }
-            LocalTee(name) => quote! { #w::LocalTee(#name.to_string()) },
+            LocalTee(name) => { let name = name.as_str(); quote! { #w::LocalTee(#name.into()) } },
             RefI31 => {
                 quote! { #w::RefI31 }
             }
-            Throw(label) => quote! { #w::Throw(#label.to_string()) },
+            Throw(label) => { let label = label.as_str(); quote! { #w::Throw(#label.into()) } },
             Try {
                 try_block,
                 catches,
@@ -3640,11 +3657,12 @@ impl ToTokens for OurWatInstruction {
                     .iter()
                     .map(|instr| OurWatInstruction(instr.clone()));
                 let catches_tokens = catches.iter().map(|(name, instructions)| {
+                    let name = name.as_str();
                     let borrowed = instructions.borrow();
                     let instructions = borrowed
                         .iter()
                         .map(|instr| OurWatInstruction(instr.clone()));
-                    quote! { (#name.to_string(), vec![#(#instructions),*]) }
+                    quote! { (#name.into(), vec![#(#instructions),*]) }
                 });
                 let catch_all_tokens = if let Some(catch_all) = catch_all {
                     let borrowed = catch_all.borrow();
@@ -3669,10 +3687,10 @@ impl ToTokens for OurWatInstruction {
             F64Add => quote! { #w::F64Add },
             I32GeS => quote! { #w::I32GeS },
             ArrayLen => quote! { #w::ArrayLen },
-            ArrayGet(name) => quote! { #w::ArrayGet(#name.to_string()) },
-            ArrayGetU(name) => quote! { #w::ArrayGetU(#name.to_string()) },
-            ArraySet(name) => quote! { #w::ArraySet(#name.to_string()) },
-            ArrayNewFixed(typeidx, n) => quote! { #w::ArrayNewFixed(#typeidx.to_string(), #n) },
+            ArrayGet(name) => { let name = name.as_str(); quote! { #w::ArrayGet(#name.into()) } },
+            ArrayGetU(name) => { let name = name.as_str(); quote! { #w::ArrayGetU(#name.into()) } },
+            ArraySet(name) => { let name = name.as_str(); quote! { #w::ArraySet(#name.into()) } },
+            ArrayNewFixed(typeidx, n) => { let typeidx = typeidx.as_str(); quote! { #w::ArrayNewFixed(#typeidx.into(), #n) } },
             I32Eq => quote! { #w::I32Eq },
             I64Eq => quote! { #w::I64Eq },
             F32Eq => quote! { #w::F32Eq },
@@ -3832,7 +3850,7 @@ impl ToTokens for OurWatFunction {
 
         let locals = wat_function.locals.iter().map(|(name, ty)| {
             let ty = OurWasmType(ty.clone());
-            quote! { function.add_local_exact(#name.to_string(), #ty) }
+            quote! { function.add_local_exact(#name, #ty) }
         });
 
         // `body` is the generated builder's parameter (`keep_body`).
@@ -4035,8 +4053,8 @@ fn translate_macro(
                 let label_type = get_label_type(module, function, &name);
                 match label_type {
                     Some(label_type) => match label_type {
-                        LabelType::Global => instructions.push(WatInstruction::GlobalGet(name)),
-                        LabelType::Local => instructions.push(WatInstruction::LocalGet(name)),
+                        LabelType::Global => instructions.push(WatInstruction::GlobalGet(name.into())),
+                        LabelType::Local => instructions.push(WatInstruction::LocalGet(name.into())),
                         LabelType::Memory => {
                             return Err(syn::Error::new(
                                 macro_span,
@@ -4068,10 +4086,10 @@ fn translate_macro(
                 match label_type {
                     Some(label_type) => match label_type {
                         LabelType::Global => {
-                            instructions.push(WatInstruction::GlobalGet(name.clone()))
+                            instructions.push(WatInstruction::GlobalGet(name.clone().into()))
                         }
                         LabelType::Local => {
-                            instructions.push(WatInstruction::LocalGet(name.clone()))
+                            instructions.push(WatInstruction::LocalGet(name.clone().into()))
                         }
                         LabelType::Memory => {
                             return Err(syn::Error::new(
@@ -4115,10 +4133,10 @@ fn translate_macro(
                 match label_type {
                     Some(label_type) => match label_type {
                         LabelType::Global => {
-                            instructions.push(WatInstruction::GlobalGet(name.clone()))
+                            instructions.push(WatInstruction::GlobalGet(name.clone().into()))
                         }
                         LabelType::Local => {
-                            instructions.push(WatInstruction::LocalGet(name.clone()))
+                            instructions.push(WatInstruction::LocalGet(name.clone().into()))
                         }
                         LabelType::Memory => {
                             return Err(syn::Error::new(
@@ -4327,7 +4345,7 @@ fn translate_body_element(
                     translate_body_element(module, function, &mut catch_instructions, stmt)?;
                 }
 
-                wasm_catches.push((format!("${ident}"), catch_instructions));
+                wasm_catches.push((format!("${ident}").into(), catch_instructions));
             }
 
             let catch_all = if let Some(statements) = &catch_all {
@@ -4421,7 +4439,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
                     let types_q = types.iter().map(|(name, ty)| {
                         let ty = OurWasmType(ty.clone());
                         quote! {
-                            (#name.to_string(), #ty)
+                            (#name.into(), #ty)
                         }
                     });
 
@@ -4432,7 +4450,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
                 TypeDefinition::Type(name, ty) => {
                     let ty = OurWasmType(ty);
                     quote! {
-                        module.add_type(#name.to_string(), #ty);
+                        module.add_type(#name, #ty);
                     }
                 }
             },
@@ -4445,7 +4463,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
         .into_iter()
         .map(|(name, type_name)| {
             quote! {
-                module.tags.insert(#name.to_string(), #type_name.to_string());
+                module.tags.insert(#name.into(), #type_name.into());
             }
         });
 
@@ -4479,7 +4497,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
             let mutable = global.mutable;
             let init = global.init.iter().map(|i| OurWatInstruction(i.clone()));
             quote! {
-                module.globals.insert(#name.to_string(), tarnik_ast::Global { name: #name.to_string(), ty: #ty, mutable: #mutable, init: vec![#(#init),*] });
+                module.globals.insert(#name.into(), tarnik_ast::Global { name: #name.into(), ty: #ty, mutable: #mutable, init: vec![#(#init),*] });
             }
         });
 
@@ -4507,7 +4525,7 @@ pub fn wasm(input: TokenStream) -> TokenStream {
             // Filter out import functions
             if global_scope.module.imports.iter().any(|(_, _, ty)| {
                 if let WasmType::Func { name, signature: _ } = ty {
-                    format!("${}", f.name) == name.clone().unwrap_or(String::new())
+                    format!("${}", f.name) == name.as_deref().unwrap_or("")
                 } else {
                     false
                 }

@@ -16,3 +16,9 @@ Local changes:
   string or raw data at the address an earlier version of a unit gave the
   same bytes (`data_hint_key`), each address at most once, for Ferroscript's
   layout records (docs/compile-reuse.md). Unset, nothing changes.
+- `Name` shares immutable IR names with bounded thread-local interning and
+  textual ordering/hashing across workers. Instructions, declarations and
+  local analysis can clone names without copying bytes. Global declarations
+  keep their String API for adapter compatibility; external text and layout
+  serialization remain strings. See `docs/interned-names.md` in Ferroscript.
+  The optional host-side `tokens` feature supports the procedural macro.

@@ -87,7 +87,7 @@ fn rewrite(module: &WatModule, list: &InstructionsListWrapped, empty: bool, bind
                 let args = out.argument_slices(&instruction);
                 let value = |arg: &[W]| match arg {
                     [W::I32Const(value)] => Some(*value),
-                    [W::GlobalGet(name)] => constants.get(name).copied(),
+                    [W::GlobalGet(name)] => constants.get(name.as_str()).copied(),
                     _ => None,
                 };
                 if let (Some(key), Some(flags)) = (args.get(1).and_then(|arg|value(arg)), args.get(3).and_then(|arg|value(arg))) {

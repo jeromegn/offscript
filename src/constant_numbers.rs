@@ -109,15 +109,15 @@ fn visit(
                 }
                 let previous_constant = at.checked_sub(1).and_then(|previous| match &list[previous] {
                     W::F64Const(value) if value.is_finite() => Some(value.to_bits()),
-                    W::LocalGet(name) => locals.get(name).copied(),
+                    W::LocalGet(name) => locals.get(name.as_str()).copied(),
                     _ => None,
                 });
                 match instruction {
                     W::LocalSet(name) | W::LocalTee(name) => {
                         if let Some(bits) = previous_constant {
-                            locals.insert(name.clone(), bits);
+                            locals.insert(name.to_string(), bits);
                         } else {
-                            locals.remove(name);
+                            locals.remove(name.as_str());
                         }
                     }
                     W::StructNew(name) if name == "$Number" => {
@@ -141,15 +141,15 @@ fn visit(
     rewrite_list(module, list, &mut |rewriter, instruction| {
         let previous_constant = match rewriter.output().last() {
             Some(W::F64Const(value)) if value.is_finite() => Some(value.to_bits()),
-            Some(W::LocalGet(name)) => locals.get(name).copied(),
+            Some(W::LocalGet(name)) => locals.get(name.as_str()).copied(),
             _ => None,
         };
         match &instruction {
             W::LocalSet(name) | W::LocalTee(name) => {
                 if let Some(bits) = previous_constant {
-                    locals.insert(name.clone(), bits);
+                    locals.insert(name.to_string(), bits);
                 } else {
-                    locals.remove(name);
+                    locals.remove(name.as_str());
                 }
             }
             W::StructNew(name) if name == "$Number" => {

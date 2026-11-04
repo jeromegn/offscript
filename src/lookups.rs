@@ -756,7 +756,7 @@ const HOLDER_CACHE_BYTES: usize = 1024 * 12;
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some((value, block)) = cursor.next_with(|instruction| {
         let value = match instruction {
-            W::GlobalGet(name) => constants.get(name).copied(),
+            W::GlobalGet(name) => constants.get(name.as_str()).copied(),
             _ => None,
         };
         (value, instruction.is_block_type())
