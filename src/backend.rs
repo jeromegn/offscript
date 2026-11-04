@@ -429,9 +429,6 @@ fn start_scripts_options(
     let retained: Vec<bool> = std::iter::once(false)
         .chain(sources.iter().map(|source| !is_runtime_source(source) && !(runtime && crate::browser::page::binding_source(source))))
         .collect();
-    let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
-        .chain(sources.iter().copied())
-        .collect();
     // Before the first script that is not a runtime prelude, or at the end:
     // Temporal's layer, then Intl's, which replaces Date's locale methods.
     let temporal_index = texts

@@ -59,10 +59,20 @@ impl<'ast> VisitorMut<'ast> for Remap<'_> {
 pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)> {
     let _phase = crate::timings::phase("parse");
     let mut interner = Interner::default();
-    // Avoid thread startup and symbol walks for small programs and for a
-    // single bundle. Scope/early-error analysis remains one complete Script.
+    // Source bytes cheaply estimate independent work. A page dominated by
+    // one bundle cannot shorten that bundle's parse; avoid adding the merge
+    // barrier there. Every job still parses a complete Script.
+    let (bytes, largest) = sources
+        .iter()
+        .fold((0usize, 0usize), |(total, largest), source| {
+            (
+                total.saturating_add(source.len()),
+                largest.max(source.len()),
+            )
+        });
     if sources.len() < 2
-        || sources.iter().map(|source| source.len()).sum::<usize>() < 128 * 1024
+        || bytes < 128 * 1024
+        || largest > bytes - bytes / 4
         || crate::parallel::threads() == 1
     {
         let scripts = sources
@@ -132,13 +142,18 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let second = format!(
-            "'use strict'; var second = first; function other() {{ var {vars}; let local = 1; return () => [variable50, variable99, local, outer]; }}"
+            "/*{}*/ 'use strict'; var second = first; function other() {{ var {vars}; let local = 1; return () => [variable50, variable99, local, outer]; }}",
+            "padding".repeat(19000)
         );
         let sources = [source.as_str(), second.as_str()];
         let serial = crate::parallel::with_threads(1, || parse_scripts(&sources)).unwrap();
         for count in [2, 4, 8] {
-            let parallel =
-                crate::parallel::with_threads(count, || parse_scripts(&sources)).unwrap();
+            let (parallel, phases) = crate::parallel::with_threads(count, || {
+                crate::timings::capture(|| parse_scripts(&sources))
+            });
+            assert!(phases.iter().any(|phase| phase.name == "parse syntax workers"));
+            assert!(phases.iter().any(|phase| phase.name == "parse scope workers"));
+            let parallel = parallel.unwrap();
             assert_eq!(serial.1.len(), parallel.1.len());
             let symbols = Interner::default().merge_from(&serial.1);
             for symbol in symbols.into_iter().skip(1) {
@@ -159,8 +174,9 @@ mod tests {
 
     #[test]
     fn parallel_parse_errors_keep_source_order_and_directive_boundaries() {
-        let padding = format!("/*{}*/", "x".repeat(140000));
+        let padding = format!("/*{}*/", "x".repeat(70000));
         let sources = [
+            padding.as_str(),
             padding.as_str(),
             "'use strict'; with ({}) {}",
             "let x; let x;",
@@ -180,7 +196,8 @@ mod tests {
         for n in 0..600 {
             source.push_str(&format!("function fn{n}(value) {{ let local = value; return {{ x: local, arrow: () => local }}; }}\n"));
         }
-        let sources = [source.as_str(), "print(fn599(9).arrow());"];
+        let second = format!("/*{}*/ print(fn599(9).arrow());", "padding".repeat(19000));
+        let sources = [source.as_str(), second.as_str()];
         for options in [
             crate::JavascriptOptions::default(),
             crate::JavascriptOptions::UNOPTIMIZED,
