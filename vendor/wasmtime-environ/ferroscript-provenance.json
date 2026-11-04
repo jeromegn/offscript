@@ -5,6 +5,7 @@
   "archive_sha256": "34fd44c205ef29cc3c254253dceb916be586887602e0e380361ed022776cfc10",
   "pristine_sha256": {
     ".cargo_vcs_info.json": "63a2c2cfbd2b2e1ea5cd8352742fdbafab51490f842ca46dea7dc8862ac2c11b",
+    ".gitignore": "1405b421de32d7744dd83162e9d640982ece71c6ccbd7ce2dc7df3d0b2c2c47d",
     "Cargo.lock": "4f2be46c3001548a5edb5276f49da2b555fd48bed954f694ab9804ce848b195d",
     "Cargo.toml": "367faede82a645398c0f902f0f1bc8025480df7a3df1aa0179063e0a27df6502",
     "Cargo.toml.orig": "c23eecf9f929e6c1bf94e65a3f88b20d54cf53bbd48ec760b4180a25ec219ec0",
@@ -90,7 +91,8 @@
     "Collector::Generational; VMCopyingHeapData::card_table (read-only, null except for the generational collector) and the card constants CARD_SHIFT, CARD_SIZE, CARD_TABLE_BYTES",
     "VMCopyingHeapData::card_table_biased (a usize, zero except for the generational collector) replaces card_table",
     "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
-    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry."
+    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
+    "Restore the unchanged upstream .gitignore packaging file, omitted before this lane, so the complete upstream source tree reproduces."
   ],
   "modified_files": [
     "src/compile/mod.rs",
