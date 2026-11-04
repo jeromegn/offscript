@@ -56,6 +56,7 @@ enum Op {
     BitAnd, BitOr, BitXor, Shl, Shr, Ushr,
     Neg, Plus, Not, BitNot, Typeof, TypeofName,
     Increment, Decrement, Numeric, String,
+    Object, Array, DefineNamed, DefineKey, Prototype, Element, GetKey, PutNamed, PutKey, ReferenceKey, PropertyKey, ReadReference, In, Instanceof,
 }
 
 pub(crate) struct Body {
@@ -69,6 +70,20 @@ pub(crate) struct Body {
     parameters: u16,
 }
 
+enum Reference<'a> {
+    Local(u16), Binding(&'a str, u16), Named(&'a str, u16), Key(u16, u16),
+}
+fn binary_op(operator: &str) -> Option<Op> {
+    Some(match operator {
+        "+" => Op::Add, "-" => Op::Sub, "*" => Op::Mul, "/" => Op::Div, "%" => Op::Rem,
+        "===" => Op::Equal, "!==" => Op::NotEqual, "==" => Op::LooseEqual, "!=" => Op::LooseNotEqual,
+        "<" => Op::Less, "<=" => Op::LessEqual, ">" => Op::Greater, ">=" => Op::GreaterEqual,
+        "&" => Op::BitAnd, "|" => Op::BitOr, "^" => Op::BitXor,
+        "<<" => Op::Shl, ">>" => Op::Shr, ">>>" => Op::Ushr,
+        "in" => Op::In, "instanceof" => Op::Instanceof,
+        _ => return None,
+    })
+}
 struct Branch { breaks: Vec<usize>, continues: Vec<usize>, loop_: bool }
 
 struct Emitter<'a, 's> {
@@ -165,6 +180,50 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(())
     }
+    fn reference(&mut self, target: &'a SimpleAssignmentTarget<'a>, read: bool) -> Option<Reference<'a>> {
+        Some(match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                if let Some(register) = self.local(id) { Reference::Local(register) }
+                else {
+                    let name = id.name.as_str();
+                    if name == "arguments" || name == "eval" || Some(name) == self.private_name { return self.unsupported("special binding"); }
+                    let scope = self.temp()?;
+                    self.name(Op::Resolve, name); self.reg_op(Op::Store, scope);
+                    Reference::Binding(name, scope)
+                }
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(m) if !m.optional => {
+                let receiver = self.temp()?;
+                self.expr(&m.object)?; self.reg_op(Op::Store, receiver);
+                Reference::Named(m.property.name.as_str(), receiver)
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(m) if !m.optional => {
+                let receiver = self.temp()?; let key = self.temp()?;
+                self.expr(&m.object)?; self.reg_op(Op::Store, receiver);
+                self.expr(&m.expression)?;
+                if read { self.reg_op(Op::ReferenceKey, receiver); }
+                self.reg_op(Op::Store, key);
+                Reference::Key(receiver, key)
+            }
+            _ => return self.unsupported("assignment target"),
+        })
+    }
+    fn read_reference(&mut self, reference: &Reference<'a>) {
+        match *reference {
+            Reference::Local(register) => self.reg_op(Op::Load, register),
+            Reference::Binding(name, scope) => { self.name(Op::ReadReference, name); self.word(scope); }
+            Reference::Named(name, receiver) => { self.reg_op(Op::Load, receiver); self.name(Op::Get, name); }
+            Reference::Key(receiver, key) => { self.reg_op(Op::Load, key); self.reg_op(Op::GetKey, receiver); }
+        }
+    }
+    fn write_reference(&mut self, reference: &Reference<'a>) {
+        match *reference {
+            Reference::Local(register) => self.reg_op(Op::Store, register),
+            Reference::Binding(name, scope) => { self.name(Op::Write, name); self.word(scope); }
+            Reference::Named(name, receiver) => { self.name(Op::PutNamed, name); self.word(receiver); }
+            Reference::Key(receiver, key) => { self.reg_op(Op::PutKey, receiver); self.word(key); }
+        }
+    }
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
         match expr {
@@ -196,19 +255,7 @@ impl<'a> Emitter<'a, '_> {
             }
             Expression::ParenthesizedExpression(p) => self.expr(&p.expression)?,
             Expression::BinaryExpression(b) => {
-                let op = match b.operator.as_str() {
-                    "+" => Op::Add,
-                    "-" => Op::Sub,
-                    "*" => Op::Mul,
-                    "/" => Op::Div,
-                    "%" => Op::Rem,
-                    "===" => Op::Equal,
-                    "!==" => Op::NotEqual, "==" => Op::LooseEqual, "!=" => Op::LooseNotEqual,
-                    "<" => Op::Less, "<=" => Op::LessEqual, ">" => Op::Greater, ">=" => Op::GreaterEqual,
-                    "&" => Op::BitAnd, "|" => Op::BitOr, "^" => Op::BitXor,
-                    "<<" => Op::Shl, ">>" => Op::Shr, ">>>" => Op::Ushr,
-                    _ => return self.unsupported("binary operator"),
-                };
+                let Some(op) = binary_op(b.operator.as_str()) else { return self.unsupported("binary operator"); };
                 self.expr(&b.left)?;
                 let left = self.temp()?;
                 self.reg_op(Op::Store, left);
@@ -249,45 +296,76 @@ impl<'a> Emitter<'a, '_> {
                 });
             }
             Expression::UpdateExpression(u) => {
-                let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &u.argument else { return self.unsupported("update target"); };
-                let Some(register) = self.local(id) else { return self.unsupported("nonlocal update"); };
-                self.reg_op(Op::Load, register);
+                let reference = self.reference(&u.argument, true)?;
+                self.read_reference(&reference);
                 self.op(Op::Numeric);
                 let old = self.temp()?;
                 if !u.prefix { self.reg_op(Op::Store, old); }
                 self.op(if u.operator.as_str() == "++" { Op::Increment } else { Op::Decrement });
-                self.reg_op(Op::Store, register);
+                self.write_reference(&reference);
                 if !u.prefix { self.reg_op(Op::Load, old); }
             }
-            Expression::AssignmentExpression(a) if a.operator.as_str() == "=" => {
-                let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left else {
-                    return None;
-                };
-                if let Some(register) = self.local(id) {
-                    self.expr(&a.right)?;
-                    self.reg_op(Op::Store, register);
-                } else {
-                    if id.name == "arguments"
-                        || id.name == "eval"
-                        || Some(id.name.as_str()) == self.private_name
-                    {
-                        return None;
+            Expression::AssignmentExpression(a) => {
+                let compound = a.operator.as_str() != "=";
+                let op = if compound {
+                    let Some(op) = a.operator.as_str().strip_suffix('=').and_then(binary_op) else { return self.unsupported("assignment operator"); };
+                    Some(op)
+                } else { None };
+                let reference = self.reference(a.left.as_simple_assignment_target()?, compound)?;
+                if let Some(op) = op {
+                    self.read_reference(&reference);
+                    let left = self.temp()?; self.reg_op(Op::Store, left);
+                    self.expr(&a.right)?; self.reg_op(op, left);
+                } else { self.expr(&a.right)?; }
+                self.write_reference(&reference);
+            }
+            Expression::ObjectExpression(o) => {
+                self.op(Op::Object); self.body.code.extend((o.properties.len() as u32).to_le_bytes());
+                let object = self.temp()?; self.reg_op(Op::Store, object);
+                for property in &o.properties {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else { return self.unsupported("object spread"); };
+                    if property.method || property.kind != PropertyKind::Init { return self.unsupported("object method/accessor"); }
+                    if !property.computed {
+                        if let PropertyKey::StaticIdentifier(key) = &property.key {
+                            self.expr(&property.value)?;
+                            if key.name == "__proto__" && !property.shorthand { self.reg_op(Op::Prototype, object); }
+                            else { self.name(Op::DefineNamed, key.name.as_str()); self.word(object); }
+                            continue;
+                        }
                     }
-                    // A Reference fixes its environment before RHS effects.
-                    // The nullable Scope is itself a GC-visible register value.
-                    let reference = self.temp()?;
-                    self.name(Op::Resolve, id.name.as_str());
-                    self.reg_op(Op::Store, reference);
-                    self.expr(&a.right)?;
-                    self.name(Op::Write, id.name.as_str());
-                    self.word(reference);
+                    // String/numeric literal keys also use ToPropertyKey, preserving
+                    // UTF-16 surrogate keys and the runtime's canonical key interner.
+                    self.expr(property.key.as_expression()?)?; self.op(Op::PropertyKey);
+                    let key = self.temp()?; self.reg_op(Op::Store, key);
+                    self.expr(&property.value)?;
+                    if !property.computed && matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__") {
+                        self.reg_op(Op::Prototype, object);
+                    } else { self.reg_op(Op::DefineKey, object); self.word(key); }
+                    // The key is no longer live; avoid one extra root per property.
+                    self.next = key;
                 }
+                self.reg_op(Op::Load, object);
+            }
+            Expression::ArrayExpression(a) => {
+                self.op(Op::Array); self.body.code.extend((a.elements.len() as u32).to_le_bytes());
+                let array = self.temp()?; self.reg_op(Op::Store, array);
+                for (index, element) in a.elements.iter().enumerate() {
+                    if matches!(element, ArrayExpressionElement::Elision(_)) { continue; }
+                    let Some(element) = element.as_expression() else { return self.unsupported("array spread"); };
+                    self.expr(element)?; self.reg_op(Op::Element, array); self.body.code.extend((index as u32).to_le_bytes());
+                }
+                self.reg_op(Op::Load, array);
+            }
+            Expression::ComputedMemberExpression(m) if !m.optional => {
+                self.expr(&m.object)?;
+                let receiver = self.temp()?; self.reg_op(Op::Store, receiver);
+                self.expr(&m.expression)?; self.reg_op(Op::GetKey, receiver);
             }
             Expression::StaticMemberExpression(m) if !m.optional => {
                 self.expr(&m.object)?;
                 self.name(Op::Get, m.property.name.as_str());
             }
-            Expression::CallExpression(c) if !c.optional && c.arguments.len() <= 4 => {
+            Expression::CallExpression(c) if !c.optional && c.arguments.len() <= 255 => {
                 // Evaluate the reference before arguments, preserving method this.
                 let callee = self.temp()?;
                 let receiver = self.temp()?;
@@ -302,6 +380,10 @@ impl<'a> Emitter<'a, '_> {
                     self.expr(&m.object)?;
                     self.reg_op(Op::Store, receiver);
                     self.name(Op::Get, m.property.name.as_str());
+                } else if let Expression::ComputedMemberExpression(m) = target {
+                    if m.optional { return self.unsupported("optional member"); }
+                    self.expr(&m.object)?; self.reg_op(Op::Store, receiver);
+                    self.expr(&m.expression)?; self.reg_op(Op::GetKey, receiver);
                 } else {
                     self.op(Op::Undefined);
                     self.reg_op(Op::Store, receiver);
@@ -309,7 +391,7 @@ impl<'a> Emitter<'a, '_> {
                 }
                 self.reg_op(Op::Store, callee);
                 let first = self.next;
-                for _ in 0..4 {
+                for _ in 0..c.arguments.len().max(4) {
                     self.temp()?;
                 }
                 for (index, argument) in c.arguments.iter().enumerate() {
@@ -629,6 +711,8 @@ mod tests {
                 for source in [
                     include_str!("../tests/js/tier0-boundaries.js"),
                     include_str!("../tests/js/tier0-fallback.js"),
+                    include_str!("../tests/js/tier0-control.js"),
+                    include_str!("../tests/js/tier0-objects.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",

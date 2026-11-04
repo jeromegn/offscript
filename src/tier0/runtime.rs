@@ -113,14 +113,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
         String::new(),
     ];
-    let call = if scalar {
+    let scalar_call = {
         format!("{} local.get $pc i32.load8_u offset=7 i32.add ref.null any
                  i32.const 4 local.get $pc i32.load8_u offset=7 i32.sub table.fill $fs_tier0_registers
                  {} {} {} table.get $fs_tier0_registers {} i32.const 1 i32.add table.get $fs_tier0_registers
                  {} i32.const 2 i32.add table.get $fs_tier0_registers {} i32.const 3 i32.add table.get $fs_tier0_registers
                  local.get $pc i32.load8_u offset=7 ref.null any call $fs_call_scalar local.set $acc",
                  rd(5), get(1), get(3), rd(5), rd(5), rd(5), rd(5))
-    } else {
+    };
+    let array_call = {
         format!("local.get $pc i32.load8_u offset=7 local.set $count
                  ref.null any local.get $count array.new $JSArgs local.set $args
                  i32.const 0 local.set $index
@@ -131,7 +132,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
                  end end
                  {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc", rd(5), get(1), get(3))
     };
-    handlers[12] = call;
+    handlers[12] = if scalar {
+        format!("local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u if {scalar_call} else {array_call} end")
+    } else { array_call };
     for helper in ["add", "sub", "mul", "div", "mod_op", "strict_equal"] {
         handlers.push(format!(
             "{} local.get $acc call ${helper} local.set $acc",
@@ -163,9 +166,26 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
     }
     handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $new_static_string local.set $acc".into());
+    handlers.extend([
+        "local.get $pc i32.load offset=1 call $create_object_literal local.set $acc".into(),
+        "local.get $pc i32.load offset=1 call $create_array local.set $acc".into(),
+        format!("{} ref.cast (ref $Object) local.get $pc i32.load offset=1 local.get $acc call $fs_define_literal_named", get(5)),
+        format!("{} ref.cast (ref $Object) {} local.get $acc call $fs_define_literal_property", get(1), get(3)),
+        format!("{} ref.cast (ref $Object) local.get $acc call $fs_set_literal_prototype", get(1)),
+        format!("{} local.get $pc i32.load offset=3 local.get $acc call $set_array_element", get(1)),
+        format!("{} local.get $acc call $get_property_or_array_value local.set $acc", get(1)),
+        format!("{} local.get $pc i32.load offset=1 local.get $acc call $set_property_value", get(5)),
+        format!("{} {} local.get $acc call $set_property_or_array_value", get(1), get(3)),
+        format!("{} local.get $acc call $fs_reference_key local.set $acc", get(1)),
+        "local.get $acc call $ToPropertyKey local.set $acc".into(),
+        format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 call $fs_get_binding_reference local.set $acc", get(5)),
+        format!("{} local.get $acc call $operator_in local.set $acc", get(1)),
+        format!("{} local.get $acc call $instance_of local.set $acc", get(1)),
+    ]);
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5,
         5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9,
+        5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3, 3,
     ];
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",

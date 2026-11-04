@@ -1125,3 +1125,26 @@ Literal payloads and bytecode are data bytes and are not compiled as Wasm
 instructions. Measurements and the final gates for this continuation follow
 below; the earlier checkpoint's receipts are not reused as passing evidence
 for these changes.
+
+The control-flow coverage measurement (release, CPU 10, threads 1, runtime-only
+cache) reaches load end in **24.206, 33.950, 40.964 s**: median **33.950 s**
+and **193.780 G instructions**. Same-build eager runs are **24.323, 21.169,
+18.463 s**, median **21.169 s**, **157.019 G instructions**. The cold-load gate
+still fails. Host timing is noisy; no speed improvement is claimed from this
+series. Base.js has **15,451 source functions**: **1,215 interpreted (7.86%)**,
+**14,236 eager (92.14%)**. Initial complete-unit native code retains
+**8,554,444 / 8,803,767 bytes (97.17%)** of eager code; these byte counts
+include shim/harness and are not attributed to base.js alone. Tiered unit data
+is 2,030,912 bytes, including 267,737 bytecode/header bytes for 1,333 stubs and
+5,332 directory bytes. Full per-construct counts remain in the worktree's
+`target/checkpoint2/control-e2e/results.json` pending the final receipt.
+
+The next piece adds object/array literal data, computed property access,
+property/nonlocal updates and compound assignments through the same runtime
+reference helpers as native code. Literal definitions create own properties
+and distinguish the noncomputed prototype setter. Arrays retain holes.
+Calls with more than four arguments use a right-sized JSArgs vector; scalar
+calls retain the existing zero-to-four path. Eligible methods and IIFEs may
+now be interpreted; native lazy-selection heuristics are unchanged when
+tiering is disabled. The boundary fixture covers UTF-16 strings, holes,
+property-key coercion, prototype literals, computed calls and method healing.

@@ -399,7 +399,7 @@ impl Select<'_> {
             return false;
         }
         let key = std::ptr::from_ref(body) as usize;
-        if self.invoked.contains(&key) {
+        if self.options.tier_threshold.is_none() && self.invoked.contains(&key) {
             self.selection.stats.invoked += 1;
             return false;
         }
@@ -450,7 +450,7 @@ impl Select<'_> {
             return false;
         }
         let tier0_body = if let Some(threshold) = self.options.tier_threshold {
-            if threshold == 0 || !matches!(kind, LazyKind::Declaration | LazyKind::Expression) { return false; }
+            if threshold == 0 || !matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Method) { return false; }
             let Some(emitted) = self.tier0.as_mut().and_then(|catalog| catalog.take(start_byte as u32, end_byte as u32)) else { return false };
             Some(emitted)
         } else { None };
@@ -676,7 +676,10 @@ pub(crate) fn select_catalogs(scripts: &[Script], sources: &[&str], interner: &I
         let mut catalog = catalogs.next();
         let nested = jawsm::global_names::nested_bindings(script);
         selection.nested.push(nested.is_some());
-        if index < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)) { continue; }
+        if index < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)) {
+            if let Some(catalog) = catalog { selection.tier0_coverage.push(catalog.finish()); }
+            continue;
+        }
         let mut visitor = SelectVisitor {
             select: Select {
                 script: index as u32,
