@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use boa_ast::scope::Scope;
-use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
@@ -323,19 +322,9 @@ fn start_scripts_options(
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
-    let mut interner = Interner::default();
-    let mut scripts = Vec::new();
-    let parsing = crate::timings::phase("parse");
-    for source in
-        std::iter::once(include_str!("../vendor/jawsm/prepend.js")).chain(sources.iter().copied())
-    {
-        scripts.push(
-            Parser::new(Source::from_bytes(source))
-                .parse_script(&Scope::default(), &mut interner)
-                .map_err(|e| anyhow!("JAWSM parse: {e}"))?,
-        );
-    }
-    drop(parsing);
+    let texts: Vec<_> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
+        .chain(sources.iter().copied()).collect();
+    let (scripts, mut interner) = crate::script_frontend::parse_scripts(&texts)?;
     crate::timings::time("syntax check", || {
         scripts.iter().try_for_each(|script| crate::syntax_support::check(script, &interner))
     })?;
@@ -439,9 +428,6 @@ fn start_scripts_options(
     // runtime source reports its own text from Function.prototype.toString.
     let retained: Vec<bool> = std::iter::once(false)
         .chain(sources.iter().map(|source| !is_runtime_source(source) && !(runtime && crate::browser::page::binding_source(source))))
-        .collect();
-    let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
-        .chain(sources.iter().copied())
         .collect();
     // Before the first script that is not a runtime prelude, or at the end:
     // Temporal's layer, then Intl's, which replaces Date's locale methods.

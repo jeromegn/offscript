@@ -35,6 +35,15 @@ use std::path::Path;
 
 use self::statement::ModuleItemList;
 
+/// Complete binding and escape analysis after `Parser::parse_script_syntax`.
+/// Uses exactly the same validation and diagnostic as `Parser::parse_script`.
+pub fn analyze_script_scope(ast: &mut boa_ast::Script, scope: &Scope, interner: &Interner) -> ParseResult<()> {
+    if !ast.analyze_scope(scope, interner) {
+        return Err(Error::general("invalid scope analysis", Position::new(1, 1)));
+    }
+    Ok(())
+}
+
 /// Trait implemented by parsers.
 ///
 /// This makes it possible to abstract over the underlying implementation of a parser.
@@ -145,8 +154,22 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         scope: &Scope,
         interner: &mut Interner,
     ) -> ParseResult<boa_ast::Script> {
+        let mut ast = self.parse_script_syntax(interner)?;
+        analyze_script_scope(&mut ast, scope, interner)?;
+        Ok(ast)
+    }
+
+    /// Parse one complete Script, including its grammar and early errors,
+    /// leaving binding/escape analysis to the caller. Before lowering, call
+    /// `Script::analyze_scope` with the final interner and a fresh global scope.
+    /// This lets independent parsers merge their symbols before analysis:
+    /// binding-vector order can depend on the symbols' hash iteration order.
+    pub fn parse_script_syntax(
+        &mut self,
+        interner: &mut Interner,
+    ) -> ParseResult<boa_ast::Script> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let mut ast = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+        let ast = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
         // A Script may contain a using declaration only under one of the
         // grammar's permitted resource scopes. At this stage, blocks and
         // function bodies already form nested StatementLists; only declarations
@@ -159,12 +182,6 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         )) {
             return Err(Error::general(
                 "using declarations are not allowed at the top level of a Script",
-                Position::new(1, 1),
-            ));
-        }
-        if !ast.analyze_scope(scope, interner) {
-            return Err(Error::general(
-                "invalid scope analysis",
                 Position::new(1, 1),
             ));
         }

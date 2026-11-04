@@ -1,12 +1,11 @@
 //! Keep a module-local code index in Function objects, with closure state left
 //! in their ordinary GC fields. This avoids storing/loading Wasm funcrefs in GC
 //! objects, which otherwise crosses Wasmtime's funcref interning helpers.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail, ensure};
 use tarnik_ast::{
-    StaticFunctionTable, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
-    cursor::InstructionsCursor,
+    Name, StaticFunctionTable, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
 };
 
 const SIGNATURE: &str = "$JSFunc";
@@ -40,13 +39,13 @@ fn contains_code_reference(ty: &T) -> bool {
 
 /// A runtime's code-table entries by `$name`, with their indices: what the
 /// units compiled against it look up (`lower`), computed once.
-pub(crate) struct RuntimeEntries(HashMap<String, i32>);
+pub(crate) struct RuntimeEntries(HashMap<Name, i32>);
 
 impl RuntimeEntries {
     pub(crate) fn new<N: AsRef<str>>(entries: &[N]) -> Result<Self> {
         let mut indices = HashMap::with_capacity(entries.len());
         for (index, name) in entries.iter().enumerate() {
-            indices.insert(name.as_ref().to_owned(), i32::try_from(index)?);
+            indices.insert(Name::from(name.as_ref()), i32::try_from(index)?);
         }
         Ok(Self(indices))
     }
@@ -55,25 +54,25 @@ impl RuntimeEntries {
 /// Functions with the JS code signature, by `$name`: the module's own and
 /// the runtime's entries.
 struct Eligible<'a> {
-    own: BTreeSet<String>,
+    own: HashSet<Name>,
     relocatable: bool,
-    runtime: Option<&'a HashMap<String, i32>>,
+    runtime: Option<&'a HashMap<Name, i32>>,
 }
 
 impl Eligible<'_> {
-    fn contains(&self, name: &str) -> bool {
+    fn contains(&self, name: &Name) -> bool {
         self.own.contains(name) || self.runtime.is_some_and(|runtime| runtime.contains_key(name))
     }
 }
 
 /// Code-table indices: the module's own functions' and the runtime's.
 struct Indices<'a> {
-    own: BTreeMap<String, i32>,
-    runtime: Option<&'a HashMap<String, i32>>,
+    own: HashMap<Name, i32>,
+    runtime: Option<&'a HashMap<Name, i32>>,
 }
 
 impl Indices<'_> {
-    fn get(&self, name: &str) -> Option<i32> {
+    fn get(&self, name: &Name) -> Option<i32> {
         self.own
             .get(name)
             .or_else(|| self.runtime?.get(name))
@@ -81,59 +80,47 @@ impl Indices<'_> {
     }
 }
 
+// All edits replace exactly one instruction. Walking borrowed slices avoids
+// per-reference replacement vectors and per-block cursor/child-list storage.
 fn visit(
-    cursor: &mut InstructionsCursor<'_>,
+    list: &mut [W],
     eligible: &Eligible<'_>,
-    referenced: &mut BTreeSet<String>,
+    referenced: &mut HashSet<Name>,
     indices: Option<&Indices<'_>>,
     stats: &mut Stats,
 ) -> Result<()> {
-    enum Found {
-        Reference(String),
-        Dispatch,
-        Tested,
-        Local,
-        Other,
-    }
-    while let Some((found, block)) = cursor.next_with(|instruction| {
-        let found = match instruction {
-            W::RefFunc(name) if eligible.contains(name) => Found::Reference(name.to_string()),
-            W::CallRef(name) if name == SIGNATURE && indices.is_some() => Found::Dispatch,
-            W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => Found::Tested,
-            W::Local { ty, .. } if contains_code_reference(ty) => Found::Local,
-            _ => Found::Other,
-        };
-        (found, instruction.is_block_type())
-    }) {
-        match found {
-            Found::Reference(name) => {
+    for instruction in list {
+        match instruction {
+            W::RefFunc(name) if eligible.contains(name) => {
                 if let Some(indices) = indices {
-                    let index = indices.get(&name).context("JS code reference without an index")?;
-                    cursor.replace_current(vec![if eligible.own.contains(&name) && eligible.relocatable { W::global_get(format!("$fs_unit_code_{index}")) }else {W::I32Const(index)}]);
+                    let index = indices.get(name).context("JS code reference without an index")?;
+                    *instruction = if eligible.own.contains(name) && eligible.relocatable {
+                        W::global_get(format!("$fs_unit_code_{index}"))
+                    } else { W::I32Const(index) };
                     stats.references += 1;
                 } else {
-                    referenced.insert(name);
+                    referenced.insert(name.clone());
                 }
             }
-            Found::Dispatch => {
-                cursor.replace_current(vec![W::CallIndirect {
-                    table: TABLE.into(),
-                    signature: SIGNATURE.into(),
-                }]);
+            W::CallRef(name) if name == SIGNATURE && indices.is_some() => {
+                *instruction = W::CallIndirect { table: TABLE.into(), signature: SIGNATURE.into() };
                 stats.dispatches += 1;
             }
-            Found::Tested => {
+            W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => {
                 bail!("function table cannot lower nullable or tested JS code references")
             }
-            Found::Local => bail!("unhoisted JS code-reference local"),
-            Found::Other => {}
-        }
-        if block {
-            let mut arms = cursor.enter_block().unwrap();
-            while arms.next(cursor) {
-                visit(cursor, eligible, referenced, indices, stats)?;
+            W::Local { ty, .. } if contains_code_reference(ty) => bail!("unhoisted JS code-reference local"),
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => visit(&mut instructions.borrow_mut(), eligible, referenced, indices, stats)?,
+            W::If { then, r#else } => {
+                visit(&mut then.borrow_mut(), eligible, referenced, indices, stats)?;
+                if let Some(other) = r#else { visit(&mut other.borrow_mut(), eligible, referenced, indices, stats)?; }
             }
-            cursor.exit_block();
+            W::Try { try_block, catches, catch_all } => {
+                visit(&mut try_block.borrow_mut(), eligible, referenced, indices, stats)?;
+                for (_, arm) in catches { visit(&mut arm.borrow_mut(), eligible, referenced, indices, stats)?; }
+                if let Some(arm) = catch_all { visit(&mut arm.borrow_mut(), eligible, referenced, indices, stats)?; }
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -251,7 +238,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
             .filter(|f| {
                 f.params.iter().map(|(_, ty)| ty).eq(expected.iter()) && f.results == [T::Anyref]
             })
-            .map(|f| format!("${}", f.name))
+            .map(|f| Name::from(format!("${}", f.name)))
             .collect(),
         runtime,
     };
@@ -326,22 +313,20 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     );
 
     let keys = module.function_keys();
-    let mut referenced = BTreeSet::new();
+    let mut referenced = HashSet::new();
     let mut stats = Stats::default();
-    {
-        let mut cursor = module.cursor();
-        for key in &keys {
-            cursor.set_current_function_by_key(*key)?;
-            visit(&mut cursor, &eligible, &mut referenced, None, &mut stats)?;
-        }
+    for key in &keys {
+        visit(&mut module.get_function_by_key_unchecked(*key).body.borrow_mut(), &eligible, &mut referenced, None, &mut stats)?;
     }
-    let mut indices = Indices { own: BTreeMap::new(), runtime };
+    let mut indices = Indices { own: HashMap::new(), runtime };
     let mut table = Vec::new();
     if let Some(runtime) = runtime {
         referenced.retain(|name| !runtime.contains_key(name));
     } else {
         ensure!(!referenced.is_empty(), "no JS code references");
     }
+    let mut referenced: Vec<_> = referenced.into_iter().collect();
+    referenced.sort_unstable(); // the only ordering that assigns code indices
     let runtime_entries = runtime.map_or(0, HashMap::len);
     let base = base.unwrap_or(runtime_entries);
     ensure!(base >= runtime_entries, "unit table base precedes runtime entries");
@@ -349,14 +334,14 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     // previous version's indices; an index without a function is a hole,
     // an empty name.
     let numbered = (runtime.is_some() && crate::layout::active())
-        .then(|| crate::layout::code_indices(&referenced.iter().cloned().collect::<Vec<_>>(), base))
+        .then(|| crate::layout::code_indices(&referenced.iter().map(ToString::to_string).collect::<Vec<_>>(), base))
         .flatten();
     if let Some(numbered) = numbered {
         let length = numbered.iter().map(|(_, index)| index - base + 1).max().unwrap_or(0);
-        table = vec![String::new(); length];
+        table = vec![Name::from(""); length];
         for (name, index) in numbered {
-            indices.own.insert(name.clone(), i32::try_from(index)?);
-            table[index - base] = name;
+            indices.own.insert(Name::from(name.as_str()), i32::try_from(index)?);
+            table[index - base] = name.into();
         }
     } else {
         for (index, name) in referenced.iter().enumerate() {
@@ -370,19 +355,12 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
         TABLE.into(),
         StaticFunctionTable {
             signature: SIGNATURE.into(),
-            functions: table.into_iter().map(Into::into).collect(),
+            functions: table,
         },
     );
-    let mut cursor = module.cursor();
+    let mut unused = HashSet::new();
     for key in keys {
-        cursor.set_current_function_by_key(key)?;
-        visit(
-            &mut cursor,
-            &eligible,
-            &mut referenced,
-            Some(&indices),
-            &mut stats,
-        )?;
+        visit(&mut module.get_function_by_key_unchecked(key).body.borrow_mut(), &eligible, &mut unused, Some(&indices), &mut stats)?;
     }
     // A unit's calls dispatch through the runtime.
     ensure!(

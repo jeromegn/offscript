@@ -94,6 +94,19 @@ pub struct Phase {
     reporting: bool,
     captured: bool,
     row: Option<usize>,
+    cpu_start_ms: f64,
+}
+
+// Process time includes all compiler workers. As with the process RSS report,
+// this is attribution for an isolated compilation, not concurrent requests.
+fn cpu_ms() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+        time.tv_sec as f64 * 1000. + time.tv_nsec as f64 / 1_000_000.
+    }
+    #[cfg(not(target_os = "linux"))]
+    { 0. }
 }
 
 /// Start a phase that ends when the returned guard is dropped.
@@ -118,12 +131,13 @@ pub fn phase(name: &'static str) -> Option<Phase> {
         let _ = std::fs::write("/proc/self/clear_refs", "5");
         open.push(rss);
     }
-    Some(Phase { name, start: Instant::now(), reporting, captured, row })
+    Some(Phase { name, start: Instant::now(), reporting, captured, row, cpu_start_ms: if reporting { cpu_ms() } else { 0. } })
 }
 
 impl Drop for Phase {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
+        let cpu = if self.reporting { cpu_ms() - self.cpu_start_ms } else { 0. };
         if self.captured {
             TRACE.with(|s| if let Some(trace) = s.borrow_mut().as_mut() {
                 trace.depth = trace.depth.saturating_sub(1);
@@ -140,12 +154,13 @@ impl Drop for Phase {
         }
         drop(open);
         eprintln!(
-            "[timings] {:indent$}{:<w$} {:>9.1} ms  rss {:>6} MiB  peak {:>6} MiB",
+            "[timings] {:indent$}{:<w$} {:>9.1} ms  rss {:>6} MiB  peak {:>6} MiB  cpu {:>9.1} ms",
             "",
             self.name,
             elapsed.as_secs_f64() * 1000.0,
             rss / 1024,
             own / 1024,
+            cpu,
             indent = depth * 2,
             w = 34usize.saturating_sub(depth * 2),
         );
