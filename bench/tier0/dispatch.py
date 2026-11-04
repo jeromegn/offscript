@@ -43,7 +43,7 @@ def main():
         setup = ''
         clear = ''
     else:
-        # Small frames: indexed access is a switch over four reference locals.
+        # Small frames: indexed access is a switch over eight reference locals.
         # Unlike global registers these survive reentrant calls independently.
         storage, setup, clear = '', '', ''
         get = lambda r: f'{r} call $t0_local_get' # replaced per handler below
@@ -95,15 +95,15 @@ def main():
     common = '(param $pc i32) (param $left i32) (param $acc anyref)'
     if a.registers == 'locals':
         # The small-local frame experiment is deliberately limited to the
-        # benchmark's 8 registers; dynamic reads/writes use branch/select trees.
+        # benchmark's 8 registers; dynamic reads/writes use br_table trees.
         # Tail handlers pass these references explicitly (also measures ABI cost).
         params = ''.join(f'(param $r{i} anyref)' for i in range(8))
         common += params
         def read_local(index):
-            val = 'ref.null any'
-            for i in reversed(range(8)):
-                val = f'local.get $r{i} {val} {index} i32.const {i} i32.eq select (result anyref)'
-            return val
+            body = index + ' br_table ' + ' '.join(f'$read{i}' for i in range(8)) + ' $read_bad'
+            for i in range(8):
+                body = f'(block $read{i} {body}) local.get $r{i} br $read_done'
+            return f'(block $read_done (result anyref) (block $read_bad {body}) unreachable)'
         for i,b in enumerate(bodies):
             b = b.replace(get(r),read_local(r)).replace(get(s),read_local(s))
             if 'call $t0_local_put' in b:
@@ -111,7 +111,11 @@ def main():
                 if i == 3: value = 'local.get $acc'
                 elif i == 12: value = read_local(s)
                 else: raise AssertionError(i)
-                b = value + ' local.set $tmp ' + ' '.join(f'{r} i32.const {j} i32.eq if local.get $tmp local.set $r{j} end' for j in range(8))
+                dispatch_store = r + ' br_table ' + ' '.join(f'$write{j}' for j in range(8)) + ' $write_bad'
+                for j in range(8):
+                    dispatch_store = f'(block $write{j} {dispatch_store}) local.get $tmp local.set $r{j} br $write_done'
+                b = value + f' local.set $tmp (block $write_done (block $write_bad {dispatch_store}) unreachable)'
+
             bodies[i] = b
     extras = ''
     if a.registers == 'locals':

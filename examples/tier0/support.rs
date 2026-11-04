@@ -1,16 +1,29 @@
-use anyhow::{Result};
-use ferroscript::{embedding};
+use anyhow::Result;
+use ferroscript::embedding;
 use wasmtime::{Caller, Engine, Linker};
 
 #[derive(Default)]
-pub struct Host { pub state: embedding::State, pub output: Vec<u8> }
-impl embedding::Host for Host {
-    fn ferroscript(&self) -> &embedding::State { &self.state }
-    fn ferroscript_mut(&mut self) -> &mut embedding::State { &mut self.state }
-    fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { Ok(()) }
-    fn dynamic_disk_cache(&self) -> bool { false }
+pub struct Host {
+    pub state: embedding::State,
+    pub output: Vec<u8>,
 }
-pub fn error(e: wasmtime::Error) -> anyhow::Error { anyhow::anyhow!("{e:#}") }
+impl embedding::Host for Host {
+    fn ferroscript(&self) -> &embedding::State {
+        &self.state
+    }
+    fn ferroscript_mut(&mut self) -> &mut embedding::State {
+        &mut self.state
+    }
+    fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {
+        Ok(())
+    }
+    fn dynamic_disk_cache(&self) -> bool {
+        false
+    }
+}
+pub fn error(e: wasmtime::Error) -> anyhow::Error {
+    anyhow::anyhow!("{e:#}")
+}
 pub fn linker(engine: &Engine) -> Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     embedding::link_page(&mut linker).map_err(error)?;
@@ -74,4 +87,3 @@ pub fn linker(engine: &Engine) -> Result<Linker<Host>> {
         .map_err(error)?;
     Ok(linker)
 }
-
