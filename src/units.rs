@@ -1104,7 +1104,7 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
     if options.optimize_function_tables {
         time("function tables", || crate::function_tables::lower(module, Some((runtime.code_entries()?, base))))?;
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
-            time("scalar call arguments", || crate::call_arguments::lower(module, Some(base)))?;
+            time("scalar call arguments", || crate::call_arguments::lower(module, Some(base), None))?;
         }
         // Reuse basic-block temporaries before direct-call fast paths add
         // conditional arms which make the same values appear cross-block.

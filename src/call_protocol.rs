@@ -60,9 +60,10 @@ const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
 
 /// Dispatchers whose indirect calls reach only marked callees (others go
 /// through `fs_call_explicit`, which sets the globals).
-const DISPATCHERS: [&str; 4] = [
+const DISPATCHERS: [&str; 5] = [
     "call_function",
     "fs_call_scalar",
+    "fs_call_wide",
     "fs_call_scalar_this",
     "fs_call_scalar_flip",
 ];
@@ -577,7 +578,8 @@ fn direct_targets(
         let bare = entry.trim_start_matches('$');
         let body = format!("fs_scalar_body_{bare}");
         let Some((name, number)) = bare.rsplit_once('-') else { continue };
-        if number.parse::<u32>().is_err() || !defined.contains(body.as_str()) {
+        if number.parse::<u32>().is_err() || !defined.contains(body.as_str())
+            || module.get_function(&body).is_none_or(|f| f.params.len() > 8) {
             continue;
         }
         by_name.entry(name.to_owned()).or_default().push((code, body));
