@@ -2414,12 +2414,12 @@ pub(crate) fn optimize(
     };
     // Ordinary JavaScript has no typed-entry decisions. Each function can
     // analyze against the same immutable arities and struct facts. Detach
-    // ownership first: Rc trees must never be sent to another thread.
+    // ownership first: only recursively exclusive trees may cross threads.
     let mut parallel_outcomes = HashMap::new();
     if hints.is_empty() && names.len() >= 4096 && crate::parallel::threads() > 1
         && names.iter().collect::<BTreeSet<_>>().len() == names.len()
     {
-        use tarnik_ast::owned::OwnedInstructions as Owned;
+        use tarnik_ast::owned::ExclusiveInstructions as Owned;
         let mut jobs = Vec::new();
         for name in names {
             if let Some(function) = module.get_function_mut(name) {

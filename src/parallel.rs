@@ -71,6 +71,11 @@ mod tests {
     fn function_workers_preserve_order_signatures_counters_and_shared_inputs() {
         use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
         let mut original = WatModule::new();
+        let mut frozen = WatFunction::new("f0");
+        frozen.add_param("$old1", &T::I32);
+        frozen.add_param("$old2", &T::I32);
+        original.add_function(frozen);
+        original.freeze_functions();
         for i in 0..4096 {
             let mut function = WatFunction::new(format!("f{i}"));
             function.add_param("$arg", &T::I32);
@@ -86,7 +91,15 @@ mod tests {
         // A cloned module deliberately shares the input trees. Workers must
         // detach them and must never mutate this still-live owner.
         let before = original.to_string();
-        let names: Vec<_> = (0..512).map(|i| format!("f{i}")).collect();
+        let names: Vec<_> = (0..512)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("$f{i}")
+                } else {
+                    format!("f{i}")
+                }
+            })
+            .collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let work = |module: &mut WatModule, name: &str| {
             let (params, results) = tarnik_ast::cursor::stack_effect(module, &W::call("$f0"));
@@ -118,7 +131,59 @@ mod tests {
         super::with_threads(4, || super::functions(&mut parallel, &names, work));
         assert_eq!(original.to_string(), snapshot);
         assert_ne!(parallel.to_string(), before);
+        let duplicates = vec!["f0"; 512];
+        let counters = super::with_threads(4, || {
+            super::functions(&mut parallel, &duplicates, |module, name| {
+                module
+                    .get_function_mut(name)
+                    .unwrap()
+                    .add_local("$duplicate", T::I32)
+            })
+        });
+        assert_eq!(
+            counters,
+            (1..=512)
+                .map(|i| format!("$duplicate-{i}"))
+                .collect::<Vec<_>>()
+        );
     }
+
+    #[test]
+    fn exclusive_transfers_detach_nested_aliases_and_weak_handles() {
+        use std::{rc::Rc, cell::RefCell};
+        use tarnik_ast::{WatInstruction as W, Signature, owned::ExclusiveInstructions};
+        for round in 0..32 {
+            let child = Rc::new(RefCell::new(vec![W::I32Const(1)]));
+            let weak = Rc::downgrade(&child);
+            let tree = Rc::new(RefCell::new(vec![W::Block { label: "$a".into(), signature: Box::new(Signature::default()), instructions: child.clone() },
+                W::Loop { label: "$b".into(), instructions: child.clone() },
+                W::If { then: child.clone(), r#else: Some(child.clone()) },
+                W::Try { try_block: child.clone(), catches: vec![("$tag".into(), child.clone())], catch_all: Some(child.clone()) }]));
+            let root_weak = (round % 2 == 0).then(|| Rc::downgrade(&tree));
+            let transfer = ExclusiveInstructions::take(tree);
+            assert!(root_weak.is_none_or(|weak| weak.upgrade().is_none()));
+            let worker = std::thread::spawn(move || {
+                let tree = transfer.into_wrapped();
+                fn check(list: &tarnik_ast::InstructionsListWrapped) {
+                    assert_eq!((Rc::strong_count(list), Rc::weak_count(list)), (1, 0));
+                    for instruction in list.borrow().iter() { crate::instruction_facts::children(instruction, check); }
+                }
+                check(&tree);
+                let list = tree.borrow();
+                let W::Block {instructions, ..} = &list[0] else { unreachable!() };
+                assert_eq!((Rc::strong_count(instructions), Rc::weak_count(instructions)), (1, 0));
+                instructions.borrow_mut().push(W::I32Const(2));
+                drop(list);
+                ExclusiveInstructions::take(tree)
+            });
+            child.borrow_mut().push(W::I32Const(3));
+            let list = worker.join().unwrap().into_list();
+            let W::Block {instructions, ..} = &list[0] else { unreachable!() };
+            assert_eq!(*instructions.borrow(), [W::I32Const(1), W::I32Const(2)]);
+            assert_eq!(*weak.upgrade().unwrap().borrow(), [W::I32Const(1), W::I32Const(3)]);
+        }
+    }
+
 }
 
 pub(crate) fn map<T: Send, U: Send>(
@@ -197,7 +262,7 @@ pub(crate) fn functions<U: Send>(
     names: &[&str],
     work: impl Fn(&mut tarnik_ast::WatModule, &str) -> U + Sync,
 ) -> Vec<U> {
-    use tarnik_ast::{WatFunction, WatModule, owned::OwnedFunction};
+    use tarnik_ast::{WatFunction, WatModule, owned::ExclusiveFunction};
     if !eligible(names.len()) || module.all_functions().len() < 4096 {
         return names.iter().map(|name| work(module, name)).collect();
     }
@@ -213,44 +278,55 @@ pub(crate) fn functions<U: Send>(
         .map(|f| (f.name.clone(), f.params.clone(), f.results.clone()))
         .collect();
     let types = module.types.clone();
-    let jobs = names
-        .iter()
-        .map(|name| ((*name).to_owned(), OwnedFunction::take(module.get_function_mut(name).unwrap())))
-        .collect();
-    let results = map_init(
-        jobs,
-        || {
-            let mut view = WatModule::new();
-            view.types = types.clone();
-            for (name, params, results) in &signatures {
-                let mut function = WatFunction::new(name);
-                function.params = params.clone();
-                function.results = results.clone();
-                view.add_function(function);
-            }
-            view
-        },
-        |view, (name, job)| {
-            view.get_function_mut(&name)
-                .unwrap()
-                .replace(job.into_function());
-            let result = work(view, &name);
-            (
-                OwnedFunction::take(view.get_function_mut(&name).unwrap()),
-                result,
-            )
-        },
-    )
+    let jobs = crate::timings::time("detach function trees", || {
+        names
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    ExclusiveFunction::take(module.get_function_mut(name).unwrap()),
+                )
+            })
+            .collect()
+    });
+    let results = crate::timings::time("local function workers", || {
+        map_init(
+            jobs,
+            || {
+                let mut view = WatModule::new();
+                view.types = types.clone();
+                for (name, params, results) in &signatures {
+                    let mut function = WatFunction::new(name);
+                    function.params = params.clone();
+                    function.results = results.clone();
+                    view.add_function(function);
+                }
+                view
+            },
+            |view, (name, job)| {
+                view.get_function_mut(&name)
+                    .unwrap()
+                    .replace(job.into_function());
+                let result = work(view, &name);
+                (
+                    ExclusiveFunction::take(view.get_function_mut(&name).unwrap()),
+                    result,
+                )
+            },
+        )
+    })
     .expect("scoped compiler workers");
-    results
-        .into_iter()
-        .map(|(function, result)| {
-            let name = function.name.clone();
-            module
-                .get_function_mut(&name)
-                .unwrap()
-                .replace(function.into_function());
-            result
-        })
-        .collect()
+    crate::timings::time("restore function trees", || {
+        results
+            .into_iter()
+            .map(|(function, result)| {
+                let name = function.name().to_owned();
+                module
+                    .get_function_mut(&name)
+                    .unwrap()
+                    .replace(function.into_function());
+                result
+            })
+            .collect()
+    })
 }
