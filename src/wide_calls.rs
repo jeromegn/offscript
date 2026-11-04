@@ -1,7 +1,6 @@
 //! Five/six arguments without changing the hot four-slot call ABI.
 //!
-//! Units add one small adapter per scalar-eligible function, sharing its sole
-//! body. Functions reading arguments 4/5 get a six-slot body and an adapter
+//! Scalar-eligible functions share one runtime adapter and their sole body. Functions reading arguments 4/5 get a six-slot body and an adapter
 //! for smaller calls. Escaping/observable argument vectors keep the fallback.
 use anyhow::{Result, ensure};
 use std::collections::BTreeSet;
@@ -118,21 +117,11 @@ pub(crate) fn lower(
         };
         let adapter_name = format!("fs_wide_entry_{}", name.trim_start_matches('$'));
         if scalar[i] != "$fs_scalar_fallback" {
-            let mut f = table_function(&adapter_name);
-            let mut body = vec![W::local_get("$scope"), W::local_get("$this")];
-            body.extend((0..4).map(|i| W::local_get(arg(i))));
-            body.extend([
-                W::local_get(COUNT),
-                W::local_get("$meta"),
-                code,
-                W::CallIndirect {
-                    table: "$fs_scalar_code_table".into(),
-                    signature: "$fs_scalar_signature".into(),
-                },
-            ]);
-            f.set_body(body);
-            module.add_function(f);
-            table.push(format!("${adapter_name}"));
+            // The frontend set the current code immediately before table
+            // dispatch. Every four-slot body has the same signature, so all
+            // such entries can share this adapter instead of shipping one
+            // per program function.
+            table.push("$fs_wide_narrow".into());
             continue;
         }
         let original = module.get_function(name).unwrap();
@@ -256,6 +245,20 @@ pub(crate) fn lower(
         ]);
         fallback.set_body(body);
         module.add_function(fallback);
+        let mut narrow = table_function("fs_wide_narrow");
+        let mut body = vec![W::local_get("$scope"), W::local_get("$this")];
+        body.extend((0..4).map(|i| W::local_get(arg(i))));
+        body.extend([
+            W::local_get(COUNT),
+            W::local_get("$meta"),
+            W::global_get("$fs_scalar_code"),
+            W::CallIndirect {
+                table: "$fs_scalar_code_table".into(),
+                signature: "$fs_scalar_signature".into(),
+            },
+        ]);
+        narrow.set_body(body);
+        module.add_function(narrow);
         let mut cold = module.get_function("fs_call_wide").unwrap().clone();
         cold.name = COLD.trim_start_matches('$').into();
         // The frontend has already normalized the receiver (including arrows).
