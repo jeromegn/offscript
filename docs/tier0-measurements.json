@@ -2,7 +2,6 @@
   "recorded_date": "2026-11-04",
   "tooling_revision": "e526b40ba630302ee73d5f7205d8dfa81624a1d8",
   "base": "328ad430271bda27eebdf408ef8aff8dedd8e1e7",
-  "merge_target": "328ad430271bda27eebdf408ef8aff8dedd8e1e7",
   "decision": {
     "dispatch": "no-go: 23/24 loop, 54 tail instructions per no-op; own read 2.82x V8, method 1.76x",
     "frontend": "provisional go for scope analysis and placeholder stream only; executable emitter/layouts not implemented",
@@ -4743,7 +4742,7 @@
       ]
     }
   ],
-  "perf_gate_status": "failed strict wall-clock scores; identical reference and candidate binaries; no waiver",
+  "perf_gate_status": "Final post-merge strict wall-clock score gate failed on identical binaries; see postmerge. Earlier attempts are retained separately.",
   "cli_sha256": "351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb",
   "limitations": [
     "No threshold mode, healing, general Scope-layout emitter, recursive scratch frames or catch-table validation",
@@ -4973,5 +4972,627 @@
         }
       }
     }
+  },
+  "initial_merge_target": "328ad430271bda27eebdf408ef8aff8dedd8e1e7",
+  "postmerge": {
+    "target": "328ad430271bda27eebdf408ef8aff8dedd8e1e7",
+    "merge_commit": "95dddea4e054ac1daf4b41a7e9e37cebe7953ac1",
+    "production_diff_from_trunk": [],
+    "production_diff_paths": [
+      "src",
+      "vendor",
+      "crates",
+      "Cargo.toml",
+      "Cargo.lock"
+    ],
+    "reference_target": "target/tier0-trunk-release",
+    "candidate_target": "target/tier0-candidate-release",
+    "tests": {
+      "js_variants": 584,
+      "lib_pass": 294,
+      "lib_ignored": 15,
+      "cli": 12,
+      "buffers": 5,
+      "benchmark": 4,
+      "retained": 6,
+      "pipeline": 9,
+      "modules": 20,
+      "test262": {
+        "optimized": {
+          "total": 2072,
+          "pass": 2069,
+          "nonpassing": [
+            {
+              "path": "language/expressions/call/tco-non-eval-with.js",
+              "mode": "sloppy",
+              "status": "runtime-failure",
+              "baseline": "runtime-failure"
+            },
+            {
+              "path": "language/comments/S7.4_A5.js",
+              "mode": "sloppy",
+              "status": "timeout",
+              "baseline": "runtime-crash"
+            },
+            {
+              "path": "language/comments/S7.4_A5.js",
+              "mode": "strict",
+              "status": "timeout",
+              "baseline": "runtime-crash"
+            }
+          ],
+          "regressions": []
+        },
+        "unoptimized": {
+          "total": 2072,
+          "pass": 2069,
+          "nonpassing": [
+            {
+              "path": "language/expressions/call/tco-non-eval-with.js",
+              "mode": "sloppy",
+              "status": "runtime-failure",
+              "baseline": "runtime-failure"
+            },
+            {
+              "path": "language/comments/S7.4_A5.js",
+              "mode": "sloppy",
+              "status": "runtime-crash",
+              "baseline": "runtime-crash"
+            },
+            {
+              "path": "language/comments/S7.4_A5.js",
+              "mode": "strict",
+              "status": "runtime-crash",
+              "baseline": "runtime-crash"
+            }
+          ],
+          "regressions": []
+        }
+      },
+      "baseline": "328ad430271bda27eebdf408ef8aff8dedd8e1e7",
+      "agents_check": "pass",
+      "diff_check": "pass"
+    },
+    "perf_gate": {
+      "recorded_utc": "2026-11-04T15:34:30.564676+00:00",
+      "ferro_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
+      "repetitions": 1,
+      "instruction_repetitions": 2,
+      "cpus": "12,13",
+      "metrics": {
+        "minimal": {
+          "compile_seconds": 0.262217,
+          "compile_seconds_median": 0.3118120000000002,
+          "compile_instructions": 2247690272,
+          "wasm_bytes": 965198,
+          "wasm_sha256": "30e2d08d8c7e379ee4a2347783d1c9d8a391e5e2e89abfb04f1b5086665bb152"
+        },
+        "raytrace": {
+          "compile_seconds": 0.33967000000000014,
+          "compile_seconds_median": 0.44051799999999974,
+          "compile_instructions": 2586616821,
+          "wasm_bytes": 1508733,
+          "wasm_sha256": "32ee09347468815d9d3896769b9b9e748b3aa3086167ec86be7782c170db13a5",
+          "label": "RayTrace",
+          "scores": [
+            2021.0
+          ],
+          "iterations": 4,
+          "setup_instructions": 32762326,
+          "instruction_samples": [
+            1772700601,
+            1772703777
+          ],
+          "first_setup_instructions": 41549938545,
+          "score": 2021.0,
+          "score_median": 2021.0,
+          "instructions": 1739939863.0,
+          "native_compile_instructions": 41517176219
+        },
+        "richards": {
+          "compile_seconds": 0.29816099999999945,
+          "compile_seconds_median": 0.3239899999999989,
+          "compile_instructions": 2467870346,
+          "wasm_bytes": 1480120,
+          "wasm_sha256": "c5ab5271132f47f1289632fb0bf6759b059d91e443290a8235eaa8fc27728af7",
+          "label": "Richards",
+          "scores": [
+            1393.0
+          ],
+          "iterations": 30,
+          "setup_instructions": 32544805,
+          "instruction_samples": [
+            1123950171,
+            1123944103
+          ],
+          "first_setup_instructions": 40864396598,
+          "score": 1393.0,
+          "score_median": 1393.0,
+          "instructions": 1091402332.0,
+          "native_compile_instructions": 40831851793
+        },
+        "navier-stokes": {
+          "compile_seconds": 0.28433199999999914,
+          "compile_seconds_median": 0.3247029999999995,
+          "compile_instructions": 2512062093,
+          "wasm_bytes": 1484933,
+          "wasm_sha256": "b3f8478f3f1dca4790ea4aac28782b5f0ddb9a1cb59e43aa033ed1356f646c58",
+          "label": "NavierStokes",
+          "scores": [
+            3605.0
+          ],
+          "iterations": 3,
+          "setup_instructions": 87473323,
+          "instruction_samples": [
+            2358297221,
+            2358297153
+          ],
+          "first_setup_instructions": 41060025318,
+          "score": 3605.0,
+          "score_median": 3605.0,
+          "instructions": 2270823864.0,
+          "native_compile_instructions": 40972551995
+        },
+        "deltablue": {
+          "compile_seconds": 0.29372300000000306,
+          "compile_seconds_median": 0.3058829999999988,
+          "compile_instructions": 2539145676,
+          "wasm_bytes": 1498145,
+          "wasm_sha256": "92ad14ab971fd692aa35cd68da4f1ff2fc782690321e7b4cf8688c1fb5a51474",
+          "label": "DeltaBlue",
+          "scores": [
+            1392.0
+          ],
+          "iterations": 20,
+          "setup_instructions": 32851066,
+          "instruction_samples": [
+            1409978493,
+            1409979227
+          ],
+          "first_setup_instructions": 41305855006,
+          "score": 1392.0,
+          "score_median": 1392.0,
+          "instructions": 1377127794.0,
+          "native_compile_instructions": 41273003940
+        },
+        "splay": {
+          "compile_seconds": 0.30803200000000075,
+          "compile_seconds_median": 0.42404500000000134,
+          "compile_instructions": 2376006898,
+          "wasm_bytes": 1004203,
+          "wasm_sha256": "fae193c1a033dfd1254075a5a58ca39577ab89235a7204279425395afdbdaddd",
+          "label": "Splay",
+          "scores": [
+            3251.0
+          ],
+          "iterations": 60,
+          "setup_instructions": 2853326776,
+          "instruction_samples": [
+            3967198609,
+            3967198936
+          ],
+          "first_setup_instructions": 43561844794,
+          "score": 3251.0,
+          "score_median": 3251.0,
+          "instructions": 1113871996.5,
+          "native_compile_instructions": 40708518018
+        },
+        "crypto": {
+          "compile_seconds": 0.34655799999999815,
+          "compile_seconds_median": 0.4270040000000028,
+          "compile_instructions": 2882867616,
+          "wasm_bytes": 1592215,
+          "wasm_sha256": "f36f4345b359d11c62cc026f6e812e32dc8c8b3a888263c1398d83a6350aeef3",
+          "label": "Crypto",
+          "scores": [
+            1131.0
+          ],
+          "iterations": 1,
+          "setup_instructions": 34737680,
+          "instruction_samples": [
+            1341142676,
+            1341349354
+          ],
+          "first_setup_instructions": 43261148308,
+          "score": 1131.0,
+          "score_median": 1131.0,
+          "instructions": 1306508335.0,
+          "native_compile_instructions": 43226410628
+        },
+        "string-append": {
+          "append_count": 250000,
+          "instructions_n": 126834138.0,
+          "instructions_4n": 507235701.0,
+          "scaling": 3.9992048591838896
+        }
+      },
+      "reference": {
+        "ferro_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
+        "metrics": {
+          "minimal": {
+            "compile_seconds": 0.262658,
+            "compile_seconds_median": 0.34957500000000014,
+            "compile_instructions": 2247707197,
+            "wasm_bytes": 965198,
+            "wasm_sha256": "30e2d08d8c7e379ee4a2347783d1c9d8a391e5e2e89abfb04f1b5086665bb152"
+          },
+          "raytrace": {
+            "compile_seconds": 0.3258000000000002,
+            "compile_seconds_median": 0.4145420000000001,
+            "compile_instructions": 2586659443,
+            "wasm_bytes": 1508733,
+            "wasm_sha256": "32ee09347468815d9d3896769b9b9e748b3aa3086167ec86be7782c170db13a5",
+            "label": "RayTrace",
+            "scores": [
+              3053.0
+            ],
+            "iterations": 4,
+            "setup_instructions": 32734401,
+            "instruction_samples": [
+              1772700300,
+              1772700457
+            ],
+            "first_setup_instructions": 41550813318,
+            "score": 3053.0,
+            "score_median": 3053.0,
+            "instructions": 1739965977.5,
+            "native_compile_instructions": 41518078917
+          },
+          "richards": {
+            "compile_seconds": 0.347046999999999,
+            "compile_seconds_median": 0.3563900000000011,
+            "compile_instructions": 2468103465,
+            "wasm_bytes": 1480120,
+            "wasm_sha256": "c5ab5271132f47f1289632fb0bf6759b059d91e443290a8235eaa8fc27728af7",
+            "label": "Richards",
+            "scores": [
+              1157.0
+            ],
+            "iterations": 30,
+            "setup_instructions": 32519166,
+            "instruction_samples": [
+              1123948412,
+              1123945446
+            ],
+            "first_setup_instructions": 40860964513,
+            "score": 1157.0,
+            "score_median": 1157.0,
+            "instructions": 1091427763.0,
+            "native_compile_instructions": 40828445347
+          },
+          "navier-stokes": {
+            "compile_seconds": 0.29193199999999964,
+            "compile_seconds_median": 0.34040899999999885,
+            "compile_instructions": 2512097469,
+            "wasm_bytes": 1484933,
+            "wasm_sha256": "b3f8478f3f1dca4790ea4aac28782b5f0ddb9a1cb59e43aa033ed1356f646c58",
+            "label": "NavierStokes",
+            "scores": [
+              3061.0
+            ],
+            "iterations": 3,
+            "setup_instructions": 87498812,
+            "instruction_samples": [
+              2358297054,
+              2358293073
+            ],
+            "first_setup_instructions": 41057466186,
+            "score": 3061.0,
+            "score_median": 3061.0,
+            "instructions": 2270796251.5,
+            "native_compile_instructions": 40969967374
+          },
+          "deltablue": {
+            "compile_seconds": 0.28515499999999694,
+            "compile_seconds_median": 0.3656230000000007,
+            "compile_instructions": 2539327985,
+            "wasm_bytes": 1498145,
+            "wasm_sha256": "92ad14ab971fd692aa35cd68da4f1ff2fc782690321e7b4cf8688c1fb5a51474",
+            "label": "DeltaBlue",
+            "scores": [
+              1379.0
+            ],
+            "iterations": 20,
+            "setup_instructions": 32849471,
+            "instruction_samples": [
+              1409979428,
+              1409984490
+            ],
+            "first_setup_instructions": 41306878551,
+            "score": 1379.0,
+            "score_median": 1379.0,
+            "instructions": 1377132488.0,
+            "native_compile_instructions": 41274029080
+          },
+          "splay": {
+            "compile_seconds": 0.32453299999999974,
+            "compile_seconds_median": 0.42214199999999646,
+            "compile_instructions": 2375925666,
+            "wasm_bytes": 1004203,
+            "wasm_sha256": "fae193c1a033dfd1254075a5a58ca39577ab89235a7204279425395afdbdaddd",
+            "label": "Splay",
+            "scores": [
+              3724.0
+            ],
+            "iterations": 60,
+            "setup_instructions": 2853351503,
+            "instruction_samples": [
+              3967194774,
+              3967196625
+            ],
+            "first_setup_instructions": 43563467351,
+            "score": 3724.0,
+            "score_median": 3724.0,
+            "instructions": 1113844196.5,
+            "native_compile_instructions": 40710115848
+          },
+          "crypto": {
+            "compile_seconds": 0.3495620000000006,
+            "compile_seconds_median": 0.40599399999999974,
+            "compile_instructions": 2883077887,
+            "wasm_bytes": 1592215,
+            "wasm_sha256": "f36f4345b359d11c62cc026f6e812e32dc8c8b3a888263c1398d83a6350aeef3",
+            "label": "Crypto",
+            "scores": [
+              1121.0
+            ],
+            "iterations": 1,
+            "setup_instructions": 34783852,
+            "instruction_samples": [
+              1341221162,
+              1341402126
+            ],
+            "first_setup_instructions": 43261712947,
+            "score": 1121.0,
+            "score_median": 1121.0,
+            "instructions": 1306527792.0,
+            "native_compile_instructions": 43226929095
+          }
+        }
+      },
+      "comparison": [
+        {
+          "metric": "string-append.scaling",
+          "baseline": 4.0,
+          "candidate": 3.9992048591838896,
+          "change": -0.00019878520402760724,
+          "failed": false
+        },
+        {
+          "metric": "minimal.compile_seconds",
+          "baseline": 0.262658,
+          "candidate": 0.262217,
+          "change": -0.0016789894082800405,
+          "failed": false
+        },
+        {
+          "metric": "minimal.compile_instructions",
+          "baseline": 2247707197,
+          "candidate": 2247690272,
+          "change": -7.5298953630120735e-06,
+          "failed": false
+        },
+        {
+          "metric": "minimal.wasm_bytes",
+          "baseline": 965198,
+          "candidate": 965198,
+          "change": 0.0,
+          "failed": false
+        },
+        {
+          "metric": "raytrace.instructions",
+          "baseline": 1739965977.5,
+          "candidate": 1739939863.0,
+          "change": -1.5008626799373204e-05,
+          "failed": false
+        },
+        {
+          "metric": "raytrace.score",
+          "baseline": 3053.0,
+          "candidate": 2021.0,
+          "change": -0.3380281690140845,
+          "failed": true
+        },
+        {
+          "metric": "raytrace.compile_seconds",
+          "baseline": 0.3258000000000002,
+          "candidate": 0.33967000000000014,
+          "change": 0.04257213014119077,
+          "failed": false
+        },
+        {
+          "metric": "raytrace.compile_instructions",
+          "baseline": 2586659443,
+          "candidate": 2586616821,
+          "change": -1.647762333589764e-05,
+          "failed": false
+        },
+        {
+          "metric": "raytrace.wasm_bytes",
+          "baseline": 1508733,
+          "candidate": 1508733,
+          "change": 0.0,
+          "failed": false
+        },
+        {
+          "metric": "richards.instructions",
+          "baseline": 1091427763.0,
+          "candidate": 1091402332.0,
+          "change": -2.3300671709192144e-05,
+          "failed": false
+        },
+        {
+          "metric": "richards.score",
+          "baseline": 1157.0,
+          "candidate": 1393.0,
+          "change": 0.20397579948141753,
+          "failed": false
+        },
+        {
+          "metric": "richards.compile_seconds",
+          "baseline": 0.347046999999999,
+          "candidate": 0.29816099999999945,
+          "change": -0.14086276498572148,
+          "failed": false
+        },
+        {
+          "metric": "richards.compile_instructions",
+          "baseline": 2468103465,
+          "candidate": 2467870346,
+          "change": -9.445268535368534e-05,
+          "failed": false
+        },
+        {
+          "metric": "richards.wasm_bytes",
+          "baseline": 1480120,
+          "candidate": 1480120,
+          "change": 0.0,
+          "failed": false
+        },
+        {
+          "metric": "navier-stokes.instructions",
+          "baseline": 2270796251.5,
+          "candidate": 2270823864.0,
+          "change": 1.2159831592972736e-05,
+          "failed": false
+        },
+        {
+          "metric": "navier-stokes.score",
+          "baseline": 3061.0,
+          "candidate": 3605.0,
+          "change": 0.17771969944462596,
+          "failed": false
+        },
+        {
+          "metric": "navier-stokes.compile_seconds",
+          "baseline": 0.29193199999999964,
+          "candidate": 0.28433199999999914,
+          "change": -0.026033459846815377,
+          "failed": false
+        },
+        {
+          "metric": "navier-stokes.compile_instructions",
+          "baseline": 2512097469,
+          "candidate": 2512062093,
+          "change": -1.4082256137193383e-05,
+          "failed": false
+        },
+        {
+          "metric": "navier-stokes.wasm_bytes",
+          "baseline": 1484933,
+          "candidate": 1484933,
+          "change": 0.0,
+          "failed": false
+        },
+        {
+          "metric": "deltablue.instructions",
+          "baseline": 1377132488.0,
+          "candidate": 1377127794.0,
+          "change": -3.4085318885157534e-06,
+          "failed": false
+        },
+        {
+          "metric": "deltablue.score",
+          "baseline": 1379.0,
+          "candidate": 1392.0,
+          "change": 0.009427121102248082,
+          "failed": false
+        },
+        {
+          "metric": "deltablue.compile_seconds",
+          "baseline": 0.28515499999999694,
+          "candidate": 0.29372300000000306,
+          "change": 0.030046816643601648,
+          "failed": false
+        },
+        {
+          "metric": "deltablue.compile_instructions",
+          "baseline": 2539327985,
+          "candidate": 2539145676,
+          "change": -7.17941916431597e-05,
+          "failed": false
+        },
+        {
+          "metric": "deltablue.wasm_bytes",
+          "baseline": 1498145,
+          "candidate": 1498145,
+          "change": 0.0,
+          "failed": false
+        },
+        {
+          "metric": "splay.instructions",
+          "baseline": 1113844196.5,
+          "candidate": 1113871996.5,
+          "change": 2.4958607395264565e-05,
+          "failed": false
+        },
+        {
+          "metric": "splay.score",
+          "baseline": 3724.0,
+          "candidate": 3251.0,
+          "change": -0.12701396348012894,
+          "failed": true
+        },
+        {
+          "metric": "splay.compile_seconds",
+          "baseline": 0.32453299999999974,
+          "candidate": 0.30803200000000075,
+          "change": -0.050845368575765826,
+          "failed": false
+        },
+        {
+          "metric": "splay.compile_instructions",
+          "baseline": 2375925666,
+          "candidate": 2376006898,
+          "change": 3.418962182299978e-05,
+          "failed": false
+        },
+        {
+          "metric": "splay.wasm_bytes",
+          "baseline": 1004203,
+          "candidate": 1004203,
+          "change": 0.0,
+          "failed": false
+        },
+        {
+          "metric": "crypto.instructions",
+          "baseline": 1306527792.0,
+          "candidate": 1306508335.0,
+          "change": -1.4892143985867357e-05,
+          "failed": false
+        },
+        {
+          "metric": "crypto.score",
+          "baseline": 1121.0,
+          "candidate": 1131.0,
+          "change": 0.008920606601248826,
+          "failed": false
+        },
+        {
+          "metric": "crypto.compile_seconds",
+          "baseline": 0.3495620000000006,
+          "candidate": 0.34655799999999815,
+          "change": -0.008593611433744042,
+          "failed": false
+        },
+        {
+          "metric": "crypto.compile_instructions",
+          "baseline": 2883077887,
+          "candidate": 2882867616,
+          "change": -7.293281979936506e-05,
+          "failed": false
+        },
+        {
+          "metric": "crypto.wasm_bytes",
+          "baseline": 1592215,
+          "candidate": 1592215,
+          "change": 0.0,
+          "failed": false
+        }
+      ]
+    },
+    "perf_gate_status": "failed strict score checks: raytrace and splay; all compile/instruction/size checks passed",
+    "reference_cli_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf",
+    "candidate_cli_sha256": "acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf"
   }
 }

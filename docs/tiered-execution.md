@@ -467,8 +467,12 @@ Only opt-in measurement tools are mergeable from this spike.
 
 ### Configuration and scope of evidence
 
-Base and merge target: `0dccf5f486fa35b725b3d78432f92c358298d1d5`.
-`git merge test262/trunk` was already up to date. Release probes, vendored
+Measurement base: `0dccf5f486fa35b725b3d78432f92c358298d1d5`.
+The initial `git merge test262/trunk` was already up to date. Trunk advanced
+during the handoff audit; `328ad430271bda27eebdf408ef8aff8dedd8e1e7`
+(Wasm function cache) was subsequently merged as `95dddea4`. The original
+spike counts below remain labeled with their measured base; post-merge
+gates are recorded separately. Release probes, vendored
 Wasmtime 50/Cranelift, generational GC, full runtime optimization/inlining,
 no fuel, epochs enabled unless explicitly stated. Primary measurements use
 `perf stat -e instructions:u`, three samples. The interpreter's acknowledged
@@ -750,8 +754,8 @@ only if it beats indexed table access with real safepoints. Do not choose
 tail-call threading on the assumption that a Wasm tail call is a native
 computed jump.
 
-The next experiment should first reduce the **17 instruction/op lower
-bound without epochs** and the **112 instruction own read** (loop/table),
+The next experiment should first reduce the **17 instruction/op best measured
+result without epochs** and the **112 instruction own read** (loop/table),
 then repeat with interruption and real frames. Cache-hit helper splitting,
 superinstructions and a more compact decode may be candidates; this spike
 has not measured their benefit. The deferred mixed-tier/threshold exception
@@ -791,37 +795,52 @@ under `target/tier0/`; no native artifact is committed.
 
 ### Gates and handoff
 
-* The requested `FERROSCRIPT_JS_VARIANTS=default,unoptimized` selection
-  passes: **584 JS variants**, **281 library tests**, 15 ignored; CLI 12,
-  buffers 5, benchmark 4, retained 6, pipeline 9, modules 20.
-* Shipping and unoptimized Test262 stratified samples each ran **2,072
-  variants: 2,069 pass**, with **zero passing-to-nonpassing regressions**
-  against `/data/ferro-agents/trunk-status.json` at `0dccf5f4`. The existing
-  sloppy `tco-non-eval-with.js` failure remains. Both variants of
+The spike's measurements above are on `0dccf5f4`. Before handoff, trunk
+advanced and **`328ad430271bda27eebdf408ef8aff8dedd8e1e7` was merged** as
+`95dddea4`. The full requested validation was rerun after that merge.
+`src`, `vendor`, `crates`, `Cargo.toml` and `Cargo.lock` have no lane changes
+relative to that trunk revision. The new reference and candidate release
+builds use separate private target directories inside this worktree; their
+production source is identical to that trunk revision.
+
+* The post-merge `FERROSCRIPT_JS_VARIANTS=default,unoptimized` selection
+  passes: **584 JS variants**, **294 library tests**, 15 ignored; CLI 12,
+  buffers 5, benchmark 4, retained 6, pipeline 9, modules 20. The pre-merge
+  library count was 281; the added cache tests came from trunk.
+* Post-merge shipping and unoptimized Test262 stratified samples each ran
+  **2,072 variants: 2,069 pass**, with **zero passing-to-nonpassing
+  regressions** against the `328ad430` trunk ledger. The existing sloppy
+  `tco-non-eval-with.js` failure remains. Both variants of
   `language/comments/S7.4_A5.js` already crash on trunk; the optimized sample
   timed out instead, and the unoptimized sample crashed. No threshold-mode
-  conformance claim is included. Shipping evidence was recorded with
-  `scripts/test262-progress.py record` in a new measurement file.
+  conformance claim is included. Both pre- and post-merge shipping evidence
+  were recorded with `scripts/test262-progress.py record` in new files.
 * `python3 scripts/agents.py check --path .`, Python syntax compilation,
   and `git diff --check` pass. The final sixty dispatch/storage/case
-  configurations complete with numeric output assertions; those probe checks
-  supplement, rather than extend, JS conformance coverage.
-* The requested trunk merge was already up to date, and the release gate
-  was run **after** it, with separate private reference/candidate targets,
-  CPUs 12/13, `--repetitions 1`, 5% score and 15% compile limits. Three
-  attempts did **not** clear the strict wall-clock score gate. The final
-  attempt used seven compile samples to reduce timing outliers: every
-  compile, instruction and size check passed, runtime instruction changes
-  were within **0.0023%**, maximum compile-time growth **4.35%**, and all
-  emitted Wasm sizes/hashes were identical. Scores still failed for
-  Raytrace **-16.24%**, Navier–Stokes **-32.76%**, and crypto **-9.30%**.
-  The reference and candidate CLI binaries themselves have the same SHA-256,
-  `351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb`.
-  This establishes measurement variation with identical code, but **the gate
-  is still red**, not waived or reported as passing.
+  configurations complete with numeric output assertions; direct-call rows
+  additionally use the corrected missing-receiver follow-up. Those probe
+  checks supplement, rather than extend, JS conformance coverage.
+* The post-merge release Zoo gate uses CPUs 12/13, `--repetitions 1`, seven
+  compile samples, 5% score and 15% compile limits. Every compile,
+  instruction and size check passed: runtime instruction changes are within
+  **0.0025%**, maximum compile-time growth **4.26%**, and all emitted Wasm
+  sizes/hashes are identical. The strict score gate remains **red**:
+  Raytrace **-33.80%**, Splay **-12.70%**. Reference and candidate CLI
+  binaries themselves have the same SHA-256,
+  `acc5870cf18a9f2bc7da24099aa060034ae957b509a5aabd068bd4284e13aabf`.
+  This establishes measurement variation with identical code, but the gate
+  is not waived or reported as passing.
 
-Merge candidates are the opt-in examples, benchmark tools and this evidence;
-there is no production interpreter, new default dependency, environment
-switch or altered default runtime output. The strict score gate needs a
-quiet-host rerun before a gated handoff can be called clear. Phase 1 and
-two-tier conformance remain unapproved by the measured stop decision.
+Three pre-merge release attempts also failed strict wall-clock limits while
+comparing byte-identical binaries; their raw results remain in the measurement
+file. The last pre-merge attempt passed compile/instruction/size checks but
+failed Raytrace -16.24%, Navier–Stokes -32.76%, crypto -9.30%. Its CLI hash
+was `351d5caa88d75495c90e1845f63bfdce087b7d5c3d52c526beaefd8c24373bcb`.
+These historical gates are separate from the final post-merge comparison.
+
+Merge candidates from this lane are the opt-in examples, benchmark tools and
+this evidence. The lane adds no production interpreter, new default
+dependency, environment switch or altered default runtime output. The strict
+score gate needs a quiet-host rerun before a gated handoff can be called
+clear. Phase 1 and two-tier conformance remain unapproved by the measured
+stop decision.
