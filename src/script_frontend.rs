@@ -1,0 +1,201 @@
+//! Complete-script parsing with a source-ordered interner barrier.
+use anyhow::{Result, anyhow};
+use boa_ast::{
+    Script,
+    scope::Scope,
+    visitor::{VisitWith, VisitorMut},
+};
+use boa_interner::{Interner, Sym};
+use boa_parser::{Parser, Source};
+use std::ops::ControlFlow;
+
+// No constructor accepts an AST, scope, parser or interner from a caller.
+// Parsing/analysis start with private scopes; every non-atomic
+// reference-counted object in this packet was created by that parse. All
+// aliases stay inside the packet, or are destroyed before it is returned.
+// Boa's JsString constants are immutable statics (their count is never changed),
+// and its other strings here are private scope bindings. Moving the whole
+// graph is safe; sharing or cloning it is not. The interner is independently
+// Send + Sync and never contains scope/string reference-counted handles.
+struct ParsedScript {
+    script: Script,
+}
+
+// SAFETY: the only producer is `parse_private` below, and the packet has no
+// Clone, Sync, borrowed accessor or public fields. A receiver consumes it.
+unsafe impl Send for ParsedScript {}
+
+fn parse(source: &str, interner: &mut Interner) -> Result<Script> {
+    let mut script = crate::timings::time("parse syntax", || {
+        Parser::new(Source::from_bytes(source)).parse_script_syntax(interner)
+    })
+    .map_err(|error| anyhow!("JAWSM parse: {error}"))?;
+    crate::timings::time("parse scopes", || analyze_scope(&mut script, interner))?;
+    Ok(script)
+}
+
+fn analyze_scope(script: &mut Script, interner: &Interner) -> Result<()> {
+    boa_parser::parser::analyze_script_scope(script, &Scope::default(), interner)
+        .map_err(|error| anyhow!("JAWSM parse: {error}"))
+}
+
+fn parse_private(source: &str) -> Result<(ParsedScript, Interner)> {
+    let mut interner = Interner::default();
+    let script = Parser::new(Source::from_bytes(source))
+        .parse_script_syntax(&mut interner)
+        .map_err(|error| anyhow!("JAWSM parse: {error}"))?;
+    Ok((ParsedScript { script }, interner))
+}
+
+struct Remap<'a>(&'a [Sym]);
+impl<'ast> VisitorMut<'ast> for Remap<'_> {
+    type BreakTy = ();
+    fn visit_sym_mut(&mut self, symbol: &'ast mut Sym) -> ControlFlow<()> {
+        *symbol = self.0[symbol.get()];
+        ControlFlow::Continue(())
+    }
+}
+
+pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)> {
+    let _phase = crate::timings::phase("parse");
+    let mut interner = Interner::default();
+    // Avoid thread startup and symbol walks for small programs and for a
+    // single bundle. Scope/early-error analysis remains one complete Script.
+    if sources.len() < 2
+        || sources.iter().map(|source| source.len()).sum::<usize>() < 128 * 1024
+        || crate::parallel::threads() == 1
+    {
+        let scripts = sources
+            .iter()
+            .map(|source| parse(source, &mut interner))
+            .collect::<Result<_>>()?;
+        return Ok((scripts, interner));
+    }
+    let parsed = crate::timings::time("parse syntax workers", || {
+        crate::parallel::map(sources.to_vec(), parse_private)
+    })?;
+    let scripts = crate::timings::time("merge parsed symbols", || {
+        parsed
+            .into_iter()
+            .map(|parsed| {
+                // Keep syntax errors in their source slots until scope analysis
+                // completes: an earlier scope error must precede a later syntax
+                // error, just as on the direct path.
+                let (ParsedScript { mut script }, local) = parsed?;
+                let symbols = interner.merge_from(&local);
+                let _ = script.visit_with_mut(&mut Remap(&symbols));
+                Ok::<_, anyhow::Error>(ParsedScript { script })
+            })
+            .collect::<Vec<_>>()
+    });
+    let scripts = crate::timings::time("parse scope workers", || {
+        crate::parallel::map(scripts, |parsed| {
+            let mut parsed = parsed?;
+            analyze_scope(&mut parsed.script, &interner)?;
+            Ok(parsed)
+        })
+    })?
+    .into_iter()
+    .map(|script| script.map(|parsed| parsed.script))
+    .collect::<Result<_>>()?;
+    Ok((scripts, interner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boa_interner::ToIndentedString;
+
+    #[test]
+    fn private_parsers_merge_every_symbol_and_preserve_scope_analysis() {
+        // Include every symbol-bearing syntax family, Unicode, lone surrogates,
+        // inferred names, labels, raw/cooked templates and regex flags. Enough
+        // padding exercises the production eligibility guard.
+        let source = format!(
+            r#"
+            /* {} */
+            var first = "\ud800", é = 2;
+            label: for (let [x, ...rest] of [[1,2]]) {{ if (x) break label; }}
+            function outer({{key: value = é}}, ...args) {{
+                let captured = value;
+                return {{[value]: args, method(x) {{ return captured + x; }},
+                    get accessor() {{ return /ab/giu; }},
+                    arrow: ({{x}}) => `raw\n${{x}}`,
+                    async *generator(x) {{ yield await x; }} }};
+            }}
+            class Child extends Object {{ #private = first; method() {{ return this.#private; }} }}
+        "#,
+            "padding".repeat(19000)
+        );
+        let vars = (0..100)
+            .map(|n| format!("variable{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let second = format!(
+            "'use strict'; var second = first; function other() {{ var {vars}; let local = 1; return () => [variable50, variable99, local, outer]; }}"
+        );
+        let sources = [source.as_str(), second.as_str()];
+        let serial = crate::parallel::with_threads(1, || parse_scripts(&sources)).unwrap();
+        for count in [2, 4, 8] {
+            let parallel =
+                crate::parallel::with_threads(count, || parse_scripts(&sources)).unwrap();
+            assert_eq!(serial.1.len(), parallel.1.len());
+            let symbols = Interner::default().merge_from(&serial.1);
+            for symbol in symbols.into_iter().skip(1) {
+                assert_eq!(
+                    serial.1.resolve_expect(symbol),
+                    parallel.1.resolve_expect(symbol)
+                );
+            }
+            for (a, b) in serial.0.iter().zip(&parallel.0) {
+                assert_eq!(a, b);
+                assert_eq!(
+                    a.to_indented_string(&serial.1, 0),
+                    b.to_indented_string(&parallel.1, 0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_parse_errors_keep_source_order_and_directive_boundaries() {
+        let padding = format!("/*{}*/", "x".repeat(140000));
+        let sources = [
+            padding.as_str(),
+            "'use strict'; with ({}) {}",
+            "let x; let x;",
+        ];
+        let serial = crate::parallel::with_threads(1, || parse_scripts(&sources))
+            .unwrap_err()
+            .to_string();
+        let parallel = crate::parallel::with_threads(4, || parse_scripts(&sources))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(serial, parallel);
+    }
+
+    #[test]
+    fn page_bytes_match_at_every_worker_count() {
+        let mut source = format!("/*{}*/\n", "padding".repeat(19000));
+        for n in 0..600 {
+            source.push_str(&format!("function fn{n}(value) {{ let local = value; return {{ x: local, arrow: () => local }}; }}\n"));
+        }
+        let sources = [source.as_str(), "print(fn599(9).arrow());"];
+        for options in [
+            crate::JavascriptOptions::default(),
+            crate::JavascriptOptions::UNOPTIMIZED,
+        ] {
+            let runtime = crate::units::runtime(crate::units::Variant::Script, options).unwrap();
+            let serial = crate::parallel::with_threads(1, || runtime.compile_page(&sources))
+                .unwrap()
+                .wasm;
+            for count in [2, 4, 8] {
+                let parallel =
+                    crate::parallel::with_threads(count, || runtime.compile_page(&sources))
+                        .unwrap()
+                        .wasm;
+                assert_eq!(serial, parallel, "page output at {count} workers");
+            }
+        }
+    }
+}

@@ -171,6 +171,15 @@ pub struct Interner {
     utf16_interner: RawInterner<u16>,
 }
 
+// SAFETY: raw interned pointers address this interner's own stable heap
+// buffers, or immutable statics supplied with a 'static lifetime. Moving the
+// owner never moves those buffers. All mutation requires &mut Interner;
+// resolve/get expose only slices borrowed for &self's lifetime, and there is
+// no interior mutability or thread-local backing storage. No raw pointer can
+// escape through the public API. Sharing immutable reads is therefore safe.
+unsafe impl Send for Interner {}
+unsafe impl Sync for Interner {}
+
 /// FerroScript: the UTF-8 form of UTF-16 units, or `None` if they are not
 /// valid UTF-16 (lone surrogates), as `String::from_utf16` gives it. ASCII,
 /// most of a script's strings, is narrowed without decoding.
@@ -214,6 +223,26 @@ impl Interner {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         COMMON_STRINGS_UTF8.is_empty() && self.utf16_interner.is_empty()
+    }
+
+    /// Merge a separately parsed source in insertion order. The returned table
+    /// maps `other`'s one-based symbols to this interner's symbols (index zero
+    /// is unused). Common symbols retain their identity, including lone UTF-16
+    /// surrogates and spellings that occurred only in parser lookahead.
+    pub fn merge_from(&mut self, other: &Self) -> alloc::vec::Vec<Sym> {
+        let mut symbols = alloc::vec::Vec::with_capacity(other.len() + 1);
+        symbols.push(Sym::BREAK); // unused, as Sym is nonzero
+        for index in 1..=COMMON_STRINGS_UTF8.len() {
+            symbols.push(Sym::new(index).expect("nonzero common symbol"));
+        }
+        for index in COMMON_STRINGS_UTF8.len() + 1..=other.len() {
+            let value = other.resolve_expect(Sym::new(index).expect("nonzero symbol"));
+            symbols.push(match value.utf8() {
+                Some(text) => self.get_or_intern(text),
+                None => self.get_or_intern(value.utf16()),
+            });
+        }
+        symbols
     }
 
     /// Returns the symbol for the given string if any.

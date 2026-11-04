@@ -910,17 +910,7 @@ fn compile_unit(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
-    let mut interner = Interner::default();
-    let mut scripts = Vec::new();
-    let parsing = crate::timings::phase("parse");
-    for source in sources {
-        scripts.push(
-            Parser::new(Source::from_bytes(*source))
-                .parse_script(&Scope::default(), &mut interner)
-                .map_err(|e| anyhow::anyhow!("JAWSM parse: {e}"))?,
-        );
-    }
-    drop(parsing);
+    let (mut scripts, mut interner) = crate::script_frontend::parse_scripts(sources)?;
     crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
         scripts
