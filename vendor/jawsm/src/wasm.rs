@@ -367,6 +367,9 @@ pub fn generate_module() -> WatModule {
                 // so it can be longer, holding a descendant's keys after
                 // count; read it only below count (or a map's size).
                 keys: I32Array,
+                // Low 7 bits: key count (0..64). High bits: last key's
+                // attributes. Packing reuses the old shape's padding and
+                // keeps a shape at 48 bytes with the lazy attributes pointer.
                 count: i32,
                 id: i32,
                 // The most recent child transition: constructors add the same
@@ -377,11 +380,10 @@ pub fn generate_module() -> WatModule {
                 // A compact map's misses test it; the map's own key_filter
                 // serves only the entries form, so compact stores never
                 // update it.
-                filter: i64,
                 // Null means every slot has the default data attributes (7).
                 // Otherwise shared immutable prefix metadata, like keys.
                 attributes: Nullable<I32Array>,
-                flags: i32,
+                filter: i64,
             }
         }
         type PropertyShapes = [mut Nullable<PropertyShape>];
@@ -972,7 +974,7 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], count: 0, id: 0, transition: null, filter: 0 as i64, attributes: null, flags: 7
+            parent: null, key: 0, keys: [], count: 896, id: 0, transition: null, attributes: null, filter: 0 as i64
         };
         // A fixed, non-evicting transition table: every shape, linearly probed
         // by parent and key. At most 512 shapes fill at most half of its 1024
@@ -32281,7 +32283,7 @@ pub fn generate_module() -> WatModule {
             let parent: Nullable<PropertyShape> = added_shape.parent;
             if ref_test!(parent, null) || added_shape.key != name { return; }
             if !((parent as PropertyShape) == shape) { return; }
-            memory::<i32>[site] = shape.count;
+            memory::<i32>[site] = shape.count & 127;
             let current: anyref = object.own_prototype;
             let levels: i32 = 0;
             while !ref_test!(current, null) {
@@ -32609,7 +32611,7 @@ pub fn generate_module() -> WatModule {
             while i < len!(old) {
                 if !ref_test!(old[i], null) {
                     let shape: PropertyShape = old[i] as PropertyShape;
-                    let slot: i32 = fs_property_shape_slot(grown, (shape.parent as PropertyShape).id, shape.key, shape.flags);
+                    let slot: i32 = fs_property_shape_slot(grown, (shape.parent as PropertyShape).id, shape.key, shape.count >> 7);
                     while !ref_test!(grown[slot], null) { slot = (slot + 1) & mask; }
                     grown[slot] = shape;
                 }
@@ -32638,11 +32640,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_property_transition_flags(parent: PropertyShape, key: i32, flags: i32) -> Nullable<PropertyShape> {
-            let size: i32 = parent.count;
+            let size: i32 = parent.count & 127;
             if size >= FS_SHAPE_KEYS { return null; }
             let recent: Nullable<PropertyShape> = parent.transition;
             if !ref_test!(recent, null) {
-                if (recent as PropertyShape).key == key && (recent as PropertyShape).flags == flags { return recent; }
+                if (recent as PropertyShape).key == key && ((recent as PropertyShape).count >> 7) == flags { return recent; }
             }
             if len!(fs_property_shape_hints) == 0 {
                 fs_property_shape_hints = [null; 1024];
@@ -32655,7 +32657,7 @@ pub fn generate_module() -> WatModule {
             while 1 {
                 candidate = fs_property_shape_hints[slot];
                 if ref_test!(candidate, null) { break; }
-                if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key && (candidate as PropertyShape).flags == flags {
+                if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key && ((candidate as PropertyShape).count >> 7) == flags {
                     parent.transition = candidate;
                     return candidate;
                 }
@@ -32708,8 +32710,8 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(attributes, null) { let written: I32Array = attributes as I32Array; written[size] = flags; }
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
-                parent: parent, key: key, keys: keys, count: size + 1, id: fs_property_shape_count + 1, transition: null,
-                filter: parent.filter | fs_property_key_bit(key), attributes: attributes, flags: flags
+                parent: parent, key: key, keys: keys, count: (size + 1) | (flags << 7), id: fs_property_shape_count + 1, transition: null,
+                attributes: attributes, filter: parent.filter | fs_property_key_bit(key)
             };
             parent.transition = shape;
             fs_property_shape_count += 1;

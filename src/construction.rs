@@ -208,7 +208,7 @@ fn install_helpers(module: &mut WatModule) {
         if i32.const 0 return end
         local.get $cached ref.is_null
         if i32.const 2 return end
-        local.get $cached ref.as_non_null struct.get $PropertyShape $count local.set $count
+        local.get $cached ref.as_non_null struct.get $PropertyShape $count i32.const 127 i32.and local.set $count
         local.get $map ref.null any local.get $count array.new $PropertyValuesArray
         struct.set $PropertyMap $values
         local.get $map local.get $count struct.set $PropertyMap $size

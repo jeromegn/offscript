@@ -530,7 +530,7 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
          i32.ne br_if $miss
          local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $next
          struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
-         local.get $next struct.get $PropertyShape $flags i32.const 7 i32.ne br_if $miss
+         local.get $next struct.get $PropertyShape $count i32.const 7 i32.shr_u i32.const 7 i32.ne br_if $miss
          local.get $map struct.get $PropertyMap $values local.tee $values array.len
          local.get $map struct.get $PropertyMap $size local.tee $hint
          i32.le_u

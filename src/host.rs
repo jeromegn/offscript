@@ -1262,6 +1262,10 @@ mod gc_census_probe {
             .map(|name| format!("(global (export \"census|{name}\") (ref null ${name}) (ref.null ${name}))\n"))
             .collect();
         wat.insert_str(wat.rfind(')').unwrap(), &globals);
+        wat.insert_str(wat.rfind(')').unwrap(), r#"
+            (export "census_shape_count" (global $fs_property_shape_count))
+            (export "census_shape_words" (global $fs_property_shape_words))
+        "#);
         // With FERROSCRIPT_CENSUS_SITES, count allocations per function and
         // allocated type as well (the whole run, not only what survives).
         let mut sites = Vec::new();
@@ -1342,6 +1346,10 @@ mod gc_census_probe {
         let wasm = crate::regex_engine::link(wat::parse_str(&wat).unwrap()).unwrap();
         let module = Module::new(&engine, wasm).unwrap();
         let (mut store, instance) = initialize(&engine, &module, false).unwrap();
+        for name in ["census_shape_count", "census_shape_words"] {
+            let global = instance.get_global(&mut store, name).unwrap();
+            println!("{name}: {}", global.get(&mut store).i32().unwrap());
+        }
         let mut counts: Vec<(i64, &String)> = sites
             .iter()
             .enumerate()
