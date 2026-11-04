@@ -1966,6 +1966,63 @@ fn used_types(manifest: &Manifest, named: &mut BTreeSet<String>) -> Vec<bool> {
     }
 }
 
+/// Large units import at least this many functions before their function
+/// imports are padded (`pad_imports`).
+const PADDED_FUNCTION_IMPORTS: usize = 128;
+/// The granularity of padded function imports, and of padded global imports
+/// in a unit that imports at least twice as many globals.
+const FUNCTION_IMPORT_BUCKET: usize = 64;
+const GLOBAL_IMPORT_BUCKET: usize = 32;
+
+/// Rounds a large unit's numbers of imported functions and globals up to a
+/// multiple of a bucket, by importing the first one again under another
+/// name after the others. Wasmtime places imported tables, globals and tags
+/// in the instance's context after every imported function (and defined
+/// globals after all imports), and compiled code addresses them by those
+/// offsets: without padding, a new version of a script that imports one
+/// more or one fewer runtime function moves every table, global and tag
+/// access in the unit, and no function's native code can be reused from
+/// the previous version (docs/compile-reuse.md). The duplicates come after
+/// the imports they repeat, so no import's index changes. Small units keep
+/// exactly their imports.
+fn pad_imports(imports: &mut String) {
+    let mut functions = 0;
+    let mut globals = 0;
+    let mut first_function = None;
+    let mut first_global = None;
+    for line in imports.lines() {
+        if line.contains("\" (func ") || line.contains(" (func $") {
+            functions += 1;
+            first_function.get_or_insert_with(|| line.to_string());
+        } else if line.contains(" (global $") {
+            globals += 1;
+            // A runtime global; the linker resolves `ferroscript:unit` ones itself.
+            if !line.starts_with("(import \"ferroscript:unit\"") {
+                first_global.get_or_insert_with(|| line.to_string());
+            }
+        }
+    }
+    let mut pad = |count: usize, bucket: usize, line: Option<String>, kind: &str| {
+        let Some(line) = line else { return };
+        // `(import "NS" "NAME" (func $name ...))`: rename only the declaration.
+        let Some(at) = line.find(&format!("({kind} $")) else { return };
+        let name_start = at + kind.len() + 2;
+        let name_end = line[name_start..].find([' ', ')']).map_or(line.len(), |end| name_start + end);
+        for index in count..count.next_multiple_of(bucket) {
+            imports.push_str(&line[..name_start]);
+            let _ = write!(imports, "$fs_layout_pad_{kind}_{index}");
+            imports.push_str(&line[name_end..]);
+            imports.push('\n');
+        }
+    };
+    if functions >= PADDED_FUNCTION_IMPORTS {
+        pad(functions, FUNCTION_IMPORT_BUCKET, first_function, "func");
+    }
+    if globals >= 2 * GLOBAL_IMPORT_BUCKET {
+        pad(globals, GLOBAL_IMPORT_BUCKET, first_global, "global");
+    }
+}
+
 /// The unit's module text: its runtime imports, the runtime's types and its
 /// own, data, declarations, globals, functions and element segments.
 /// Without `text`, only the declarations (the module without functions and
@@ -2128,6 +2185,7 @@ fn print_unit<'m>(
             );
         }
     }
+    pad_imports(&mut imports);
     // The runtime's types this unit names, with the types they name, in the
     // runtime's order; each a whole recursion group, as the runtime defines
     // it, so each stays canonically the runtime's.
