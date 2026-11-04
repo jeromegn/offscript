@@ -1385,16 +1385,39 @@ and all later lazy scripts, including successful native hits. Assign a new
 index to a second load of the same text. Reordering or changing text ignores
 stale hints. Merge drained hints before the next visit as described above.
 
-The default `BatchPolicy::Adaptive { target_batches: 64, max_bytes: 131072 }`
+The default `BatchPolicy::SourceOrder` preserves the legacy byte target.
+The opt-in `BatchPolicy::Adaptive { target_batches: 64, max_bytes: 131072 }`
 raises a script's byte target only when it has at least 256 KiB of deferred
 text, to `max(batch_bytes, min(ceil(deferred_bytes/target_batches), max_bytes))`.
 Small scripts retain their original byte target and acquire no minimum stall.
 A single large function is indivisible, so this is a target, not a hard CPU or
-byte ceiling. `BatchPolicy::SourceOrder` preserves exact legacy grouping.
-`FERROSCRIPT_LAZY_BATCH_BYTES` explicitly selects that policy; optionally add
+byte ceiling. `FERROSCRIPT_LAZY_BATCH_BYTES` explicitly selects that policy; optionally add
 `FERROSCRIPT_LAZY_TARGET_BATCHES` (0 means legacy) and
 `FERROSCRIPT_LAZY_MAX_BATCH_BYTES`. The adaptive settings participate in code
 identities. Grouping remains deterministic and never crosses script boundaries.
+
+For returning visits, prefer source-bound grouping of learned loaded code:
+
+```rust,ignore
+lazy.batch_policy = ferroscript::lazy::BatchPolicy::Profiled { hot_bytes: 32768 };
+lazy.batch_profile = Some(std::sync::Arc::new(previous_loaded_profile.clone()));
+// Enable promotion recording on the previous visit and merge the result of
+// take_lazy_eager_profile() into previous_loaded_profile. Leave eager_profile
+// unset to keep these functions deferred, or use eager_profile to promote them.
+```
+
+Profiled grouping places previously loaded functions together in larger batches,
+while unseen functions keep `batch_bytes`. It never executes a function early.
+The same script-index/source-hash validation applies as to promotion. With no
+valid hints it uses the legacy policy. Both hints and `hot_bytes` are in code
+identities. The equivalent CLI controls are `FERROSCRIPT_LAZY_BATCH_PROFILE`
+(JSON from `EagerProfile`) and `FERROSCRIPT_LAZY_PROFILE_BATCH_BYTES` (32768 by
+default). Hosts merge profiles across visits, including paths that disappear
+from the hook after grouping, and apply their usual byte/age quotas. Loaded
+neighbors are conservative hints, not proof of an actual call. The first cold
+visit without hints still has the legacy compile count; adaptive grouping trades
+more unused compiled code for fewer requests and is not the default because
+our player replay made it slower.
 
 `enable_lazy_profiling(true)` exposes `take_lazy_totals()` for uncapped batch,
 translation-attempt and compile/link CPU totals (process CPU on Linux; zero

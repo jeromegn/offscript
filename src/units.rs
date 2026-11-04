@@ -1455,6 +1455,11 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update((target_batches as u64).to_le_bytes());
         digest.update((max_bytes as u64).to_le_bytes());
     }
+    if let crate::lazy::BatchPolicy::Profiled { hot_bytes } = lazy.batch_policy {
+        digest.update(b" profiled-batches-v1\0");
+        digest.update((hot_bytes as u64).to_le_bytes());
+        if let Some(profile) = &lazy.batch_profile { profile.hash(&mut digest); }
+    }
     if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }
     if let Some(scripts) = &lazy.eager_scripts {
         if !scripts.is_empty() {
@@ -1566,7 +1571,7 @@ fn lazy_program(
             batch: 0,
         });
     }
-    let mut batches = crate::lazy::form_batches(&mut functions, options);
+    let mut batches = crate::lazy::form_batches(&mut functions, options, sources);
     let coalesced = crate::lazy::coalesce(&mut functions, &mut batches, options);
     // The key: what the descriptors are a function of.
     let identity = lazy_identity(runtime.variant, sources, runtime.options, options);

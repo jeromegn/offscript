@@ -88,9 +88,12 @@ pub(crate) fn pinned<T: 'static>(
 pub enum BatchPolicy {
     SourceOrder,
     Adaptive { target_batches: usize, max_bytes: usize },
+    /// Larger batches only for source-validated functions learned on a prior
+    /// visit. Unseen functions retain the ordinary byte target.
+    Profiled { hot_bytes: usize },
 }
 impl Default for BatchPolicy {
-    fn default() -> Self { Self::Adaptive { target_batches: 64, max_bytes: 128 * 1024 } }
+    fn default() -> Self { Self::SourceOrder }
 }
 
 /// What a host may tune; `from_env` reads the experiment's variables.
@@ -102,6 +105,10 @@ pub struct LazyOptions {
     /// SourceOrder to request the exact legacy byte policy.
     #[serde(default)]
     pub batch_policy: BatchPolicy,
+    /// Source-bound loaded-code hints for Profiled batching. Unlike
+    /// eager_profile these bodies still compile on first use.
+    #[serde(default)]
+    pub batch_profile: Option<Arc<EagerProfile>>,
     /// Keep functions with less text than this eager.
     pub min_bytes: usize,
     /// Starts (line, column) of functions to keep eager, from a profile.
@@ -117,7 +124,7 @@ pub struct LazyOptions {
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: DEFAULT_BATCH_BYTES, batch_policy: BatchPolicy::default(), min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
+        Self { batch_bytes: DEFAULT_BATCH_BYTES, batch_policy: BatchPolicy::default(), batch_profile: None, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
     }
 }
 
@@ -135,6 +142,11 @@ impl LazyOptions {
         if let Some(target_batches) = number("FERROSCRIPT_LAZY_TARGET_BATCHES") {
             options.batch_policy = if target_batches == 0 { BatchPolicy::SourceOrder }
                 else { BatchPolicy::Adaptive { target_batches, max_bytes: number("FERROSCRIPT_LAZY_MAX_BATCH_BYTES").unwrap_or(128 * 1024).max(1) } };
+        }
+        if let Some(path) = std::env::var_os("FERROSCRIPT_LAZY_BATCH_PROFILE") {
+            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.to_string_lossy()))?;
+            options.batch_profile = Some(Arc::new(serde_json::from_slice(&bytes)?));
+            options.batch_policy = BatchPolicy::Profiled { hot_bytes: number("FERROSCRIPT_LAZY_PROFILE_BATCH_BYTES").unwrap_or(32*1024).max(1) };
         }
         if let Some(bytes) = number("FERROSCRIPT_LAZY_MIN_BYTES") {
             options.min_bytes = bytes;
@@ -1074,7 +1086,39 @@ pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>>
     batches_sized(functions, |_| bytes)
 }
 
-pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions) -> Vec<Vec<u32>> {
+pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions, sources: &[&str]) -> Vec<Vec<u32>> {
+    if let BatchPolicy::Profiled { hot_bytes } = options.batch_policy {
+        if let Some(profile) = &options.batch_profile {
+            let ranges: Vec<_> = sources.iter().enumerate().map(|(index, source)| profile.ranges(index, source)).collect();
+            let mut order: Vec<u32> = (0..functions.len() as u32).collect();
+            let hot = |function: &Function| {
+                let c = &function.candidate;
+                ranges.get(c.script as usize).and_then(|r| *r).and_then(|r| r.range(..=c.start).next_back())
+                    .is_some_and(|(_, end)| c.end <= *end)
+            };
+            order.sort_unstable_by_key(|&id| {
+                let f = &functions[id as usize];
+                (f.candidate.script, !hot(f), f.candidate.start)
+            });
+            let mut batches: Vec<Vec<u32>> = Vec::new();
+            let mut group = None;
+            let mut size = 0;
+            for id in order {
+                let f = &functions[id as usize];
+                let selected = hot(f);
+                let key = (f.candidate.script, selected);
+                let budget = if selected { hot_bytes.max(1) } else { options.batch_bytes.max(1) };
+                if group != Some(key) || size >= budget {
+                    batches.push(Vec::new()); size = 0; group = Some(key);
+                }
+                size += (f.candidate.end - f.candidate.start) as usize;
+                functions[id as usize].batch = (batches.len() - 1) as u32;
+                batches.last_mut().unwrap().push(id);
+            }
+            return batches;
+        }
+        return batches(functions, options.batch_bytes);
+    }
     let BatchPolicy::Adaptive { target_batches, max_bytes } = options.batch_policy else { return batches(functions, options.batch_bytes) };
     let count = functions.iter().map(|f| f.candidate.script as usize + 1).max().unwrap_or(0);
     let mut sizes = vec![0_usize; count];
@@ -2028,20 +2072,41 @@ mod tests {
     #[test]
     fn adaptive_batches_bound_large_scripts_without_a_tiny_unit_floor() {
         let mut functions = coalesce_fixture(&vec![1024; 512]);
-        let options = super::LazyOptions { batch_bytes: 1024, ..Default::default() };
-        let batches = super::form_batches(&mut functions, &options);
+        let options = super::LazyOptions { batch_bytes: 1024,
+            batch_policy: super::BatchPolicy::Adaptive { target_batches: 64, max_bytes: 128*1024 }, ..Default::default() };
+        let batches = super::form_batches(&mut functions, &options, &[]);
         assert_eq!(batches.len(), 64);
         assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 512);
         let mut tiny = coalesce_fixture(&[30, 20, 40]);
         let options = super::LazyOptions { batch_bytes: 1, ..options };
-        assert_eq!(super::form_batches(&mut tiny, &options).len(), 3);
+        assert_eq!(super::form_batches(&mut tiny, &options, &[]).len(), 3);
         let mut options = options;
         options.batch_policy = super::BatchPolicy::SourceOrder;
-        assert_eq!(super::form_batches(&mut functions, &options).len(), 512);
+        assert_eq!(super::form_batches(&mut functions, &options, &[]).len(), 512);
         // A new script starts its own budget and never joins another's batch.
         for function in &mut functions[256..] { function.candidate.script = 1; }
         options.batch_policy = super::BatchPolicy::Adaptive { target_batches: 2, max_bytes: 32768 };
-        assert_eq!(super::form_batches(&mut functions, &options).len(), 16);
+        assert_eq!(super::form_batches(&mut functions, &options, &[]).len(), 16);
+    }
+
+    #[test]
+    fn profiled_batches_only_group_source_validated_loaded_ranges() {
+        let source = "x".repeat(512*1024);
+        let mut functions = coalesce_fixture(&vec![1024; 512]);
+        let mut profile = super::EagerProfile::default();
+        for f in functions.iter().step_by(32) { profile.record(0, &source, f.candidate.start, f.candidate.end); }
+        let options = super::LazyOptions { batch_bytes: 1024,
+            batch_policy: super::BatchPolicy::Profiled { hot_bytes: 32768 }, batch_profile: Some(std::sync::Arc::new(profile)), ..Default::default() };
+        let batches = super::form_batches(&mut functions, &options, &[&source]);
+        assert_eq!(batches[0], (0..512).step_by(32).collect::<Vec<_>>());
+        assert_eq!(batches.len(), 497);
+        let mut ids: Vec<_> = batches.into_iter().flatten().collect(); ids.sort_unstable();
+        assert_eq!(ids, (0..512).collect::<Vec<_>>());
+        assert_eq!(super::form_batches(&mut functions, &options, &["changed source"]).len(), 512);
+        assert_eq!(super::form_batches(&mut functions, &options, &["another script", &source]).len(), 512);
+        let mut legacy = options.clone(); legacy.batch_policy = super::BatchPolicy::SourceOrder;
+        assert_ne!(crate::units::lazy_key(Variant::Script, &[&source], Default::default(), &options),
+            crate::units::lazy_key(Variant::Script, &[&source], Default::default(), &legacy));
     }
 
     fn coalesce_fixture(lengths: &[u32]) -> Vec<super::Function> {
@@ -2398,7 +2463,7 @@ mod tests {
         eprintln!("lazy-coalesce layout: Program {before}->{after} B; LazyOptions {} B", std::mem::size_of::<super::LazyOptions>());
         assert!(after <= before + std::mem::align_of::<super::Program>());
         // The embedding API also retains the eager setup-script prefix.
-        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 9 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 10 * std::mem::size_of::<usize>());
     }
 
     #[test]

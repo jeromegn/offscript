@@ -805,7 +805,8 @@ data, so loading identical text twice cannot overwrite the first script's IDs
 or intern the binary descriptor blob as a property name. All ordinary calls
 still heal to their installed body, preserving the existing steady call path.
 
-Adaptive grouping targets 64 source-order batches per large deferred script,
+The default retains source-order byte grouping. Opt-in adaptive grouping targets
+64 source-order batches per large deferred script,
 with a 128-KiB adaptive cap and the caller's byte target as a lower bound.
 Scripts below 256 KiB of deferred source keep their original grouping. This
 bounds fragmentation from a 1-KiB browser policy without introducing a large
@@ -815,6 +816,17 @@ cannot be subdivided here. Larger batches can compile unused neighbors; the
 performance tradeoff must include total compilation, first-use stalls and
 resident code, not only compile count. No background work queue or speculative
 idle compiler is introduced.
+
+`BatchPolicy::Profiled { hot_bytes: 32768 }` with `LazyOptions::batch_profile`
+groups the functions covered by a prior `EagerProfile` separately from unseen
+functions. Loaded code shares larger batches; unseen code retains the small
+byte target. It is source-bound, script-indexed, and works on both initial and
+linked units, without promoting translation into initial preparation. Hosts
+can learn these hints with the existing opt-in promotion recorder, merge them,
+and bound them. Missing/mismatching hints use the general source-order path.
+The measurements below distinguish this trained policy from cold adaptive
+source-order grouping. The latter reduced compile count but increased player
+CPU and latency, so it is kept explicit rather than imposed on cold visits.
 
 The release replay tool is `examples/lazy_linked.rs`, driven by
 `scripts/bench-lazy-linked.py`. It uses actual embedding snapshots, restored

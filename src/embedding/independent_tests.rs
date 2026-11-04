@@ -133,11 +133,19 @@ fn lazy_linked_namespaces_and_restored_descriptors() {
             let learned = store.data_mut().ferroscript_mut().take_lazy_eager_profile();
             assert!(!learned.is_empty());
             assert!(store.data_mut().ferroscript_mut().take_lazy_eager_profile().is_empty());
+            let profiled = crate::lazy::LazyOptions { batch_profile: Some(std::sync::Arc::new(learned.clone())),
+                batch_policy: crate::lazy::BatchPolicy::Profiled { hot_bytes: 32768 }, ..lazy.clone() };
+            let grouped = compile_lazy_script_snapshot(&snapshot_independent_lazy_script_unit(&mut store,
+                include_str!("../../tests/js/lazy-linked-scripts.js"), 3, &profiled).unwrap()).unwrap();
+            assert_eq!(grouped.program.batches(), 1);
+            assert!(grouped.program.functions() >= 3);
+            let grouped_native = crate::units::quick_module(testing::engine(), &grouped.unit.wasm).unwrap();
+            link_lazy_script_unit(&mut store, &grouped, &grouped_native).unwrap().call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
             let promoted = crate::lazy::LazyOptions { eager_profile: Some(std::sync::Arc::new(learned)), ..lazy.clone() };
             let next = compile_lazy_script_snapshot(&snapshot_independent_lazy_script_unit(&mut store,
                 include_str!("../../tests/js/lazy-linked-scripts.js"), 3, &promoted).unwrap()).unwrap();
             assert_eq!(next.program.functions(), 0);
-            assert_eq!(String::from_utf8(store.data().stdout.clone()).unwrap(), "linked lazy passed\n".repeat(3) + "70\n");
+            assert_eq!(String::from_utf8(store.data().stdout.clone()).unwrap(), "linked lazy passed\n".repeat(3) + "70\nlinked lazy passed\n");
             let _ = runtime;
         }
     }

@@ -94,6 +94,7 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
         || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)));
     options.eager_scripts = None;
     options.eager_profile = options.eager_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
+    options.batch_profile = options.batch_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
     let compiled = runtime.compile_lazy_script(&request, snapshot.snapshot.position_independent, &options)
         .map_err(|error| match error {
             DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
