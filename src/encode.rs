@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
-use tarnik_ast::{InstructionsList, Nullable, WasmType as T, WatFunction, WatInstruction as W};
+use tarnik_ast::{Name, InstructionsList, Nullable, WasmType as T, WatFunction, WatInstruction as W};
 use wast::core::{self as ast, Instruction as I};
 use wast::token::{F32, F64, Id, Index, Span};
 
@@ -85,65 +85,44 @@ fn span() -> Span {
 /// The module's names, each stored once for the syntax tree to borrow.
 #[derive(Default)]
 struct Names {
-    stored: RefCell<HashSet<Box<str>, std::hash::BuildHasherDefault<Fnv>>>,
+    stored: RefCell<HashSet<Name, foldhash::fast::RandomState>>,
 }
 
 impl Names {
-    /// `name` (without `$`) as the syntax tree's identifier.
-    fn id(&self, name: &str) -> Result<Id<'_>> {
+    /// A name is retained once so the syntax tree can borrow its stable bytes.
+    fn identifier(&self, name: &Name, strip: bool) -> Result<Id<'_>> {
+        let text = if strip { name.strip_prefix('$').context("definition without $")? } else { name.as_str() };
+        ensure!(!text.is_empty(), "empty WAT identifier");
         let mut stored = self.stored.borrow_mut();
-        let text: *const str = match stored.get(name) {
-            Some(text) => &**text,
-            None => {
-                // The text path would lex anything else differently.
-                ensure!(
-                    !name.is_empty()
-                        && name.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || b"!#$%&'*+-./:<=>?@\\^_`|~".contains(&byte)
-                        }),
-                    "identifier ${name} is not a WAT identifier"
-                );
-                let text: Box<str> = name.into();
-                let pointer: *const str = &*text;
-                stored.insert(text);
-                pointer
-            }
-        };
-        // SAFETY: entries are never removed or changed while `self` lives,
-        // and a boxed string's bytes stay where they are when the set
-        // reallocates.
+        if !stored.contains(name) {
+            ensure!(text.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                || b"!#$%&'*+-./:<=>?@\\^_`|~".contains(&byte)),
+                "identifier ${text} is not a WAT identifier");
+            stored.insert(name.clone());
+        }
+        let text: *const str = text;
+        // SAFETY: the set retains the canonical allocation until self dies;
+        // neither rehashing nor other interner users move or mutate its bytes.
         Ok(Id::new(unsafe { &*text }, span()))
     }
-
-    /// A reference: `$name`, or an index.
-    fn index(&self, name: &str) -> Result<Index<'_>> {
-        match name.strip_prefix('$') {
-            Some(name) => Ok(Index::Id(self.id(name)?)),
-            None => Ok(Index::Num(name.parse().with_context(|| format!("invalid index {name}"))?, span())),
-        }
+    fn id(&self, name: &str) -> Result<Id<'_>> {
+        self.identifier(&Name::from(name), false)
     }
-
-    /// A definition's identifier, which the text path prints with its `$`.
-    fn definition(&self, name: &str) -> Result<Id<'_>> {
-        self.id(name.strip_prefix('$').with_context(|| format!("definition {name} without $"))?)
+    fn index_name(&self, name: &Name) -> Result<Index<'_>> {
+        if name.starts_with('$') { Ok(Index::Id(self.identifier(name, true)?)) }
+        else { Ok(Index::Num(name.parse().with_context(||format!("invalid index {name}"))?, span())) }
     }
+    fn index(&self, name: &str) -> Result<Index<'_>> { self.index_name(&Name::from(name)) }
+    fn definition(&self, name: &str) -> Result<Id<'_>> { self.identifier(&Name::from(name), true) }
 
-    fn heap(&self, name: &str) -> Result<ast::HeapType<'_>> {
+    fn heap(&self, name: &Name) -> Result<ast::HeapType<'_>> {
         use ast::AbstractHeapType as A;
-        let ty = match name {
-            "func" => A::Func,
-            "extern" => A::Extern,
-            "any" => A::Any,
-            "eq" => A::Eq,
-            "struct" => A::Struct,
-            "array" => A::Array,
-            "i31" => A::I31,
-            "none" => A::None,
-            "nofunc" => A::NoFunc,
-            "noextern" => A::NoExtern,
-            "exn" => A::Exn,
-            "noexn" => A::NoExn,
-            _ if name.starts_with('$') => return Ok(ast::HeapType::Concrete(self.index(name)?)),
+        let ty = match name.as_str() {
+            "func" => A::Func, "extern" => A::Extern, "any" => A::Any,
+            "eq" => A::Eq, "struct" => A::Struct, "array" => A::Array,
+            "i31" => A::I31, "none" => A::None, "nofunc" => A::NoFunc,
+            "noextern" => A::NoExtern, "exn" => A::Exn, "noexn" => A::NoExn,
+            _ if name.starts_with('$') => return Ok(ast::HeapType::Concrete(self.index_name(name)?)),
             _ => bail!("unknown heap type {name}"),
         };
         Ok(ast::HeapType::Abstract { shared: false, ty })
@@ -174,26 +153,6 @@ impl Names {
             T::F64 => ast::ValType::F64,
             other => ast::ValType::Ref(self.reference(other)?),
         })
-    }
-}
-
-/// FNV-1a, for the name set: short keys, no adversary.
-struct Fnv(u64);
-
-impl Default for Fnv {
-    fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl std::hash::Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-        }
     }
 }
 
@@ -267,7 +226,7 @@ impl<'a> Body<'a, '_> {
             align,
             offset: 0,
             memory: match label {
-                Some(label) => self.names.index(label)?,
+                Some(label) => self.names.index_name(label)?,
                 None => Index::Num(0, span()),
             },
         })
@@ -335,7 +294,7 @@ impl<'a> Body<'a, '_> {
 
     fn instruction(&mut self, instruction: &W) -> Result<()> {
         let names = self.names;
-        let index = |name: &str| names.index(name);
+        let index = |name: &Name| names.index_name(name);
         let converted = match instruction {
             W::Block { label, instructions, .. } => {
                 self.out.push(I::block(self.block_type(label)?));
@@ -384,7 +343,7 @@ impl<'a> Body<'a, '_> {
             W::LocalSetSlot(slot) => I::local_set(Index::Num(*slot,span())),
             W::LocalTeeSlot(slot) => I::local_tee(Index::Num(*slot,span())),
             W::Call(name) => I::call(index(name)?),
-            W::Log => I::call(index("$log")?),
+            W::Log => I::call(names.index("$log")?),
             W::CallRef(name) => I::call_ref(index(name)?),
             W::CallIndirect { table, signature } => I::call_indirect(Box::new(ast::CallIndirect {
                 table: index(table)?,
@@ -550,8 +509,8 @@ impl<'a> Body<'a, '_> {
             }
             W::ArrayFill(name) => I::array_fill(ast::ArrayFill { array: index(name)? }),
             W::RefNull(ty) => I::ref_null(match ty {
-                T::I31Ref => names.heap("i31")?,
-                T::Anyref => names.heap("any")?,
+                T::I31Ref => names.heap(&Name::from("i31"))?,
+                T::Anyref => names.heap(&Name::from("any"))?,
                 T::Ref(name, _) => names.heap(name)?,
                 other => bail!("ref.null of {other:?}"),
             }),
@@ -591,7 +550,7 @@ fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast:
     let locals = function
         .locals
         .iter()
-        .map(|(name, ty)| Ok(ast::Local { id: Some(names.definition(name)?), name: None, ty: names.value(ty)? }))
+        .map(|(name, ty)| Ok(ast::Local { id: Some(names.identifier(name, true)?), name: None, ty: names.value(ty)? }))
         .collect::<Result<Box<[_]>>>()?;
     let mut converted = Body { names, raw, out: Vec::new() };
     if body { converted.list(&function.body.borrow())?; }
@@ -599,7 +558,7 @@ fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast:
     let inline = (!params.is_empty() || !results.is_empty()).then_some(ast::FunctionType { params, results });
     Ok(ast::Func {
         span: span(),
-        id: Some(names.id(&function.name)?),
+        id: Some(names.identifier(&function.name, false)?),
         name: None,
         exports: ast::InlineExport { names: Vec::new() },
         kind: ast::FuncKind::Inline {

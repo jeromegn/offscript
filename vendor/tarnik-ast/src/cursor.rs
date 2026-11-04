@@ -1193,7 +1193,7 @@ impl InstructionsCursor<'_> {
                 }
 
                 WatInstruction::LocalGet(name) => {
-                    if let Some(ty) = self.current_function().locals.get(name.as_str()) {
+                    if let Some(ty) = self.current_function().locals.get(name) {
                         state.push(ty.clone());
                     }
                 }
@@ -1582,7 +1582,7 @@ impl InstructionsCursor<'_> {
                 }
                 WatInstruction::Identifier(_) => (),
                 WatInstruction::LocalTee(name) => {
-                    if let Some(ty) = self.current_function().locals.get(name.as_str()) {
+                    if let Some(ty) = self.current_function().locals.get(name) {
                         state.pop(); // Pop the value
                         state.push(ty.clone()); // Push it back
                     }

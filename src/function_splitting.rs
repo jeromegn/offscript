@@ -134,7 +134,7 @@ impl ExceptionLiveness {
         Self {index,all,handlers:HashMap::new(),labels:HashMap::new()}
     }
     fn key(list: &InstructionsListWrapped) -> usize { std::rc::Rc::as_ptr(list) as usize }
-    fn contains(&self, set: &LiveSet, name: &str) -> bool { self.index.get(name).is_some_and(|&id|set.contains(id)) }
+    fn contains(&self, set: &LiveSet, name: &str) -> bool { self.index.get(tarnik_ast::NameText::new(name)).is_some_and(|&id|set.contains(id)) }
 
     /// Backwards local liveness, with separate normal and exceptional edges.
     /// Loop backedges conservatively include every local read in the loop;
@@ -142,8 +142,8 @@ impl ExceptionLiveness {
     fn before(&mut self, code: &[W], mut live: LiveSet, exceptional: &LiveSet) -> LiveSet {
         for instruction in code.iter().rev() {
             match instruction {
-                W::LocalGet(name) => { if let Some(&id)=self.index.get(name.as_str()) { live.insert(id); } }
-                W::LocalSet(name) | W::LocalTee(name) => { if let Some(&id)=self.index.get(name.as_str()) { live.remove(id); } }
+                W::LocalGet(name) => { if let Some(&id)=self.index.get(name) { live.insert(id); } }
+                W::LocalSet(name) | W::LocalTee(name) => { if let Some(&id)=self.index.get(name) { live.remove(id); } }
                 W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
                     let mut target = live.clone();
                     if matches!(instruction, W::Loop { .. }) {
@@ -156,7 +156,7 @@ impl ExceptionLiveness {
                     let previous = self.labels.insert(label.clone(), target);
                     live = self.before(&instructions.borrow(), live, exceptional);
                     if let Some(previous) = previous { self.labels.insert(label.clone(), previous); }
-                    else { self.labels.remove(label.as_str()); }
+                    else { self.labels.remove(tarnik_ast::NameText::new(label.as_str())); }
                 }
                 W::If { then, r#else } => {
                     let mut before = self.before(&then.borrow(), live.clone(), exceptional);
@@ -165,8 +165,8 @@ impl ExceptionLiveness {
                     } else { live });
                     live = before;
                 }
-                W::Br(label) => { live = self.labels.get(label.as_str()).unwrap_or(&self.all).clone(); }
-                W::BrIf(label) => { live.union(self.labels.get(label.as_str()).unwrap_or(&self.all)); }
+                W::Br(label) => { live = self.labels.get(tarnik_ast::NameText::new(label.as_str())).unwrap_or(&self.all).clone(); }
+                W::BrIf(label) => { live.union(self.labels.get(tarnik_ast::NameText::new(label.as_str())).unwrap_or(&self.all)); }
                 W::Try { try_block, catches, catch_all } => {
                     let mut handlers = exceptional.clone();
                     for arm in catches.iter().map(|(_, arm)| arm).chain(catch_all.iter()) {
@@ -698,7 +698,7 @@ mod tests {
                 for list in tarnik_ast::rewrite::nested_lists(instruction) { scan(&list.borrow(), declared, out); }
             }
         }
-        let declared = |name: &str| function.locals.contains_key(name)
+        let declared = |name: &str| function.locals.contains_key(tarnik_ast::NameText::new(name))
             || function.params.iter().any(|(param, _)| param.as_deref() == Some(name));
         let mut out = Vec::new();
         scan(&function.body.borrow(), &declared, &mut out);
@@ -766,7 +766,7 @@ mod tests {
         for function in module.functions() {
             assert_eq!(undeclared(function), Vec::<String>::new(), "{}", function.name);
             if function.name != "parent" {
-                assert!(!function.locals.contains_key("$x"), "{} keeps its own $x", function.name);
+                assert!(!function.locals.contains_key(tarnik_ast::NameText::new("$x")), "{} keeps its own $x", function.name);
             }
         }
     }

@@ -199,12 +199,12 @@ pub(crate) fn record_declarations(module: &mut WatModule, names: &[String]) {
 }
 
 /// The binding optimizer's decision for one function.
-pub(crate) fn record_function(name: &str, parent: Option<&String>, status: String) {
+pub(crate) fn record_function(name: &str, parent: Option<&str>, status: String) {
     STATE.with(|cell| {
         if let Some(state) = cell.borrow_mut().as_mut() {
             state.status.insert(name.to_owned(), status);
             if let Some(parent) = parent {
-                state.parents.insert(name.to_owned(), parent.clone());
+                state.parents.insert(name.to_owned(), parent.to_owned());
             }
         }
     });

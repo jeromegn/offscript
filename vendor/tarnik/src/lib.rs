@@ -1706,7 +1706,7 @@ fn get_type(
         WatInstruction::LocalGet(name) => Some(
             function
                 .locals
-                .get(name.as_str())
+                .get(name)
                 .or(function
                     .params
                     .iter()
@@ -2275,11 +2275,11 @@ fn get_label_type(module: &WatModule, function: &WatFunction, label: &str) -> Op
         label.into()
     };
 
-    if module.memories.contains_key(label.as_str()) {
+    if module.memories.contains_key(tarnik_ast::NameText::new(label.as_str())) {
         Some(LabelType::Memory)
     } else if module.globals.contains_key(label.as_str()) {
         Some(LabelType::Global)
-    } else if function.locals.contains_key(label.as_str())
+    } else if function.locals.contains_key(tarnik_ast::NameText::new(label.as_str()))
         || function
             .params
             .iter()
@@ -2310,8 +2310,8 @@ fn get_type_for_a_label(
 
     if module.globals.contains_key(label.as_str()) {
         module.globals.get(label.as_str()).map(|g| g.ty.clone())
-    } else if function.locals.contains_key(label.as_str()) {
-        function.locals.get(label.as_str()).cloned()
+    } else if function.locals.contains_key(tarnik_ast::NameText::new(label.as_str())) {
+        function.locals.get(tarnik_ast::NameText::new(label.as_str())).cloned()
     } else if function
         .params
         .iter()

@@ -317,7 +317,7 @@ pub(crate) struct TypedEntry {
     pub locals: Vec<(tarnik_ast::Name, WasmType)>,
     /// Hinted parameters of an inline entry that are never reassigned: they
     /// keep the caller's Number box.
-    pub boxed: BTreeSet<tarnik_ast::Name>,
+    pub boxed: crate::name_collections::NameSet,
     /// Instructions copied into the typed entry.
     pub copied: usize,
     /// What reading the hinted parameters alone adds to the numeric pass's
@@ -330,7 +330,7 @@ pub(crate) struct TypedEntry {
     /// An inline entry's hinted typed-array parameters (renamed) and the
     /// locals holding their element records: the guard proved each one a
     /// typed array with Number elements, and it is never reassigned.
-    pub views: BTreeMap<tarnik_ast::Name, tarnik_ast::Name>,
+    pub views: crate::name_collections::NameMap<tarnik_ast::Name>,
 }
 
 /// `anyref -> i32`: whether a value is a typed array with Number elements
@@ -542,7 +542,7 @@ fn count_writes(list: &[W], local: &str, count: &mut usize) {
     }
 }
 
-fn written(list: &[W], out: &mut BTreeSet<tarnik_ast::Name>) {
+fn written(list: &[W], out: &mut crate::name_collections::NameSet) {
     for w in list {
         match w {
             W::LocalSet(name) | W::LocalTee(name) => {
@@ -576,10 +576,10 @@ fn written(list: &[W], out: &mut BTreeSet<tarnik_ast::Name>) {
 }
 
 /// Copy instructions with fresh nested lists, renaming locals.
-fn rename(list: &[W], names: &BTreeMap<tarnik_ast::Name, tarnik_ast::Name>) -> InstructionsList {
+fn rename(list: &[W], names: &crate::name_collections::NameMap<tarnik_ast::Name>) -> InstructionsList {
     let wrap =
         |list: &InstructionsListWrapped| Rc::new(RefCell::new(rename(&list.borrow(), names)));
-    let local = |name: &tarnik_ast::Name| names.get(name.as_str()).map_or_else(|| name.clone(), |name| name.into());
+    let local = |name: &tarnik_ast::Name| names.get(name).map_or_else(|| name.clone(), |name| name.into());
     list.iter()
         .map(|w| match w {
             W::LocalGet(name) => W::LocalGet(local(name).into()),
@@ -738,7 +738,7 @@ pub(crate) fn specialize(
             reads.push((index, local.clone()));
             let fact = hint.facts.get(index).copied().flatten();
             if fact.is_some()
-                && function.locals.get(local.as_str()) == Some(&WasmType::Anyref)
+                && function.locals.get(local) == Some(&WasmType::Anyref)
                 && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
             {
                 match fact {
@@ -769,7 +769,7 @@ pub(crate) fn specialize(
             }
             if let W::LocalSet(local) = w
                 && let Some(fact) = lexical_name(local).and_then(|id| wanted.get(&id))
-                && function.locals.get(local.as_str()) == Some(&WasmType::Anyref)
+                && function.locals.get(local) == Some(&WasmType::Anyref)
                 && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
             {
                 match fact {
@@ -784,9 +784,9 @@ pub(crate) fn specialize(
     let constant = |(index, _): &&(usize, tarnik_ast::Name)| *index == usize::MAX;
     // A typed-array parameter stays proven only while it holds the
     // argument the guard tested.
-    let mut reassigned = BTreeSet::new();
+    let mut reassigned = crate::name_collections::NameSet::new();
     written(rest, &mut reassigned);
-    arrays.retain(|(_, local)| !reassigned.contains(local.as_str()));
+    arrays.retain(|(_, local)| !reassigned.contains(local));
     // Its guard and record read run on every call, and generic element
     // reads that feed arithmetic are already unboxed: only a body that
     // repeats work (a loop) earns them back. `numeric_locals` also drops
@@ -862,42 +862,42 @@ pub(crate) fn specialize(
     }
     // Only anyref locals can change representation. Only one of the two
     // copies runs, so they can share every other local.
-    let mut names = BTreeMap::<tarnik_ast::Name, tarnik_ast::Name>::new();
+    let mut names: crate::name_collections::NameMap<tarnik_ast::Name> = crate::name_collections::NameMap::new();
     let mut locals: Vec<(tarnik_ast::Name, WasmType)> = Vec::new();
     for (name, ty) in &function.locals {
         if *ty != WasmType::Anyref {
             continue;
         }
         let mut renamed = format!("{name}_typed");
-        while function.locals.contains_key(renamed.as_str()) {
+        while function.locals.contains_key(tarnik_ast::NameText::new(renamed.as_str())) {
             renamed.push('_');
         }
         names.insert(name.clone(), renamed.as_str().into());
         locals.push((renamed.into(), ty.clone()));
     }
-    let mut initialized = BTreeSet::new();
+    let mut initialized = crate::name_collections::NameSet::new();
     written(prologue, &mut initialized);
     let mut typed = Vec::new();
     for (_, parameter) in &parameters {
         typed.extend([
             W::local_get(parameter),
             W::ref_cast(WasmType::r#ref("$Number")),
-            W::local_set(&names[parameter.as_str()]),
+            W::local_set(&names[parameter]),
         ]);
     }
     for name in initialized
         .iter()
-        .filter(|n| names.contains_key((*n).as_str()) && !hinted(n))
+        .filter(|n| names.contains_key(tarnik_ast::NameText::new((*n).as_str())) && !hinted(n))
     {
-        typed.extend([W::local_get(name), W::local_set(&names[name.as_str()])]);
+        typed.extend([W::local_get(name), W::local_set(&names[name])]);
     }
     // Each typed-array parameter's element record, read once: a typed
     // array's internal slots never change.
-    let mut views = BTreeMap::new();
+    let mut views = crate::name_collections::NameMap::new();
     for (_, array) in &arrays {
-        let renamed = &names[array.as_str()];
+        let renamed = &names[array];
         let mut view = format!("{renamed}_view");
-        while function.locals.contains_key(view.as_str()) {
+        while function.locals.contains_key(tarnik_ast::NameText::new(view.as_str())) {
             view.push('_');
         }
         typed.extend([
@@ -916,7 +916,7 @@ pub(crate) fn specialize(
     // wherever it has been assigned (`numeric_locals` checks that).
     // Locals the typed prologue writes start with other values.
     if !views.is_empty() {
-        let mut prewritten = BTreeSet::new();
+        let mut prewritten = crate::name_collections::NameSet::new();
         written(&typed, &mut prewritten);
         let mut copies = BTreeMap::new();
         copied_locals(&copy, &mut copies);
@@ -929,17 +929,17 @@ pub(crate) fn specialize(
             }
         }
     }
-    let mut reassigned = BTreeSet::new();
+    let mut reassigned = crate::name_collections::NameSet::new();
     written(&copy, &mut reassigned);
-    let boxed: BTreeSet<tarnik_ast::Name> = parameters
+    let boxed: crate::name_collections::NameSet = parameters
         .iter()
-        .map(|(_, p)| names[p.as_str()].clone())
+        .map(|(_, p)| names[p].clone())
         .filter(|p| !reassigned.contains(p))
         .collect();
     // Only the cast at the start of the typed copy writes these; it
     // dominates every use, so they can be non-nullable Number references.
     for (name, ty) in &mut locals {
-        if boxed.contains(name.as_str()) {
+        if boxed.contains(name) {
             *ty = WasmType::r#ref("$Number");
         }
     }
@@ -1070,7 +1070,7 @@ fn typed_function(
     TypedEntry {
         body: head,
         locals: numbers,
-        boxed: BTreeSet::new(),
+        boxed: Default::default(),
         copied,
         setup_score: 2 * parameters.len(),
         separate: Some(Separate {
@@ -1079,7 +1079,7 @@ fn typed_function(
             guard: number_guard(parameters),
             arguments: call,
         }),
-        views: BTreeMap::new(),
+        views: Default::default(),
     }
 }
 
