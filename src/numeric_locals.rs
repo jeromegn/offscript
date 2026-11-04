@@ -121,7 +121,7 @@ fn pair_companion(name: &str) -> String {
 /// `$`), computed once and shared by the units compiled against it
 /// (`optimize`).
 #[derive(Default)]
-pub(crate) struct RuntimeArities(HashMap<String, (usize, usize)>);
+pub(crate) struct RuntimeArities(HashMap<String, (usize, usize), foldhash::fast::RandomState>);
 
 impl RuntimeArities {
     pub(crate) fn new(module: &WatModule) -> Self {
@@ -139,7 +139,7 @@ impl RuntimeArities {
 /// started, by `$name`: the shared runtime's, when the module still has
 /// every one of them with the same counts, and the others.
 struct Calls<'a> {
-    shared: Option<&'a HashMap<String, (usize, usize)>>,
+    shared: Option<&'a HashMap<String, (usize, usize), foldhash::fast::RandomState>>,
     own: HashMap<String, (usize, usize), foldhash::fast::RandomState>,
 }
 
@@ -257,7 +257,7 @@ struct Pass<'a> {
     /// processed; None when its end is unreachable.
     end: Option<Assigned>,
     /// The function's locals, whose indices `Assigned` holds.
-    locals: Option<&'a tarnik_ast::IndexMap<String, T>>,
+    locals: Option<&'a tarnik_ast::Locals>,
 }
 
 /// Definitely assigned locals, by their index in the function's locals: a
@@ -1501,6 +1501,11 @@ impl Pass<'_> {
         }
         ensure!(stack.is_empty(), "implicit result");
         self.end = reachable.then_some(assigned);
+        // Analysis rounds read only the facts they gather; their output is
+        // dropped (`Context::analyze`), so do not assemble it.
+        if !self.rewrite {
+            return Ok(Vec::new());
+        }
         Ok(groups.into_iter().flatten().collect())
     }
 }
@@ -1962,7 +1967,7 @@ impl Context<'_> {
     /// incoming box, so generic uses need no new allocation.
     fn analyze(
         &self,
-        locals: &tarnik_ast::IndexMap<String, T>,
+        locals: &tarnik_ast::Locals,
         returns: usize,
         input: &[W],
         boxed: Option<&BTreeSet<String>>,

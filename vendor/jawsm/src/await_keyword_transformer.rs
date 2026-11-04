@@ -1408,7 +1408,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     && *name != "$parentScope"
                     && *name != "$meta"
             })
-            .collect::<IndexMap<String, WasmType>>();
+            .collect::<tarnik_ast::Locals>();
 
         if !self.cursor.current_function().local_exists("$state") {
             callback_function
@@ -1710,7 +1710,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     && *name != "$parentScope"
                     && *name != "$meta"
             })
-            .collect::<IndexMap<String, WasmType>>();
+            .collect::<tarnik_ast::Locals>();
 
         if !self.cursor.current_function().local_exists("$state") {
             callback_function
@@ -1811,7 +1811,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             .clone()
             .into_iter()
             .filter(|(name, _)| *name != "$state")
-            .collect::<IndexMap<String, WasmType>>();
+            .collect::<tarnik_ast::Locals>();
         block_func
             .locals
             .insert("$arguments".to_string(), WasmType::r#ref("$JSArgs"));

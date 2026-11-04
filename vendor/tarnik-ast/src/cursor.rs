@@ -251,6 +251,26 @@ impl<'a> InstructionsCursor<'a> {
         instructions.splice(position + 1..position + 1, new_instructions.iter().cloned());
     }
 
+    /// Advance as `next` does and pass the new current instruction to `f`
+    /// by reference: scanning passes need not clone every instruction (a
+    /// clone allocates its names). `f` cannot reach the cursor, so the list
+    /// stays borrowed only while it runs.
+    pub fn next_with<R>(&mut self, f: impl FnOnce(&WatInstruction) -> R) -> Option<R> {
+        let top = self.stack.last_mut().unwrap();
+        if top.started {
+            if top.position + 1 < top.instructions.borrow().len() {
+                top.position += 1;
+            } else {
+                return None;
+            }
+        } else {
+            top.started = true;
+        }
+        let top = self.stack.last().unwrap();
+        let instructions = top.instructions.borrow();
+        instructions.get(top.position).map(f)
+    }
+
     pub fn current_instruction(&self) -> Option<WatInstruction> {
         let instructions_list = self.current_instructions_list();
         let instructions = instructions_list.borrow();

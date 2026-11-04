@@ -1,10 +1,60 @@
 use crate::Error;
 use crate::token::{Id, Index};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// An FxHash-style hasher for identifiers: resolving a large module looks
+/// up every named reference, and SipHash dominated the lookups. The map is
+/// never iterated, so output does not depend on the hasher.
+#[derive(Default)]
+pub struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.add(u64::from_le_bytes(chunk.try_into().unwrap()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.add(u64::from(value));
+    }
+    #[inline]
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
+    }
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
+    }
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl IdHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
 
 #[derive(Default)]
 pub struct Namespace<'a> {
-    names: HashMap<Id<'a>, u32>,
+    names: HashMap<Id<'a>, u32, BuildHasherDefault<IdHasher>>,
     count: u32,
 }
 

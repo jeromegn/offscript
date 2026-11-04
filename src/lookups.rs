@@ -284,22 +284,21 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
 }
 
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool) -> Result<()> {
-    while let Some(instruction) = cursor.next() {
-        let site = if instruction == W::call("$fs_read_named_property") {
-            Some("$fs_read_named_property_at")
-        } else if instruction == W::call("$fs_get_call_property") {
-            Some("$fs_read_method_at")
-        } else if instruction == W::call("$set_property_value") {
-            Some("$set_property_value_at")
-        } else {
-            None
+    while let Some((site, block)) = cursor.next_with(|instruction| {
+        let site = match instruction {
+            W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
+            W::Call(name) if name == "$fs_get_call_property" => Some("$fs_read_method_at"),
+            W::Call(name) if name == "$set_property_value" => Some("$set_property_value_at"),
+            _ => None,
         };
+        (site, instruction.is_block_type())
+    }) {
         if let Some(target) = site {
             let address=if relocatable {W::global_get(format!("$fs_unit_data_{}",*next))}else{W::I32Const(i32::try_from(*next)?)};
             cursor.replace_current(vec![address, W::call(target)]);
             *next += 24;
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
                 sites(cursor, next, relocatable)?;
@@ -618,13 +617,17 @@ const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 const HOLDER_CACHE_BYTES: usize = 1024 * 12;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
-    while let Some(instruction) = cursor.next() {
-        if let W::GlobalGet(name) = &instruction
-            && let Some(value) = constants.get(name)
-        {
-            cursor.replace_current(vec![W::I32Const(*value)]);
+    while let Some((value, block)) = cursor.next_with(|instruction| {
+        let value = match instruction {
+            W::GlobalGet(name) => constants.get(name).copied(),
+            _ => None,
+        };
+        (value, instruction.is_block_type())
+    }) {
+        if let Some(value) = value {
+            cursor.replace_current(vec![W::I32Const(value)]);
         }
-        if instruction.is_block_type() {
+        if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
                 specialize(cursor, constants);

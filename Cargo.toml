@@ -60,6 +60,10 @@ rustix = { version = "1", features = ["fs", "mm", "process"] }
 tikv-jemallocator = { version = "0.7", features = ["background_threads"], optional = true }
 tikv-jemalloc-sys = { version = "0.7", optional = true }
 
+# examples/native_probe.rs reads Wasmtime's per-function compile log.
+[dev-dependencies]
+log = "0.4"
+
 [features]
 default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
@@ -113,6 +117,8 @@ regress = { path = "vendor/regress" }
 reqwest = { path = "vendor/reqwest" }
 wasmtime = { path = "vendor/wasmtime" }
 wasmtime-internal-cranelift = { path = "vendor/wasmtime-internal-cranelift" }
+# Faster hashing in the GC safepoint spiller (vendor/cranelift-frontend/FERROSCRIPT.md).
+cranelift-frontend = { path = "vendor/cranelift-frontend" }
 # The copying collector's object layout (docs/gc-heap.md, "Object layout").
 wasmtime-environ = { path = "vendor/wasmtime-environ" }
 rquickjs-sys = { path = "vendor/rquickjs-sys" }
