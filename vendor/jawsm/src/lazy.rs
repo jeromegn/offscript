@@ -63,6 +63,20 @@ pub struct LazyCandidate {
     /// The names its body (with its nested functions) may resolve beyond
     /// itself, which must stay in Scope storage under their keys.
     pub free: Vec<Sym>,
+    /// This body is emitted by the host bytecode compiler.
+    pub tier0: bool,
+}
+
+/// A small native creation sequence called directly by an interpreted frame.
+/// It is never materialized as a JavaScript Function or entered via its protocol.
+#[derive(Clone, Debug)]
+pub struct Tier0Creator {
+    pub owner: u32,
+    pub start: u32,
+    pub end: u32,
+    pub helper: String,
+    pub child: String,
+    pub private_name: Option<Sym>,
 }
 
 /// A stub the translator emitted for a deferred function.
@@ -190,6 +204,9 @@ impl WasmTranslator {
             strict,
             expected_arguments,
         });
+        if candidate.tier0 {
+            self.outline_tier0_creations(candidate.candidate, &function_name, body, strict);
+        }
         let strict = i32::from(strict);
         let site = self
             .function_sources
@@ -254,5 +271,80 @@ impl WasmTranslator {
         self.nested_names = None;
         self.undefined_reads = None;
         self.translated_functions[first].clone()
+    }
+}
+
+impl WasmTranslator {
+    fn outline_tier0_creations(&mut self, owner: u32, parent: &str, body: &FunctionBody, strict: bool) {
+        use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
+        use std::ops::ControlFlow;
+        #[derive(Clone, Copy)]
+        enum Creation<'a> { Function(&'a FunctionExpression), Arrow(&'a ArrowFunction), Declaration(&'a FunctionDeclaration) }
+        struct Collect<'a>(Vec<Creation<'a>>);
+        impl<'a> Visitor<'a> for Collect<'a> {
+            type BreakTy = ();
+            fn visit_function_expression(&mut self, f: &'a FunctionExpression) -> ControlFlow<()> { self.0.push(Creation::Function(f)); ControlFlow::Continue(()) }
+            fn visit_arrow_function(&mut self, f: &'a ArrowFunction) -> ControlFlow<()> { self.0.push(Creation::Arrow(f)); ControlFlow::Continue(()) }
+            fn visit_function_declaration(&mut self, f: &'a FunctionDeclaration) -> ControlFlow<()> { self.0.push(Creation::Declaration(f)); ControlFlow::Continue(()) }
+        }
+        let mut collect = Collect(Vec::new());
+        let _ = body.visit_with(&mut collect);
+        for creation in collect.0 {
+            let (span, private_name) = match creation {
+                Creation::Function(f) => (f.body().source_span(), f.name().map(|id| id.sym())),
+                Creation::Arrow(f) => (f.body().source_span(), None),
+                Creation::Declaration(f) => (f.body().source_span(), None),
+            };
+            let Some(span) = span else { continue };
+            let Some((start, end)) = self.function_sources.as_mut().map(|sources| sources.byte_range(span)) else { continue };
+            let helper = self.gen_function_name(Some("tier0_create".into()));
+            self.translated_functions.push(helper.clone());
+            let mut function = WatFunction::new(helper.clone());
+            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.set_results(vec![WasmType::Anyref]);
+            function.locals.insert("$scope".into(), WasmType::r#ref("$Scope"));
+            function.add_instructions(vec![
+                // This borrows a live interpreter frame, rather than invoking a
+                // Function. Keep its ABI generic: scalar/wide proofs deliberately
+                // reject raw frame access, so no adapter may consult current_function.
+                W::Identifier("local.get $parentScope local.set $scope".into()),
+            ]);
+            if let Creation::Arrow(f) = creation {
+                use boa_ast::operations::{contains, ContainsSymbol};
+                if [ContainsSymbol::NewTarget, ContainsSymbol::DirectEval].iter().any(|symbol| contains(f.parameters(), *symbol) || contains(f.body(), *symbol)) {
+                    function.locals.insert("$new_target".into(), WasmType::Anyref);
+                    function.add_instructions(vec![
+                        W::local_get("$meta"), W::RefTest(WasmType::NullRef),
+                        W::r#if(vec![W::ref_null_any(), W::local_set("$new_target")], Some(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$FunctionMetadata")), W::struct_get("$FunctionMetadata", "$new_target"), W::local_set("$new_target")])),
+                    ]);
+                }
+            }
+            self.enter_function(function);
+            self.enter_lexical_function(false);
+            self.derived_constructor_frames.push(false);
+            self.derived_lexical_context_frames.push(false);
+            let previous_strict = self.strict;
+            self.strict = strict;
+            let pending = self.pending_body_scope.take();
+            let first = self.translated_functions.len();
+            let code = match creation {
+                Creation::Function(f) => { let code = self.translate_function(f); self.translate_named_function_expression(f.name(), code) }
+                Creation::Arrow(f) => self.translate_arrow_function(f),
+                Creation::Declaration(f) => { self.set_pending_body_scope(f.parameters(), f.scopes()); self.translate_function_generic(Some(f.name()), f.parameters(), f.body(), false) }
+            };
+            let child = self.translated_functions[first].clone();
+            self.current_function().add_instructions(code);
+            self.pending_body_scope = pending;
+            self.strict = previous_strict;
+            self.derived_constructor_frames.pop();
+            self.derived_lexical_context_frames.pop();
+            self.exit_lexical_function();
+            self.exit_function();
+            self.source_table.record_derived_function(parent, &helper);
+            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name });
+        }
     }
 }

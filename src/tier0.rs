@@ -95,15 +95,20 @@ enum Op {
     WriteLocal,
     TailCall,
     Construct,
+    Closure,
+    FunctionName,
+    FunctionKey,
 }
 
 pub(crate) struct Body {
     code: Vec<u8>,
+    creations: Vec<(usize, u32, u32)>,
     names: Vec<String>,
     fixups: Vec<(usize, u32)>,
     scope_keys: Vec<u32>,
     own_scope: bool,
     arguments: bool,
+    arrow: bool,
     strings: Vec<Vec<u16>>,
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
@@ -154,6 +159,7 @@ struct Emitter<'a, 's> {
     bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
     scopes: &'s oxc_semantic::Scoping,
     branches: Vec<Branch>,
+    declarations: std::collections::HashSet<u32>,
     name_indices: HashMap<&'a str, u32>,
     next: u16,
     // Named expressions have a private self-binding that the enclosing Scope
@@ -251,6 +257,32 @@ impl<'a> Emitter<'a, '_> {
             self.patch(at, continue_to);
         }
     }
+    fn closure(&mut self, span: oxc_span::Span) {
+        self.op(Op::Closure);
+        self.body.creations.push((self.body.code.len(), span.start, span.end));
+        self.body.code.extend(0u32.to_le_bytes());
+    }
+    fn function_name(&mut self, name: &str) {
+        self.op(Op::FunctionName);
+        let units: Vec<_> = name.encode_utf16().collect();
+        self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
+        self.body.code.extend(0u32.to_le_bytes());
+        self.body.code.extend((units.len() as u32).to_le_bytes());
+        self.body.strings.push(units);
+    }
+    fn anonymous(expr: &Expression<'_>) -> bool {
+        match expr {
+            Expression::FunctionExpression(f) => f.id.is_none(),
+            Expression::ArrowFunctionExpression(_) => true,
+            Expression::ParenthesizedExpression(p) => Self::anonymous(&p.expression),
+            _ => false,
+        }
+    }
+    fn named_expr(&mut self, expr: &'a Expression<'a>, name: &str) -> Option<()> {
+        self.expr(expr)?;
+        if Self::anonymous(expr) { self.function_name(name); }
+        Some(())
+    }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
         if v.kind != VariableDeclarationKind::Var {
             return self.unsupported("lexical binding");
@@ -260,7 +292,7 @@ impl<'a> Emitter<'a, '_> {
                 return self.unsupported("destructuring");
             };
             if let Some(init) = &d.init {
-                self.expr(init)?;
+                self.named_expr(init, id.name.as_str())?;
                 if self.body.own_scope {
                     self.name(Op::WriteLocal, id.name.as_str());
                 } else {
@@ -288,7 +320,7 @@ impl<'a> Emitter<'a, '_> {
                     }
                 } else {
                     let name = id.name.as_str();
-                    if (name == "arguments" && !self.body.own_scope)
+                    if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
                         || name == "eval"
                         || Some(name) == self.private_name
                     {
@@ -375,6 +407,8 @@ impl<'a> Emitter<'a, '_> {
             Expression::BooleanLiteral(b) => self.op(if b.value { Op::True } else { Op::False }),
             Expression::NullLiteral(_) => self.op(Op::Null),
             Expression::ThisExpression(_) => self.op(Op::This),
+            Expression::FunctionExpression(f) if !f.generator && !f.r#async => self.closure(f.span),
+            Expression::ArrowFunctionExpression(f) if !f.r#async => self.closure(f.span),
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
                 if let Some(register) = self.local(id) {
@@ -384,7 +418,7 @@ impl<'a> Emitter<'a, '_> {
                         self.reg_op(Op::Load, register);
                     }
                 } else {
-                    if (name == "arguments" && !self.body.own_scope)
+                    if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
                         || name == "eval"
                         || Some(name) == self.private_name
                     {
@@ -437,7 +471,7 @@ impl<'a> Emitter<'a, '_> {
                     if let Expression::Identifier(id) = &u.argument {
                         if self.local(id).is_none() {
                             if id.name == "eval"
-                                || (id.name == "arguments" && !self.body.own_scope)
+                                || (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
                                 || Some(id.name.as_str()) == self.private_name
                             {
                                 return self.unsupported("special binding");
@@ -499,6 +533,9 @@ impl<'a> Emitter<'a, '_> {
                     self.reg_op(op, left);
                 } else {
                     self.expr(&a.right)?;
+                    if Self::anonymous(&a.right) {
+                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
+                    }
                 }
                 self.write_reference(&reference);
             }
@@ -518,10 +555,11 @@ impl<'a> Emitter<'a, '_> {
                     }
                     if !property.computed {
                         if let PropertyKey::StaticIdentifier(key) = &property.key {
-                            self.expr(&property.value)?;
                             if key.name == "__proto__" && !property.shorthand {
+                                self.expr(&property.value)?;
                                 self.reg_op(Op::Prototype, object);
                             } else {
+                                self.named_expr(&property.value, key.name.as_str())?;
                                 self.name(Op::DefineNamed, key.name.as_str());
                                 self.word(object);
                             }
@@ -535,6 +573,7 @@ impl<'a> Emitter<'a, '_> {
                     let key = self.temp()?;
                     self.reg_op(Op::Store, key);
                     self.expr(&property.value)?;
+                    if Self::anonymous(&property.value) && (property.computed || !matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")) { self.reg_op(Op::FunctionKey, key); }
                     if !property.computed
                         && matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")
                     {
@@ -828,6 +867,7 @@ impl<'a> Emitter<'a, '_> {
                 self.end_branch(0);
                 self.next = mark;
             }
+            Statement::FunctionDeclaration(f) if self.declarations.contains(&f.span.end) => {},
             _ => return self.unsupported(statement_reason(statement)),
         }
         Some(())
@@ -886,56 +926,83 @@ fn statement_reason(statement: &Statement<'_>) -> &'static str {
 }
 
 /// oxc owns the complete AST and scope pass; emitted bytecode owns no AST data.
-fn emit_function<'a>(
-    f: &'a Function<'a>,
-    expression: bool,
-    scopes: &oxc_semantic::Scoping,
-) -> std::result::Result<Body, &'static str> {
-    let mut reason = "parameters/binding";
-    emit_function_inner(f, expression, scopes, &mut reason).ok_or(reason)
+struct FunctionInput<'a> {
+    params: &'a FormalParameters<'a>,
+    body: Option<&'a FunctionBody<'a>>,
+    expression: Option<&'a Expression<'a>>,
+    span: oxc_span::Span,
+    scope_id: Option<oxc_syntax::scope::ScopeId>,
+    private_name: Option<&'a str>,
+    arrow: bool,
+    suspends: bool,
 }
-fn emit_function_inner<'a>(
-    f: &'a Function<'a>,
-    expression: bool,
-    scopes: &oxc_semantic::Scoping,
-    reason: &mut &'static str,
-) -> Option<Body> {
-    if f.generator || f.r#async {
+fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping) -> std::result::Result<Body, &'static str> {
+    let mut reason = "parameters/binding";
+    emit_body(FunctionInput {
+        params: &f.params, body: f.body.as_deref(), expression: None,
+        span: f.span, scope_id: f.scope_id.get(),
+        private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
+        arrow: false, suspends: f.generator || f.r#async,
+    }, scopes, &mut reason).ok_or(reason)
+}
+fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping) -> std::result::Result<Body, &'static str> {
+    let mut reason = "parameters/binding";
+    let (body, expression) = match &f.body {
+        ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
+        body => (None, body.as_expression()),
+    };
+    emit_body(FunctionInput {
+        params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
+        private_name: None, arrow: true, suspends: f.r#async,
+    }, scopes, &mut reason).ok_or(reason)
+}
+fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reason: &mut &'static str) -> Option<Body> {
+    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspends } = input;
+    if suspends {
         *reason = "suspension";
         return None;
     }
-    if f.params.rest.is_some() {
+    if params.rest.is_some() {
         *reason = "rest parameter";
         return None;
     }
-    let body = f.body.as_ref()?;
-    // Only functions that observe arguments need an owned Scope at this
-    // checkpoint. Non-observing leaf functions retain register-only storage.
+
+    // Closures and observed arguments need shared Scope storage. Leaf
+    // functions retain registers unless their binding count exceeds 512.
     use oxc_ast_visit::Visit;
     struct Arguments(bool);
     impl<'a> Visit<'a> for Arguments {
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) { oxc_ast_visit::walk::walk_arrow_function_expression(self, f); }
         fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
             self.0 |= id.name == "arguments";
         }
     }
     let mut arguments = Arguments(false);
-    for statement in &body.statements {
-        arguments.visit_statement(statement);
+    if let Some(body) = body { arguments.visit_function_body(body); }
+    if let Some(expression) = expression { arguments.visit_expression(expression); }
+    struct Creations(bool);
+    impl<'a> Visit<'a> for Creations {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.0 = true; }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.0 = true; }
     }
+    let mut creations = Creations(false);
+    if let Some(body) = body { creations.visit_function_body(body); }
+    if let Some(expression) = expression { creations.visit_expression(expression); }
     let mut emitter = Emitter {
         body: Body {
             code: {
-                let mut code = Vec::with_capacity(32 + (f.span.size() as usize).min(4096));
+                let mut code = Vec::with_capacity(32 + (span.size() as usize).min(4096));
                 code.resize(32, 0);
                 code
             },
+            creations: Vec::new(),
             names: Vec::new(),
             fixups: Vec::new(),
             scope_keys: Vec::new(),
-            own_scope: arguments.0 || f.scope_id.get().is_some_and(|id| scopes.get_bindings(id).len() > 512),
-            arguments: arguments.0,
+            own_scope: creations.0 || (!arrow && arguments.0) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            arguments: !arrow && arguments.0,
+            arrow,
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -945,16 +1012,13 @@ fn emit_function_inner<'a>(
         bindings: HashMap::new(),
         scopes,
         branches: Vec::new(),
+        declarations: std::collections::HashSet::new(),
         name_indices: HashMap::new(),
         next: 0,
         failure: None,
-        private_name: if expression {
-            f.id.as_ref().map(|id| id.name.as_str())
-        } else {
-            None
-        },
+        private_name,
     };
-    for param in &f.params.items {
+    for param in &params.items {
         if param.initializer.is_some() {
             *reason = "parameter initializer";
             return None;
@@ -972,6 +1036,15 @@ fn emit_function_inner<'a>(
             return None;
         }
         emitter.body.parameters += 1;
+    }
+    if let Some(body) = body {
+        for statement in &body.statements {
+            if let Statement::FunctionDeclaration(f) = statement {
+                if f.generator || f.r#async { *reason = "suspending function creation"; return None; }
+                emitter.binding(f.id.as_ref()?)?;
+                emitter.declarations.insert(f.span.end);
+            }
+        }
     }
     // Hoist all vars before resolving any identifier, including reads before
     // initialization. No scope/layout conversion is done through Boa's AST.
@@ -1000,15 +1073,29 @@ fn emit_function_inner<'a>(
         emitter: &mut emitter,
         failed: false,
     };
-    for statement in &body.statements {
-        hoist.visit_statement(statement);
-    }
+    if let Some(body) = body { hoist.visit_function_body(body); }
     if hoist.failed {
         *reason = emitter.failure.unwrap_or("lexical/destructured binding");
         return None;
     }
-    for statement in &body.statements {
-        if emitter.statement(statement).is_none() {
+    if let Some(body) = body {
+        for statement in &body.statements {
+            if let Statement::FunctionDeclaration(f) = statement {
+                let name = f.id.as_ref()?.name.as_str();
+                emitter.closure(f.span);
+                emitter.function_name(name);
+                emitter.name(Op::WriteLocal, name);
+            }
+        }
+        for statement in &body.statements {
+            if emitter.statement(statement).is_none() {
+                *reason = emitter.failure.unwrap_or("parameters/binding");
+                return None;
+            }
+        }
+    }
+    if let Some(expression) = expression {
+        if emitter.returned(expression).is_none() {
             *reason = emitter.failure.unwrap_or("parameters/binding");
             return None;
         }
@@ -1018,16 +1105,58 @@ fn emit_function_inner<'a>(
     Some(emitter.body)
 }
 
+/// Native child bodies and later tier-ups see the exact storage already used
+/// by their interpreted parent, including a named expression's private Scope.
+pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: &HashMap<u32, Body>) -> std::collections::BTreeMap<String, crate::bindings::Tier0Owner> {
+    use crate::environments::{Binding, OuterBinding};
+    use std::{collections::BTreeMap, sync::Arc};
+    let mut owners = BTreeMap::new();
+    let parents: HashMap<u32, tarnik_ast::Name> = stubs.iter().map(|stub| (stub.candidate, stub.function.as_str().into())).collect();
+    let mut layouts = HashMap::new();
+    for index in 0..translator.tier0_creators.len() {
+        let creator = translator.tier0_creators[index].clone();
+        let body = &bodies[&creator.owner];
+        let bindings = layouts.entry(creator.owner).or_insert_with(|| {
+            let mut bindings = BTreeMap::new();
+            for (slot, &index) in body.scope_keys.iter().enumerate() {
+                let id = translator.name_key(&body.names[index as usize]);
+                let flags = if slot < body.parameters as usize { 8 } else { 4 };
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: false }, fixed: true });
+            }
+            if body.arguments {
+                let id = translator.name_key("arguments");
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot: body.scope_keys.len(), binding: Binding { id, flags: 4, tdz: false }, fixed: true });
+            }
+            Arc::new(bindings)
+        }).clone();
+        let private = creator.private_name.map(|name| {
+            let text = translator.interner.resolve_expect(name).to_string();
+            let id = translator.name_key(&text);
+            Binding { id, flags: 17, tdz: true }
+        });
+        // A large factory shares one immutable layout across all creation
+        // sites. In particular do not copy 6,547 bindings for each child of
+        // the page bootstrap when its remaining syntax becomes supported.
+        owners.insert(creator.child, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + usize::from(body.own_scope) });
+    }
+    owners
+}
+
 pub(crate) fn place(
     translator: &mut jawsm::WasmTranslator,
     stubs: &[jawsm::lazy::LazyStub],
     mut bodies: HashMap<u32, Body>,
     threshold: u32,
-) -> Result<Option<(usize, usize)>> {
+) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         return Ok(None);
     }
     let mut directory = Vec::with_capacity(stubs.len() * 4);
+    let mut patches = Vec::new();
+    let mut creators = HashMap::<_, Vec<_>>::new();
+    for creator in &translator.tier0_creators {
+        creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone()));
+    }
     let mut bytes = 0;
     let mut placed = HashMap::<u32, u32>::new();
     for stub in stubs {
@@ -1066,7 +1195,7 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        let scope_flags = u32::from(body.own_scope) | (u32::from(body.arguments) << 1);
+        let scope_flags = u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         bytes += body.code.len() + body.scope_keys.len() * 4;
@@ -1077,6 +1206,13 @@ pub(crate) fn place(
                 .is_some_and(|end| end <= i32::MAX as usize),
             "tier0 bytecode exceeds address space"
         );
+        for (operand, start, end) in body.creations {
+            let creator = creators.get(&(stub.candidate, end)).into_iter().flatten()
+                .filter(|creator| creator.0 <= start)
+                .min_by_key(|creator| start - creator.0)
+                .with_context(|| format!("missing tier0 creator for {start}..{end}"))?;
+            patches.push(((at + operand) as u32, creator.1.clone()));
+        }
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
         for index in body.scope_keys {
@@ -1102,11 +1238,14 @@ pub(crate) fn place(
             stubs.len() * 4
         );
     }
-    Ok(Some((at, stubs.len())))
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        eprintln!("ferroscript-tier0-creators: {} native creation helpers", patches.len());
+    }
+    Ok(Some((at, stubs.len(), patches)))
 }
 
-pub(crate) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
-    runtime::install(module, scalar)
+pub(crate) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    runtime::install(module, scalar, function_tables)
 }
 
 #[cfg(test)]
@@ -1117,6 +1256,20 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn interpreted_factory_can_keep_its_child_native() {
+        let source = include_str!("../tests/js/tier0-factory-native-child.js");
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            let policy = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 1, "factory selected, handler child stays native");
+            let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-native-child.stdout"));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(3));
+        }
+    }
 
     #[test]
     fn tier_boundaries_execute_and_tier_up() {
@@ -1135,6 +1288,8 @@ mod tests {
                     include_str!("../tests/js/tier0-objects.js"),
                     include_str!("../tests/js/tier0-arguments.js"),
                     include_str!("../tests/js/tier0-shared-tail.js"),
+                    include_str!("../tests/js/tier0-arrows.js"),
+                    include_str!("../tests/js/tier0-factories.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",

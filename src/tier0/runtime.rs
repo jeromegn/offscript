@@ -1,7 +1,13 @@
 use anyhow::Result;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
-pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
+pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    if !function_tables {
+        // The unoptimized Function ABI retains funcrefs. Share one compact
+        // holder per creation site instead of allocating a Function wrapper.
+        module.add_type("$fs_tier0_creator", T::Struct(vec![tarnik_ast::StructField { name: Some("$code".into()), ty: T::r#ref("$JSFunc"), mutable: false }]));
+        module.reference_tables.insert("$fs_tier0_creators".into(), (0, u32::MAX));
+    }
     // Zero initial elements: opting out retains no register backing allocation.
     // Wasm tables cannot shrink. Growth is bounded to 65,536 roots / 256 KiB
     // and the high-water capacity dies with the Store. Popped windows are cleared.
@@ -260,7 +266,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
           if
           {copy_args}
           local.get $args global.set $fs_tier0_tail_args
-          {} global.set $fs_tier0_tail_this
+          local.get $record i32.load offset=20 i32.const 4 i32.and
+          if (result anyref) local.get $this else {} end global.set $fs_tier0_tail_this
           ref.null any return
           end
         end
@@ -270,10 +277,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         get(3)
     ));
     handlers.push(format!("{copy_args} {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(1)));
+    let creator_call = if function_tables { "call_indirect $fs_js_code_table (type $JSFunc)" }
+        else { "table.get $fs_tier0_creators ref.cast (ref $fs_tier0_creator) struct.get $fs_tier0_creator $code call_ref $JSFunc" };
+    handlers.push(format!("local.get $scope local.get $this local.get $original_arguments local.get $meta local.get $pc i32.load offset=1 {creator_call} local.set $acc"));
+    handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $new_static_string call $fs_set_function_name local.set $acc".into());
+    handlers.push(format!("local.get $acc ref.cast (ref $Function) {} i32.const 0 call $fs_literal_function_name", get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
-        3, 5, 8, 8,
+        3, 5, 8, 8, 5, 9, 3,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
@@ -300,6 +312,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
             ("$base", T::I32),
             ("$scope", T::r#ref("$Scope")),
             ("$this", T::Anyref),
+            ("$original_arguments", T::r#ref("$JSArgs")),
+            ("$meta", T::Anyref),
         ],
         Some(T::Anyref),
         &[
@@ -312,14 +326,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     );
     let cleanup = "local.get $base local.get $size call $fs_tier0_pop";
     crate::ecmascript::raw(module, "fs_tier0_run",
-        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32)], Some(T::Anyref),
+        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32), ("$meta", T::Anyref)], Some(T::Anyref),
         &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref)],
         &format!(
         "global.get $current_function local.set $function
          local.get $scope local.set $parent
          global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
          local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
-         local.get $record i32.load offset=20
+         local.get $record i32.load offset=20 i32.const 1 i32.and
          if
            local.get $scope call $new_scope local.set $scope
            local.get $arguments array.len local.set $count
@@ -369,7 +383,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.const 32 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
+        "local.get $record i32.const 32 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(

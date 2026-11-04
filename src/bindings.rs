@@ -74,6 +74,7 @@ struct Function {
     /// resolve from its `$parentScope`, as its stub's did in the unit that
     /// creates it. Keys it lacks are found by name from there.
     lazy_outer: Option<BTreeMap<i32, OuterBinding>>,
+    tier0_owner: Option<Tier0Owner>,
 }
 
 impl Function {
@@ -417,6 +418,21 @@ fn resolve_outer(name: &str, id: i32, functions: &NameMap<Function>) -> OuterBin
         let Some(info) = functions.get(current) else {
             return OuterBinding::Dynamic { depth };
         };
+        if let Some(owner) = &info.tier0_owner {
+            if let Some(binding) = owner.private.filter(|binding| binding.id == id) {
+                return OuterBinding::Slot { depth, slot: 0, binding, fixed: true };
+            }
+            if let Some(&binding) = owner.bindings.get(&id) {
+                let depth = depth + usize::from(owner.private.is_some());
+                return match binding {
+                    OuterBinding::Slot { depth: at, slot, binding, fixed } => OuterBinding::Slot { depth: depth + at, slot, binding, fixed },
+                    OuterBinding::Dynamic { depth: at } => OuterBinding::Dynamic { depth: depth + at },
+                };
+            }
+            depth += owner.hops;
+            current = &owner.parent;
+            continue;
+        }
         if let Some(outer) = &info.lazy_outer {
             return match outer.get(&id).copied() {
                 Some(OuterBinding::Slot { depth: at, slot, binding, fixed }) => {
@@ -666,6 +682,15 @@ fn analyze_environments(module: &WatModule, name: &str, info: &mut Function) {
     }
 }
 
+/// Scope storage inserted by the interpreter, outside the native creation graph.
+#[derive(Clone)]
+pub(crate) struct Tier0Owner {
+    pub parent: Name,
+    pub bindings: std::sync::Arc<BTreeMap<i32, OuterBinding>>,
+    pub private: Option<crate::environments::Binding>,
+    pub hops: usize,
+}
+
 /// What lazy compilation (lazy.rs) tells the binding optimizer.
 #[derive(Default)]
 pub(crate) struct Lazy {
@@ -675,6 +700,7 @@ pub(crate) struct Lazy {
     /// Lazily compiled bodies, with where their references beyond
     /// themselves resolve from their `$parentScope`.
     pub outer: BTreeMap<String, BTreeMap<i32, OuterBinding>>,
+    pub tier0_owners: BTreeMap<String, Tier0Owner>,
 }
 
 /// `optimize`, which also reports where each stub's keys resolve from the
@@ -758,6 +784,7 @@ pub(crate) fn optimize_lazy(
                 info.why = Some("lazy stub");
             }
             info.lazy_outer = lazy.outer.get(name).cloned();
+            info.tier0_owner = lazy.tier0_owners.get(name).cloned();
             info.free = info.uses.clone();
             if environments && !info.eligible && info.ordinary_entry && !suspended.contains(name) {
                 analyze_environments(module, name, &mut info);

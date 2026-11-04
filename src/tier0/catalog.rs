@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) struct Catalog {
     rows: Vec<Row>,
-    by_end: HashMap<u32, usize>,
+    by_end: HashMap<u32, Vec<usize>>,
     pub coverage: Coverage,
 }
 struct Row {
@@ -29,6 +29,8 @@ pub(crate) struct Coverage {
     pub reasons: BTreeMap<&'static str, usize>,
     #[serde(skip)]
     emitted: Vec<(u32, u32, &'static str)>,
+    #[serde(skip)]
+    selected: HashMap<(u32, u32), (u32, u32)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     census: Vec<CensusRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -86,7 +88,7 @@ impl Catalog {
                                 Err(reason) => (None, reason),
                             };
                         let index = self.catalog.rows.len();
-                        self.catalog.by_end.insert(function.span.end, index);
+                        self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
                             start: function.span.start,
                             end: function.span.end,
@@ -96,11 +98,17 @@ impl Catalog {
                         });
                     }
                     AstKind::ArrowFunctionExpression(function) => {
+                        let (body, reason) = match super::emit_arrow(function, self.scopes) {
+                            Ok(body) => (Some(body), "selection context"),
+                            Err(reason) => (None, reason),
+                        };
+                        let index = self.catalog.rows.len();
+                        self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
                             start: function.span.start,
                             end: function.span.end,
-                            body: None,
-                            reason: "arrow",
+                            body,
+                            reason,
                             details: self.census.then(|| super::census::arrow(function, self.scopes)),
                         });
                     }
@@ -126,7 +134,10 @@ impl Catalog {
         result
     }
     pub fn take(&mut self, start: u32, end: u32) -> Option<Body> {
-        let row = &mut self.rows[*self.by_end.get(&end)?];
+        let index = self.by_end.get(&end)?.iter().copied()
+            .filter(|&index| self.rows[index].start >= start)
+            .min_by_key(|&index| self.rows[index].start - start)?;
+        let row = &mut self.rows[index];
         // Methods may include their property name in Boa's source span; their
         // function node can start at the parameter list in oxc. End is unique
         // among ordinary function bodies. Reject ranges that do not enclose it.
@@ -134,7 +145,9 @@ impl Catalog {
             return None;
         }
 
-        row.body.take()
+        let body = row.body.take()?;
+        self.coverage.selected.insert((start, end), (row.start, row.end));
+        Some(body)
     }
     pub fn finish(mut self) -> Coverage {
         // Store compact source metadata for an exact post-lowering census.
@@ -149,7 +162,9 @@ impl Catalog {
     }
 }
 impl Coverage {
-    pub fn finish(&mut self, interpreted_ends: &HashSet<u32>, start: u32, end: u32) {
+    pub fn finish(&mut self, interpreted_spans: &HashSet<(u32, u32)>, start: u32, end: u32) {
+        let interpreted: HashSet<_> = interpreted_spans.iter().filter_map(|span| self.selected.get(span).copied()).collect();
+        self.selected.clear();
         self.functions = 0;
         self.interpreted = 0;
         self.reasons.clear();
@@ -158,20 +173,20 @@ impl Coverage {
                 continue;
             }
             self.functions += 1;
-            if reason != "arrow" && interpreted_ends.contains(&right) {
+            if interpreted.contains(&(left, right)) {
                 self.interpreted += 1;
             } else {
                 *self.reasons.entry(reason).or_default() += 1;
             }
         }
         self.eager = self.functions - self.interpreted;
-        self.emitted.clear();
         for row in &mut self.census {
-            row.interpreted = row.reason != "arrow" && interpreted_ends.contains(&row.end);
+            row.interpreted = interpreted.contains(&(row.start, row.end));
             if !row.interpreted && self.classes.iter().any(|(_, _, constructor)| *constructor == Some((row.start, row.end))) {
                 row.details.blockers.insert("class constructor context", 1);
             }
         }
+        self.emitted.clear();
     }
 }
 

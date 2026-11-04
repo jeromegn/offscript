@@ -194,6 +194,11 @@ impl FunctionSources {
         self.placeholder_kind(table, span, arity, None)
     }
 
+    pub(crate) fn byte_range(&mut self, span: Span) -> (u32, u32) {
+        let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
+        (offsets.byte(span.start()), offsets.byte(span.end()))
+    }
+
     pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32, id: NonZeroU32) -> i32 {
         self.placeholder_kind(table, span, arity, Some(id))
     }
@@ -248,6 +253,7 @@ struct Offsets {
     line_starts: Vec<u32>,
     /// Code point indices of characters outside the BMP, which take two units.
     astral: Vec<u32>,
+    byte_extras: Vec<(u32, u32)>,
 }
 
 impl Offsets {
@@ -262,7 +268,7 @@ impl Offsets {
                 at = end + if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
                 line_starts.push(at as u32);
             }
-            return Self { line_starts, astral: Vec::new() };
+            return Self { line_starts, astral: Vec::new(), byte_extras: Vec::new() };
         }
         let mut astral = Vec::new();
         let mut chars = source.chars().peekable();
@@ -283,7 +289,20 @@ impl Offsets {
                 _ => {}
             }
         }
-        Self { line_starts, astral }
+        let mut extra = 0;
+        let byte_extras = source.chars().enumerate().filter_map(|(index, c)| {
+            if c.len_utf8() == 1 { return None; }
+            extra += c.len_utf8() as u32 - 1;
+            Some((index as u32, extra))
+        }).collect();
+        Self { line_starts, astral, byte_extras }
+    }
+
+    fn byte(&self, position: Position) -> u32 {
+        let line = (position.line_number() as usize - 1).min(self.line_starts.len() - 1);
+        let point = self.line_starts[line] + position.column_number() - 1;
+        let before = self.byte_extras.partition_point(|&(at, _)| at < point);
+        point + before.checked_sub(1).map_or(0, |index| self.byte_extras[index].1)
     }
 
     /// The UTF-16 offset of a position.

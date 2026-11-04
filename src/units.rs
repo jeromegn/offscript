@@ -392,7 +392,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
-    crate::tier0::install(&mut translator.module, call_options(variant, options).1)?;
+    crate::tier0::install(&mut translator.module, call_options(variant, options).1, options.optimize_function_tables)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
     if variant == Variant::Browser { crate::browser::page::install(translator)?; }
     if variant == Variant::Test262 {
@@ -702,7 +702,7 @@ fn describe(
 ) -> Result<Manifest> {
     // Units append to the code tables.
     module.growable_tables = true;
-    let tables: BTreeMap<_, _> = module
+    let mut tables: BTreeMap<_, _> = module
         .function_tables
         .iter()
         .map(|(name, table)| {
@@ -715,6 +715,9 @@ fn describe(
             )
         })
         .collect();
+    for (name, (initial, _)) in &module.reference_tables {
+        tables.insert(name.to_string(), Table { signature: "any".into(), functions: vec![String::new(); *initial as usize] });
+    }
     let mut start = WatFunction::new("fs_runtime_start");
     start.add_instructions(vec![
         W::call("$install_globals"),
@@ -1175,6 +1178,7 @@ fn finish_unit(
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let stubs = std::mem::take(&mut translator.lazy_stubs);
+    let tier0_owners = lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies));
     let tier0 = if let Some(lazy) = &mut lazy {
         if let Some(threshold) = lazy.options.tier_threshold {
             crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold)?
@@ -1183,6 +1187,7 @@ fn finish_unit(
     let lazy_bindings = crate::bindings::Lazy {
         stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
         outer: BTreeMap::new(),
+        tier0_owners,
     };
     let passes = crate::timings::phase("passes");
     let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings)?;
@@ -1271,6 +1276,25 @@ fn finish_unit(
     } else {
         (crate::lookups::place_read_sites(&mut module, &site_functions, data_end)?, Vec::new())
     };
+    if let Some((_, _, patches)) = &tier0 {
+        if !patches.is_empty() {
+            let mut patch = WatFunction::new("fs_tier0_patch_creators");
+            if options.optimize_function_tables {
+                for (address, helper) in patches {
+                    patch.add_instructions(vec![W::i32_const(*address as i32), W::ref_func(format!("${helper}")), W::I32Store(None)]);
+                }
+            } else {
+                let base = patch.add_local("$base", T::I32);
+                patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("ref.null any i32.const {} table.grow $fs_tier0_creators local.tee {base} i32.const -1 i32.eq if unreachable end", patches.len()))));
+                for (index, (address, helper)) in patches.iter().enumerate() {
+                    patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("i32.const {address} local.get {base} i32.const {index} i32.add i32.store local.get {base} i32.const {index} i32.add"))));
+                    patch.add_instructions(vec![W::ref_func(format!("${helper}")), W::struct_new("$fs_tier0_creator")]);
+                    patch.add_instruction(W::Identifier("table.set $fs_tier0_creators".into()));
+                }
+            }
+            module.add_function(patch);
+        }
+    }
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
@@ -1287,10 +1311,10 @@ fn finish_unit(
         });
     }
     let tier0_coverage = if let Some(lazy) = &mut lazy {
-        let mut ends: Vec<HashSet<u32>> = (0..sources.len()).map(|_| HashSet::new()).collect();
+        let mut ends: Vec<HashSet<(u32, u32)>> = (0..sources.len()).map(|_| HashSet::new()).collect();
         for stub in &stubs {
             let candidate = &lazy.selection.found[stub.candidate as usize];
-            ends[candidate.script as usize].insert(candidate.end);
+            ends[candidate.script as usize].insert((candidate.start, candidate.end));
         }
         let first = std::env::var("FERROSCRIPT_TIER_STATS_START").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
         let last = std::env::var("FERROSCRIPT_TIER_STATS_END").ok().and_then(|value| value.parse().ok()).unwrap_or(u32::MAX);
@@ -1396,7 +1420,7 @@ fn finish_unit(
               i32.const {count} global.set $fs_unit_index_count "
         );
     }
-    if let Some((directory, count)) = tier0 {
+    if let Some((directory, count, _)) = &tier0 {
         let _ = write!(link, " i32.const {directory} global.set $fs_tier0_directory i32.const {count} global.set $fs_tier0_count ");
     }
     if let Some(key) = lazy_key {
@@ -1408,6 +1432,7 @@ fn finish_unit(
         .map(|(name, table)| (name.clone(), table.functions.len()))
         .collect();
     link.push_str(&table_link(&module, &bases)?);
+    if tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
     module
         .get_function_mut("fs_unit_run")
         .unwrap()
@@ -1484,7 +1509,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-scope-construct-sites32-v7\0");
+        digest.update(b" tier0-creators-sites32-v8\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3452,6 +3477,7 @@ fn compile_dynamic_unit(
     let bindings = crate::bindings::Lazy {
         stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
         outer: BTreeMap::new(),
+        tier0_owners: BTreeMap::new(),
     };
     let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &bindings)?;
     if layout {
@@ -3805,7 +3831,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             W::call("$fs_lazy_install"),
         ]);
     }
-    let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer };
+    let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
     let (mut module, site_functions, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;

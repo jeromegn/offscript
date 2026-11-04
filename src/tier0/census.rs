@@ -25,7 +25,7 @@ impl<'a> Visit<'a> for Scan {
     fn visit_class(&mut self, _: &Class<'a>) {}
     fn visit_statement(&mut self, node: &Statement<'a>) {
         match node {
-            Statement::FunctionDeclaration(_) => self.block("closure creation"),
+            Statement::FunctionDeclaration(f) if f.generator || f.r#async => self.block("suspending function creation"),
             Statement::ClassDeclaration(_) => self.block("class"),
             Statement::TryStatement(_) => self.block("try/catch/finally"),
             Statement::ForInStatement(_) => self.block("for-in"),
@@ -49,7 +49,8 @@ impl<'a> Visit<'a> for Scan {
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {
         match node {
-            Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => self.block("closure creation"),
+            Expression::FunctionExpression(f) if f.generator || f.r#async => self.block("suspending function creation"),
+            Expression::ArrowFunctionExpression(f) if f.r#async => self.block("suspending function creation"),
             Expression::ClassExpression(_) => self.block("class"),
             Expression::RegExpLiteral(_) => self.block("regexp"),
             Expression::TemplateLiteral(_) | Expression::TaggedTemplateExpression(_) => self.block("template"),
@@ -116,7 +117,6 @@ pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping) -> 
 }
 pub(super) fn arrow<'a>(f: &ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping) -> Details {
     let mut scan = Scan { details: Details::default() };
-    scan.block("arrow");
     if f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     scan.visit_arrow_function_body(&f.body);

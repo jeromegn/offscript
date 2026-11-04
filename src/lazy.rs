@@ -482,7 +482,7 @@ impl Select<'_> {
             return false;
         }
         let tier0_body = if let Some(threshold) = self.options.tier_threshold {
-            if threshold == 0 || !matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Method) { return false; }
+            if threshold == 0 { return false; }
             let Some(emitted) = self.tier0.as_mut().and_then(|catalog| catalog.take(start_byte as u32, end_byte as u32)) else { return false };
             Some(emitted)
         } else { None };
@@ -528,7 +528,7 @@ impl Select<'_> {
             kind,
             global_name,
         });
-        self.selection.candidates.insert(key, LazyCandidate { candidate, free });
+        self.selection.candidates.insert(key, LazyCandidate { candidate, free, tier0: self.options.tier_threshold.is_some() });
         self.selection.stats.deferred += 1;
         self.selection.stats.deferred_bytes += end_byte - start_byte;
         true
@@ -620,21 +620,21 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
 
     fn visit_function_declaration(&mut self, function: &'ast FunctionDeclaration) -> ControlFlow<()> {
         if self.select.consider(LazyKind::Declaration, Some(function.name().sym()), function.parameters(), function.body()) {
-            return ControlFlow::Continue(());
+            if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
         }
         function.visit_with(self)
     }
 
     fn visit_function_expression(&mut self, function: &'ast FunctionExpression) -> ControlFlow<()> {
         if self.select.consider(LazyKind::Expression, None, function.parameters(), function.body()) {
-            return ControlFlow::Continue(());
+            if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
         }
         function.visit_with(self)
     }
 
     fn visit_arrow_function(&mut self, function: &'ast ArrowFunction) -> ControlFlow<()> {
         if self.select.consider(LazyKind::Arrow, None, function.parameters(), function.body()) {
-            return ControlFlow::Continue(());
+            if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
         }
         function.visit_with(self)
     }
@@ -1960,7 +1960,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  if
                    local.get $record call $fs_tier0_cold
                    if
-                     local.get $record local.get $scope local.get $this local.get $arguments local.get $id
+                     local.get $record local.get $scope local.get $this local.get $arguments local.get $id local.get $meta
                      return_call $fs_tier0_run
                    end
                  end

@@ -1623,6 +1623,7 @@ pub struct WasmTranslator {
     /// body, and the stubs emitted for them.
     pub lazy_candidates: HashMap<usize, lazy::LazyCandidate>,
     pub lazy_stubs: Vec<lazy::LazyStub>,
+    pub tier0_creators: Vec<lazy::Tier0Creator>,
     /// Candidates kept eager by the translation context, by reason.
     pub lazy_blocked: std::collections::BTreeMap<&'static str, usize>,
 }
@@ -1736,6 +1737,7 @@ impl WasmTranslator {
             source_table,
             lazy_candidates: HashMap::new(),
             lazy_stubs: Vec::new(),
+            tier0_creators: Vec::new(),
             lazy_blocked: Default::default(),
         }
     }
