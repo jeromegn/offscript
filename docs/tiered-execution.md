@@ -1269,3 +1269,89 @@ unwinding and remaining ES5 control forms, followed by the same matrix and
 coverage measurements. Randomized call-tier differential mode is still absent.
 The interpreter remains a CLI/program-unit experiment; the new linked-script
 namespace API has not been promoted to an interpreter tier.
+
+### Phase 1 cold-load continuation: weighted blockers
+
+The census now attributes **each function’s own code**, including scalar/wide
+entries, split helpers, async states and generator continuations, to its source
+function. It does not charge an outer function for all nested bodies.
+`FERROSCRIPT_TIER_CENSUS=<private prefix>` writes the oxc direct-body blocker
+sets and compiler source origins beside the unit Wasm. `native_probe` with
+`PROBE_CONFIG=cli PROBE_NATIVE_ROWS=<private file>` supplies exact Wasm body
+and machine-code lengths; `bench/tier0/census.py` joins them. The diagnostic
+mode emits byte-identical Wasm to the ordinary path (verified SHA-256). Its
+extra metadata is dropped after compilation and is absent when disabled.
+
+The following baseline is the existing 6,792-interpreted / 8,659-eager base.js
+selection. Weights are inclusive: a function with several blockers contributes
+to several rows. **Single-feature release** counts functions whose complete
+measured blocker set contains only that feature. It is a gross code-body
+opportunity, before stub overhead and changes in inlining; it is not a promise
+of equivalent end-to-end savings. Selection restrictions remain prerequisites.
+Machine-code weights below use the census compiler/configuration; final release
+measurements are recorded separately below.
+
+| Blocker | Functions affected | Wasm bytes affected | Machine bytes affected | Single-feature functions / Wasm bytes |
+| --- | ---: | ---: | ---: | ---: |
+| construction | 2,026 | 4,138,838 | 17,366,898 | 511 / 347,268 |
+| lexical binding | 1,486 | 3,421,458 | 15,891,877 | 247 / 175,719 |
+| optional chain | 1,212 | 3,072,946 | 12,752,326 | 416 / 235,576 |
+| closure creation | 1,602 | 2,862,005 | 12,447,501 | 622 / 224,447 |
+| for-of | 638 | 2,127,122 | 9,378,389 | 6 / 7,942 |
+| template | 556 | 2,084,116 | 9,182,211 | 128 / 67,840 |
+| try/catch/finally | 366 | 1,870,713 | 8,872,802 | 65 / 29,610 |
+| spread | 274 | 1,546,355 | 6,444,658 | 24 / 18,037 |
+| nullish coalescing | 230 | 1,479,958 | 5,873,513 | 31 / 11,975 |
+| destructuring | 145 | 1,448,308 | 5,800,555 | 11 / 5,377 |
+| labelled branch | 116 | 1,399,594 | 5,565,783 | 7 / 7,925 |
+| suspension | 185 | 787,476 | 5,048,080 | 45 / 65,484 |
+| regexp | 122 | 1,185,043 | 4,532,470 | 39 / 17,793 |
+| super | 1,114 | 1,178,129 | 4,218,353 | 562 / 190,105 |
+| object method/accessor | 13 | 1,025,008 | 3,792,326 | 0 / 0 |
+| class | 2 | 1,008,980 | 3,728,705 | 1 / 150 |
+| binding register limit | 1 | 1,008,830 | 3,727,992 | 0 / 0 |
+| arrow | 2,802 | 691,851 | 3,035,023 | 2,021 / 244,280 |
+| parameter initializer | 617 | 640,130 | 2,757,763 | 254 / 83,285 |
+| delete | 84 | 132,726 | 638,452 | 20 / 6,448 |
+| for-in | 83 | 105,080 | 562,156 | 3 / 3,472 |
+| selection context | 290 | 56,057 | 186,082 | 290 / 56,057 |
+| destructured parameter | 33 | 39,158 | 167,598 | 1 / 763 |
+| rest parameter | 66 | 31,342 | 166,113 | 4 / 795 |
+| binary operator | 13 | 12,009 | 51,811 | 5 / 1,134 |
+| meta property | 6 | 2,553 | 12,477 | 0 / 0 |
+
+There are **no direct eval or with blockers** in this base.js input. Modern
+syntax inside children is charged to the children. The outer IIFE itself owns
+**1,008,830 Wasm bytes across 83 native bodies** (its entry and 82 split
+helpers). It is one joint dependency bundle: **6,547 bindings, 6,203 captured
+bindings, 4,922 closure creations, 1,344 class definitions, 465 constructions,
+72 regular expressions, seven lexical declarations, six labelled branches,
+four optional chains, four object methods/accessors, three spreads, three
+templates, two try statements, one destructuring, one for-of and one nullish
+coalescing operation**. Removing any one blocker releases zero of this bundle.
+A larger register table would not solve it. Binding storage must be separate
+from bounded temporary registers, and interpreted factories must share real
+Scope bindings with native descendants.
+
+Across eager functions, **941 own captured bindings** (8,079 bindings total);
+they own **2,080,459 Wasm bytes** including the outer IIFE. This is an overlapping
+storage/closure dependency, not an additional independent savings category.
+Native-created interpreted leaves already read their ancestors’ Scope storage;
+they are not being rejected merely because they capture a name.
+
+The baseline unit totals **7,450,476 Wasm code bytes**. The joined base function
+rows account for almost all of them; synthetic class constructors, top-level
+unit setup, shim/harness functions and remaining compiler helpers stay in
+explicit separate buckets in the receipt. Class constructors’ reflection spans
+cover the class; the census maps explicit constructors back to their own oxc
+function rows and keeps synthetic constructors separate. Chained arrows can
+share an end position and are matched by the closest start. Categories and
+release opportunities must not be summed across overlapping rows.
+
+Implementation order follows these dependencies and weights: first separate
+Scope binding storage from temporary registers, as required by the outer IIFE;
+then construction (the largest standalone opportunity), interpreted factories
+and native-created simple arrows. The outer IIFE remains a joint modern-syntax
+project, including classes and shared closure storage; ES5-only leaves cannot
+release it. Every coverage increase gets a fresh cold-load series and the
+actual remaining functions, code bytes and tier-up count.

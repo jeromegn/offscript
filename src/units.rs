@@ -1433,6 +1433,15 @@ fn finish_unit(
         None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
     };
     crate::tier0::report_wasm(&wasm, &tier0_coverage)?;
+    if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_CENSUS") {
+        let path = std::path::PathBuf::from(path);
+        std::fs::write(path.with_extension("wasm"), &wasm)?;
+        std::fs::write(path.with_extension("json"), serde_json::to_vec(&serde_json::json!({
+            "origins": translator.source_table.function_origins(),
+            "scripts": translator.source_table.scripts(),
+            "coverage": tier0_coverage,
+        }))?)?;
+    }
     crate::timings::size("unit Wasm", wasm.len());
     Ok(crate::Artifact {
         legacy_wat: String::new(),

@@ -46,6 +46,7 @@ impl<'a> GeneratorFunctionsTransformer<'a> {
                     self.translator,
                     asynchronous,
                 );
+                self.translator.source_table.record_derived_function(&name, &function.name);
                 let name = function.name.clone();
                 cursor.add_function(function);
 

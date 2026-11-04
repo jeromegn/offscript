@@ -195,6 +195,9 @@ impl WasmTranslator {
             .function_sources
             .as_mut()
             .map(|sources| sources.lazy_placeholder(&mut self.source_table, source_span, expected_arguments, source_id));
+        if let Some(site) = site {
+            self.source_table.record_function(&function_name, site);
+        }
         let mut creation = vec![
             W::local_get("$scope"),
             W::ref_func(format!("${function_name}")),

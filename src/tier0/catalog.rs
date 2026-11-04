@@ -15,6 +15,7 @@ struct Row {
     end: u32,
     body: Option<Body>,
     reason: &'static str,
+    details: Option<super::census::Details>,
 }
 #[derive(Default, Serialize)]
 pub(crate) struct Coverage {
@@ -28,6 +29,18 @@ pub(crate) struct Coverage {
     pub reasons: BTreeMap<&'static str, usize>,
     #[serde(skip)]
     emitted: Vec<(u32, u32, &'static str)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    census: Vec<CensusRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    classes: Vec<(u32, u32, Option<(u32, u32)>)>,
+}
+#[derive(Serialize)]
+struct CensusRow {
+    start: u32,
+    end: u32,
+    interpreted: bool,
+    reason: &'static str,
+    details: super::census::Details,
 }
 impl Catalog {
     pub fn parse(source: &str) -> Self {
@@ -53,10 +66,18 @@ impl Catalog {
         struct Collect<'s> {
             catalog: &'s mut Catalog,
             scopes: &'s oxc_semantic::Scoping,
+            census: bool,
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
+                    AstKind::Class(class) if self.census => {
+                        let constructor = class.body.body.iter().find_map(|element| match element {
+                            ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
+                            _ => None,
+                        });
+                        self.catalog.coverage.classes.push((class.span.start, class.span.end, constructor));
+                    }
                     AstKind::Function(function) => {
                         let expression = function.r#type != FunctionType::FunctionDeclaration;
                         let (body, reason) =
@@ -71,6 +92,7 @@ impl Catalog {
                             end: function.span.end,
                             body,
                             reason,
+                            details: self.census.then(|| super::census::function(function, self.scopes)),
                         });
                     }
                     AstKind::ArrowFunctionExpression(function) => {
@@ -79,6 +101,7 @@ impl Catalog {
                             end: function.span.end,
                             body: None,
                             reason: "arrow",
+                            details: self.census.then(|| super::census::arrow(function, self.scopes)),
                         });
                     }
                     _ => {}
@@ -88,6 +111,7 @@ impl Catalog {
         Collect {
             catalog: &mut result,
             scopes,
+            census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
         }
         .visit_program(&parsed.program);
         result.coverage.functions = result.rows.len();
@@ -117,6 +141,9 @@ impl Catalog {
         self.coverage.emitted.clear();
         for row in self.rows {
             self.coverage.emitted.push((row.start, row.end, row.reason));
+            if let Some(details) = row.details {
+                self.coverage.census.push(CensusRow { start: row.start, end: row.end, interpreted: false, reason: row.reason, details });
+            }
         }
         self.coverage
     }
@@ -139,5 +166,11 @@ impl Coverage {
         }
         self.eager = self.functions - self.interpreted;
         self.emitted.clear();
+        for row in &mut self.census {
+            row.interpreted = row.reason != "arrow" && interpreted_ends.contains(&row.end);
+            if !row.interpreted && self.classes.iter().any(|(_, _, constructor)| *constructor == Some((row.start, row.end))) {
+                row.details.blockers.insert("class constructor context", 1);
+            }
+        }
     }
 }

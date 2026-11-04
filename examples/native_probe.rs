@@ -203,6 +203,26 @@ fn main() -> Result<()> {
     if let Some(output) = output {
         std::fs::write(output, &native)?;
     }
+    if let Some(path) = std::env::var_os("PROBE_NATIVE_ROWS") {
+        let mut sizes = Vec::new();
+        let mut imported = 0;
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            match payload? {
+                wasmparser::Payload::ImportSection(reader) => {
+                    for import in reader.into_imports() {
+                        if matches!(import?.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)) { imported += 1; }
+                    }
+                }
+                wasmparser::Payload::CodeSectionEntry(body) => sizes.push(body.get_binary_reader().bytes_remaining()),
+                _ => {}
+            }
+        }
+        let rows: Vec<_> = module.functions().map(|function| serde_json::json!({
+            "index":function.index.as_u32(), "name":function.name, "native_bytes":function.len,
+            "wasm_bytes":sizes[function.index.as_u32() as usize - imported],
+        })).collect();
+        std::fs::write(path, serde_json::to_vec(&serde_json::json!({"text_bytes":module.text().len(), "rows":rows}))?)?;
+    }
     if report_functions > 0 {
         report(&wasm, &COLLECTOR.get().unwrap().rows.lock().unwrap(), report_functions)?;
     }

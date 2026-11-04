@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use tarnik_ast::WatModule;
 
 mod catalog;
+mod census;
 mod runtime;
 pub(crate) use catalog::{Catalog, Coverage};
 

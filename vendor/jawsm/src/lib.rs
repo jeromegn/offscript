@@ -4102,6 +4102,7 @@ impl WasmTranslator {
             W::call("$new_function"),
         ];
         if let Some(site) = site {
+            self.source_table.record_function(&function_name, site);
             // A function with source text keeps its arity in the descriptor
             // that locates the text. The operand is a placeholder until the
             // module's data is final (function_source.rs).

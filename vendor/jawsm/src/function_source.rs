@@ -86,12 +86,37 @@ pub struct SourceTable {
     scripts: Vec<(u64, u32)>,
     sites: Vec<Site>,
     by_site: HashMap<(usize, u32, u32, i32, Option<NonZeroU32>), usize>,
+    /// Measurement-only attribution, populated when FERROSCRIPT_TIER_CENSUS is set.
+    functions: Vec<(String, usize)>,
+    record_origins: bool,
 }
 
 impl SourceTable {
+    pub(crate) fn record_function(&mut self, name: &str, placeholder: i32) {
+        if self.record_origins {
+            self.functions.push((name.to_owned(), (!placeholder) as usize));
+        }
+    }
+
+    pub(crate) fn record_derived_function(&mut self, original: &str, derived: &str) {
+        if self.record_origins {
+            if let Some((_, site)) = self.functions.iter().find(|(name, _)| name == original) {
+                self.functions.push((derived.to_owned(), *site));
+            }
+        }
+    }
+
+    /// Wasm names and original script ranges (UTF-16 units), without nesting
+    /// expansion. These are diagnostic metadata, never used for execution.
+    pub fn function_origins(&self) -> Vec<(String, usize, u32, u32)> {
+        self.functions.iter().map(|(name, index)| {
+            let site = &self.sites[*index];
+            (name.clone(), site.script, site.start, site.end)
+        }).collect()
+    }
     /// A table for a module that already holds `runtime_functions` functions.
     pub(crate) fn new(runtime_functions: usize) -> Self {
-        Self { runtime_functions, ..Self::default() }
+        Self { runtime_functions, record_origins: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(), ..Self::default() }
     }
 
     /// The scripts whose text a host must supply, in the order they were first
