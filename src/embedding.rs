@@ -54,8 +54,15 @@ impl State {
     pub fn take_lazy_eager_profile(&mut self) -> crate::lazy::EagerProfile {
         let Some(bits) = self.lazy_promotion.as_mut() else { return Default::default() };
         let Some(program) = self.dynamic.as_ref().and_then(|state| state.lazy.as_ref()) else { return Default::default() };
-        let profile = program.eager_profile(bits.iter().enumerate().flat_map(|(word, &bits)|
-            (0..64).filter(move |bit| bits & (1u64 << bit) != 0).map(move |bit| (word * 64 + bit) as u32)));
+        let profile = program.eager_profile(bits.iter().enumerate().flat_map(|(word, &bits)| {
+            let mut pending = bits;
+            std::iter::from_fn(move || {
+                if pending == 0 { return None; }
+                let bit = pending.trailing_zeros();
+                pending &= pending - 1;
+                Some(word as u32 * 64 + bit)
+            })
+        }));
         bits.fill(0);
         profile
     }

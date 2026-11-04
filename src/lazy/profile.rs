@@ -25,10 +25,14 @@ impl EagerProfile {
     /// replaces that index's old hints rather than retaining obsolete versions.
     pub fn merge(&mut self, other: &Self) {
         for (&index, script) in &other.scripts {
-            let entry = self.scripts.entry(index).or_insert_with(|| script.clone());
-            if entry.source != script.source { *entry = script.clone(); }
-            else {
-                for (&start, &end) in &script.ranges { insert_range(&mut entry.ranges, start, end); }
+            match self.scripts.entry(index) {
+                std::collections::btree_map::Entry::Vacant(entry) => { entry.insert(script.clone()); }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if entry.get().source != script.source { *entry.get_mut() = script.clone(); }
+                    else {
+                        for (&start, &end) in &script.ranges { insert_range(&mut entry.get_mut().ranges, start, end); }
+                    }
+                }
             }
         }
     }
