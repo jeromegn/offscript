@@ -4,7 +4,7 @@
 //! ```sh
 //! # Wasmtime's incremental cache, kept in memory across the modules in order:
 //! cargo run --release --features test262-cache --example unit_reuse_probe -- \
-//!     cache [--quick] [--serial] OLD.wasm NEW.wasm ...
+//!     cache [--quick] [--bowser] [--serial] OLD.wasm NEW.wasm ...
 //! # Which immediates make otherwise equal function bodies differ:
 //! cargo run --release --example unit_reuse_probe -- diff OLD.wasm NEW.wasm
 //! ```
@@ -71,6 +71,11 @@ fn main() -> Result<()> {
             let [old, new, level, count] = args.as_slice() else { bail!("explain OLD.wasm NEW.wasm LEVEL COUNT") };
             explain(old, new, level.parse()?, count.parse()?)
         }
+        Some("reuse") => {
+            let paths: Vec<String> = args.collect();
+            let [old, new] = paths.as_slice() else { bail!("reuse OLD.wasm NEW.wasm") };
+            reuse(old, new)
+        }
         Some("diff") => {
             let paths: Vec<String> = args.collect();
             let [old, new] = paths.as_slice() else { bail!("diff OLD.wasm NEW.wasm") };
@@ -125,12 +130,20 @@ mod store {
 fn cache(args: Vec<String>) -> Result<()> {
     use std::sync::Arc;
     let quick = args.iter().any(|a| a == "--quick");
+    let bowser = args.iter().any(|a| a == "--bowser");
     let serial = args.iter().any(|a| a == "--serial");
     let clif = args.iter().find_map(|a| a.strip_prefix("--clif=")).map(std::path::PathBuf::from);
     let store = Arc::new(store::Memory::default());
     let new_engine = |index: usize| -> Result<wasmtime::Engine> {
         let mut config = ferroscript::runtime_config();
         config.parallel_compilation(!serial);
+        if bowser {
+            config.consume_fuel(true).epoch_interruption(true)
+                .compiler_inlining(wasmtime::Inlining::No)
+                .gc_heap_initial_size(1024 * 1024)
+                .async_stack_size(8 * 1024 * 1024)
+                .max_wasm_stack(4 * 1024 * 1024);
+        }
         config.enable_incremental_compilation(store.clone()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         if let Some(clif) = &clif {
             let directory = clif.join(index.to_string());
@@ -707,5 +720,76 @@ fn sections(old: &str, new: &str) -> Result<()> {
     }
     println!("types, functions, globals, elements, data, tags: {ca:?} -> {cb:?}");
     println!("custom sections: {na:?} -> {nb:?}");
+    Ok(())
+}
+
+/// Fast, streaming comparison for release matrices: actual function bytes and
+/// the same bytes with relocatable calls to defined functions abstracted. The
+/// function type is included; module indices other than calls stay exact.
+fn reuse(old: &str, new: &str) -> Result<()> {
+    use std::hash::{Hash, Hasher};
+    fn read(path: &str) -> Result<Vec<([u64; 2], usize)>> {
+        use wasmparser::{Operator, Parser, Payload, TypeRef};
+        let wasm = std::fs::read(path)?;
+        let mut imports = 0;
+        let mut signatures = Vec::new();
+        let mut types = Vec::new();
+        let mut out = Vec::new();
+        for payload in Parser::new(0).parse_all(&wasm) {
+            match payload? {
+                Payload::ImportSection(reader) => {
+                    for import in reader.into_imports() {
+                        if matches!(import?.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) { imports += 1; }
+                    }
+                }
+                Payload::TypeSection(reader) => {
+                    for group in reader {
+                        for ty in group?.into_types() { types.push(format!("{ty:?}")); }
+                    }
+                }
+                Payload::FunctionSection(reader) => {
+                    for ty in reader { signatures.push(ty?); }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let raw_range = body.range();
+                    let range = raw_range.start as usize..raw_range.end as usize;
+                    let mut exact = std::collections::hash_map::DefaultHasher::new();
+                    let mut calls = std::collections::hash_map::DefaultHasher::new();
+                    let signature = &types[signatures[out.len()] as usize];
+                    signature.hash(&mut exact); signature.hash(&mut calls);
+                    exact.write(&wasm[range.clone()]);
+                    let mut reader = body.get_operators_reader()?;
+                    calls.write(&wasm[range.start..reader.original_position() as usize]);
+                    while !reader.eof() {
+                        let start = reader.original_position() as usize;
+                        let op = reader.read()?;
+                        match op {
+                            Operator::Call { function_index } if function_index >= imports => calls.write_u8(1),
+                            Operator::ReturnCall { function_index } if function_index >= imports => calls.write_u8(2),
+                            _ => { calls.write_u8(0); wasm[start..reader.original_position() as usize].hash(&mut calls); },
+                        }
+                    }
+                    out.push(([exact.finish(), calls.finish()], range.len()));
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+    let old = read(old)?;
+    let new = read(new)?;
+    let bytes: usize = new.iter().map(|(_, n)| n).sum();
+    println!("level\tfunctions\tfunction%\tbody bytes%");
+    for (level, label) in ["exact", "defined calls"].iter().enumerate() {
+        let mut available = HashMap::<u64, usize>::new();
+        for (keys, _) in &old { *available.entry(keys[level]).or_default() += 1; }
+        let (mut count, mut matched) = (0, 0);
+        for (keys, size) in &new {
+            if let Some(left) = available.get_mut(&keys[level]).filter(|left| **left > 0) {
+                *left -= 1; count += 1; matched += size;
+            }
+        }
+        println!("{label}\t{count}\t{:.2}\t{:.2}", 100. * count as f64 / new.len().max(1) as f64, 100. * matched as f64 / bytes.max(1) as f64);
+    }
     Ok(())
 }
