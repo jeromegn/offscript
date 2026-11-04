@@ -1485,6 +1485,11 @@ impl Pass<'_> {
         }
         ensure!(stack.is_empty(), "implicit result");
         self.end = reachable.then_some(assigned);
+        // Analysis rounds read only the facts they gather; their output is
+        // dropped (`Context::analyze`), so do not assemble it.
+        if !self.rewrite {
+            return Ok(Vec::new());
+        }
         Ok(groups.into_iter().flatten().collect())
     }
 }
