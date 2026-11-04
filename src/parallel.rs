@@ -88,6 +88,9 @@ mod tests {
             )]);
             original.add_function(function);
         }
+        let mut dollar = original.get_function("f511").unwrap().clone();
+        dollar.name = "$dollar".into();
+        original.add_function(dollar);
         // A cloned module deliberately shares the input trees. Workers must
         // detach them and must never mutate this still-live owner.
         let before = original.to_string();
@@ -100,7 +103,8 @@ mod tests {
                 }
             })
             .collect();
-        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let mut names: Vec<_> = names.iter().map(String::as_str).collect();
+        names[511] = "$$dollar";
         let work = |module: &mut WatModule, name: &str| {
             let (params, results) = tarnik_ast::cursor::stack_effect(module, &W::call("$f0"));
             assert_eq!((params, results), (1, 1));
@@ -124,6 +128,17 @@ mod tests {
             assert_eq!(result, expected);
             assert_eq!(parallel.to_string(), serial.to_string());
         }
+        let mut local = original.clone();
+        let result = super::with_threads(4, || super::local_functions(&mut local, &names, |module, name| {
+            assert_eq!(module.all_functions().len(), 1);
+            assert!(module.types.is_empty());
+            let own = module.get_function_mut(name).unwrap();
+            let next = own.add_local("$tmp", T::I32);
+            own.body.borrow_mut().push(W::I32Const(7));
+            (name.to_owned(), next)
+        }));
+        assert_eq!(result, expected);
+        assert_eq!(local.to_string(), serial.to_string());
         // The shared owner is unchanged after every worker pass.
         let snapshot = original.to_string();
         assert_eq!(snapshot, before);
@@ -263,31 +278,58 @@ pub(crate) fn functions<U: Send>(
     names: &[&str],
     work: impl Fn(&mut tarnik_ast::WatModule, &str) -> U + Sync,
 ) -> Vec<U> {
+    functions_mode::<true, U>(module, names, work)
+}
+
+/// A pass that inspects only its selected function needs neither other
+/// signatures nor types. Reuse one slot per worker instead of cloning the
+/// whole module interface. Cursor traversal/replacement is supported; operand
+/// type/arity queries about other functions are intentionally unavailable.
+pub(crate) fn local_functions<U: Send>(
+    module: &mut tarnik_ast::WatModule,
+    names: &[&str],
+    work: impl Fn(&mut tarnik_ast::WatModule, &str) -> U + Sync,
+) -> Vec<U> {
+    functions_mode::<false, U>(module, names, work)
+}
+
+fn functions_mode<const SIGNATURES: bool, U: Send>(
+    module: &mut tarnik_ast::WatModule,
+    names: &[&str],
+    work: impl Fn(&mut tarnik_ast::WatModule, &str) -> U + Sync,
+) -> Vec<U> {
     use tarnik_ast::{WatFunction, WatModule, owned::ExclusiveFunction};
     if !eligible(names.len()) || module.all_functions().len() < 4096 {
         return names.iter().map(|name| work(module, name)).collect();
     }
     // Duplicate names can alias the same body; retain the ordinary path.
-    let unique: std::collections::HashSet<_> = names.iter()
+    let keys: Vec<_> = names.iter()
         .map(|name| module.get_function_key(name).expect("worker function"))
         .collect();
+    let unique: std::collections::HashSet<_> = keys.iter().copied().collect();
     if unique.len() != names.len() {
         return names.iter().map(|name| work(module, name)).collect();
     }
-    let signatures: Vec<_> = module
+    let signatures: Vec<_> = if SIGNATURES { module
         .all_functions()
         .into_iter()
-        .filter(|f| std::ptr::eq(*f, module.get_function(&f.name).unwrap()))
+        .filter(|f| {
+            let visible = if f.name.starts_with('$') {
+                module.get_function(&format!("${}", f.name))
+            } else { module.get_function(&f.name) };
+            visible.is_some_and(|visible| std::ptr::eq(*f, visible))
+        })
         .map(|f| (f.name.clone(), f.params.clone(), f.results.clone()))
-        .collect();
-    let types = module.types.clone();
+        .collect() } else { Vec::new() };
+    let types = if SIGNATURES { module.types.clone() } else { Vec::new() };
     let jobs = crate::timings::time("detach function trees", || {
         names
-            .iter()
-            .map(|name| {
+            .iter().zip(keys)
+            .map(|(name, key)| {
                 (
+                    key,
                     (*name).to_owned(),
-                    ExclusiveFunction::take(module.get_function_mut(name).unwrap()),
+                    ExclusiveFunction::take(module.get_function_by_key_unchecked_mut(key)),
                 )
             })
             .collect()
@@ -304,14 +346,22 @@ pub(crate) fn functions<U: Send>(
                     function.results = results.clone();
                     view.add_function(function);
                 }
-                view
+                (view, None::<tarnik_ast::FunctionKey>)
             },
-            |view, (name, job)| {
-                view.get_function_mut(&name)
-                    .unwrap()
-                    .replace(job.into_function());
+            |(view, current), (key, name, job)| {
+                if SIGNATURES {
+                    view.get_function_mut(&name).unwrap().replace(job.into_function());
+                } else if let Some(current) = *current {
+                    // get_function's one-slot scan handles the in-place name
+                    // change, including names which themselves begin with `$`.
+                    // Keep the index bounded instead of growing it per job.
+                    view.get_function_by_key_unchecked_mut(current).replace(job.into_function());
+                } else {
+                    *current = Some(view.add_function(job.into_function()));
+                }
                 let result = work(view, &name);
                 (
+                    key,
                     ExclusiveFunction::take(view.get_function_mut(&name).unwrap()),
                     result,
                 )
@@ -322,12 +372,8 @@ pub(crate) fn functions<U: Send>(
     crate::timings::time("restore function trees", || {
         results
             .into_iter()
-            .map(|(function, result)| {
-                let name = function.name().to_owned();
-                module
-                    .get_function_mut(&name)
-                    .unwrap()
-                    .replace(function.into_function());
+            .map(|(key, function, result)| {
+                module.get_function_by_key_unchecked_mut(key).replace(function.into_function());
                 result
             })
             .collect()

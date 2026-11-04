@@ -286,7 +286,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     );
     let mut stats = Stats::default();
     let names: Vec<_> = entries.iter().map(String::as_str).collect();
-    let candidates = crate::parallel::functions(module, &names, |module, name| -> Result<_> {
+    let candidates = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an
@@ -395,7 +395,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     let proofs: std::collections::BTreeMap<_, _> = scalar_proofs.into_iter()
         .map(|(name, parameter, count, used)| (name, (parameter, count, used))).collect();
     let names: Vec<_> = proofs.keys().map(String::as_str).collect();
-    for result in crate::parallel::functions(module, &names, |module, name| -> Result<()> {
+    for result in crate::parallel::local_functions(module, &names, |module, name| -> Result<()> {
         let (parameter, read_count, used) = &proofs[name];
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
