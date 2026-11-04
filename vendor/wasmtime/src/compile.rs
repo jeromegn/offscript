@@ -113,6 +113,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         }
     }
     prepare_translation(engine, compiler, &mut translation, &mut types);
+    translation.pretranslation_inlining = !quick && tunables.inlining != Inlining::No;
     let functions = mem::take(&mut translation.function_body_inputs);
 
     let compile_inputs = CompileInputs::for_module(
@@ -120,6 +121,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         &translation,
         functions,
         engine.config().host_entries_for_exports_only,
+        quick || tunables.inlining == Inlining::No,
     );
     let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types)?;
     let PreLinkOutput {
@@ -349,6 +351,7 @@ impl<'a> CompileInputs<'a> {
         translation: &'a ModuleTranslation<'a>,
         functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
         host_entries_for_exports_only: bool,
+        pretranslation_cache: bool,
     ) -> Self {
         let mut ret = CompileInputs { inputs: vec![] };
 
@@ -357,6 +360,7 @@ impl<'a> CompileInputs<'a> {
             types,
             [(module_index, translation, functions)],
             host_entries_for_exports_only,
+            pretranslation_cache,
         );
 
         ret
@@ -381,7 +385,7 @@ impl<'a> CompileInputs<'a> {
 
         let mut ret = CompileInputs { inputs: vec![] };
 
-        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false);
+        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false, false);
         let tunables = engine.tunables();
 
         for i in component
@@ -526,6 +530,7 @@ impl<'a> CompileInputs<'a> {
             ),
         >,
         host_entries_for_exports_only: bool,
+        pretranslation_cache: bool,
     ) {
         for (module, translation, functions) in translations {
             // Ferroscript: see `Config::ferroscript_host_entries_for_exports_only`.
@@ -567,8 +572,11 @@ impl<'a> CompileInputs<'a> {
                     let offset = data.original_position();
                     let start_srcloc = FilePos::new(u32::try_from(offset).unwrap());
                     let validator = Some(copy_validator(&func_body_data.validator));
-                    let function = compiler
-                        .compile_function(translation, key, func_body_data, types, &symbol)
+                    let function = if pretranslation_cache {
+                        compiler.compile_function_no_inlining(translation, key, func_body_data, types, &symbol)
+                    } else {
+                        compiler.compile_function(translation, key, func_body_data, types, &symbol)
+                    }
                         .with_context(|| format!("failed to compile: {symbol}"))?;
 
                     Ok(CompileOutput {
@@ -735,6 +743,37 @@ the use case.
         Ok(UnlinkedCompileOutputs { outputs })
     }
 
+    fn prepare_inlining_output(
+        output: &mut CompileOutput<'a>,
+        inlining_compiler: &dyn InliningCompiler, tunables: &wasmtime_environ::Tunables,
+    ) -> Result<Option<(IndexSet<FuncKey>, bool)>, Error> {
+        let mut calls = None;
+        let size = is_inlining_function(output.key)
+            .then(|| inlining_compiler.size(&output.function))
+            .filter(|&size| size > INLINING_CALLEE_CEILING);
+        if let Some(size) = size {
+            let finish = size > tunables.inlining_sum_size_threshold;
+            if finish || output.validator.is_some() {
+                let mut keys = IndexSet::default();
+                inlining_compiler.calls(&output.function, &mut keys)?;
+                calls = Some((keys, finish));
+            }
+            if finish {
+                inlining_compiler.finish_compiling(
+                    &mut output.function,
+                    output.func_body.take(),
+                    &output.symbol,
+                )?;
+            } else if calls.is_some() {
+                output.function = CompiledFunctionBody {
+                    code: Box::new(Dropped),
+                    needs_gc_heap: output.function.needs_gc_heap,
+                };
+            }
+        }
+        Ok(calls)
+    }
+
     fn compile_with_inlining(
         self,
         engine: &Engine,
@@ -770,35 +809,50 @@ the use case.
         let (outputs, early): (Vec<_>, Vec<_>) = engine
             .run_maybe_parallel(self.inputs, |f| {
                 let mut output = f(compiler)?;
-                let mut calls = None;
-                let size = is_inlining_function(output.key)
-                    .then(|| inlining_compiler.size(&output.function))
-                    .filter(|&size| size > INLINING_CALLEE_CEILING);
-                if let Some(size) = size {
-                    let finish = size > tunables.inlining_sum_size_threshold;
-                    if finish || output.validator.is_some() {
-                        let mut keys = IndexSet::default();
-                        inlining_compiler.calls(&output.function, &mut keys)?;
-                        calls = Some((keys, finish));
-                    }
-                    if finish {
-                        inlining_compiler.finish_compiling(
-                            &mut output.function,
-                            output.func_body.take(),
-                            &output.symbol,
-                        )?;
-                    } else if calls.is_some() {
-                        output.function = CompiledFunctionBody {
-                            code: Box::new(Dropped),
-                            needs_gc_heap: output.function.needs_gc_heap,
-                        };
-                    }
-                }
+                let pretranslated = inlining_compiler.is_pretranslated(&output.function);
+                let calls = if pretranslated { None } else {
+                    Self::prepare_inlining_output(&mut output, inlining_compiler, tunables)?
+                };
                 compiler.release_caches();
-                crate::error::Ok((Some(output), calls))
+                crate::error::Ok((Some(output), (calls, pretranslated)))
             })?
             .into_iter()
             .unzip();
+        // Exact-module native hits are useful only as a complete set. On any
+        // miss, reconstruct cached functions before building the call graph.
+        // This keeps inlineable CLIF out of the persistent store and preserves
+        // the bounded early-finish policy on cold and partially evicted caches.
+        let complete = outputs.iter().zip(&early)
+            .filter(|(output, _)| is_inlining_function(output.as_ref().unwrap().key))
+            .all(|(_, (_, cached))| *cached)
+            && early.iter().any(|(_, cached)| *cached);
+        if complete {
+            return engine.run_maybe_parallel(outputs, |output| {
+                let mut output = output.unwrap();
+                inlining_compiler.finish_compiling(&mut output.function, output.func_body.take(), &output.symbol)?;
+                compiler.release_caches();
+                Ok(output)
+            });
+        }
+        let (outputs, early): (Vec<_>, Vec<_>) = if early.iter().any(|(_, cached)| *cached) {
+        let mut staged: Vec<_> = outputs.into_iter().zip(early).collect();
+        engine.run_maybe_parallel_mut(&mut staged, |(output, (early, cached))| {
+            if *cached {
+                let output = output.as_mut().unwrap();
+                output.function = compiler.retranslate_function(
+                    output.translation.unwrap(), output.key,
+                    FunctionBodyData { body: output.func_body.clone().unwrap(), validator: output.validator.take().unwrap() },
+                    types, &output.symbol,
+                )?;
+                *early = Self::prepare_inlining_output(output, inlining_compiler, tunables)?;
+                compiler.release_caches();
+            }
+            crate::error::Ok(())
+        })?;
+        staged.into_iter().map(|(output, (early, _))| (output, early)).unzip()
+        } else {
+            (outputs, early.into_iter().map(|(early, _)| early).collect())
+        };
         // Our list of unlinked outputs.
         let mut outputs = PrimaryMap::<OutputIndex, Option<CompileOutput<'_>>>::from(outputs);
         let early = PrimaryMap::<OutputIndex, Option<(IndexSet<FuncKey>, bool)>>::from(early);

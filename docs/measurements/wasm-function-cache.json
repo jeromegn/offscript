@@ -1,0 +1,2665 @@
+{
+  "base": "7ef9b3a1",
+  "candidate_core": "e5ef36c7",
+  "cpu": "AMD Ryzen 9 7950X",
+  "cpus": "16,17",
+  "threads": 1,
+  "clock": "worker thread CPU nanoseconds on 64-bit Linux",
+  "store": "unbounded in-memory CacheStore, process lifetime, two input modules only",
+  "units": "MB = 1,000,000 serialized key/value bytes (rounded by probe); CPU ms = process CPU",
+  "runs": {
+    "quick:identical": {
+      "base": {
+        "instructions": 33533092797,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 2874,
+            "hit_percent": 12.8,
+            "writes": 19562,
+            "written_mb": 79.6,
+            "wall_ms": 14444.0,
+            "cpu_ms": 14383.0,
+            "store_mb": 79.6,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 22436,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 4121.0,
+            "cpu_ms": 4103.0,
+            "store_mb": 79.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 6215764403,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 5132,
+            "hit_percent": 11.5,
+            "writes": 39645,
+            "written_mb": 81.6,
+            "wall_ms": 13225.0,
+            "cpu_ms": 12964.0,
+            "store_mb": 81.6,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 44777,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 918.0,
+            "cpu_ms": 878.0,
+            "store_mb": 81.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 6246868324,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 5132,
+            "hit_percent": 11.5,
+            "writes": 39645,
+            "written_mb": 81.6,
+            "wall_ms": 10978.0,
+            "cpu_ms": 10927.0,
+            "store_mb": 81.6,
+            "phases": {
+              "PRE_LOOKUPS": 22341,
+              "PRE_HITS": 2258,
+              "PRE_SKIPPED": 2258,
+              "PRE_KEY_NS": 158013073,
+              "PRE_LOOKUP_NS": 17869242,
+              "PRE_DECODE_NS": 9194505,
+              "MATERIALIZE_NS": 75495658,
+              "VALIDATE_NS": 4346520,
+              "TRANSLATE_NS": 2328923659,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 20178,
+              "CLIF_HITS": 616,
+              "CLIF_KEY_NS": 455405606,
+              "CLIF_LOOKUP_NS": 14784681,
+              "CLIF_REST_NS": 7387169771,
+              "CLIF_STORE_NS": 29061205,
+              "PRE_STORE_NS": 29079997,
+              "LINK_NS": 150499984
+            }
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 44777,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 849.0,
+            "cpu_ms": 845.0,
+            "store_mb": 81.6,
+            "phases": {
+              "PRE_LOOKUPS": 22341,
+              "PRE_HITS": 22341,
+              "PRE_SKIPPED": 22341,
+              "PRE_KEY_NS": 122624624,
+              "PRE_LOOKUP_NS": 54040198,
+              "PRE_DECODE_NS": 153818351,
+              "MATERIALIZE_NS": 34365504,
+              "VALIDATE_NS": 80977680,
+              "TRANSLATE_NS": 29864242,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 95,
+              "CLIF_HITS": 95,
+              "CLIF_KEY_NS": 10144186,
+              "CLIF_LOOKUP_NS": 212009,
+              "CLIF_REST_NS": 2088673,
+              "CLIF_STORE_NS": 0,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 122455485
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 33491600102,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 2874,
+            "hit_percent": 12.8,
+            "writes": 19562,
+            "written_mb": 79.6,
+            "wall_ms": 10973.0,
+            "cpu_ms": 10920.0,
+            "store_mb": 79.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 76862614,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2458730673,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22436,
+              "CLIF_HITS": 2874,
+              "CLIF_KEY_NS": 465516757,
+              "CLIF_LOOKUP_NS": 17317938,
+              "CLIF_REST_NS": 7512886728,
+              "CLIF_STORE_NS": 28801407,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 139165355
+            }
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 22436,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 3124.0,
+            "cpu_ms": 3107.0,
+            "store_mb": 79.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 80539024,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2055015216,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22436,
+              "CLIF_HITS": 22436,
+              "CLIF_KEY_NS": 435065208,
+              "CLIF_LOOKUP_NS": 54861287,
+              "CLIF_REST_NS": 160825609,
+              "CLIF_STORE_NS": 0,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 126030786
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "quick:57bae81f-0229cd64": {
+      "base": {
+        "instructions": 107550570440,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 22378,
+            "hits": 2890,
+            "hit_percent": 12.9,
+            "writes": 19488,
+            "written_mb": 78.4,
+            "wall_ms": 14346.0,
+            "cpu_ms": 14276.0,
+            "store_mb": 78.4,
+            "phases": null
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 22535,
+            "hits": 6205,
+            "hit_percent": 27.5,
+            "writes": 16330,
+            "written_mb": 76.9,
+            "wall_ms": 14578.0,
+            "cpu_ms": 14515.0,
+            "store_mb": 155.4,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 108133566648,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 44662,
+            "hits": 5137,
+            "hit_percent": 11.5,
+            "writes": 39525,
+            "written_mb": 80.4,
+            "wall_ms": 14522.0,
+            "cpu_ms": 13652.0,
+            "store_mb": 80.4,
+            "phases": null
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 44976,
+            "hits": 8830,
+            "hit_percent": 19.6,
+            "writes": 36146,
+            "written_mb": 78.9,
+            "wall_ms": 14751.0,
+            "cpu_ms": 14279.0,
+            "store_mb": 159.4,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 108171396824,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 44662,
+            "hits": 5137,
+            "hit_percent": 11.5,
+            "writes": 39525,
+            "written_mb": 80.4,
+            "wall_ms": 11183.0,
+            "cpu_ms": 11123.0,
+            "store_mb": 80.4,
+            "phases": {
+              "PRE_LOOKUPS": 22284,
+              "PRE_HITS": 2247,
+              "PRE_SKIPPED": 2247,
+              "PRE_KEY_NS": 165335270,
+              "PRE_LOOKUP_NS": 18193512,
+              "PRE_DECODE_NS": 9239526,
+              "MATERIALIZE_NS": 76903563,
+              "VALIDATE_NS": 4445100,
+              "TRANSLATE_NS": 2402773280,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 20131,
+              "CLIF_HITS": 643,
+              "CLIF_KEY_NS": 461782271,
+              "CLIF_LOOKUP_NS": 14732841,
+              "CLIF_REST_NS": 7456333321,
+              "CLIF_STORE_NS": 30155611,
+              "PRE_STORE_NS": 31443035,
+              "LINK_NS": 175451387
+            }
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 44976,
+            "hits": 8830,
+            "hit_percent": 19.6,
+            "writes": 36146,
+            "written_mb": 78.9,
+            "wall_ms": 11747.0,
+            "cpu_ms": 11590.0,
+            "store_mb": 159.4,
+            "phases": {
+              "PRE_LOOKUPS": 22441,
+              "PRE_HITS": 2625,
+              "PRE_SKIPPED": 2625,
+              "PRE_KEY_NS": 163957818,
+              "PRE_LOOKUP_NS": 19370391,
+              "PRE_DECODE_NS": 10746510,
+              "MATERIALIZE_NS": 86678587,
+              "VALIDATE_NS": 5220839,
+              "TRANSLATE_NS": 2539699297,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 19910,
+              "CLIF_HITS": 3580,
+              "CLIF_KEY_NS": 471289973,
+              "CLIF_LOOKUP_NS": 17847347,
+              "CLIF_REST_NS": 7786918933,
+              "CLIF_STORE_NS": 21595031,
+              "PRE_STORE_NS": 37644319,
+              "LINK_NS": 137123037
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 107518883330,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 22378,
+            "hits": 2890,
+            "hit_percent": 12.9,
+            "writes": 19488,
+            "written_mb": 78.4,
+            "wall_ms": 11002.0,
+            "cpu_ms": 10947.0,
+            "store_mb": 78.4,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 77015568,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2435936594,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22378,
+              "CLIF_HITS": 2890,
+              "CLIF_KEY_NS": 466763969,
+              "CLIF_LOOKUP_NS": 17574529,
+              "CLIF_REST_NS": 7501894384,
+              "CLIF_STORE_NS": 28908028,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 190413899
+            }
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 22535,
+            "hits": 6205,
+            "hit_percent": 27.5,
+            "writes": 16330,
+            "written_mb": 76.9,
+            "wall_ms": 13912.0,
+            "cpu_ms": 13702.0,
+            "store_mb": 155.4,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 106672104,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3063024781,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22535,
+              "CLIF_HITS": 6205,
+              "CLIF_KEY_NS": 528269940,
+              "CLIF_LOOKUP_NS": 25117518,
+              "CLIF_REST_NS": 9239469090,
+              "CLIF_STORE_NS": 30901229,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 402347391
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "quick:0229cd64-cbcfbf2f": {
+      "base": {
+        "instructions": 103819776072,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 22059,
+            "hits": 2840,
+            "hit_percent": 12.9,
+            "writes": 19219,
+            "written_mb": 78.3,
+            "wall_ms": 14090.0,
+            "cpu_ms": 14028.0,
+            "store_mb": 78.3,
+            "phases": null
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 22207,
+            "hits": 8924,
+            "hit_percent": 40.2,
+            "writes": 13283,
+            "written_mb": 73.5,
+            "wall_ms": 13695.0,
+            "cpu_ms": 13625.0,
+            "store_mb": 151.8,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 103252384622,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 44025,
+            "hits": 5071,
+            "hit_percent": 11.5,
+            "writes": 38954,
+            "written_mb": 80.3,
+            "wall_ms": 11133.0,
+            "cpu_ms": 11069.0,
+            "store_mb": 80.3,
+            "phases": null
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 44320,
+            "hits": 14371,
+            "hit_percent": 32.4,
+            "writes": 29949,
+            "written_mb": 75.2,
+            "wall_ms": 11156.0,
+            "cpu_ms": 11082.0,
+            "store_mb": 155.4,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 103290052097,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 44025,
+            "hits": 5071,
+            "hit_percent": 11.5,
+            "writes": 38954,
+            "written_mb": 80.3,
+            "wall_ms": 12799.0,
+            "cpu_ms": 12722.0,
+            "store_mb": 80.3,
+            "phases": {
+              "PRE_LOOKUPS": 21966,
+              "PRE_HITS": 2231,
+              "PRE_SKIPPED": 2231,
+              "PRE_KEY_NS": 185548765,
+              "PRE_LOOKUP_NS": 20186029,
+              "PRE_DECODE_NS": 10646109,
+              "MATERIALIZE_NS": 86963328,
+              "VALIDATE_NS": 5005891,
+              "TRANSLATE_NS": 2762924695,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 19828,
+              "CLIF_HITS": 609,
+              "CLIF_KEY_NS": 503814963,
+              "CLIF_LOOKUP_NS": 16585631,
+              "CLIF_REST_NS": 8641410124,
+              "CLIF_STORE_NS": 28238561,
+              "PRE_STORE_NS": 39280425,
+              "LINK_NS": 138093153
+            }
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 44320,
+            "hits": 14371,
+            "hit_percent": 32.4,
+            "writes": 29949,
+            "written_mb": 75.2,
+            "wall_ms": 12962.0,
+            "cpu_ms": 12874.0,
+            "store_mb": 155.4,
+            "phases": {
+              "PRE_LOOKUPS": 22113,
+              "PRE_HITS": 5447,
+              "PRE_SKIPPED": 5447,
+              "PRE_KEY_NS": 179359982,
+              "PRE_LOOKUP_NS": 26770582,
+              "PRE_DECODE_NS": 29618098,
+              "MATERIALIZE_NS": 95426623,
+              "VALIDATE_NS": 16267008,
+              "TRANSLATE_NS": 2776703649,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 16760,
+              "CLIF_HITS": 3477,
+              "CLIF_KEY_NS": 485540507,
+              "CLIF_LOOKUP_NS": 17426282,
+              "CLIF_REST_NS": 8726324561,
+              "CLIF_STORE_NS": 30473730,
+              "PRE_STORE_NS": 27480950,
+              "LINK_NS": 146848045
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 103783625852,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 22059,
+            "hits": 2840,
+            "hit_percent": 12.9,
+            "writes": 19219,
+            "written_mb": 78.3,
+            "wall_ms": 11622.0,
+            "cpu_ms": 11537.0,
+            "store_mb": 78.3,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 80027783,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2572799020,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22059,
+              "CLIF_HITS": 2840,
+              "CLIF_KEY_NS": 489422395,
+              "CLIF_LOOKUP_NS": 17759151,
+              "CLIF_REST_NS": 7966853775,
+              "CLIF_STORE_NS": 29330682,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 134857389
+            }
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 22207,
+            "hits": 8924,
+            "hit_percent": 40.2,
+            "writes": 13283,
+            "written_mb": 73.5,
+            "wall_ms": 11125.0,
+            "cpu_ms": 11036.0,
+            "store_mb": 151.8,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 84969491,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2539298525,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22207,
+              "CLIF_HITS": 8924,
+              "CLIF_KEY_NS": 478766352,
+              "CLIF_LOOKUP_NS": 23656061,
+              "CLIF_REST_NS": 7491809742,
+              "CLIF_STORE_NS": 23076143,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 150780847
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "quick:cbcfbf2f-11a45ffb": {
+      "base": {
+        "instructions": 101802062826,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 22091,
+            "hits": 2848,
+            "hit_percent": 12.9,
+            "writes": 19243,
+            "written_mb": 78.5,
+            "wall_ms": 14048.0,
+            "cpu_ms": 13975.0,
+            "store_mb": 78.5,
+            "phases": null
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 9617,
+            "hit_percent": 42.9,
+            "writes": 12819,
+            "written_mb": 71.2,
+            "wall_ms": 13191.0,
+            "cpu_ms": 13132.0,
+            "store_mb": 149.8,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 102375272954,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 44088,
+            "hits": 5088,
+            "hit_percent": 11.5,
+            "writes": 39000,
+            "written_mb": 80.5,
+            "wall_ms": 13132.0,
+            "cpu_ms": 12961.0,
+            "store_mb": 80.5,
+            "phases": null
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 12046,
+            "hit_percent": 26.9,
+            "writes": 32731,
+            "written_mb": 73.2,
+            "wall_ms": 12886.0,
+            "cpu_ms": 12771.0,
+            "store_mb": 153.8,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 102411341804,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 44088,
+            "hits": 5088,
+            "hit_percent": 11.5,
+            "writes": 39000,
+            "written_mb": 80.5,
+            "wall_ms": 11776.0,
+            "cpu_ms": 11705.0,
+            "store_mb": 80.5,
+            "phases": {
+              "PRE_LOOKUPS": 21997,
+              "PRE_HITS": 2240,
+              "PRE_SKIPPED": 2240,
+              "PRE_KEY_NS": 169560376,
+              "PRE_LOOKUP_NS": 19320961,
+              "PRE_DECODE_NS": 10654039,
+              "MATERIALIZE_NS": 81300623,
+              "VALIDATE_NS": 5090249,
+              "TRANSLATE_NS": 2539201935,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 19851,
+              "CLIF_HITS": 608,
+              "CLIF_KEY_NS": 478066304,
+              "CLIF_LOOKUP_NS": 15506933,
+              "CLIF_REST_NS": 7916399792,
+              "CLIF_STORE_NS": 26419930,
+              "PRE_STORE_NS": 37879660,
+              "LINK_NS": 137310887
+            }
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 12046,
+            "hit_percent": 26.9,
+            "writes": 32731,
+            "written_mb": 73.2,
+            "wall_ms": 11518.0,
+            "cpu_ms": 11444.0,
+            "store_mb": 153.8,
+            "phases": {
+              "PRE_LOOKUPS": 22341,
+              "PRE_HITS": 2429,
+              "PRE_SKIPPED": 2429,
+              "PRE_KEY_NS": 168605752,
+              "PRE_LOOKUP_NS": 19989031,
+              "PRE_DECODE_NS": 10135170,
+              "MATERIALIZE_NS": 92397201,
+              "VALIDATE_NS": 5178501,
+              "TRANSLATE_NS": 2638379446,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 20007,
+              "CLIF_HITS": 7188,
+              "CLIF_KEY_NS": 476572781,
+              "CLIF_LOOKUP_NS": 23189521,
+              "CLIF_REST_NS": 7540117873,
+              "CLIF_STORE_NS": 26144410,
+              "PRE_STORE_NS": 30025233,
+              "LINK_NS": 134978977
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 101763009201,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 22091,
+            "hits": 2848,
+            "hit_percent": 12.9,
+            "writes": 19243,
+            "written_mb": 78.5,
+            "wall_ms": 10203.0,
+            "cpu_ms": 10148.0,
+            "store_mb": 78.5,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 71703411,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2250901254,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22091,
+              "CLIF_HITS": 2848,
+              "CLIF_KEY_NS": 440982113,
+              "CLIF_LOOKUP_NS": 16051680,
+              "CLIF_REST_NS": 6990211317,
+              "CLIF_STORE_NS": 26843335,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 137550680
+            }
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 9617,
+            "hit_percent": 42.9,
+            "writes": 12819,
+            "written_mb": 71.2,
+            "wall_ms": 9690.0,
+            "cpu_ms": 9642.0,
+            "store_mb": 149.8,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 76251748,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2269948066,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22436,
+              "CLIF_HITS": 9617,
+              "CLIF_KEY_NS": 439862817,
+              "CLIF_LOOKUP_NS": 22952488,
+              "CLIF_REST_NS": 6470826991,
+              "CLIF_STORE_NS": 20962489,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 132982331
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "quick:11a45ffb-ef321720": {
+      "base": {
+        "instructions": 99703248988,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 2874,
+            "hit_percent": 12.8,
+            "writes": 19562,
+            "written_mb": 79.6,
+            "wall_ms": 13955.0,
+            "cpu_ms": 13886.0,
+            "store_mb": 79.6,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 22587,
+            "hits": 11366,
+            "hit_percent": 50.3,
+            "writes": 11221,
+            "written_mb": 69.0,
+            "wall_ms": 13097.0,
+            "cpu_ms": 13033.0,
+            "store_mb": 148.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 100262883856,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 5132,
+            "hit_percent": 11.5,
+            "writes": 39645,
+            "written_mb": 81.6,
+            "wall_ms": 15874.0,
+            "cpu_ms": 14691.0,
+            "store_mb": 81.6,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 45079,
+            "hits": 13977,
+            "hit_percent": 31.0,
+            "writes": 31102,
+            "written_mb": 71.0,
+            "wall_ms": 15478.0,
+            "cpu_ms": 13987.0,
+            "store_mb": 152.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 100292742017,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44777,
+            "hits": 5132,
+            "hit_percent": 11.5,
+            "writes": 39645,
+            "written_mb": 81.6,
+            "wall_ms": 10606.0,
+            "cpu_ms": 10556.0,
+            "store_mb": 81.6,
+            "phases": {
+              "PRE_LOOKUPS": 22341,
+              "PRE_HITS": 2258,
+              "PRE_SKIPPED": 2258,
+              "PRE_KEY_NS": 155181655,
+              "PRE_LOOKUP_NS": 17466652,
+              "PRE_DECODE_NS": 8998567,
+              "MATERIALIZE_NS": 73827843,
+              "VALIDATE_NS": 4405729,
+              "TRANSLATE_NS": 2258287264,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 20178,
+              "CLIF_HITS": 616,
+              "CLIF_KEY_NS": 444587463,
+              "CLIF_LOOKUP_NS": 14405530,
+              "CLIF_REST_NS": 7128149549,
+              "CLIF_STORE_NS": 29484783,
+              "PRE_STORE_NS": 29551628,
+              "LINK_NS": 132417979
+            }
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 45079,
+            "hits": 13977,
+            "hit_percent": 31.0,
+            "writes": 31102,
+            "written_mb": 71.0,
+            "wall_ms": 9858.0,
+            "cpu_ms": 9810.0,
+            "store_mb": 152.6,
+            "phases": {
+              "PRE_LOOKUPS": 22492,
+              "PRE_HITS": 2611,
+              "PRE_SKIPPED": 2611,
+              "PRE_KEY_NS": 147091652,
+              "PRE_LOOKUP_NS": 18243281,
+              "PRE_DECODE_NS": 9491745,
+              "MATERIALIZE_NS": 78410073,
+              "VALIDATE_NS": 4719458,
+              "TRANSLATE_NS": 2280001954,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 19976,
+              "CLIF_HITS": 8755,
+              "CLIF_KEY_NS": 433682358,
+              "CLIF_LOOKUP_NS": 21735761,
+              "CLIF_REST_NS": 6342002499,
+              "CLIF_STORE_NS": 14493613,
+              "PRE_STORE_NS": 33825839,
+              "LINK_NS": 140239601
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 99670984091,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22436,
+            "hits": 2874,
+            "hit_percent": 12.8,
+            "writes": 19562,
+            "written_mb": 79.6,
+            "wall_ms": 10385.0,
+            "cpu_ms": 10335.0,
+            "store_mb": 79.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 73430805,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2304693866,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22436,
+              "CLIF_HITS": 2874,
+              "CLIF_KEY_NS": 450737599,
+              "CLIF_LOOKUP_NS": 16768595,
+              "CLIF_REST_NS": 7111036954,
+              "CLIF_STORE_NS": 27444505,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 137325144
+            }
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 22587,
+            "hits": 11366,
+            "hit_percent": 50.3,
+            "writes": 11221,
+            "written_mb": 69.0,
+            "wall_ms": 9550.0,
+            "cpu_ms": 9468.0,
+            "store_mb": 148.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 76530252,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2266760129,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22587,
+              "CLIF_HITS": 11366,
+              "CLIF_KEY_NS": 442349108,
+              "CLIF_LOOKUP_NS": 24632017,
+              "CLIF_REST_NS": 6264814643,
+              "CLIF_STORE_NS": 18475320,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 142289955
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "quick:ef321720-4a1e575f": {
+      "base": {
+        "instructions": 94888067491,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 22449,
+            "hits": 2870,
+            "hit_percent": 12.8,
+            "writes": 19579,
+            "written_mb": 79.6,
+            "wall_ms": 13970.0,
+            "cpu_ms": 13906.0,
+            "store_mb": 79.6,
+            "phases": null
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 22598,
+            "hits": 14086,
+            "hit_percent": 62.3,
+            "writes": 8512,
+            "written_mb": 64.1,
+            "wall_ms": 11659.0,
+            "cpu_ms": 11601.0,
+            "store_mb": 143.7,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 89081787876,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 44803,
+            "hits": 5126,
+            "hit_percent": 11.4,
+            "writes": 39677,
+            "written_mb": 81.6,
+            "wall_ms": 13567.0,
+            "cpu_ms": 13298.0,
+            "store_mb": 81.6,
+            "phases": null
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 45101,
+            "hits": 28074,
+            "hit_percent": 62.2,
+            "writes": 17027,
+            "written_mb": 65.0,
+            "wall_ms": 8612.0,
+            "cpu_ms": 8565.0,
+            "store_mb": 146.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 89113345065,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 44803,
+            "hits": 5126,
+            "hit_percent": 11.4,
+            "writes": 39677,
+            "written_mb": 81.6,
+            "wall_ms": 10525.0,
+            "cpu_ms": 10403.0,
+            "store_mb": 81.6,
+            "phases": {
+              "PRE_LOOKUPS": 22354,
+              "PRE_HITS": 2256,
+              "PRE_SKIPPED": 2256,
+              "PRE_KEY_NS": 154020500,
+              "PRE_LOOKUP_NS": 17434806,
+              "PRE_DECODE_NS": 8814801,
+              "MATERIALIZE_NS": 72608362,
+              "VALIDATE_NS": 4283118,
+              "TRANSLATE_NS": 2233644380,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 20193,
+              "CLIF_HITS": 614,
+              "CLIF_KEY_NS": 438395012,
+              "CLIF_LOOKUP_NS": 13799500,
+              "CLIF_REST_NS": 7026422857,
+              "CLIF_STORE_NS": 28580312,
+              "PRE_STORE_NS": 30463884,
+              "LINK_NS": 124118336
+            }
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 45101,
+            "hits": 28074,
+            "hit_percent": 62.2,
+            "writes": 17027,
+            "written_mb": 65.0,
+            "wall_ms": 8493.0,
+            "cpu_ms": 8378.0,
+            "store_mb": 146.6,
+            "phases": {
+              "PRE_LOOKUPS": 22503,
+              "PRE_HITS": 13988,
+              "PRE_SKIPPED": 13988,
+              "PRE_KEY_NS": 137934009,
+              "PRE_LOOKUP_NS": 35514139,
+              "PRE_DECODE_NS": 60067875,
+              "MATERIALIZE_NS": 63370078,
+              "VALIDATE_NS": 35609664,
+              "TRANSLATE_NS": 1665991069,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 8610,
+              "CLIF_HITS": 98,
+              "CLIF_KEY_NS": 324677937,
+              "CLIF_LOOKUP_NS": 6201556,
+              "CLIF_REST_NS": 5605786736,
+              "CLIF_STORE_NS": 10933192,
+              "PRE_STORE_NS": 12352458,
+              "LINK_NS": 139913485
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 94845218821,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 22449,
+            "hits": 2870,
+            "hit_percent": 12.8,
+            "writes": 19579,
+            "written_mb": 79.6,
+            "wall_ms": 10203.0,
+            "cpu_ms": 10072.0,
+            "store_mb": 79.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 72282071,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2252770263,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22449,
+              "CLIF_HITS": 2870,
+              "CLIF_KEY_NS": 446272042,
+              "CLIF_LOOKUP_NS": 16295193,
+              "CLIF_REST_NS": 6912109156,
+              "CLIF_STORE_NS": 27023373,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 132486093
+            }
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 22598,
+            "hits": 14086,
+            "hit_percent": 62.3,
+            "writes": 8512,
+            "written_mb": 64.1,
+            "wall_ms": 11828.0,
+            "cpu_ms": 11669.0,
+            "store_mb": 143.7,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 98224640,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2841081624,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 22598,
+              "CLIF_HITS": 14086,
+              "CLIF_KEY_NS": 499147785,
+              "CLIF_LOOKUP_NS": 35202299,
+              "CLIF_REST_NS": 7635964489,
+              "CLIF_STORE_NS": 14362998,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 219901476
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "quick:cold:base": {
+      "instructions": 109345120835,
+      "rows": [
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 22436,
+          "hits": 2874,
+          "hit_percent": 12.8,
+          "writes": 19562,
+          "written_mb": 79.6,
+          "wall_ms": 13426.0,
+          "cpu_ms": 13358.0,
+          "store_mb": 79.6,
+          "phases": null
+        },
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 22436,
+          "hits": 22436,
+          "hit_percent": 100.0,
+          "writes": 0,
+          "written_mb": 0.0,
+          "wall_ms": 3991.0,
+          "cpu_ms": 3973.0,
+          "store_mb": 79.6,
+          "phases": null
+        }
+      ],
+      "selected_index": 0
+    },
+    "quick:cold:candidate": {
+      "instructions": 109959064027,
+      "rows": [
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 44777,
+          "hits": 5132,
+          "hit_percent": 11.5,
+          "writes": 39645,
+          "written_mb": 81.6,
+          "wall_ms": 10802.0,
+          "cpu_ms": 10750.0,
+          "store_mb": 81.6,
+          "phases": null
+        },
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 44777,
+          "hits": 44777,
+          "hit_percent": 100.0,
+          "writes": 0,
+          "written_mb": 0.0,
+          "wall_ms": 674.0,
+          "cpu_ms": 671.0,
+          "store_mb": 81.6,
+          "phases": null
+        }
+      ],
+      "selected_index": 0
+    },
+    "full:identical": {
+      "base": {
+        "instructions": 46122866796,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 2259,
+            "hit_percent": 10.1,
+            "writes": 20176,
+            "written_mb": 73.9,
+            "wall_ms": 20972.0,
+            "cpu_ms": 20878.0,
+            "store_mb": 73.9,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 22435,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 6414.0,
+            "cpu_ms": 6381.0,
+            "store_mb": 73.9,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 5106443802,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 50503,
+            "hits": 2259,
+            "hit_percent": 4.5,
+            "writes": 42517,
+            "written_mb": 75.9,
+            "wall_ms": 21242.0,
+            "cpu_ms": 20003.0,
+            "store_mb": 75.9,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44776,
+            "hits": 44776,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 938.0,
+            "cpu_ms": 835.0,
+            "store_mb": 75.9,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 5139315519,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 50503,
+            "hits": 2259,
+            "hit_percent": 4.5,
+            "writes": 42517,
+            "written_mb": 75.9,
+            "wall_ms": 15492.0,
+            "cpu_ms": 15403.0,
+            "store_mb": 75.9,
+            "phases": {
+              "PRE_LOOKUPS": 28068,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 35931694,
+              "PRE_LOOKUP_NS": 17345928,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 84901259,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3037171932,
+              "INLINE_NS": 314701410,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 2259,
+              "CLIF_KEY_NS": 566173357,
+              "CLIF_LOOKUP_NS": 16145181,
+              "CLIF_REST_NS": 10433095625,
+              "CLIF_STORE_NS": 30281186,
+              "PRE_STORE_NS": 39053775,
+              "LINK_NS": 154400498
+            }
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 44776,
+            "hits": 44776,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 736.0,
+            "cpu_ms": 733.0,
+            "store_mb": 75.9,
+            "phases": {
+              "PRE_LOOKUPS": 22341,
+              "PRE_HITS": 22341,
+              "PRE_SKIPPED": 22341,
+              "PRE_KEY_NS": 24002252,
+              "PRE_LOOKUP_NS": 55495941,
+              "PRE_DECODE_NS": 132972918,
+              "MATERIALIZE_NS": 28850091,
+              "VALIDATE_NS": 76874782,
+              "TRANSLATE_NS": 28853979,
+              "INLINE_NS": 0,
+              "CLIF_LOOKUPS": 94,
+              "CLIF_HITS": 94,
+              "CLIF_KEY_NS": 11050296,
+              "CLIF_LOOKUP_NS": 187550,
+              "CLIF_REST_NS": 2098858,
+              "CLIF_STORE_NS": 0,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 111827285
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 46162053594,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 2259,
+            "hit_percent": 10.1,
+            "writes": 20176,
+            "written_mb": 73.9,
+            "wall_ms": 14531.0,
+            "cpu_ms": 14454.0,
+            "store_mb": 73.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 79354587,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2905660813,
+              "INLINE_NS": 291268877,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 2259,
+              "CLIF_KEY_NS": 534648321,
+              "CLIF_LOOKUP_NS": 15552753,
+              "CLIF_REST_NS": 9888566348,
+              "CLIF_STORE_NS": 29781976,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 147260326
+            }
+          },
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 22435,
+            "hit_percent": 100.0,
+            "writes": 0,
+            "written_mb": 0.0,
+            "wall_ms": 4321.0,
+            "cpu_ms": 4298.0,
+            "store_mb": 73.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 69651294,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2803634793,
+              "INLINE_NS": 253750841,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 22435,
+              "CLIF_KEY_NS": 495973227,
+              "CLIF_LOOKUP_NS": 40173067,
+              "CLIF_REST_NS": 147503611,
+              "CLIF_STORE_NS": 0,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 141848148
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "full:57bae81f-0229cd64": {
+      "base": {
+        "instructions": 142594413690,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 22377,
+            "hits": 2256,
+            "hit_percent": 10.1,
+            "writes": 20121,
+            "written_mb": 72.9,
+            "wall_ms": 20584.0,
+            "cpu_ms": 20496.0,
+            "store_mb": 72.9,
+            "phases": null
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 22534,
+            "hits": 5504,
+            "hit_percent": 24.4,
+            "writes": 17030,
+            "written_mb": 71.2,
+            "wall_ms": 20983.0,
+            "cpu_ms": 20885.0,
+            "store_mb": 144.1,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 142793072193,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 50331,
+            "hits": 2256,
+            "hit_percent": 4.5,
+            "writes": 42405,
+            "written_mb": 74.9,
+            "wall_ms": 19994.0,
+            "cpu_ms": 19641.0,
+            "store_mb": 74.9,
+            "phases": null
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 50640,
+            "hits": 5504,
+            "hit_percent": 10.9,
+            "writes": 39471,
+            "written_mb": 73.2,
+            "wall_ms": 17670.0,
+            "cpu_ms": 17355.0,
+            "store_mb": 148.1,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 142837434733,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 50331,
+            "hits": 2256,
+            "hit_percent": 4.5,
+            "writes": 42405,
+            "written_mb": 74.9,
+            "wall_ms": 14670.0,
+            "cpu_ms": 14597.0,
+            "store_mb": 74.9,
+            "phases": {
+              "PRE_LOOKUPS": 27954,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 34202361,
+              "PRE_LOOKUP_NS": 16597819,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 78472842,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2862707097,
+              "INLINE_NS": 296176681,
+              "CLIF_LOOKUPS": 22377,
+              "CLIF_HITS": 2256,
+              "CLIF_KEY_NS": 541969749,
+              "CLIF_LOOKUP_NS": 15484383,
+              "CLIF_REST_NS": 9914072839,
+              "CLIF_STORE_NS": 35059769,
+              "PRE_STORE_NS": 30083121,
+              "LINK_NS": 151184136
+            }
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 50640,
+            "hits": 5504,
+            "hit_percent": 10.9,
+            "writes": 39471,
+            "written_mb": 73.2,
+            "wall_ms": 14909.0,
+            "cpu_ms": 14834.0,
+            "store_mb": 148.1,
+            "phases": {
+              "PRE_LOOKUPS": 28106,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 47694308,
+              "PRE_LOOKUP_NS": 19283444,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 85759276,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3067117904,
+              "INLINE_NS": 313055721,
+              "CLIF_LOOKUPS": 22534,
+              "CLIF_HITS": 5504,
+              "CLIF_KEY_NS": 552246222,
+              "CLIF_LOOKUP_NS": 18883371,
+              "CLIF_REST_NS": 9855527638,
+              "CLIF_STORE_NS": 33502399,
+              "PRE_STORE_NS": 31265547,
+              "LINK_NS": 157194651
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 142626880130,
+        "rows": [
+          {
+            "path": "57bae81f.wasm",
+            "lookups": 22377,
+            "hits": 2256,
+            "hit_percent": 10.1,
+            "writes": 20121,
+            "written_mb": 72.9,
+            "wall_ms": 14623.0,
+            "cpu_ms": 14547.0,
+            "store_mb": 72.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 80509043,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 2909800893,
+              "INLINE_NS": 304904671,
+              "CLIF_LOOKUPS": 22377,
+              "CLIF_HITS": 2256,
+              "CLIF_KEY_NS": 537063335,
+              "CLIF_LOOKUP_NS": 16203210,
+              "CLIF_REST_NS": 9942751797,
+              "CLIF_STORE_NS": 29265652,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 147699788
+            }
+          },
+          {
+            "path": "57bae81f-0229cd64.wasm",
+            "lookups": 22534,
+            "hits": 5504,
+            "hit_percent": 24.4,
+            "writes": 17030,
+            "written_mb": 71.2,
+            "wall_ms": 14482.0,
+            "cpu_ms": 14414.0,
+            "store_mb": 144.1,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 84001353,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3057640381,
+              "INLINE_NS": 301170462,
+              "CLIF_LOOKUPS": 22534,
+              "CLIF_HITS": 5504,
+              "CLIF_KEY_NS": 541691056,
+              "CLIF_LOOKUP_NS": 19632589,
+              "CLIF_REST_NS": 9659002878,
+              "CLIF_STORE_NS": 27016511,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 151630697
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "full:0229cd64-cbcfbf2f": {
+      "base": {
+        "instructions": 136874431111,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 22058,
+            "hits": 2245,
+            "hit_percent": 10.2,
+            "writes": 19813,
+            "written_mb": 72.6,
+            "wall_ms": 20498.0,
+            "cpu_ms": 20408.0,
+            "store_mb": 72.6,
+            "phases": null
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 22206,
+            "hits": 8339,
+            "hit_percent": 37.6,
+            "writes": 13867,
+            "written_mb": 67.5,
+            "wall_ms": 19820.0,
+            "cpu_ms": 19730.0,
+            "store_mb": 140.2,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 137066390583,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 49678,
+            "hits": 2245,
+            "hit_percent": 4.5,
+            "writes": 41779,
+            "written_mb": 74.6,
+            "wall_ms": 16404.0,
+            "cpu_ms": 16305.0,
+            "store_mb": 74.6,
+            "phases": null
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 49996,
+            "hits": 8339,
+            "hit_percent": 16.7,
+            "writes": 35980,
+            "written_mb": 69.5,
+            "wall_ms": 18247.0,
+            "cpu_ms": 17819.0,
+            "store_mb": 144.1,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 137102233548,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 49678,
+            "hits": 2245,
+            "hit_percent": 4.5,
+            "writes": 41779,
+            "written_mb": 74.6,
+            "wall_ms": 16373.0,
+            "cpu_ms": 16237.0,
+            "store_mb": 74.6,
+            "phases": {
+              "PRE_LOOKUPS": 27620,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 35526256,
+              "PRE_LOOKUP_NS": 17066559,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 90423995,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3064439849,
+              "INLINE_NS": 358929762,
+              "CLIF_LOOKUPS": 22058,
+              "CLIF_HITS": 2245,
+              "CLIF_KEY_NS": 578491003,
+              "CLIF_LOOKUP_NS": 17660435,
+              "CLIF_REST_NS": 11076253349,
+              "CLIF_STORE_NS": 30645529,
+              "PRE_STORE_NS": 43565468,
+              "LINK_NS": 196022648
+            }
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 49996,
+            "hits": 8339,
+            "hit_percent": 16.7,
+            "writes": 35980,
+            "written_mb": 69.5,
+            "wall_ms": 16427.0,
+            "cpu_ms": 16329.0,
+            "store_mb": 144.1,
+            "phases": {
+              "PRE_LOOKUPS": 27790,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 56949947,
+              "PRE_LOOKUP_NS": 20778082,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 104126409,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3516635455,
+              "INLINE_NS": 362378570,
+              "CLIF_LOOKUPS": 22206,
+              "CLIF_HITS": 8339,
+              "CLIF_KEY_NS": 587721842,
+              "CLIF_LOOKUP_NS": 25286995,
+              "CLIF_REST_NS": 10592616122,
+              "CLIF_STORE_NS": 33173192,
+              "PRE_STORE_NS": 35515342,
+              "LINK_NS": 225016713
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 136915431831,
+        "rows": [
+          {
+            "path": "0229cd64.wasm",
+            "lookups": 22058,
+            "hits": 2245,
+            "hit_percent": 10.2,
+            "writes": 19813,
+            "written_mb": 72.6,
+            "wall_ms": 16355.0,
+            "cpu_ms": 16166.0,
+            "store_mb": 72.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 87664216,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3383107641,
+              "INLINE_NS": 298472991,
+              "CLIF_LOOKUPS": 22058,
+              "CLIF_HITS": 2245,
+              "CLIF_KEY_NS": 572812231,
+              "CLIF_LOOKUP_NS": 16681169,
+              "CLIF_REST_NS": 10867900798,
+              "CLIF_STORE_NS": 32300869,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 203665244
+            }
+          },
+          {
+            "path": "0229cd64-cbcfbf2f.wasm",
+            "lookups": 22206,
+            "hits": 8339,
+            "hit_percent": 37.6,
+            "writes": 13867,
+            "written_mb": 67.5,
+            "wall_ms": 17660.0,
+            "cpu_ms": 17549.0,
+            "store_mb": 140.2,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 111003814,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3939877128,
+              "INLINE_NS": 371888599,
+              "CLIF_LOOKUPS": 22206,
+              "CLIF_HITS": 8339,
+              "CLIF_KEY_NS": 628892537,
+              "CLIF_LOOKUP_NS": 27350885,
+              "CLIF_REST_NS": 11497401642,
+              "CLIF_STORE_NS": 29415098,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 168807237
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "full:cbcfbf2f-11a45ffb": {
+      "base": {
+        "instructions": 134755140046,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 22090,
+            "hits": 2253,
+            "hit_percent": 10.2,
+            "writes": 19837,
+            "written_mb": 72.9,
+            "wall_ms": 20339.0,
+            "cpu_ms": 20242.0,
+            "store_mb": 72.9,
+            "phases": null
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 8853,
+            "hit_percent": 39.5,
+            "writes": 13582,
+            "written_mb": 65.7,
+            "wall_ms": 19339.0,
+            "cpu_ms": 19246.0,
+            "store_mb": 138.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 134957554372,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 49751,
+            "hits": 2253,
+            "hit_percent": 4.5,
+            "writes": 41834,
+            "written_mb": 74.8,
+            "wall_ms": 19911.0,
+            "cpu_ms": 19744.0,
+            "store_mb": 74.8,
+            "phases": null
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 50503,
+            "hits": 8853,
+            "hit_percent": 17.5,
+            "writes": 35923,
+            "written_mb": 67.7,
+            "wall_ms": 21773.0,
+            "cpu_ms": 20589.0,
+            "store_mb": 142.6,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 134995432891,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 49751,
+            "hits": 2253,
+            "hit_percent": 4.5,
+            "writes": 41834,
+            "written_mb": 74.8,
+            "wall_ms": 19383.0,
+            "cpu_ms": 19155.0,
+            "store_mb": 74.8,
+            "phases": {
+              "PRE_LOOKUPS": 27661,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 43792093,
+              "PRE_LOOKUP_NS": 21871624,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 103843457,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3917757853,
+              "INLINE_NS": 388979700,
+              "CLIF_LOOKUPS": 22090,
+              "CLIF_HITS": 2253,
+              "CLIF_KEY_NS": 642322605,
+              "CLIF_LOOKUP_NS": 19384505,
+              "CLIF_REST_NS": 12842359233,
+              "CLIF_STORE_NS": 37241659,
+              "PRE_STORE_NS": 43497867,
+              "LINK_NS": 227287764
+            }
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 50503,
+            "hits": 8853,
+            "hit_percent": 17.5,
+            "writes": 35923,
+            "written_mb": 67.7,
+            "wall_ms": 20086.0,
+            "cpu_ms": 19016.0,
+            "store_mb": 142.6,
+            "phases": {
+              "PRE_LOOKUPS": 28068,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 68897061,
+              "PRE_LOOKUP_NS": 23588401,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 123788633,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 4223001809,
+              "INLINE_NS": 416687231,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 8853,
+              "CLIF_KEY_NS": 657386015,
+              "CLIF_LOOKUP_NS": 31530656,
+              "CLIF_REST_NS": 12098565190,
+              "CLIF_STORE_NS": 24908654,
+              "PRE_STORE_NS": 57430736,
+              "LINK_NS": 256217489
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 134788156630,
+        "rows": [
+          {
+            "path": "cbcfbf2f.wasm",
+            "lookups": 22090,
+            "hits": 2253,
+            "hit_percent": 10.2,
+            "writes": 19837,
+            "written_mb": 72.9,
+            "wall_ms": 20108.0,
+            "cpu_ms": 19377.0,
+            "store_mb": 72.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 110764036,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3880425371,
+              "INLINE_NS": 395690455,
+              "CLIF_LOOKUPS": 22090,
+              "CLIF_HITS": 2253,
+              "CLIF_KEY_NS": 663179945,
+              "CLIF_LOOKUP_NS": 20355761,
+              "CLIF_REST_NS": 13183022233,
+              "CLIF_STORE_NS": 39088663,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 190425992
+            }
+          },
+          {
+            "path": "cbcfbf2f-11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 8853,
+            "hit_percent": 39.5,
+            "writes": 13582,
+            "written_mb": 65.7,
+            "wall_ms": 20505.0,
+            "cpu_ms": 19745.0,
+            "store_mb": 138.6,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 132941871,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 4525131502,
+              "INLINE_NS": 449969057,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 8853,
+              "CLIF_KEY_NS": 677158560,
+              "CLIF_LOOKUP_NS": 34466662,
+              "CLIF_REST_NS": 12664326590,
+              "CLIF_STORE_NS": 34530669,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 226694400
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "full:11a45ffb-ef321720": {
+      "base": {
+        "instructions": 131115868066,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 2259,
+            "hit_percent": 10.1,
+            "writes": 20176,
+            "written_mb": 73.9,
+            "wall_ms": 20479.0,
+            "cpu_ms": 20384.0,
+            "store_mb": 73.9,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 22586,
+            "hits": 10806,
+            "hit_percent": 47.8,
+            "writes": 11780,
+            "written_mb": 63.3,
+            "wall_ms": 18295.0,
+            "cpu_ms": 18209.0,
+            "store_mb": 137.2,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 131310167969,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 50503,
+            "hits": 2259,
+            "hit_percent": 4.5,
+            "writes": 42517,
+            "written_mb": 75.9,
+            "wall_ms": 23432.0,
+            "cpu_ms": 21687.0,
+            "store_mb": 75.9,
+            "phases": null
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 50810,
+            "hits": 10806,
+            "hit_percent": 21.3,
+            "writes": 34272,
+            "written_mb": 65.3,
+            "wall_ms": 21625.0,
+            "cpu_ms": 20654.0,
+            "store_mb": 141.2,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 131348352705,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 50503,
+            "hits": 2259,
+            "hit_percent": 4.5,
+            "writes": 42517,
+            "written_mb": 75.9,
+            "wall_ms": 17900.0,
+            "cpu_ms": 17615.0,
+            "store_mb": 75.9,
+            "phases": {
+              "PRE_LOOKUPS": 28068,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 41647554,
+              "PRE_LOOKUP_NS": 19809104,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 98346077,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3588585107,
+              "INLINE_NS": 356321095,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 2259,
+              "CLIF_KEY_NS": 604340498,
+              "CLIF_LOOKUP_NS": 18036068,
+              "CLIF_REST_NS": 11850340404,
+              "CLIF_STORE_NS": 32989439,
+              "PRE_STORE_NS": 43014563,
+              "LINK_NS": 166837138
+            }
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 50810,
+            "hits": 10806,
+            "hit_percent": 21.3,
+            "writes": 34272,
+            "written_mb": 65.3,
+            "wall_ms": 17281.0,
+            "cpu_ms": 17147.0,
+            "store_mb": 141.2,
+            "phases": {
+              "PRE_LOOKUPS": 28224,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 62070103,
+              "PRE_LOOKUP_NS": 22349561,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 116633608,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3845602201,
+              "INLINE_NS": 407539699,
+              "CLIF_LOOKUPS": 22586,
+              "CLIF_HITS": 10806,
+              "CLIF_KEY_NS": 633056548,
+              "CLIF_LOOKUP_NS": 32144414,
+              "CLIF_REST_NS": 10864274903,
+              "CLIF_STORE_NS": 20497984,
+              "PRE_STORE_NS": 52679729,
+              "LINK_NS": 217533558
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 131145332869,
+        "rows": [
+          {
+            "path": "11a45ffb.wasm",
+            "lookups": 22435,
+            "hits": 2259,
+            "hit_percent": 10.1,
+            "writes": 20176,
+            "written_mb": 73.9,
+            "wall_ms": 19534.0,
+            "cpu_ms": 19275.0,
+            "store_mb": 73.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 111668943,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3864945923,
+              "INLINE_NS": 406504476,
+              "CLIF_LOOKUPS": 22435,
+              "CLIF_HITS": 2259,
+              "CLIF_KEY_NS": 654005031,
+              "CLIF_LOOKUP_NS": 20297941,
+              "CLIF_REST_NS": 13230772921,
+              "CLIF_STORE_NS": 38034371,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 157237445
+            }
+          },
+          {
+            "path": "11a45ffb-ef321720.wasm",
+            "lookups": 22586,
+            "hits": 10806,
+            "hit_percent": 47.8,
+            "writes": 11780,
+            "written_mb": 63.3,
+            "wall_ms": 16878.0,
+            "cpu_ms": 16726.0,
+            "store_mb": 137.2,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 110625657,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3926464342,
+              "INLINE_NS": 391952052,
+              "CLIF_LOOKUPS": 22586,
+              "CLIF_HITS": 10806,
+              "CLIF_KEY_NS": 633741878,
+              "CLIF_LOOKUP_NS": 32568463,
+              "CLIF_REST_NS": 10663059912,
+              "CLIF_STORE_NS": 27271874,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 193219130
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "full:ef321720-4a1e575f": {
+      "base": {
+        "instructions": 123221818430,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 22448,
+            "hits": 2261,
+            "hit_percent": 10.1,
+            "writes": 20187,
+            "written_mb": 73.9,
+            "wall_ms": 19626.0,
+            "cpu_ms": 19528.0,
+            "store_mb": 73.9,
+            "phases": null
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 22597,
+            "hits": 13863,
+            "hit_percent": 61.3,
+            "writes": 8734,
+            "written_mb": 58.0,
+            "wall_ms": 16377.0,
+            "cpu_ms": 16265.0,
+            "store_mb": 131.9,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "candidate": {
+        "instructions": 123409067883,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 50534,
+            "hits": 2261,
+            "hit_percent": 4.5,
+            "writes": 42541,
+            "written_mb": 75.9,
+            "wall_ms": 15364.0,
+            "cpu_ms": 15284.0,
+            "store_mb": 75.9,
+            "phases": null
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 50829,
+            "hits": 13863,
+            "hit_percent": 27.3,
+            "writes": 31237,
+            "written_mb": 60.0,
+            "wall_ms": 13447.0,
+            "cpu_ms": 13376.0,
+            "store_mb": 135.9,
+            "phases": null
+          }
+        ],
+        "selected_index": 1
+      },
+      "profile": {
+        "instructions": 123450730319,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 50534,
+            "hits": 2261,
+            "hit_percent": 4.5,
+            "writes": 42541,
+            "written_mb": 75.9,
+            "wall_ms": 19208.0,
+            "cpu_ms": 18977.0,
+            "store_mb": 75.9,
+            "phases": {
+              "PRE_LOOKUPS": 28086,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 44197626,
+              "PRE_LOOKUP_NS": 20735354,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 107032214,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3811289781,
+              "INLINE_NS": 383242026,
+              "CLIF_LOOKUPS": 22448,
+              "CLIF_HITS": 2261,
+              "CLIF_KEY_NS": 645433751,
+              "CLIF_LOOKUP_NS": 19482785,
+              "CLIF_REST_NS": 12782663468,
+              "CLIF_STORE_NS": 40187551,
+              "PRE_STORE_NS": 43184522,
+              "LINK_NS": 207284540
+            }
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 50829,
+            "hits": 13863,
+            "hit_percent": 27.3,
+            "writes": 31237,
+            "written_mb": 60.0,
+            "wall_ms": 17235.0,
+            "cpu_ms": 17000.0,
+            "store_mb": 135.9,
+            "phases": {
+              "PRE_LOOKUPS": 28232,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 69429207,
+              "PRE_LOOKUP_NS": 23264707,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 122148636,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 4147281044,
+              "INLINE_NS": 426429654,
+              "CLIF_LOOKUPS": 22597,
+              "CLIF_HITS": 13863,
+              "CLIF_KEY_NS": 648126469,
+              "CLIF_LOOKUP_NS": 38357985,
+              "CLIF_REST_NS": 10370519167,
+              "CLIF_STORE_NS": 29036079,
+              "PRE_STORE_NS": 39598617,
+              "LINK_NS": 182936846
+            }
+          }
+        ],
+        "selected_index": 1
+      },
+      "control": {
+        "instructions": 123249595438,
+        "rows": [
+          {
+            "path": "ef321720.wasm",
+            "lookups": 22448,
+            "hits": 2261,
+            "hit_percent": 10.1,
+            "writes": 20187,
+            "written_mb": 73.9,
+            "wall_ms": 16866.0,
+            "cpu_ms": 16520.0,
+            "store_mb": 73.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 96679325,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3116538144,
+              "INLINE_NS": 325667360,
+              "CLIF_LOOKUPS": 22448,
+              "CLIF_HITS": 2261,
+              "CLIF_KEY_NS": 588284814,
+              "CLIF_LOOKUP_NS": 18886820,
+              "CLIF_REST_NS": 11262570406,
+              "CLIF_STORE_NS": 35840381,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 255444025
+            }
+          },
+          {
+            "path": "ef321720-4a1e575f.wasm",
+            "lookups": 22597,
+            "hits": 13863,
+            "hit_percent": 61.3,
+            "writes": 8734,
+            "written_mb": 58.0,
+            "wall_ms": 15813.0,
+            "cpu_ms": 15673.0,
+            "store_mb": 131.9,
+            "phases": {
+              "PRE_LOOKUPS": 0,
+              "PRE_HITS": 0,
+              "PRE_SKIPPED": 0,
+              "PRE_KEY_NS": 0,
+              "PRE_LOOKUP_NS": 0,
+              "PRE_DECODE_NS": 0,
+              "MATERIALIZE_NS": 115126439,
+              "VALIDATE_NS": 0,
+              "TRANSLATE_NS": 3852011647,
+              "INLINE_NS": 385549731,
+              "CLIF_LOOKUPS": 22597,
+              "CLIF_HITS": 13863,
+              "CLIF_KEY_NS": 629543650,
+              "CLIF_LOOKUP_NS": 39672545,
+              "CLIF_REST_NS": 9749291019,
+              "CLIF_STORE_NS": 22856386,
+              "PRE_STORE_NS": 0,
+              "LINK_NS": 162774881
+            }
+          }
+        ],
+        "selected_index": 1
+      }
+    },
+    "full:cold:base": {
+      "instructions": 146251640838,
+      "rows": [
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 22435,
+          "hits": 2259,
+          "hit_percent": 10.1,
+          "writes": 20176,
+          "written_mb": 73.9,
+          "wall_ms": 19991.0,
+          "cpu_ms": 19889.0,
+          "store_mb": 73.9,
+          "phases": null
+        },
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 22435,
+          "hits": 22435,
+          "hit_percent": 100.0,
+          "writes": 0,
+          "written_mb": 0.0,
+          "wall_ms": 5803.0,
+          "cpu_ms": 5772.0,
+          "store_mb": 73.9,
+          "phases": null
+        }
+      ],
+      "selected_index": 0
+    },
+    "full:cold:candidate": {
+      "instructions": 146475992807,
+      "rows": [
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 50503,
+          "hits": 2259,
+          "hit_percent": 4.5,
+          "writes": 42517,
+          "written_mb": 75.9,
+          "wall_ms": 19771.0,
+          "cpu_ms": 18697.0,
+          "store_mb": 75.9,
+          "phases": null
+        },
+        {
+          "path": "11a45ffb.wasm",
+          "lookups": 44776,
+          "hits": 44776,
+          "hit_percent": 100.0,
+          "writes": 0,
+          "written_mb": 0.0,
+          "wall_ms": 582.0,
+          "cpu_ms": 580.0,
+          "store_mb": 75.9,
+          "phases": null
+        }
+      ],
+      "selected_index": 0
+    }
+  },
+  "inputs": {
+    "0229cd64-cbcfbf2f.wasm": "e99f18617a6071cd2f7e3733f536fcf3832b8853899a1ac24da4eece70c2f0e7",
+    "0229cd64.wasm": "3c20321749e4b7da3afb66abb1a9c476ab7250749b59fc489bb0c6fbb6be94a2",
+    "11a45ffb-ef321720.wasm": "ed1d4cdb87b2c5d382da7558fa6748756df8484b81fefb1f794d16ea23f9af53",
+    "11a45ffb.wasm": "e533071e978a99cc8d42492b63b8bccdca2096b1b32f0f4d39f24baa69988ac8",
+    "57bae81f-0229cd64.wasm": "5548d4824db8956c009b77a7a5e4883f37058d0c7d50c2ee6e9da3ca8fb2d109",
+    "57bae81f.wasm": "8e7093a56b7598c9ce86d600d3c6d92a93e46e67279cb19fe39f8ccc5c4bfc15",
+    "cbcfbf2f-11a45ffb.wasm": "fc787834b2d927bbfc1298cf4f32f632bc044cdd4c758d1ac1068999df801b73",
+    "cbcfbf2f.wasm": "657e1ab8204f87eeb994604370261c411012230d74a73f667e861664ef04d908",
+    "ef321720-4a1e575f.wasm": "f3f1dd67967b48a4f8578c41f3718523c3dfa75d668148fc39ba9f3ae6b90e13",
+    "ef321720.wasm": "797b54c3d57375d95810c7728e76ab6e3ee0cbb29649c7909049a43983486ae7"
+  },
+  "base_probe_sha256": "afc5df7fe9706fe75e6a150acd9427813604f8e2facd1b635a56c00566544412",
+  "candidate_probe_sha256": "e987fa88d65ef9269237cadbdee38d6785682c9ebbe0d687fb4331b3765d58c5",
+  "measurement_tool_commit": "a0a100b2",
+  "equivalent_original_core_tree": "9b872a25",
+  "base_native_artifact_sha256": "12f669ad9e4d9ae2e66655399a2b9a18c63a8d61c6b5b61b728ef7aeb722e63b",
+  "base_and_candidate_native_artifact_bytes": 55875224,
+  "memory": [
+    {
+      "tier": "full",
+      "build": "base",
+      "peak_rss_kib": 823324,
+      "cpu_s": 19.960576
+    },
+    {
+      "tier": "quick",
+      "build": "base",
+      "peak_rss_kib": 682060,
+      "cpu_s": 13.191811
+    },
+    {
+      "tier": "full",
+      "build": "candidate",
+      "peak_rss_kib": 794156,
+      "cpu_s": 15.42062
+    },
+    {
+      "tier": "quick",
+      "build": "candidate",
+      "peak_rss_kib": 692212,
+      "cpu_s": 11.034484
+    }
+  ],
+  "zoo_gate": [
+    "ok   string-append.scaling                    4.00 ->         4.00 (-0.0%)",
+    "ok   minimal.compile_seconds                  0.28 ->         0.28 (+2.6%)",
+    "ok   minimal.compile_instructions     2,275,494,695.00 -> 2,275,359,076.00 (-0.0%)",
+    "ok   minimal.wasm_bytes                 965,198.00 ->   965,198.00 (+0.0%)",
+    "ok   raytrace.instructions            1,739,644,051.00 -> 1,739,915,890.00 (+0.0%)",
+    "ok   raytrace.score                       3,374.00 ->     3,427.00 (+1.6%)",
+    "ok   raytrace.compile_seconds                 0.32 ->         0.32 (+0.5%)",
+    "ok   raytrace.compile_instructions    2,624,373,228.00 -> 2,624,467,358.00 (+0.0%)",
+    "ok   raytrace.wasm_bytes              1,508,733.00 -> 1,508,733.00 (+0.0%)",
+    "ok   richards.instructions            1,091,381,075.00 -> 1,091,399,016.00 (+0.0%)",
+    "ok   richards.score                       2,155.00 ->     2,100.00 (-2.6%)",
+    "ok   richards.compile_seconds                 0.31 ->         0.31 (+1.1%)",
+    "ok   richards.compile_instructions    2,504,978,194.00 -> 2,504,504,294.00 (-0.0%)",
+    "ok   richards.wasm_bytes              1,480,120.00 -> 1,480,120.00 (+0.0%)",
+    "ok   navier-stokes.instructions       2,270,455,682.00 -> 2,270,797,794.50 (+0.0%)",
+    "ok   navier-stokes.score                  5,092.00 ->     4,952.00 (-2.7%)",
+    "ok   navier-stokes.compile_seconds            0.31 ->         0.31 (-0.2%)",
+    "ok   navier-stokes.compile_instructions 2,549,430,902.00 -> 2,549,025,369.00 (-0.0%)",
+    "ok   navier-stokes.wasm_bytes         1,484,933.00 -> 1,484,933.00 (+0.0%)",
+    "ok   deltablue.instructions           1,377,073,704.50 -> 1,377,095,961.50 (+0.0%)",
+    "ok   deltablue.score                      2,228.00 ->     2,186.00 (-1.9%)",
+    "ok   deltablue.compile_seconds                0.31 ->         0.31 (+1.7%)",
+    "ok   deltablue.compile_instructions   2,576,731,584.00 -> 2,576,802,619.00 (+0.0%)",
+    "ok   deltablue.wasm_bytes             1,498,145.00 -> 1,498,145.00 (+0.0%)",
+    "ok   splay.instructions               1,113,860,939.50 -> 1,113,855,586.00 (-0.0%)",
+    "ok   splay.score                          4,781.00 ->     4,816.00 (+0.7%)",
+    "ok   splay.compile_seconds                    0.30 ->         0.30 (+0.9%)",
+    "ok   splay.compile_instructions       2,411,832,678.00 -> 2,412,324,851.00 (+0.0%)",
+    "ok   splay.wasm_bytes                 1,004,203.00 -> 1,004,203.00 (+0.0%)",
+    "ok   crypto.instructions              1,306,408,250.00 -> 1,306,466,578.50 (+0.0%)",
+    "ok   crypto.score                         2,362.00 ->     2,382.00 (+0.8%)",
+    "ok   crypto.compile_seconds                   0.35 ->         0.35 (+1.2%)",
+    "ok   crypto.compile_instructions      2,923,392,322.00 -> 2,923,462,308.00 (+0.0%)",
+    "ok   crypto.wasm_bytes                1,592,215.00 -> 1,592,215.00 (+0.0%)"
+  ],
+  "merged_validation": {
+    "merge_commit": "c9b372c0",
+    "test262_trunk": "0dccf5f4",
+    "rust_command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "library": {
+      "passed": 294,
+      "failed": 0,
+      "ignored": 15
+    },
+    "javascript": {
+      "scripts": 292,
+      "variants_passed": 584,
+      "failed": 0
+    },
+    "integration": {
+      "benchmark": 4,
+      "buffers": 5,
+      "cli": 6,
+      "modules": 12,
+      "pipeline": 9,
+      "retained": 20
+    },
+    "test262": {
+      "unoptimized": {
+        "passed": 559,
+        "failed": 0,
+        "report": "20261104T144625.128205574Z"
+      },
+      "optimized": {
+        "passed": 559,
+        "failed": 0,
+        "report": "20261104T144635.356820477Z"
+      }
+    },
+    "agent_check": "pass",
+    "candidate_release_bytes": 88887888,
+    "native_matrix_scope": "Cache lane before frontend merge; merged Wasmtime/cache sources unchanged. Final Zoo comparison checks the combined tree.",
+    "perf_command": "python3 scripts/perf-gate.py --ferro target/function-cache/candidate-release/release/ferroscript --reference target/function-cache/base-release/release/ferroscript --cpus 16,17 --repetitions 1 --score-budget 0.05 --identical-score-budget 0.05 --compile-budget 0.15",
+    "perf_exit": 0,
+    "perf_output": [
+      "ok   string-append.scaling                    4.00 ->         4.00 (-0.0%)",
+      "ok   minimal.compile_seconds                  0.37 ->         0.37 (-1.1%)",
+      "ok   minimal.compile_instructions     2,275,798,142.00 -> 2,248,874,189.00 (-1.2%)",
+      "ok   minimal.wasm_bytes                 965,198.00 ->   965,198.00 (+0.0%)",
+      "ok   raytrace.instructions            1,739,672,518.00 -> 1,739,966,409.50 (+0.0%)",
+      "ok   raytrace.score                       3,444.00 ->     3,474.00 (+0.9%)",
+      "ok   raytrace.compile_seconds                 0.40 ->         0.42 (+4.8%)",
+      "ok   raytrace.compile_instructions    2,624,572,805.00 -> 2,588,655,264.00 (-1.4%)",
+      "ok   raytrace.wasm_bytes              1,508,733.00 -> 1,508,733.00 (+0.0%)",
+      "ok   richards.instructions            1,091,423,010.00 -> 1,091,436,744.50 (+0.0%)",
+      "ok   richards.score                       2,072.00 ->     2,063.00 (-0.4%)",
+      "ok   richards.compile_seconds                 0.37 ->         0.36 (-4.1%)",
+      "ok   richards.compile_instructions    2,504,711,119.00 -> 2,469,823,373.00 (-1.4%)",
+      "ok   richards.wasm_bytes              1,480,120.00 -> 1,480,120.00 (+0.0%)",
+      "ok   navier-stokes.instructions       2,270,474,665.50 -> 2,270,827,715.50 (+0.0%)",
+      "ok   navier-stokes.score                  3,692.00 ->     4,638.00 (+25.6%)",
+      "ok   navier-stokes.compile_seconds            0.39 ->         0.37 (-4.5%)",
+      "ok   navier-stokes.compile_instructions 2,549,240,268.00 -> 2,514,792,805.00 (-1.4%)",
+      "ok   navier-stokes.wasm_bytes         1,484,933.00 -> 1,484,933.00 (+0.0%)",
+      "ok   deltablue.instructions           1,377,098,282.50 -> 1,377,128,868.50 (+0.0%)",
+      "ok   deltablue.score                      1,759.00 ->     1,940.00 (+10.3%)",
+      "ok   deltablue.compile_seconds                0.39 ->         0.37 (-5.0%)",
+      "ok   deltablue.compile_instructions   2,577,220,856.00 -> 2,541,393,964.00 (-1.4%)",
+      "ok   deltablue.wasm_bytes             1,498,145.00 -> 1,498,145.00 (+0.0%)",
+      "ok   splay.instructions               1,113,842,329.50 -> 1,113,834,098.00 (-0.0%)",
+      "ok   splay.score                          3,941.00 ->     3,936.00 (-0.1%)",
+      "ok   splay.compile_seconds                    0.37 ->         0.36 (-2.4%)",
+      "ok   splay.compile_instructions       2,412,023,299.00 -> 2,376,569,611.00 (-1.5%)",
+      "ok   splay.wasm_bytes                 1,004,203.00 -> 1,004,203.00 (+0.0%)",
+      "ok   crypto.instructions              1,306,418,486.50 -> 1,306,491,246.50 (+0.0%)",
+      "ok   crypto.score                         1,533.00 ->     1,831.00 (+19.4%)",
+      "ok   crypto.compile_seconds                   0.46 ->         0.44 (-2.5%)",
+      "ok   crypto.compile_instructions      2,923,495,102.00 -> 2,885,256,566.00 (-1.3%)",
+      "ok   crypto.wasm_bytes                1,592,215.00 -> 1,592,215.00 (+0.0%)"
+    ],
+    "four_aggregate_patches": "entire upstream source trees reproduce; restored pre-existing omitted unchanged environ .gitignore"
+  }
+}

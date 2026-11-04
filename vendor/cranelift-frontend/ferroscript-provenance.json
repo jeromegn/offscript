@@ -1,0 +1,41 @@
+{
+  "crate": "cranelift-frontend",
+  "version": "0.137.0",
+  "source": "https://static.crates.io/crates/cranelift-frontend/cranelift-frontend-0.137.0.crate",
+  "archive_sha256": "b929f09b82a270e2aae062945cf86cd9db39c59ad9bead6986ea6b09fcf8a969",
+  "pristine_sha256": {
+    ".cargo_vcs_info.json": "72af418a63e89105bbadd549464b6118f72b22be0ec4e2deb476f1da171e9b98",
+    "Cargo.lock": "c0c5cc1af8c342e1448fdb185c51344ae6fd3c0bef9882e90b140b2291ac6cfc",
+    "Cargo.toml": "348836820014367be642bab9ef30584a61f0982a14834f90bac76f60978557b3",
+    "Cargo.toml.orig": "ce3ede9fecb58b87833ff55b2a75b69121af603bfd2f466b57bc015561fc8180",
+    "LICENSE": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+    "README.md": "dea43e8044284df50f8b8772e9b48ba8b109b45c74111ff73619775d57ad8d67",
+    "src/frontend.rs": "7c4cae4f1260540c31d004f47afda34a4fe4eac3e02a7a7f7c707903d46c1094",
+    "src/frontend/safepoints.rs": "51c675d15eb0308bc5c4a17aae51e8c11795582566fd2d1968a034aab55ad1c2",
+    "src/lib.rs": "df2a970239f2dbf6f7324542dd4fcd84c1b84022827b8bf8e85998b99d7d6346",
+    "src/ssa.rs": "c4e893320077c6f9ab81dfc71bfc1b34217bf98f39f5205031b0c7f14707008d",
+    "src/switch.rs": "6a825d9258db54096afe8b7e3cd678ab3379f51e9f12dea7ae319615b7d810e6",
+    "src/variable.rs": "68ca154dc493ec96e09903e5edf621d2d695b1b41f3737801e33582449b351b1"
+  },
+  "patches": [
+    "Record the existing compile-time and checked non-collecting-call fork described in FERROSCRIPT.md; no frontend source changes in this lane."
+  ],
+  "modified_files": [
+    "src/frontend.rs",
+    "src/frontend/safepoints.rs",
+    "src/lib.rs",
+    "src/switch.rs"
+  ],
+  "added_files": [
+    "FERROSCRIPT.md"
+  ],
+  "removed_files": [],
+  "patch_sha256": "b7db7e3716797ab439855da4e55cea7bf354490c906541ffbed6fee3ce7029eb",
+  "patched_sha256": {
+    "FERROSCRIPT.md": "bd5b23ebb609eb9f51fca64e869598ec6db2e9ff6f7cd644554f8d6d6a515ebf",
+    "src/frontend.rs": "50558121bcf6ddd824f351ded6f7bdd3afb66aae7e83c90bea1e755c48d5d37d",
+    "src/frontend/safepoints.rs": "6d167590324eac9284de4f2eb204783a8302362797417f9be739b9008eab7d24",
+    "src/lib.rs": "592c54d71cc5c4352d71eb05fc13eb7ecf78f79698d2c83b4c9be97d616f3a98",
+    "src/switch.rs": "09cabcaa6fceeb91b09c163ece5cffd8206c1facf09349dc5308172757040c37"
+  }
+}

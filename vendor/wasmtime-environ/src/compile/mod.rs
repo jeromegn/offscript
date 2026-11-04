@@ -261,6 +261,28 @@ pub trait Compiler: Send + Sync {
         symbol: &str,
     ) -> Result<CompiledFunctionBody, CompileError>;
 
+    /// Compile without module-wide inlining. Implementations may reuse native
+    /// code before translation; the default preserves the ordinary path.
+    fn compile_function_no_inlining(
+        &self,
+        translation: &ModuleTranslation<'_>,
+        key: FuncKey,
+        data: FunctionBodyData<'_>,
+        types: &ModuleTypesBuilder,
+        symbol: &str,
+    ) -> Result<CompiledFunctionBody, CompileError> {
+        self.compile_function(translation, key, data, types, symbol)
+    }
+
+    /// Reconstruct ordinary IR after a partial full-tier cache hit. This must
+    /// bypass native lookups so inlining sees every original callee again.
+    fn retranslate_function(
+        &self, translation: &ModuleTranslation<'_>, key: FuncKey,
+        data: FunctionBodyData<'_>, types: &ModuleTypesBuilder, symbol: &str,
+    ) -> Result<CompiledFunctionBody, CompileError> {
+        self.compile_function(translation, key, data, types, symbol)
+    }
+
     /// Compile a trampoline for an array-call host function caller calling the
     /// `index`th Wasm function.
     ///
@@ -446,6 +468,10 @@ pub trait Compiler: Send + Sync {
 
 /// An inlining compiler.
 pub trait InliningCompiler: Sync + Send {
+    /// Whether this body is already native code from a pre-translation lookup.
+    /// Consumers must bypass inlining only when *all* relevant bodies hit.
+    fn is_pretranslated(&self, _func: &CompiledFunctionBody) -> bool { false }
+
     /// Enumerate the function calls that the given `func` makes.
     fn calls(&self, func: &CompiledFunctionBody, calls: &mut IndexSet<FuncKey>) -> Result<()>;
 

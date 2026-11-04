@@ -5,6 +5,7 @@
   "archive_sha256": "34fd44c205ef29cc3c254253dceb916be586887602e0e380361ed022776cfc10",
   "pristine_sha256": {
     ".cargo_vcs_info.json": "63a2c2cfbd2b2e1ea5cd8352742fdbafab51490f842ca46dea7dc8862ac2c11b",
+    ".gitignore": "1405b421de32d7744dd83162e9d640982ece71c6ccbd7ce2dc7df3d0b2c2c47d",
     "Cargo.lock": "4f2be46c3001548a5edb5276f49da2b555fd48bed954f694ab9804ce848b195d",
     "Cargo.toml": "367faede82a645398c0f902f0f1bc8025480df7a3df1aa0179063e0a27df6502",
     "Cargo.toml.orig": "c23eecf9f929e6c1bf94e65a3f88b20d54cf53bbd48ec760b4180a25ec219ec0",
@@ -89,7 +90,9 @@
     "Collector::MarkCompact (Ferroscript's mark-compact collector): the copying collector's object layout and compiled code, one space without a reserve",
     "Collector::Generational; VMCopyingHeapData::card_table (read-only, null except for the generational collector) and the card constants CARD_SHIFT, CARD_SIZE, CARD_TABLE_BYTES",
     "VMCopyingHeapData::card_table_biased (a usize, zero except for the generational collector) replaces card_table",
-    "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)"
+    "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
+    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
+    "Restore the unchanged upstream .gitignore packaging file, omitted before this lane, so the complete upstream source tree reproduces."
   ],
   "modified_files": [
     "src/compile/mod.rs",
@@ -97,11 +100,13 @@
     "src/lib.rs",
     "src/module.rs",
     "src/tunables.rs",
-    "src/vmtypes.rs"
+    "src/vmtypes.rs",
+    "src/compile/module_environ.rs"
   ],
-  "patch_sha256": "07900ff36584708d64999aef3c8c6b1540edcbd5cdc3489b2a4511f8bd2f54df",
+  "patch_sha256": "174d7224db5d9a35a961522dafbb9e58d232797426e391af9817f9abb2b3341e",
   "patched_sha256": {
-    "src/compile/mod.rs": "7eec857570e288241bd27a318dee07f42119e9f53e130d1184b8a4a961a00d70",
+    "src/compile/mod.rs": "dfac6da583e7c6208737197b6801eb0ea5bb6995c4bea4cd43a48fe0b9438695",
+    "src/compile/module_environ.rs": "753fb7a2b3355e1bc133864c649f737981a6536e9cc4f8ae26dd46432c572a7d",
     "src/gc/copying.rs": "ce888d9c8874864726cffc88b4a7e9aca033c3b6472f0fab7bb962adf953ab53",
     "src/lib.rs": "0b1ee3bdfbc32d0e2207066af423733f60c38889f817121653da1ae3e2953672",
     "src/module.rs": "c9a0cd2a74ad90c9571a2ae0fd758dc54c795b72cbddee2a2b1b31f8f53501ec",

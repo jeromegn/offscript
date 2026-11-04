@@ -66,7 +66,8 @@
     "Record changes that were in the vendored tree but not in this patch: src/compilation_progress.rs and its module in src/lib.rs (an optional process-wide observer of finished function compilations, one relaxed atomic load when disabled) and its call in src/compiler.rs",
     "Collector::Generational compiles as Collector::Copying plus a card mark after every reference stored into a GC object (write_field_at_addr: card_table[(addr - heap base) >> 9] = 1, no branch) and a card-range loop after an array.copy memmove of references; the card table's stores have their own alias region",
     "The generational card mark is card_table_biased[address >> 9] = 1, without the heap base",
-    "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)"
+    "Infer bounded non-collecting Wasm call graphs, validate import effect requirements against actual linked functions, omit GC spills and reloads for proven callees, and assert in debug builds before any collection in those callees (docs/compile-calls.md)",
+    "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry."
   ],
   "modified_files": [
     "src/alias_region.rs",
@@ -78,17 +79,23 @@
     "src/translate/code_translator.rs",
     "src/translate/func_translator.rs",
     "src/translate/mod.rs",
-    "src/translate/stack.rs"
+    "src/translate/stack.rs",
+    "Cargo.toml",
+    "build.rs"
   ],
-  "patch_sha256": "4bd51a6f9427377cbc662938f15db2824ff732450a4b6b119ee4dc83362f2968",
+  "patch_sha256": "61df2b8e9facf9ef35a79f45e35e05beeb0cf14ce495c75497b5e9c0078256ee",
   "patched_sha256": {
+    "Cargo.toml": "f38f6fe8ccc3040c9252744214360f9b2f52fe9b9a334443580fcfbffb7f4c70",
+    "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",
     "src/alias_region.rs": "ea546924d8c7a6cfc428ccf92cb42c4781ee64007ce38324239a154bfcbe2213",
     "src/bounds_checks.rs": "6d6a6d9702c6a44a2e230f7db89c6bc3ecc2c7d0d8523085172c3665684ec2b6",
     "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137",
-    "src/compiler.rs": "fd89c5e9f10cb3291ddef645e0474a35de45d3066d56ac5638dc634b9b0d636a",
-    "src/func_environ/gc.rs": "f021e904106f97afeb5dd2f71c6f82c70bbcd68656ed16a1cab6056d96267b6e",
+    "src/compiler.rs": "a3de19350a529b5c0b6748faa6bb3b7bcd240a2c37c524af7e6344b35c667bdf",
     "src/func_environ.rs": "4dda7629a1b7351a7f36eb43145a83541b3df7db1c2ce99d97c796b23908b931",
-    "src/lib.rs": "6e62fb3029214d941c880b05182c952d635b2f6affe5f355779b0f2badfb9210",
+    "src/func_environ/gc.rs": "f021e904106f97afeb5dd2f71c6f82c70bbcd68656ed16a1cab6056d96267b6e",
+    "src/function_cache_stats.rs": "93f4aaaf039dcc28fcae475be4ca36c19de417e8ac33ec9b03e6f2e98839ba4f",
+    "src/lib.rs": "5f890aac0ad56a9dbf8416331225c9f01ecc17eb1d1d828b1357cb506240b1cd",
+    "src/pretranslation_cache.rs": "9b1d6cf54fc728e9b4147ae3573edfea9567dcaf23708d9c8a653028d0481e16",
     "src/translate/cast_facts.rs": "628b82278831f31e40fd25eba90a6d9ed76d234a3e1b82d8148457925c2f6dac",
     "src/translate/code_translator.rs": "fa42052b8204e37f2116c428827fc1a6e0355c824104a087b8ae9934c7392a26",
     "src/translate/func_translator.rs": "40c816e002bd63ac7db71e61d55e168f3f875e8de375ea28e661a1d3dbc957c7",
@@ -97,6 +104,8 @@
   },
   "added_files": [
     "src/compilation_progress.rs",
-    "src/translate/cast_facts.rs"
+    "src/translate/cast_facts.rs",
+    "src/function_cache_stats.rs",
+    "src/pretranslation_cache.rs"
   ]
 }

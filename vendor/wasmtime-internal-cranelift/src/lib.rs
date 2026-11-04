@@ -485,3 +485,7 @@ enum Reachability<T> {
     /// `FuncTranslationStacks::reachable` as necessary.
     Unreachable,
 }
+
+mod pretranslation_cache;
+
+pub mod function_cache_stats;
