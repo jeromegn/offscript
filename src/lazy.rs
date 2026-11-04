@@ -82,11 +82,26 @@ pub(crate) fn pinned<T: 'static>(
     Ok(reference.data(&*store)?.and_then(|data| data.downcast_ref::<Arc<Program>>()).cloned())
 }
 
+/// Source-order grouping is the compatibility escape hatch. Adaptive grouping
+/// amortizes many tiny requests only for large deferred sets, per script.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BatchPolicy {
+    SourceOrder,
+    Adaptive { target_batches: usize, max_bytes: usize },
+}
+impl Default for BatchPolicy {
+    fn default() -> Self { Self::Adaptive { target_batches: 64, max_bytes: 128 * 1024 } }
+}
+
 /// What a host may tune; `from_env` reads the experiment's variables.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LazyOptions {
     /// Close a batch once its functions' text reaches this many bytes.
     pub batch_bytes: usize,
+    /// Adaptive grouping raises the byte target for large scripts. Use
+    /// SourceOrder to request the exact legacy byte policy.
+    #[serde(default)]
+    pub batch_policy: BatchPolicy,
     /// Keep functions with less text than this eager.
     pub min_bytes: usize,
     /// Starts (line, column) of functions to keep eager, from a profile.
@@ -102,7 +117,7 @@ pub struct LazyOptions {
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
+        Self { batch_bytes: DEFAULT_BATCH_BYTES, batch_policy: BatchPolicy::default(), min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
     }
 }
 
@@ -115,6 +130,11 @@ impl LazyOptions {
         let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<usize>().ok());
         if let Some(bytes) = number("FERROSCRIPT_LAZY_BATCH_BYTES") {
             options.batch_bytes = bytes.max(1);
+            options.batch_policy = BatchPolicy::SourceOrder;
+        }
+        if let Some(target_batches) = number("FERROSCRIPT_LAZY_TARGET_BATCHES") {
+            options.batch_policy = if target_batches == 0 { BatchPolicy::SourceOrder }
+                else { BatchPolicy::Adaptive { target_batches, max_bytes: number("FERROSCRIPT_LAZY_MAX_BATCH_BYTES").unwrap_or(128 * 1024).max(1) } };
         }
         if let Some(bytes) = number("FERROSCRIPT_LAZY_MIN_BYTES") {
             options.min_bytes = bytes;
@@ -860,6 +880,25 @@ pub struct Program {
 }
 
 impl Program {
+    pub(crate) fn bind(&self, id_base: u32, mut address: impl FnMut(i32) -> Result<i32>) -> Result<Arc<Self>> {
+        use sha2::Digest;
+        let free = self.all_free().iter().map(|(key, placed)| Ok((address(key)?, placed))).collect::<Result<Vec<_>>>()?;
+        let functions = self.functions_iter().map(std::borrow::Cow::into_owned).collect();
+        let batches = (0..self.batches()).map(|i| self.batch(i).unwrap().iter().collect()).collect();
+        let scripts = self.scripts.iter().map(|script| ProgramScript {
+            text: script.text.clone(), identity: script.identity,
+            undefined_constant: script.undefined_constant, nested: script.nested,
+        }).collect();
+        let mut digest = sha2::Sha256::new();
+        digest.update(b"linked lazy namespace v1\0");
+        digest.update(self.native_digest());
+        digest.update(id_base.to_le_bytes());
+        for (key, _) in &free { digest.update(key.to_le_bytes()); }
+        let native_digest = OnceLock::new();
+        let _ = native_digest.set(digest.finalize().into());
+        Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }),
+            coalesced: self.coalesced, input_identity: None, native_digest }))
+    }
     pub(crate) fn full_tier(&self) -> bool {
         self.coalesced || full_tier()
     }
@@ -1032,6 +1071,22 @@ impl Program {
 
 /// Group lazy ids into batches of about `bytes` of text, in source order.
 pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>> {
+    batches_sized(functions, |_| bytes)
+}
+
+pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions) -> Vec<Vec<u32>> {
+    let BatchPolicy::Adaptive { target_batches, max_bytes } = options.batch_policy else { return batches(functions, options.batch_bytes) };
+    let count = functions.iter().map(|f| f.candidate.script as usize + 1).max().unwrap_or(0);
+    let mut sizes = vec![0_usize; count];
+    for function in functions.iter() { sizes[function.candidate.script as usize] += (function.candidate.end - function.candidate.start) as usize; }
+    for bytes in &mut sizes {
+        *bytes = if *bytes < 256 * 1024 { options.batch_bytes }
+            else { options.batch_bytes.max(bytes.div_ceil(target_batches.max(1)).min(max_bytes.max(1))) };
+    }
+    batches_sized(functions, |script| sizes[script as usize])
+}
+
+fn batches_sized(functions: &mut [Function], bytes: impl Fn(u32) -> usize) -> Vec<Vec<u32>> {
     let mut order: Vec<u32> = (0..functions.len() as u32).collect();
     order.sort_by_key(|&id| {
         let candidate = &functions[id as usize].candidate;
@@ -1043,7 +1098,7 @@ pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>>
     for id in order {
         let candidate = &functions[id as usize].candidate;
         let length = (candidate.end - candidate.start) as usize;
-        if batches.is_empty() || size >= bytes || script != Some(candidate.script) {
+        if batches.is_empty() || size >= bytes(candidate.script) || script != Some(candidate.script) {
             batches.push(Vec::new());
             size = 0;
             script = Some(candidate.script);
@@ -1485,13 +1540,13 @@ pub(crate) fn share_stubs(module: &mut WatModule, stubs: &[jawsm::lazy::LazyStub
             };
             if let Some(stub) = stub {
                 let Some([W::RefFunc(_), W::RefNull(T::Anyref), W::Call(create), W::I32Const(strict),
-                    W::I32Const(site), W::Call(with_site)]) = list.get(read..read + 6) else {
+                    site, W::Call(with_site)]) = list.get(read..read + 6) else {
                     anyhow::bail!("lazy stub creation changed before sharing");
                 };
-                anyhow::ensure!(create == "$new_function" && with_site == "$fs_function_with_site" && *site >= 0,
+                anyhow::ensure!(create == "$new_function" && with_site == "$fs_function_with_site" && source_operand(site).is_some_and(|site| site >= 0),
                     "lazy stub creation or source site changed before sharing");
-                let (strict, site) = (*strict, *site);
-                for instruction in [W::i32_const(strict), W::i32_const(site), W::call(SHARED_FACTORY)] {
+                let (strict, site) = (*strict, site.clone());
+                for instruction in [W::i32_const(strict), site, W::call(SHARED_FACTORY)] {
                     list[write] = instruction;
                     write += 1;
                 }
@@ -1600,13 +1655,20 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             &[("$id", T::I32), ("$code", T::I32), ("$plain", T::I32), ("$count", T::I32)],
             None,
             &[("$directory", T::ref_null("$JSArgs")), ("$page", T::ref_null("$fs_LazyBodies")),
-                ("$index", T::I32), ("$length", T::I32)],
+                ("$index", T::I32), ("$length", T::I32), ("$grown", T::ref_null("$JSArgs")), ("$grown_page", T::ref_null("$fs_LazyBodies"))],
             &format!(
                 "local.get $id i32.const {page_shift} i32.shr_u local.set $index
                  global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null
                  if
                    ref.null any local.get $count i32.const {page_mask} i32.add i32.const {page_shift} i32.shr_u
                    array.new $JSArgs local.tee $directory global.set $fs_lazy_bodies
+                 end
+                 local.get $index local.get $directory array.len i32.ge_u
+                 if
+                   ref.null any local.get $count i32.const {page_mask} i32.add i32.const {page_shift} i32.shr_u
+                   array.new $JSArgs local.set $grown
+                   local.get $grown i32.const 0 local.get $directory i32.const 0 local.get $directory array.len array.copy $JSArgs $JSArgs
+                   local.get $grown local.tee $directory global.set $fs_lazy_bodies
                  end
                  local.get $directory local.get $index array.get $JSArgs
                  ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null
@@ -1616,6 +1678,17 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                    local.get $length i32.const {page_size} local.get $length i32.const {page_size} i32.lt_u select
                    array.new $fs_LazyBodies local.set $page
                    local.get $directory local.get $index local.get $page array.set $JSArgs
+                 else
+                   local.get $id i32.const {page_mask} i32.and local.get $page array.len i32.ge_u
+                   if
+                     local.get $count local.get $index i32.const {page_shift} i32.shl i32.sub local.set $length
+                     i64.const 0
+                     local.get $length i32.const {page_size} local.get $length i32.const {page_size} i32.lt_u select
+                     array.new $fs_LazyBodies local.set $grown_page
+                     local.get $grown_page i32.const 0 local.get $page i32.const 0 local.get $page array.len array.copy $fs_LazyBodies $fs_LazyBodies
+                     local.get $grown_page local.set $page
+                     local.get $directory local.get $index local.get $page array.set $JSArgs
+                   end
                  end
                  local.get $page local.get $id i32.const {page_mask} i32.and
                  local.get $code i64.extend_i32_u
@@ -1864,8 +1937,67 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     Ok(())
 }
 
+fn source_operand(operand: &W) -> Option<i32> {
+    match operand {
+        W::GlobalGet(name) => name.strip_prefix("$fs_unit_source_").and_then(|at| at.parse().ok()),
+        operand => operand.i32_identity(),
+    }
+}
+
+/// Offsets of the extended descriptors used by shared lazy factories. The
+/// compiler knows these operands; never infer descriptor words from raw data.
+pub(crate) fn linked_sites(module: &WatModule, data_start: u32) -> Result<Vec<u32>> {
+    fn scan(list: &tarnik_ast::InstructionsList, sites: &mut BTreeSet<u32>) {
+        for (i, instruction) in list.iter().enumerate() {
+            if instruction == &W::call(SHARED_FACTORY) && i > 0 {
+                let site = source_operand(&list[i - 1]);
+                if let Some(site) = site { sites.insert(site as u32); }
+            }
+            crate::late_cleanup::for_each_list(instruction, |nested| scan(nested, sites));
+        }
+    }
+    let mut sites = BTreeSet::new();
+    for function in module.functions() { scan(&function.body.borrow(), &mut sites); }
+    sites.into_iter().map(|site| site.checked_add(16).and_then(|at| at.checked_sub(data_start))
+        .with_context(|| format!("lazy descriptor {site} precedes linked data {data_start}"))).collect()
+}
+
+/// Nonshared stubs carry an immediate local ID. Bind the namespace through an
+/// immutable import; ordinary shared factories read the rebased descriptor.
+pub(crate) fn relocate_stub_ids(module: &mut WatModule) -> Result<()> {
+    fn rewrite(list: &mut tarnik_ast::InstructionsList) -> Result<bool> {
+        let mut changed = false;
+        for instruction in list.iter() {
+            let mut result = Ok(false);
+            crate::late_cleanup::for_each_list(instruction, |nested| { result = rewrite(nested); });
+            changed |= result?;
+        }
+        let mut at = list.len();
+        while at > 0 {
+            at -= 1;
+            if list[at] == W::call(jawsm::lazy::LAZY_ENTER) {
+                anyhow::ensure!(at >= 2 && matches!(list[at-2], W::I32Const(_)), "linked lazy stub changed");
+                list.insert(at - 1, W::global_get("$fs_unit_lazy_base"));
+                list.insert(at, W::I32Add);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+    let mut changed = false;
+    for function in module.functions_mut() { changed |= rewrite(&mut function.body.borrow_mut())?; }
+    if changed {
+        module.globals.insert("$fs_unit_lazy_base".into(), tarnik_ast::Global {
+            name: "$fs_unit_lazy_base".into(), ty: T::I32, mutable: false, init: vec![W::i32_const(0)],
+        });
+    }
+    Ok(())
+}
+
 /// What a batch compile needs from the store (`dynamic::compile`).
 pub struct LazyRequest {
+    /// Store-local namespace base; zero for an initial program.
+    pub id_base: u32,
     pub program: Arc<Program>,
     pub batch: u32,
     pub names: Arc<Vec<(u32, Vec<u8>)>>,
@@ -1891,6 +2023,25 @@ mod tests {
                 undefined_constant: false, nested: false }
         }).collect();
         super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, input_identity: Some(identity), native_digest: Default::default() }
+    }
+
+    #[test]
+    fn adaptive_batches_bound_large_scripts_without_a_tiny_unit_floor() {
+        let mut functions = coalesce_fixture(&vec![1024; 512]);
+        let options = super::LazyOptions { batch_bytes: 1024, ..Default::default() };
+        let batches = super::form_batches(&mut functions, &options);
+        assert_eq!(batches.len(), 64);
+        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 512);
+        let mut tiny = coalesce_fixture(&[30, 20, 40]);
+        let options = super::LazyOptions { batch_bytes: 1, ..options };
+        assert_eq!(super::form_batches(&mut tiny, &options).len(), 3);
+        let mut options = options;
+        options.batch_policy = super::BatchPolicy::SourceOrder;
+        assert_eq!(super::form_batches(&mut functions, &options).len(), 512);
+        // A new script starts its own budget and never joins another's batch.
+        for function in &mut functions[256..] { function.candidate.script = 1; }
+        options.batch_policy = super::BatchPolicy::Adaptive { target_batches: 2, max_bytes: 32768 };
+        assert_eq!(super::form_batches(&mut functions, &options).len(), 16);
     }
 
     fn coalesce_fixture(lengths: &[u32]) -> Vec<super::Function> {
@@ -2247,7 +2398,7 @@ mod tests {
         eprintln!("lazy-coalesce layout: Program {before}->{after} B; LazyOptions {} B", std::mem::size_of::<super::LazyOptions>());
         assert!(after <= before + std::mem::align_of::<super::Program>());
         // The embedding API also retains the eager setup-script prefix.
-        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 6 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<super::LazyOptions>(), 9 * std::mem::size_of::<usize>());
     }
 
     #[test]

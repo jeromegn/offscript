@@ -1,0 +1,179 @@
+//! Lazy classic scripts with host-owned worker snapshots and link records.
+use super::*;
+use std::sync::Arc;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct LazyScriptSnapshot {
+    snapshot: ScriptSnapshot,
+    lazy: crate::lazy::LazyOptions,
+    pub(super) script_index: usize,
+}
+
+/// Retain until linking, or persist `link_metadata` with the native module.
+/// Descriptors contain no source; restore requires the exact source text.
+pub struct LazyScriptUnit {
+    pub unit: ScriptUnit,
+    pub program: Arc<crate::lazy::Program>,
+    sites: Vec<u32>,
+    pub(super) script_index: usize,
+    runtime_id: String,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+}
+
+pub(crate) struct Linked {
+    pub base: u32,
+    pub program: Arc<crate::lazy::Program>,
+    pub script_index: usize,
+    pub promotion: Option<Vec<u64>>,
+}
+
+impl LazyScriptSnapshot {
+    pub fn independent(variant: Variant, options: crate::JavascriptOptions, source: String,
+        script_index: usize, lazy: crate::lazy::LazyOptions) -> Self {
+        Self { snapshot: ScriptSnapshot::independent(variant, options, source), lazy, script_index }
+    }
+    pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
+    pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
+    /// All executable inputs, without process-local memoization IDs. The host
+    /// adds compiler/runtime build, native engine identity, and origin.
+    pub fn cache_key_material(&self) -> Result<Vec<u8>> {
+        let snapshot = &self.snapshot;
+        let identity = crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy);
+        Ok(postcard::to_allocvec(&(b"lazy-script-v1".as_slice(), identity.bytes(), self.script_index,
+            snapshot.position_independent, snapshot.names_digest,
+            if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?)
+    }
+}
+
+pub fn snapshot_lazy_script_unit<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, source: &str,
+    script_index: usize, lazy: &crate::lazy::LazyOptions,
+) -> Result<LazyScriptSnapshot> {
+    Ok(LazyScriptSnapshot { snapshot: snapshot_script_unit(store, source)?, lazy: lazy.clone(), script_index })
+}
+
+pub fn snapshot_independent_lazy_script_unit<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, source: &str,
+    script_index: usize, lazy: &crate::lazy::LazyOptions,
+) -> Result<LazyScriptSnapshot> {
+    Ok(LazyScriptSnapshot { snapshot: snapshot_independent_script_unit(store, source)?, lazy: lazy.clone(), script_index })
+}
+
+pub fn compile_lazy_script_unit<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, source: &str,
+    script_index: usize, lazy: &crate::lazy::LazyOptions,
+) -> Result<LazyScriptUnit> {
+    compile_lazy_script_snapshot(&snapshot_lazy_script_unit(store, source, script_index, lazy)?)
+}
+
+pub fn compile_lazy_script_snapshot(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
+    crate::units::on_compiler_thread(|| compile(snapshot))
+}
+
+/// Record/follow stable virtual placements. A record steers new compilation;
+/// it never supplies executable code or a previous realm's physical addresses.
+pub fn compile_lazy_script_snapshot_layout(snapshot: &LazyScriptSnapshot, previous: Option<crate::layout::LayoutRecord>)
+    -> Result<(LazyScriptUnit, crate::layout::LayoutRecord)> {
+    crate::units::on_compiler_thread(|| crate::layout::session(previous, || compile(snapshot)))
+}
+
+fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
+    let runtime = crate::units::runtime(snapshot.snapshot.variant, snapshot.snapshot.options)?;
+    let mut request = snapshot.snapshot.request.clone();
+    if snapshot.snapshot.position_independent {
+        let placement = runtime.independent_layout();
+        request.data_start = placement.0;
+        request.table_length = placement.1;
+        request.names = Default::default();
+        request.names_key = (0,0);
+    }
+    let mut options = snapshot.lazy.clone();
+    let index = snapshot.script_index;
+    options.eager_prefix = usize::from(index < options.eager_prefix
+        || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)));
+    options.eager_scripts = None;
+    options.eager_profile = options.eager_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
+    let compiled = runtime.compile_lazy_script(&request, snapshot.snapshot.position_independent, &options)
+        .map_err(|error| match error {
+            DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
+            DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
+        })?;
+    let unit = compiled.unit;
+    Ok(LazyScriptUnit {
+        unit: ScriptUnit { position_independent: snapshot.snapshot.position_independent,
+            wasm: unit.wasm, data: unit.data, names: unit.names, data_start: request.data_start,
+            table_length: request.table_length as u32, names_digest: snapshot.snapshot.names_digest,
+            dependencies: compiled.dependencies },
+        program: compiled.lazy_program.context("lazy script descriptors missing")?,
+        sites: compiled.lazy_sites,
+        script_index: index,
+        runtime_id: runtime.manifest.id.clone(), variant: snapshot.snapshot.variant, options: snapshot.snapshot.options,
+    })
+}
+
+impl LazyScriptUnit {
+    pub fn link_metadata(&self) -> Result<Vec<u8>> {
+        Ok(postcard::to_allocvec(&(b"lazy-link-v1".as_slice(), self.unit.link_metadata()?,
+            crate::lazy::encode(&self.program), self.program.native_digest(), &self.sites, self.script_index,
+            &self.runtime_id, self.variant, self.options))?)
+    }
+    pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {
+        let (magic, unit, descriptors, digest, sites, script_index, runtime_id, variant, options):
+            (&[u8], Vec<u8>, Vec<u8>, [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions) = postcard::from_bytes(metadata)?;
+        ensure!(magic == b"lazy-link-v1", "unsupported lazy script link record");
+        crate::script_sources::register(source);
+        let program = crate::lazy::decode(&descriptors).context("invalid lazy script descriptors")?;
+        let _ = program.native_digest.set(digest);
+        ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
+        let unit = ScriptUnit::restore(wasm, &unit)?;
+        validate_sites(&unit, &program, &sites)?;
+        Ok(Self { unit, program: Arc::new(program), sites, script_index, runtime_id, variant, options })
+    }
+}
+
+fn validate_sites(unit: &ScriptUnit, program: &crate::lazy::Program, sites: &[u32]) -> Result<()> {
+    for &at in sites {
+        let word = unit.data.get(at as usize..at as usize + 4).context("lazy site outside unit data")?;
+        ensure!((u32::from_le_bytes(word.try_into()?) as usize) < program.functions(), "lazy site ID outside descriptors");
+    }
+    Ok(())
+}
+
+pub fn link_lazy_script_unit<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, unit: &LazyScriptUnit, module: &wasmtime::Module,
+) -> Result<wasmtime::Func> {
+    validate_sites(&unit.unit, &unit.program, &unit.sites)?;
+    let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    ensure!(state.variant == unit.variant && crate::units::option_bits(state.options) == crate::units::option_bits(unit.options), "lazy script compiler configuration mismatch");
+    ensure!(crate::units::runtime_id(module).as_deref() == Some(unit.runtime_id.as_str()), "lazy script runtime mismatch");
+    let base = match state.lazy_scripts.last() {
+        Some(script) => script.base.checked_add(u32::try_from(script.program.functions())?).context("lazy namespace overflow")?,
+        None => u32::try_from(state.lazy.as_ref().map_or(0, |program| program.functions()))?,
+    };
+    ensure!(u64::from(base) + unit.program.functions() as u64 <= i32::MAX as u64, "lazy namespace exhausted");
+    link_script_unit_with_lazy(store, &unit.unit, module, Some((unit, base)))
+}
+
+pub(super) fn patch_sites<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, memory: wasmtime::Memory,
+    data_start: u32, unit: &LazyScriptUnit, base: u32,
+) -> Result<()> {
+    let data = memory.data_mut(store);
+    for &at in &unit.sites {
+        let original = u32::from_le_bytes(unit.unit.data[at as usize..at as usize + 4].try_into()?);
+        let address = data_start as usize + at as usize;
+        data[address..address + 4].copy_from_slice(&(original + base).to_le_bytes());
+    }
+    Ok(())
+}
+
+pub(super) fn pin<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, program: Arc<crate::lazy::Program>, base: u32, script_index: usize,
+) {
+    if program.functions() == 0 { return; }
+    let mut context = store.as_context_mut();
+    let host = context.data_mut().ferroscript_mut();
+    let promotion = host.lazy_promotion_enabled().then(Vec::new);
+    host.dynamic.as_mut().unwrap().lazy_scripts.push(Linked { program, base, script_index, promotion });
+}

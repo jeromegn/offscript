@@ -780,3 +780,48 @@ engine), mapped and instantiated on first use as script units are now.
    table is not one batch), generators, async functions and class
    constructors, linked script units and pages, and direct calls from the
    creating unit to a healed closure's code.
+
+## Lazy independently linked scripts and adaptive grouping
+
+Later-loaded classic scripts now have a lazy counterpart of the eager
+snapshot/compile/link APIs. `embedding::snapshot_independent_lazy_script_unit`
+(or source-only `LazyScriptSnapshot::independent`),
+`compile_lazy_script_snapshot`, and `link_lazy_script_unit` retain the ordinary
+script declaration/realm semantics and bind each script's lazy namespace at
+link time. `LazyScriptUnit::link_metadata`/`restore` transport descriptors with
+native artifacts, requiring the exact source when restoring. Absolute live
+snapshots use `snapshot_lazy_script_unit`; `compile_lazy_script_unit` is their
+convenience compile. See [the host example](host-contract.md#later-loaded-lazy-classic-scripts)
+for Bowser's exact call sequence, worker/cache keys, promotion, layout records,
+and retention rules.
+
+The store now owns ordered lazy-ID ranges for its linked scripts in addition
+to the original program. Shared trampoline descriptors get their store-local
+IDs written directly into the newly placed data; nonshared stubs import an
+immutable ID base. Free-name metadata is rebound to the same canonical names
+as generated operands. The body directory and an existing final partial page
+can grow without losing installed bodies. Descriptor blobs are private raw
+data, so loading identical text twice cannot overwrite the first script's IDs
+or intern the binary descriptor blob as a property name. All ordinary calls
+still heal to their installed body, preserving the existing steady call path.
+
+Adaptive grouping targets 64 source-order batches per large deferred script,
+with a 128-KiB adaptive cap and the caller's byte target as a lower bound.
+Scripts below 256 KiB of deferred source keep their original grouping. This
+bounds fragmentation from a 1-KiB browser policy without introducing a large
+fixed batch for tiny units. Hosts can select `BatchPolicy::SourceOrder` for the
+previous policy or supply different adaptive targets/caps. A very large body
+cannot be subdivided here. Larger batches can compile unused neighbors; the
+performance tradeoff must include total compilation, first-use stalls and
+resident code, not only compile count. No background work queue or speculative
+idle compiler is introduced.
+
+The release replay tool is `examples/lazy_linked.rs`, driven by
+`scripts/bench-lazy-linked.py`. It uses actual embedding snapshots, restored
+link metadata, fresh Stores, a 1,024-entry/128-MiB host-owned native cache,
+separate preparation/first-statement/first-use clocks, uncapped CPU counters,
+and ordered complete classic scripts from `prepare-independent-corpus.py`.
+`--probe` separately runs the existing exact first-call instrumentation and
+records source spans, order and lexical enclosure; it changes code and is
+excluded from timing comparisons. The inert DOM shim cannot establish live
+YouTube startup, event-dispatch, layout, network or playback behavior.
