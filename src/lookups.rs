@@ -441,9 +441,24 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
     // Keep its slot separate from the legacy hint used by other receiver kinds.
     let own = |value: &str| {
         format!(
-            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-             local.get $site i32.load offset=24 i32.ne br_if $miss
-             local.get $site i32.load offset=28 local.set $slot
+            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
+             (block $secondary
+               local.get $shape_word local.get $site i32.load offset=24 i32.ne br_if $secondary
+               local.get $site i32.load offset=28 local.set $slot
+               {value})
+             local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u
+             i32.const 5 i32.shl global.get $fs_poly_cache_offset i32.add local.set $row
+             local.get $row i32.load local.get $site i32.ne br_if $miss
+             (block $third
+               local.get $row i32.load offset=4 local.get $shape_word i32.ne br_if $third
+               local.get $row i32.load offset=8 local.set $slot
+               {value})
+             (block $fourth
+               local.get $row i32.load offset=12 local.get $shape_word i32.ne br_if $fourth
+               local.get $row i32.load offset=16 local.set $slot
+               {value})
+             local.get $row i32.load offset=20 local.get $shape_word i32.ne br_if $miss
+             local.get $row i32.load offset=24 local.set $slot
              {value}"
         )
     };
@@ -576,15 +591,14 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                    {receiver}
                    local.get $value ref.test (ref $AccessorMethod) br_if $miss
                    (block $add
-                     local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-                     local.get $site i32.load offset=24 i32.ne br_if $add
-                     local.get $site i32.load offset=28 local.set $slot
-                     local.get $map struct.get $PropertyMap $values local.get $slot
-                     local.get $value array.set $PropertyValuesArray return)
+                     {}
+                   )
                    {add}
                  )
                  local.get $target local.get $name local.get $value local.get $site
-                 return_call $set_property_value_miss"
+                 return_call $set_property_value_miss",
+                own("local.get $map struct.get $PropertyMap $values local.get $slot
+                     local.get $value array.set $PropertyValuesArray return").replace("br_if $miss", "br_if $add")
             ),
         ),
         (
@@ -661,6 +675,8 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
             ("$map", reference("$PropertyMap")),
             ("$shape", reference("$PropertyShape")),
             ("$slot", WasmType::I32),
+            ("$shape_word", WasmType::I32),
+            ("$row", WasmType::I32),
             ("$entry", WasmType::I32),
             ("$key", WasmType::I32),
             ("$holder", reference("$Object")),
@@ -708,7 +724,7 @@ pub(crate) fn install(
     // entries of 24 bytes (fs_chain_entry), then the holder cache's 1,024
     // keys of 12 bytes (fs_read_inherited_at).
     let cache_end = cache_start
-        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)
+        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES + POLY_CACHE_BYTES)
         .context("slot cache size overflow")?;
     ensure!(
         cache_end <= i32::MAX as usize,
@@ -740,6 +756,11 @@ pub(crate) fn install(
         "$fs_holder_cache_offset",
         i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)?,
     );
+    constant(
+        module,
+        "$fs_poly_cache_offset",
+        i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)?,
+    );
     Ok(())
 }
 
@@ -751,6 +772,9 @@ const CHAIN_CACHE_BYTES: usize = 4096 * 24;
 /// The holder cache's keys: 1,024 entries of (site, watch epoch, first
 /// prototype's identity), whose holders are a GC array (fs_holder_refs).
 const HOLDER_CACHE_BYTES: usize = 1024 * 16;
+
+/// Bounded secondary own shapes: 1,024 sites, three shape/slot pairs each.
+const POLY_CACHE_BYTES: usize = 1024 * 32;
 
 fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
     while let Some((value, block)) = cursor.next_with(|instruction| {

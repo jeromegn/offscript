@@ -899,6 +899,8 @@ pub fn generate_module() -> WatModule {
         static fs_chain_cache_offset: i32 = 0;
         // The holder cache's keys (fs_read_inherited_at, fs_holder_refs).
         static fs_holder_cache_offset: i32 = 0;
+        // Three secondary own shapes for each of at most 1,024 sites.
+        static fs_poly_cache_offset: i32 = 0;
         // Returned by fs_read_inherited_at when a cached chain no longer holds.
         static fs_inherited_miss: Number = Number { value: 0.0 };
         // The least depth (levels from the receiver to the holder) whose
@@ -29543,6 +29545,37 @@ pub fn generate_module() -> WatModule {
             return fs_read_named_property_miss(target, name, site);
         }
 
+        // One own shape lives in each site's eight extra bytes. Secondary
+        // shapes are materialized only on polymorphism in a bounded table:
+        // 1,024 rows of (site, three (shape id + 1, slot) pairs, spare).
+        // Collisions replace rows; a fifth shape uses the shared slot lookup.
+        // IDs never repeat, so these numeric records need no GC roots.
+        fn fs_cache_own_shape(site: i32, shape_word: i32, slot: i32) {
+            let first: i32 = memory::<i32>[site + 24];
+            if first == 0 || first == shape_word {
+                memory::<i32>[site + 24] = shape_word;
+                memory::<i32>[site + 28] = slot;
+                return;
+            }
+            let row: i32 = fs_poly_cache_offset + ((((site * -1640531535) >> 22) & 1023) << 5);
+            if memory::<i32>[row] != site {
+                memory::<i32>[row] = site;
+                memory::<i32>[row + 4] = 0;
+                memory::<i32>[row + 12] = 0;
+                memory::<i32>[row + 20] = 0;
+            }
+            let at: i32 = row + 4;
+            while at < row + 28 {
+                let cached: i32 = memory::<i32>[at];
+                if cached == 0 || cached == shape_word {
+                    memory::<i32>[at] = shape_word;
+                    memory::<i32>[at + 4] = slot;
+                    return;
+                }
+                at += 8;
+            }
+        }
+
         // A read site's cell (lookups::read_sites), 24 bytes: the receiver's
         // own compact slot hint (fs_read_named_property_at); then, for names a
         // plain Object inherits, the holder's slot hint, the receiver shape
@@ -29635,8 +29668,7 @@ pub fn generate_module() -> WatModule {
                                 if slot >= 0 {
                                     memory::<i32>[site] = slot;
                                     if (fs_shape_flags(shape, slot) & 24) == 0 {
-                                        memory::<i32>[site + 24] = shape.id + 1;
-                                        memory::<i32>[site + 28] = slot;
+                                        fs_cache_own_shape(site, shape.id + 1, slot);
                                     }
                                     let values: PropertyValuesArray = map.values;
                                     return fs_compact_value(map, slot, target);
@@ -32188,8 +32220,7 @@ pub fn generate_module() -> WatModule {
                                         return;
                                     }
                                     memory::<i32>[site] = slot;
-                                    memory::<i32>[site + 24] = shape.id + 1;
-                                    memory::<i32>[site + 28] = slot;
+                                    fs_cache_own_shape(site, shape.id + 1, slot);
                                     let values: PropertyValuesArray = map.values;
                                     values[slot] = value;
                                     return;
