@@ -1,0 +1,163 @@
+{
+  "source_revision": "d1933594dc1d370678484f870624d011defac063",
+  "trunk_revision": "f4d574d4c1dc9f312808192b4c6b0aa5ca3cb9d2",
+  "resolution": "retain trunk borrowed symbolic-global lookup and return GlobalGet(name.into()); retain relocation-aware lowering, original environment operands, and rename/layout inference",
+  "release_binaries": {
+    "trunk": "a49e0876ac23397332f4a9b5ebe7aeb3b67fca89276cdb6cad8c75f82a30dae7",
+    "candidate": "f2e1c7c15c8926f898499f1619b85706890ae0f294c80bf2e597e2c7434a1bbb"
+  },
+  "full_gate": {
+    "command": "FERROSCRIPT_JS_VARIANTS=default,unoptimized scripts/agent-cargo.sh test --lib --test js_regressions --test pipeline --test retained --test buffers --test modules --test cli --test benchmark",
+    "passed": true,
+    "library_passed": 271,
+    "library_ignored": 15,
+    "js_variants_passed": 576,
+    "log": "target/interned-names/merge-reports/full-gate.log"
+  },
+  "independent_tests": {
+    "command": "scripts/agent-cargo.sh test --lib -- embedding::independent_tests::",
+    "passed": 3,
+    "ignored_manual_corpus": 1,
+    "log": "target/interned-names/merge-reports/independent-tests.log"
+  },
+  "test262": {
+    "shipping": {
+      "path": "target/test262-agent/20261104T053850.792311475Z/report.json",
+      "sha256": "0ba47ac32129cb28d1576f91d66d20ac0b350de553518e5ded470c8c73c18837",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "pass": 559
+      }
+    },
+    "unoptimized": {
+      "path": "target/test262-agent/20261104T053851.954737450Z/report.json",
+      "sha256": "56b0dcb73980aa3ae66c01e060453e779c1feb3fc63eaba7e696ca28162755bf",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "pass": 559
+      }
+    }
+  },
+  "byte_identity": [
+    {
+      "workload": "page-youtube-base",
+      "threads": 1,
+      "label": "trunk",
+      "bytes": 12646470,
+      "sha256": "46019dea556698f3b874fe309bc78f006113c6c5bfe1dff32bb20e5ac6cd008a"
+    },
+    {
+      "workload": "page-youtube-base",
+      "threads": 1,
+      "label": "candidate",
+      "bytes": 12646470,
+      "sha256": "46019dea556698f3b874fe309bc78f006113c6c5bfe1dff32bb20e5ac6cd008a"
+    },
+    {
+      "workload": "page-youtube-base",
+      "threads": 4,
+      "label": "trunk",
+      "bytes": 12646470,
+      "sha256": "46019dea556698f3b874fe309bc78f006113c6c5bfe1dff32bb20e5ac6cd008a"
+    },
+    {
+      "workload": "page-youtube-base",
+      "threads": 4,
+      "label": "candidate",
+      "bytes": 12646470,
+      "sha256": "46019dea556698f3b874fe309bc78f006113c6c5bfe1dff32bb20e5ac6cd008a"
+    },
+    {
+      "workload": "page-youtube-all",
+      "threads": 1,
+      "label": "trunk",
+      "bytes": 14603636,
+      "sha256": "d18c35efdfa9e570a188d6c86a3aa4b90126b06627476dd5218019c8d7f39b1d"
+    },
+    {
+      "workload": "page-youtube-all",
+      "threads": 1,
+      "label": "candidate",
+      "bytes": 14603636,
+      "sha256": "d18c35efdfa9e570a188d6c86a3aa4b90126b06627476dd5218019c8d7f39b1d"
+    },
+    {
+      "workload": "page-youtube-all",
+      "threads": 4,
+      "label": "trunk",
+      "bytes": 14603636,
+      "sha256": "d18c35efdfa9e570a188d6c86a3aa4b90126b06627476dd5218019c8d7f39b1d"
+    },
+    {
+      "workload": "page-youtube-all",
+      "threads": 4,
+      "label": "candidate",
+      "bytes": 14603636,
+      "sha256": "d18c35efdfa9e570a188d6c86a3aa4b90126b06627476dd5218019c8d7f39b1d"
+    },
+    {
+      "workload": "octane-mandreel",
+      "threads": 1,
+      "label": "trunk",
+      "bytes": 18070872,
+      "sha256": "9629ce64e907ccf0a3a23b06771f7ee264afcf7bbfecff45644e4b519379e9f9"
+    },
+    {
+      "workload": "octane-mandreel",
+      "threads": 1,
+      "label": "candidate",
+      "bytes": 18070872,
+      "sha256": "9629ce64e907ccf0a3a23b06771f7ee264afcf7bbfecff45644e4b519379e9f9"
+    },
+    {
+      "workload": "octane-mandreel",
+      "threads": 4,
+      "label": "trunk",
+      "bytes": 18070872,
+      "sha256": "9629ce64e907ccf0a3a23b06771f7ee264afcf7bbfecff45644e4b519379e9f9"
+    },
+    {
+      "workload": "octane-mandreel",
+      "threads": 4,
+      "label": "candidate",
+      "bytes": 18070872,
+      "sha256": "9629ce64e907ccf0a3a23b06771f7ee264afcf7bbfecff45644e4b519379e9f9"
+    },
+    {
+      "workload": "tooling-typescript-transpile",
+      "threads": 1,
+      "label": "trunk",
+      "bytes": 15361873,
+      "sha256": "0f3e970504cc4aab6fa86d3e62604997155eac9f645ea29ba1537fe058aaaf11"
+    },
+    {
+      "workload": "tooling-typescript-transpile",
+      "threads": 1,
+      "label": "candidate",
+      "bytes": 15361873,
+      "sha256": "0f3e970504cc4aab6fa86d3e62604997155eac9f645ea29ba1537fe058aaaf11"
+    },
+    {
+      "workload": "tooling-typescript-transpile",
+      "threads": 4,
+      "label": "trunk",
+      "bytes": 15361873,
+      "sha256": "0f3e970504cc4aab6fa86d3e62604997155eac9f645ea29ba1537fe058aaaf11"
+    },
+    {
+      "workload": "tooling-typescript-transpile",
+      "threads": 4,
+      "label": "candidate",
+      "bytes": 15361873,
+      "sha256": "0f3e970504cc4aab6fa86d3e62604997155eac9f645ea29ba1537fe058aaaf11"
+    }
+  ],
+  "agents_check": "pass",
+  "diff_check": "pass",
+  "skipped_by_request": [
+    "Zoo performance gate",
+    "performance measurement tables"
+  ]
+}

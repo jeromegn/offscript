@@ -189,3 +189,25 @@ declaration commit and the full selection was rerun. An earlier Test262 report
 was invalidated by a concurrent CLI rebuild and is not used as gate evidence.
 No pushes, stash operations, protected-file changes or other-worktree edits
 were made. Hashing remains textual; a full numeric-symbol conversion is deferred.
+
+## Rename and independent-unit integration follow-up
+
+Merge `d1933594` incorporates trunk `f4d574d4`, including rename inference and
+independent-script relocation. The conflict resolution keeps trunk's borrowed
+symbolic-address lookup and converts the returned operand to `Name`. Symbolic
+hoisting, the data-range guard, original relocation operands in environment
+rewrites, and layout/rename behavior are preserved.
+
+The full gate passes: 271 library tests (15 intentionally ignored), 576 JS
+variants, and every requested integration target. The three independent-unit
+library tests also pass explicitly, covering both compiler configurations,
+stateful/independent compilation and immediate/prelink execution; the manual
+external-corpus probe remains ignored. Rename-inference and cyclic-layout
+regressions pass in the full library run. Both Test262 samples pass 559/559.
+
+Fresh release builds of this merge and new trunk emit identical bytes for
+base.js, page-youtube-all, Mandreel and TypeScript transpile at one and four
+threads (16 modules). `agents.py check` and `git diff --check` pass. Zoo and
+performance-table reruns were skipped at the integrator's request. The compact
+[verification receipt](interned-names-integration.json) records the source,
+binary hashes, artifact digests and report locations.
