@@ -21,6 +21,11 @@ foldhash = "0.2"
 sha2 = "0.10"
 num-bigint = "0.4.8"
 rand = "0.8.5"
+# Tier-0 emits directly from oxc; tier 1 retains Boa and its early errors.
+oxc_allocator = "=0.157.0"
+oxc_ast = "=0.157.0"
+oxc_parser = "=0.157.0"
+oxc_span = "=0.157.0"
 boa_ast = "0.20"
 boa_interner = "0.20"
 boa_parser = { version = "0.20", features = ["annex-b"] }

@@ -1,0 +1,201 @@
+use anyhow::Result;
+use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
+
+pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
+    // Zero initial elements: opting out retains no register backing allocation.
+    // Wasm tables cannot shrink. Growth is bounded to 65,536 roots / 256 KiB
+    // and the high-water capacity dies with the Store. Popped windows are cleared.
+    module
+        .reference_tables
+        .insert("$fs_tier0_registers".into(), (0, 65_536));
+    for name in [
+        "$fs_tier0_directory",
+        "$fs_tier0_count",
+        "$fs_tier0_top",
+        "$fs_tier0_entries",
+    ] {
+        module.globals.insert(
+            name.into(),
+            Global {
+                name: name.into(),
+                ty: T::I32,
+                mutable: true,
+                init: vec![W::i32_const(0)],
+            },
+        );
+    }
+    let (kind, _) = module.add_data(
+        "RangeError"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    );
+    let message = "Tier 0 register stack limit exceeded";
+    let (text, _) = module.add_data(message.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let overflow = format!(
+        "i32.const {kind} i32.const {text} i32.const {} call $new_static_string call $convert_static_string_to_string call $create_error throw $JSException",
+        message.len()
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_push",
+        &[("$size", T::I32)],
+        Some(T::I32),
+        &[("$base", T::I32), ("$end", T::I32), ("$capacity", T::I32)],
+        &format!(
+            "global.get $fs_tier0_top local.tee $base local.get $size i32.add local.tee $end
+         i32.const 65536 i32.gt_u if {overflow} end
+         local.get $end table.size $fs_tier0_registers i32.gt_u
+         if
+           table.size $fs_tier0_registers i32.const 2 i32.mul local.tee $capacity
+           local.get $end i32.lt_u if local.get $end local.set $capacity end
+           local.get $capacity i32.const 64 i32.lt_u if i32.const 64 local.set $capacity end
+           local.get $capacity i32.const 65536 i32.gt_u if i32.const 65536 local.set $capacity end
+           ref.null any local.get $capacity table.size $fs_tier0_registers i32.sub
+           table.grow $fs_tier0_registers i32.const -1 i32.eq if {overflow} end
+         end
+         local.get $end global.set $fs_tier0_top local.get $base"
+        ),
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_pop",
+        &[("$base", T::I32), ("$size", T::I32)],
+        None,
+        &[],
+        "local.get $base ref.null any local.get $size table.fill $fs_tier0_registers
+         local.get $base global.set $fs_tier0_top",
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_cold",
+        &[("$record", T::I32)],
+        Some(T::I32),
+        &[("$count", T::I32)],
+        "local.get $record i32.load offset=12 i32.const -1 i32.eq
+         if (result i32) i32.const 1
+         else
+           local.get $record i32.load offset=8 local.set $count
+           local.get $count local.get $record i32.load offset=12 i32.lt_u
+           if
+             local.get $count i32.const 1 i32.add local.set $count
+             local.get $record local.get $count i32.store offset=8
+           end
+           local.get $count local.get $record i32.load offset=12 i32.lt_u
+         end",
+    );
+    let rd = |offset| format!("local.get $pc i32.load16_u offset={offset} local.get $base i32.add");
+    let get = |offset| format!("{} table.get $fs_tier0_registers", rd(offset));
+    let mut handlers = vec![
+        "local.get $acc return".to_string(),
+        "ref.null any local.set $acc".into(),
+        "i32.const 2 ref.i31 local.set $acc".into(),
+        "i32.const 1 ref.i31 local.set $acc".into(),
+        "i32.const 0 ref.i31 local.set $acc".into(),
+        "local.get $pc f64.load offset=1 call $new_number local.set $acc".into(),
+        format!("{} local.set $acc", get(1)),
+        format!("{} local.get $acc table.set $fs_tier0_registers", rd(1)),
+        "local.get $this local.set $acc".into(),
+        "local.get $scope local.get $pc i32.load offset=1 call $get_variable local.set $acc".into(),
+        "local.get $scope local.get $pc i32.load offset=1 local.get $acc call $assign_variable".into(),
+        "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
+        String::new(),
+    ];
+    let call = if scalar {
+        format!("{} {} {} table.get $fs_tier0_registers {} i32.const 1 i32.add table.get $fs_tier0_registers
+                 {} i32.const 2 i32.add table.get $fs_tier0_registers {} i32.const 3 i32.add table.get $fs_tier0_registers
+                 local.get $pc i32.load8_u offset=7 ref.null any call $fs_call_scalar local.set $acc",
+                 get(1), get(3), rd(5), rd(5), rd(5), rd(5))
+    } else {
+        format!("local.get $pc i32.load8_u offset=7 local.set $count
+                 ref.null any local.get $count array.new $JSArgs local.set $args
+                 i32.const 0 local.set $index
+                 block $args_done loop $copy_args
+                   local.get $index local.get $count i32.ge_u br_if $args_done
+                   local.get $args local.get $index {} local.get $index i32.add table.get $fs_tier0_registers array.set $JSArgs
+                   local.get $index i32.const 1 i32.add local.set $index br $copy_args
+                 end end
+                 {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc", rd(5), get(1), get(3))
+    };
+    handlers[12] = call;
+    for helper in ["add", "sub", "mul", "div", "mod_op", "strict_equal"] {
+        handlers.push(format!(
+            "{} local.get $acc call ${helper} local.set $acc",
+            get(1)
+        ));
+    }
+    handlers.push("local.get $acc throw $JSException".into());
+    // Keep these byte lengths in lockstep with the compact emitter.
+    let lengths = [1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 5, 29, 8, 3, 3, 3, 3, 3, 3, 1];
+    let mut dispatch = format!(
+        "local.get $pc i32.load8_u br_table {} $bad",
+        (0..handlers.len())
+            .map(|i| format!("$op{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    for (i, handler) in handlers.iter().enumerate() {
+        dispatch = format!(
+            "block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch",
+            lengths[i]
+        );
+    }
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_loop",
+        &[
+            ("$pc", T::I32),
+            ("$base", T::I32),
+            ("$scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+        ],
+        Some(T::Anyref),
+        &[
+            ("$acc", T::Anyref),
+            ("$args", T::ref_null("$JSArgs")),
+            ("$count", T::I32),
+            ("$index", T::I32),
+        ],
+        &format!("block $bad loop $dispatch {dispatch} end end unreachable"),
+    );
+    let cleanup = "local.get $base local.get $size call $fs_tier0_pop";
+    crate::ecmascript::raw(module, "fs_tier0_run",
+        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs"))], Some(T::Anyref),
+        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref)],
+        &format!(
+        "global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+         local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
+         local.get $arguments array.len local.set $count
+         local.get $count local.get $record i32.load offset=4 i32.gt_u
+         if local.get $record i32.load offset=4 local.set $count end
+         block $params_done loop $params
+           local.get $index local.get $count i32.ge_u br_if $params_done
+           local.get $base local.get $index i32.add local.get $arguments local.get $index array.get $JSArgs
+           table.set $fs_tier0_registers
+           local.get $index i32.const 1 i32.add local.set $index br $params
+         end end
+        "));
+    // Structured EH lets the normal landing-pad pass restore the call budget,
+    // and lets both the binary encoder and legacy formatter see the catches.
+    let run = module.get_function_mut("fs_tier0_run").unwrap();
+    let invoke = W::Identifier(crate::allocator::flat_body(
+        "local.get $record i32.const 16 i32.add local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
+    ));
+    let caught = |tag| {
+        vec![W::Identifier(crate::allocator::flat_body(&format!(
+            "local.set $result {cleanup} local.get $result throw {tag}"
+        )))]
+    };
+    run.add_instruction(W::r#try(
+        vec![invoke],
+        vec![
+            ("$JSException".into(), caught("$JSException")),
+            ("$GeneratorReturn".into(), caught("$GeneratorReturn")),
+        ],
+        None,
+    ));
+    run.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "{cleanup} local.get $result"
+    ))));
+    Ok(())
+}

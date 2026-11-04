@@ -392,6 +392,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
+    crate::tier0::install(&mut translator.module, call_options(variant, options).1)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
     if variant == Variant::Browser { crate::browser::page::install(translator)?; }
     if variant == Variant::Test262 {
@@ -1165,12 +1166,17 @@ fn finish_unit(
     runtime: &Runtime,
     baseline_globals: &HashSet<String>,
     page: Option<usize>,
-    lazy: Option<LazyUnit<'_>>,
+    mut lazy: Option<LazyUnit<'_>>,
     sources: &[&str],
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let stubs = std::mem::take(&mut translator.lazy_stubs);
+    let tier0 = if let Some(lazy) = &mut lazy {
+        if let Some(threshold) = lazy.options.tier_threshold {
+            crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold)?
+        } else { None }
+    } else { None };
     let lazy_bindings = crate::bindings::Lazy {
         stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
         outer: BTreeMap::new(),
@@ -1376,6 +1382,9 @@ fn finish_unit(
               i32.const {count} global.set $fs_unit_index_count "
         );
     }
+    if let Some((directory, count)) = tier0 {
+        let _ = write!(link, " i32.const {directory} global.set $fs_tier0_directory i32.const {count} global.set $fs_tier0_count ");
+    }
     if let Some(key) = lazy_key {
         let _ = write!(link, " i64.const {key} global.set $fs_lazy_key ");
     }
@@ -1449,6 +1458,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if let Some(threshold) = lazy.tier_threshold {
+        digest.update(b" tier0-straight-line-v1\0");
+        digest.update(threshold.to_le_bytes());
+    }
     if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }
     if let Some(scripts) = &lazy.eager_scripts {
         if !scripts.is_empty() {

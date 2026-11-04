@@ -87,6 +87,9 @@ pub(crate) fn pinned<T: 'static>(
 pub struct LazyOptions {
     /// Close a batch once its functions' text reaches this many bytes.
     pub batch_bytes: usize,
+    /// Opt-in tier-0 checkpoint. None preserves ordinary lazy compilation.
+    /// Zero keeps all bodies eager; u32::MAX never compiles interpreted bodies.
+    pub tier_threshold: Option<u32>,
     /// Keep functions with less text than this eager.
     pub min_bytes: usize,
     /// Starts (line, column) of functions to keep eager, from a profile.
@@ -102,7 +105,7 @@ pub struct LazyOptions {
 
 impl Default for LazyOptions {
     fn default() -> Self {
-        Self { batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
+        Self { tier_threshold: None, batch_bytes: DEFAULT_BATCH_BYTES, min_bytes: 0, eager: None, eager_prefix: 0, eager_scripts: None, eager_profile: None }
     }
 }
 
@@ -112,6 +115,8 @@ impl LazyOptions {
     /// line: where functions that ran at load start).
     pub fn from_env() -> Result<Self> {
         let mut options = Self::default();
+        options.tier_threshold = crate::tier0::threshold()?;
+        if options.tier_threshold.is_some() { options.batch_bytes = 1; }
         let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse::<usize>().ok());
         if let Some(bytes) = number("FERROSCRIPT_LAZY_BATCH_BYTES") {
             options.batch_bytes = bytes.max(1);
@@ -135,7 +140,7 @@ impl LazyOptions {
     }
 
     pub(crate) fn coalescing(&self) -> bool {
-        coalescing_enabled() && self.batch_bytes == DEFAULT_BATCH_BYTES
+        self.tier_threshold.is_none() && coalescing_enabled() && self.batch_bytes == DEFAULT_BATCH_BYTES
     }
 }
 
@@ -165,7 +170,8 @@ pub fn set_out_of_process() {
 /// process that compiled them, so caches keyed by source skip them.
 pub fn forced() -> bool {
     static FORCED: OnceLock<bool> = OnceLock::new();
-    *FORCED.get_or_init(|| std::env::var_os("FERROSCRIPT_LAZY").is_some_and(|value| value != "0"))
+    *FORCED.get_or_init(|| (std::env::var_os("FERROSCRIPT_LAZY").is_some_and(|value| value != "0")
+        || std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_some()))
         && !OUT_OF_PROCESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -214,6 +220,7 @@ pub(crate) struct SelectionStats {
 #[derive(Default)]
 pub(crate) struct Selection {
     pub candidates: HashMap<usize, LazyCandidate>,
+    pub tier0_bodies: HashMap<u32, crate::tier0::Body>,
     pub found: Vec<Candidate>,
     pub stats: SelectionStats,
     /// Static binding/property names a deferred body will use. They must
@@ -440,6 +447,11 @@ impl Select<'_> {
             self.selection.stats.small += 1;
             return false;
         }
+        let tier0_body = if let Some(threshold) = self.options.tier_threshold {
+            if threshold == 0 || !matches!(kind, LazyKind::Declaration | LazyKind::Expression) { return false; }
+            let Some(emitted) = crate::tier0::emit(&self.index.source[start_byte..end_byte], kind == LazyKind::Expression) else { return false };
+            Some(emitted)
+        } else { None };
         // The names the body may resolve beyond itself: every identifier in
         // it, but its parameters and (without parameter expressions, which
         // see the scope outside the body's) its own declarations, which
@@ -473,6 +485,7 @@ impl Select<'_> {
         let mut free: Vec<Sym> = free_names.into_iter().collect();
         free.sort_unstable();
         let candidate = u32::try_from(self.selection.found.len()).unwrap_or(u32::MAX);
+        if let Some(body) = tier0_body { self.selection.tier0_bodies.insert(candidate, body); }
         self.selection.found.push(Candidate {
             script: self.script,
             start: start_byte as u32,
@@ -1794,9 +1807,24 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             ("$code", T::I32),
         ],
         Some(T::Anyref),
-        &[("$body", if function_tables { T::I64 } else { T::ref_null("$Function") }), ("$closure", T::ref_null("$Function"))],
+        &[("$record", T::I32), ("$body", if function_tables { T::I64 } else { T::ref_null("$Function") }), ("$closure", T::ref_null("$Function"))],
         &format!(
-            "local.get $id call $fs_lazy_body local.set $body
+            "global.get $fs_tier0_directory
+             if
+               local.get $id global.get $fs_tier0_count i32.lt_u
+               if
+                 global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load
+                 local.tee $record
+                 if
+                   local.get $record call $fs_tier0_cold
+                   if
+                     local.get $record local.get $scope local.get $this local.get $arguments
+                     return_call $fs_tier0_run
+                   end
+                 end
+               end
+             end
+             local.get $id call $fs_lazy_body local.set $body
              {heal}
              {count}
              local.get $scope local.get $this local.get $arguments local.get $meta

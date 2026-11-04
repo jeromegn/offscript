@@ -65,6 +65,10 @@ provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
 --normalizer works the same for the Unicode normalizer behind
 String.prototype.normalize and localeCompare.
+--tiered (run, one .js script; experimental) interprets supported straight-line
+functions and compiles them when hot. FERROSCRIPT_TIER_THRESHOLD=0,inf,2 selects
+eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
+
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
 function on its first call, in batches compiled while the program runs
@@ -140,6 +144,7 @@ struct Options {
     /// Compile functions that need not run at load on their first call
     /// (docs/lazy-compilation.md); a linked JavaScript script only.
     lazy: bool,
+    tiered: bool,
     heap: u64,
     fuel: Option<u64>,
     microtask_budget: u32,
@@ -177,6 +182,7 @@ impl Options {
             embed_source: false,
             type_hints: true,
             lazy: false,
+            tiered: false,
             // Pages are committed as they are touched: a program that never
             // fills the first semi-space keeps the same floor, and one that
             // allocates holds 2 MiB more than at 2 MiB for 1-10% fewer
@@ -309,6 +315,7 @@ impl Options {
                     ensure!(args.next().is_none(), "expected one input file");
                 }
                 "--inline" if command == "run" => result.page.push((value()?.into(), true)),
+                "--tiered" if command == "run" => { result.tiered = true; result.lazy = true; },
                 "--lazy" if command == "run" || command == "compile" => result.lazy = true,
                 _ if !arg.starts_with('-') && result.input.is_none() && command != "repl" => {
                     result.input = Some(arg.clone().into());
@@ -757,7 +764,11 @@ pub fn run() -> Result<()> {
             if options.lazy && options.cacheable_script_lazy()? {
                 let text = fs::read_to_string(options.input.as_ref().unwrap())?;
                 let source = ferroscript::script_sources::register_owned(text);
-                let lazy = ferroscript::lazy::LazyOptions::from_env()?;
+                let mut lazy = ferroscript::lazy::LazyOptions::from_env()?;
+                if options.tiered {
+                    lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
+                    lazy.batch_bytes = 1;
+                }
                 ferroscript::run_lazy_program(&source, &lazy, run_options())?;
                 return Ok(());
             }

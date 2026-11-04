@@ -22,3 +22,6 @@ Local changes:
   keep their String API for adapter compatibility; external text and layout
   serialization remain strings. See `docs/interned-names.md` in Ferroscript.
   The optional host-side `tokens` feature supports the procedural macro.
+- Add `WatModule::reference_tables` for bounded collector-visible `anyref`
+  scratch tables. They are printed in deterministic name order after the code
+  tables; tier 0 keeps its recursive register windows here. Default is empty.

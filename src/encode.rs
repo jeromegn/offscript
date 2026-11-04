@@ -809,6 +809,9 @@ fn declarations(module: &tarnik_ast::WatModule) -> String {
         }
         f.push_str(")\n");
     }
+    for (name, (initial, maximum)) in &module.reference_tables {
+        let _ = writeln!(f, "  (table {name} {initial} {maximum} anyref)");
+    }
     let mut globals: Vec<_> = module.globals.iter().collect();
     globals.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     for (name, global) in globals {

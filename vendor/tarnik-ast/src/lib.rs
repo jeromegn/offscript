@@ -1400,6 +1400,8 @@ pub struct WatModule {
     /// Declare function tables without a maximum, so that separately
     /// compiled units can append to them.
     pub growable_tables: bool,
+    /// Bounded collector-visible scratch tables, owned by the runtime instance.
+    pub reference_tables: std::collections::BTreeMap<Name, (u32, u32)>,
     /// Where an earlier version of this unit placed each string
     /// (ferroscript's layout records): a string placed for the first time
     /// goes there instead of after the data. The caller keeps every hinted
@@ -1448,6 +1450,7 @@ impl WatModule {
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             growable_tables: false,
+            reference_tables: Default::default(),
             data_hints: None,
             raw_hints: None,
             data_hints_taken: Default::default(),
@@ -1804,6 +1807,7 @@ impl WatModule {
     pub fn append(&mut self, other: &mut Self) {
         self.types.append(&mut other.types);
         self.function_tables.append(&mut other.function_tables);
+        self.reference_tables.append(&mut other.reference_tables);
         self.tags.append(&mut other.tags);
         self.imports.append(&mut other.imports);
         for function in other.functions() {
@@ -1881,6 +1885,10 @@ impl fmt::Display for WatModule {
                 write!(f, " (ref.func {function})")?;
             }
             writeln!(f, ")")?;
+        }
+
+        for (name, (initial, maximum)) in &self.reference_tables {
+            writeln!(f, "  (table {name} {initial} {maximum} anyref)")?;
         }
 
         // Data
