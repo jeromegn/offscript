@@ -32,7 +32,9 @@ use serde::{Deserialize, Serialize};
 use tarnik_ast::{WatFunction, WatInstruction as W, WatModule};
 
 /// The record format; a record of another version is not followed.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+
+mod rename;
 /// The share of a numbering space that may be holes left by items of
 /// earlier versions before a record is no longer followed.
 pub const MAX_WASTE: f64 = 0.5;
@@ -45,6 +47,8 @@ pub type Identity = (u64, u32);
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LayoutRecord {
     pub version: u32,
+    /// Bounded source fingerprints for inferring data-name permutations.
+    pub renames: rename::Evidence,
     /// The runtime the unit was compiled against (`Manifest::id`) and its
     /// options: the numbers mean nothing for another.
     pub runtime: String,
@@ -53,6 +57,9 @@ pub struct LayoutRecord {
     pub table_base: u32,
     /// Each JS function's code-table index.
     pub code: Vec<(Identity, u32)>,
+    /// Stable identity, exact code identity and number-independent shape,
+    /// in function order. Exact matches win; remaining shapes follow order.
+    pub functions: Vec<(Identity, Identity, u64)>,
     /// Imported functions and globals, and defined globals, in index order.
     /// An empty name is a placeholder that keeps later indices.
     pub function_imports: Vec<String>,
@@ -89,6 +96,12 @@ impl LayoutRecord {
         Ok(postcard::to_allocvec(self)?)
     }
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
+        let (version, _) = postcard::take_from_bytes::<u32>(bytes)?;
+        if version != VERSION {
+            // Older formats have different fields. A cache upgrade is a cold
+            // layout, not a failed JavaScript compile.
+            return Ok(Self { version, ..Default::default() });
+        }
         Ok(postcard::from_bytes(bytes)?)
     }
 }
@@ -97,6 +110,7 @@ impl LayoutRecord {
 #[derive(Default)]
 struct Hints {
     code: HashMap<Identity, u32>,
+    functions: Vec<(Identity, Identity, u64)>,
     function_imports: Vec<String>,
     global_imports: Vec<String>,
     globals: Vec<String>,
@@ -172,8 +186,9 @@ pub(crate) struct DataHints {
 /// Start a unit's layout, before it is lowered: the runtime it links against
 /// decides whether the previous record applies, and the share of holes in
 /// its memory whether its placements in memory do.
-pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_start: usize) -> Option<DataHints> {
+pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_start: usize, scripts: &[boa_ast::Script], sources: &[&str]) -> Option<DataHints> {
     with(|session| {
+        session.record.renames = crate::timings::time("layout source fingerprints", || rename::collect(scripts, sources));
         session.record.runtime = runtime.to_string();
         session.record.options = options;
         session.record.table_base = table_base as u32;
@@ -189,8 +204,27 @@ pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_st
         if debug() {
             eprintln!("ferroscript-layout: memory {span} bytes, {} used: {}", previous.used, if memory { "followed" } else { "not followed" });
         }
-        let data = memory.then(|| DataHints {
-            strings: std::rc::Rc::new(previous.strings.iter().map(|(key, offset)| (*key, *offset as usize)).collect()),
+        let data = memory.then(|| {
+            let mut strings: HashMap<_, _> = previous.strings.iter().map(|(key, offset)| (*key, *offset as usize)).collect();
+            let mapping = crate::timings::time("layout rename inference", || rename::infer(&previous.renames, &session.record.renames));
+            let key = |name: &str| tarnik_ast::data_hint_key(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+            let mut placements = Vec::new();
+            for (old, new) in mapping {
+                let old = key(&previous.renames.names[old]);
+                let new = key(&session.record.renames.names[new]);
+                // A renamed name must fit its predecessor's allocation.
+                if new.1 <= old.1 {
+                    if let Some(&address) = strings.get(&old) { placements.push((new, address)); }
+                }
+            }
+            // Renames can be cycles. Remove every claimed address before
+            // installing the permutation, so first-use order cannot steal it.
+            let claimed: HashSet<_> = placements.iter().map(|(_, address)| *address).collect();
+            strings.retain(|_, address| !claimed.contains(address));
+            for (key, address) in &placements { strings.insert(*key, *address); }
+            if debug() { eprintln!("ferroscript-layout: {} inferred name placements", placements.len()); }
+            DataHints {
+            strings: std::rc::Rc::new(strings),
             raw: {
                 let mut raw: HashMap<(u64, u32), Vec<usize>> = HashMap::new();
                 for (key, offset) in previous.raw.iter().rev() {
@@ -199,9 +233,10 @@ pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_st
                 std::rc::Rc::new(RefCell::new(raw))
             },
             start: (previous.end as usize).next_multiple_of(4),
-        });
+        }});
         session.hints = Some(Hints {
             code: previous.code.into_iter().collect(),
+            functions: previous.functions,
             function_imports: previous.function_imports,
             global_imports: previous.global_imports,
             globals: previous.globals,
@@ -328,13 +363,40 @@ pub(crate) fn identify(module: &WatModule, unit_types: &HashSet<String>) {
     // Types the unit defines are named after functions too.
     names.extend(unit_types.iter().map(|name| name.trim_start_matches('$')));
     let mut seen: HashMap<u64, u32> = HashMap::new();
-    let mut identities = HashMap::with_capacity(functions.len());
+    let mut computed = Vec::with_capacity(functions.len());
     for function in &functions {
-        let hash = code_hash(function, &names);
+        let (hash, shape) = code_hashes(function, &names);
         let ordinal = seen.entry(hash).or_default();
-        identities.insert(function.name.clone(), (hash, *ordinal));
+        computed.push(((hash, *ordinal), shape));
         *ordinal += 1;
     }
+    let identities = with(|session| {
+        let previous = session.hints.as_ref().map(|h| h.functions.as_slice()).unwrap_or_default();
+        let exact: HashMap<_, _> = previous.iter().map(|(stable, exact, _)| (*exact, *stable)).collect();
+        let mut shapes: HashMap<u64, Vec<Identity>> = HashMap::new();
+        for (stable, _, shape) in previous.iter().rev() { shapes.entry(*shape).or_default().push(*stable); }
+        let mut assigned: Vec<_> = computed.iter().map(|(id, _)| exact.get(id).copied()).collect();
+        let mut taken: HashSet<_> = assigned.iter().flatten().copied().collect();
+        for ((_, shape), assigned) in computed.iter().zip(&mut assigned) {
+            if assigned.is_some() { continue; }
+            if let Some(candidates) = shapes.get_mut(shape) {
+                while let Some(candidate) = candidates.pop() {
+                    if taken.insert(candidate) { *assigned = Some(candidate); break; }
+                }
+            }
+        }
+        let mut identities = HashMap::with_capacity(functions.len());
+        for ((function, (exact, shape)), assigned) in functions.iter().zip(&computed).zip(assigned) {
+            let stable = assigned.unwrap_or_else(|| {
+                let mut id = *exact;
+                while !taken.insert(id) { id.1 += 1; }
+                id
+            });
+            identities.insert(function.name.clone(), stable);
+            session.record.functions.push((stable, *exact, *shape));
+        }
+        identities
+    }).unwrap_or_default();
     // FERROSCRIPT_LAYOUT_DUMP=FILE lists each function's identity, and
     // FERROSCRIPT_LAYOUT_DUMP_FUNCTION=NAME appends that function's code.
     if let Some(path) = std::env::var_os("FERROSCRIPT_LAYOUT_DUMP") {
@@ -543,8 +605,25 @@ pub(crate) fn order<'a>(space: Space, items: Vec<(String, &'a str)>) -> Vec<Opti
 /// of the unit normalized: its own name is left out, its parameters and
 /// locals are numbered by declaration and labels by first use, and calls and
 /// references to other unit functions name no function.
+#[cfg(test)]
 fn code_hash(function: &WatFunction, unit_functions: &HashSet<&str>) -> u64 {
-    let mut hasher = foldhash::fast::FixedState::with_seed(0x6c61_796f_7574_0001).build_hasher();
+    code_hashes(function, unit_functions).0
+}
+
+/// Compute exact and number-independent identities in one traversal. Formatting
+/// rare instructions and allocating local/label maps was the expensive part;
+/// the second hash only adds another small accumulator.
+struct CodeHasher<H> { exact: H, shape: H }
+impl<H: Hasher> Hasher for CodeHasher<H> {
+    fn finish(&self) -> u64 { self.exact.finish() }
+    fn write(&mut self, bytes: &[u8]) { self.exact.write(bytes); self.shape.write(bytes); }
+    fn write_u8(&mut self, value: u8) { self.exact.write_u8(value); self.shape.write_u8(value); }
+    fn write_usize(&mut self, value: usize) { self.exact.write_usize(value); self.shape.write_usize(value); }
+    fn write_i32(&mut self, value: i32) { self.exact.write_i32(value); }
+}
+fn code_hashes(function: &WatFunction, unit_functions: &HashSet<&str>) -> (u64, u64) {
+    let state = foldhash::fast::FixedState::with_seed(0x6c61_796f_7574_0001);
+    let mut hasher = CodeHasher { exact: state.build_hasher(), shape: state.build_hasher() };
     let mut names = Names::default();
     for (index, (name, ty)) in function.params.iter().enumerate() {
         if let Some(name) = name {
@@ -565,7 +644,7 @@ fn code_hash(function: &WatFunction, unit_functions: &HashSet<&str>) -> u64 {
     hasher.write_u8(0xfd);
     let mut buffer = String::new();
     hash_list(&function.body.borrow(), &mut hasher, &mut names, unit_functions, &mut buffer);
-    hasher.finish()
+    (hasher.exact.finish(), hasher.shape.finish())
 }
 
 /// Hash a type's text with the names of unit types (named after
@@ -733,10 +812,44 @@ mod tests {
     }
 
     #[test]
+    fn old_formats_start_a_fresh_layout() {
+        let old = LayoutRecord::decode(&postcard::to_allocvec(&2u32).unwrap()).unwrap();
+        assert_eq!(old.version, 2);
+        let ((), record) = session(Some(old), || { begin_unit("runtime", 0, 0, 0, &[], &[]); Ok(()) }).unwrap();
+        assert_eq!(record.version, VERSION);
+        assert!(LayoutRecord::decode(&[]).is_err());
+    }
+
+    #[test]
+    fn shape_fallback_reserves_exact_matches_first() {
+        let make = |values: &[i32]| {
+            let mut module = WatModule::new();
+            for (index, value) in values.iter().enumerate() {
+                module.add_function(function(&format!("f-{index}"), "x", "runtime_helper", *value));
+            }
+            module
+        };
+        let (_, first) = session(None, || {
+            begin_unit("", 0, 0, 0, &[], &[]);
+            identify(&make(&[1, 2]), &HashSet::new());
+            Ok(())
+        }).unwrap();
+        let (_, second) = session(Some(first.clone()), || {
+            begin_unit("", 0, 0, 0, &[], &[]);
+            identify(&make(&[9, 1]), &HashSet::new());
+            Ok(())
+        }).unwrap();
+        assert_eq!(second.functions[1].0, first.functions[0].0, "exact code wins over the earlier shape");
+        assert_eq!(second.functions[0].0, first.functions[1].0, "changed constant follows the remaining shape");
+        assert_ne!(second.functions[0].1, first.functions[1].1, "new code is recorded as new code");
+        assert_eq!(LayoutRecord::decode(&second.encode().unwrap()).unwrap().functions, second.functions);
+    }
+
+    #[test]
     fn orders_follow_the_previous_version_and_fill_holes() {
         let record = LayoutRecord { version: VERSION, globals: vec!["$a".into(), "$b".into(), "$c".into()], ..Default::default() };
         let ((), _) = session(Some(record), || {
-            begin_unit("", 0, 0, 0);
+            begin_unit("", 0, 0, 0, &[], &[]);
             let items = vec![("$c".to_string(), "c"), ("$d".to_string(), "d"), ("$a".to_string(), "a")];
             let ordered = order(Space::Globals, items);
             let names: Vec<_> = ordered.iter().map(|item| item.as_ref().map(|(name, _)| name.as_str())).collect();
