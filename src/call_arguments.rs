@@ -288,8 +288,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         "missing scalar frontend stub"
     );
     let mut stats = Stats::default();
-    let names: Vec<_> = entries.iter().map(String::as_str).collect();
-    let candidates = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
+    // A hole of a unit numbered like an earlier version (src/layout.rs) is
+    // an empty name: no function has its index, and its scalar entry is
+    // the fallback.
+    let names: Vec<_> = entries.iter().map(String::as_str).filter(|name| !name.is_empty()).collect();
+    let computed = crate::parallel::local_functions(module, &names, |module, name| -> Result<_> {
         let function = module.get_function(name).unwrap();
         // Direct self-tail calls require the function's generic JSFunc ABI so
         // return_call replaces the current frame instead of entering an
@@ -329,6 +332,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         };
         Ok((name.to_owned(), parameter, eligible, used))
     }).into_iter().collect::<Result<Vec<_>>>()?;
+    let mut computed = computed.into_iter();
+    let candidates: Vec<_> = entries
+        .iter()
+        .map(|name| if name.is_empty() { (String::new(), String::new(), None, 0) } else { computed.next().unwrap() })
+        .collect();
     let mut scalar_proofs = Vec::new();
     let mut table = Vec::new();
     for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {

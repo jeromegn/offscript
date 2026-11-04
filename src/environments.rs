@@ -1041,6 +1041,19 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
                 shared_references: shared,
             };
             analysis.layout()?;
+            // The previous version's order of a large environment, when the
+            // unit records its layout (src/layout.rs); slots are found
+            // through `slots`, so any order is the same environment.
+            if crate::layout::active() {
+                for (index, node) in analysis.nodes.iter_mut().enumerate() {
+                    let ids: Vec<i32> = node.layout.iter().map(|binding| binding.id).collect();
+                    if let Some(order) = crate::layout::environment_order(name, index, &ids).filter(|order| *order != ids) {
+                        let position: std::collections::HashMap<i32, usize> = order.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+                        node.layout.sort_by_key(|binding| position[&binding.id]);
+                        node.slots = node.layout.iter().enumerate().map(|(slot, binding)| (binding.id, slot)).collect();
+                    }
+                }
+            }
             if debug() == 2 {
                 for (index, node) in analysis.nodes.iter().enumerate() {
                     eprintln!(

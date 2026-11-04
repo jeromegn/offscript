@@ -924,6 +924,17 @@ fn compile_unit(
     translator.direct_eval = true;
     detach_runtime_bodies(&mut translator.module);
     drop(forking);
+    // A unit numbered like an earlier version of its scripts (src/layout.rs)
+    // places their strings where they were, and new data after everything
+    // that version placed.
+    if crate::layout::active() && lazy.is_none() {
+        let table_base = manifest.tables.get("$fs_js_code_table").map_or(0, |table| table.functions.len());
+        if let Some(hints) = crate::layout::begin_unit(&manifest.id, option_bits(runtime.options), table_base, manifest.data_end as usize) {
+            translator.module.data_hints = Some(hints.strings);
+            translator.module.raw_hints = Some(hints.raw);
+            translator.module.data_offset = translator.module.data_offset.max(hints.start);
+        }
+    }
     let mut lazy = lazy.map(|(mut selection, scripts, options)| {
         translator.lazy_candidates = std::mem::take(&mut selection.candidates);
         // Eager compilation makes these names canonical before any code
@@ -1158,6 +1169,17 @@ fn finish_unit(
     let passes = crate::timings::phase("passes");
     let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings)?;
     drop(passes);
+    let layout = crate::layout::active() && lazy.is_none();
+    if layout {
+        let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
+        let unit_types: HashSet<String> = module
+            .types
+            .iter()
+            .flat_map(type_names)
+            .filter(|name| !runtime_types.contains(name.as_str()))
+            .collect();
+        crate::timings::time("layout identities", || crate::layout::identify(&module, &unit_types));
+    }
     let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
     // Raw data (a large literal's encoding) is not a name.
@@ -1167,6 +1189,15 @@ fn finish_unit(
         .filter(|(offset, _)| *offset >= data_start && module.is_name(*offset))
         .cloned()
         .collect();
+    if layout {
+        let raw = module
+            .data
+            .iter()
+            .filter(|(offset, _)| *offset >= data_start && !module.is_name(*offset))
+            .map(|(offset, bytes)| (tarnik_ast::data_hint_key(bytes), *offset as u32))
+            .collect();
+        crate::layout::record_strings(&names, raw);
+    }
     let table = if options.optimize_lookups {
         crate::lookups::ordered_names(&names)?
     } else {
@@ -1185,7 +1216,13 @@ fn finish_unit(
     };
     // After every name and table: no literal's address depends on the
     // functions' source descriptors (jawsm::function_source).
-    let shared_stubs = if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
+    // A unit numbered like an earlier version is never lazy: it has no
+    // shared stubs, and its descriptors keep their addresses (src/layout.rs).
+    let shared_stubs = if layout {
+        let placed = jawsm::resolve_function_sources_placed(&mut module, &translator.source_table, &crate::layout::Descriptors).map_err(anyhow::Error::msg)?;
+        crate::layout::record_descriptors(&placed);
+        false
+    } else if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
         jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
@@ -1209,7 +1246,13 @@ fn finish_unit(
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, data_end)?;
+    let (sites_end, site_blocks) = if layout {
+        let (end, blocks) = crate::lookups::place_read_sites_placed(&mut module, &site_functions, data_end, crate::layout::site_block)?;
+        crate::layout::record_sites(&blocks);
+        (end, blocks)
+    } else {
+        (crate::lookups::place_read_sites(&mut module, &site_functions, data_end)?, Vec::new())
+    };
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
@@ -1252,32 +1295,63 @@ fn finish_unit(
         page_functions(&mut module, &entry, scripts)?;
     }
     module.add_function(entry);
+    if layout {
+        // Placeholders for the slots of functions the previous version
+        // referenced as values and this one does not have (`print_unit`).
+        let present: HashSet<String> = module.all_functions().iter().map(|function| crate::layout::stable_name(&function.name)).collect();
+        let unit: HashSet<String> = module.functions().iter().map(|function| crate::layout::stable_name(&function.name)).collect();
+        for index in 0..crate::layout::declared_holes(&present, &unit) {
+            module.add_function(WatFunction::new(format!("{}{index}", crate::layout::ESCAPE_HOLE)));
+        }
+    }
     ensure!(
         module.data_offset.checked_add(3).context("data overflow")? & !3 == data_end,
         "unit data added after its property sites"
     );
     let scratch = sites_end.max(30_000);
     let pages = (scratch + SCRATCH_BYTES).div_ceil(65_536);
-    let mut bytes = vec![0_u8; data_end - data_start];
-    for (offset, value) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
-        bytes[offset - data_start..offset - data_start + value.len()].copy_from_slice(value);
-    }
+    // A unit numbered like an earlier version has its data and sites in
+    // several runs (src/layout.rs): one passive segment per run of data,
+    // after the sites' cells are zeroed.
+    let (bytes, more, memory) = if layout {
+        let (segments, fills, used) = layout_memory(&module, data_start, data_end, sites_end, &site_blocks);
+        crate::layout::record_memory(sites_end.max(data_end), used);
+        let mut memory = String::new();
+        for (start, length) in fills {
+            let _ = write!(memory, " i32.const {start} i32.const 0 i32.const {length} memory.fill");
+        }
+        for (index, (start, bytes)) in segments.iter().enumerate() {
+            let name = unit_data_segment(index);
+            let _ = write!(memory, " i32.const {start} i32.const 0 i32.const {} memory.init {name} data.drop {name}", bytes.len());
+        }
+        let mut segments = segments.into_iter().map(|(_, bytes)| bytes);
+        (segments.next().unwrap_or_default(), segments.collect::<Vec<_>>(), memory)
+    } else {
+        let mut bytes = vec![0_u8; data_end - data_start];
+        for (offset, value) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
+            bytes[offset - data_start..offset - data_start + value.len()].copy_from_slice(value);
+        }
+        let memory = format!(
+            "i32.const {data_start} i32.const 0 i32.const {length} memory.init {UNIT_DATA}
+         data.drop {UNIT_DATA}
+         i32.const {data_end} i32.const 0 i32.const {sites} memory.fill",
+            length = bytes.len(),
+            sites = sites_end - data_end,
+        );
+        (bytes, Vec::new(), memory)
+    };
     let mut link = format!(
         "memory.size i32.const {pages} i32.lt_u
          if
            i32.const {pages} memory.size i32.sub memory.grow i32.const -1 i32.eq
            if unreachable end
          end
-         i32.const {data_start} i32.const 0 i32.const {length} memory.init {UNIT_DATA}
-         data.drop {UNIT_DATA}
-         i32.const {data_end} i32.const 0 i32.const {sites} memory.fill
+         {memory}
          i32.const {scratch} global.set $free_memory_offset
          i32.const {scratch_end} global.set $fs_scratch_end
          i32.const {data_start} global.set $fs_unit_data_start
          i32.const {names_offset} global.set $fs_unit_names
         ",
-        length = bytes.len(),
-        sites = sites_end - data_end,
         scratch_end = scratch + SCRATCH_BYTES,
     );
     if let Some((offset, size)) = index {
@@ -1315,7 +1389,7 @@ fn finish_unit(
         &module,
         manifest,
         baseline_globals,
-        Entry::Program { data: &bytes, variant: runtime.variant },
+        Entry::Program { data: &bytes, more: &more, variant: runtime.variant },
     )?;
     crate::timings::time("drop module", || drop(module));
     let wasm = crate::timings::time("prune names", || crate::wasm_names::prune(wasm))?;
@@ -1567,6 +1641,200 @@ fn fill_unit_data(wasm: Vec<u8>, data: &[u8]) -> Result<Vec<u8>> {
     bail!("unit without a data section")
 }
 
+/// The granularity of a layout unit's type count (`pad_type_section`).
+const TYPE_BUCKET: usize = 64;
+
+/// `wasm` with types appended to its type section until the number of
+/// types Wasmtime interns for it (`interned` below) is a multiple of
+/// `bucket`. The new types are structs of 1, 2, ...
+/// immutable `i8` fields; appended types change no index.
+fn pad_type_section(wasm: Vec<u8>, bucket: usize) -> Result<Vec<u8>> {
+    fn leb(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            out.push(if value == 0 { byte } else { byte | 0x80 });
+            if value == 0 {
+                return;
+            }
+        }
+    }
+    fn read_leb(bytes: &[u8], at: &mut usize) -> Result<usize> {
+        let (mut value, mut shift) = (0usize, 0);
+        loop {
+            let byte = *bytes.get(*at).context("truncated module")?;
+            *at += 1;
+            value |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+            shift += 7;
+            ensure!(shift < 35, "malformed LEB128");
+        }
+    }
+    /// A type section of `count` types: `entries` and `extra` dummies.
+    fn section(count: usize, entries: &[u8], extra: usize) -> Vec<u8> {
+        let mut section = Vec::with_capacity(entries.len() + 8 * extra + 8);
+        leb(count + extra, &mut section);
+        section.extend_from_slice(entries);
+        for fields in 1..=extra {
+            section.push(0x5f);
+            leb(fields, &mut section);
+            for _ in 0..fields {
+                section.extend_from_slice(&[0x78, 0x00]);
+            }
+        }
+        section
+    }
+    /// How many types Wasmtime defines for a type section (as its module's
+    /// interned types, which precede the tags' exception types): each
+    /// distinct recursion group's types (groups are equal when their types
+    /// are, with references within the group relative to it and references
+    /// to earlier types by those types' canonical numbers, as wasmparser
+    /// canonicalizes them), and, for each function type of those, the
+    /// trampoline type that maps its references to their nullable top type
+    /// when no type before it had that signature
+    /// (`wasmtime_environ::ModuleTypesBuilder::intern_trampoline_type`).
+    fn interned(section: &[u8]) -> Result<usize> {
+        use wasmparser::{AbstractHeapType as A, CompositeInnerType, HeapType, ValType};
+        let reader = wasmparser::TypeSectionReader::new(wasmparser::BinaryReader::new(section, 0))?;
+        let mut canonical: Vec<usize> = Vec::new();
+        // Each module type's kind, for the top of a reference to it.
+        let mut kinds: Vec<&'static str> = Vec::new();
+        let mut groups: HashMap<String, usize> = HashMap::new();
+        let mut trampolines: HashSet<String> = HashSet::new();
+        let mut count = 0;
+        for group in reader {
+            let group = group?;
+            let start = canonical.len();
+            let types: Vec<wasmparser::SubType> = group.types().cloned().collect();
+            for ty in &types {
+                kinds.push(match &ty.composite_type.inner {
+                    CompositeInnerType::Func(_) => "func",
+                    CompositeInnerType::Cont(_) => "cont",
+                    _ => "any",
+                });
+            }
+            let mut text = format!("{}:", group.is_explicit_rec_group());
+            for ty in &types {
+                // References print as `(module N)` in value types,
+                // `Module(N)` elsewhere and supertypes as
+                // `CoreTypeIndex { kind: "module", index: N }`.
+                let mut debug = format!("{ty:?}").replace("(module ", "Module(");
+                const SUPERTYPE: &str = "CoreTypeIndex { kind: \"module\", index: ";
+                while let Some(at) = debug.find(SUPERTYPE) {
+                    let tail = &debug[at + SUPERTYPE.len()..];
+                    let digits = tail.chars().take_while(char::is_ascii_digit).count();
+                    let close = tail[digits..].find('}').map_or(digits, |end| digits + end + 1);
+                    debug = format!("{}Module({}){}", &debug[..at], &tail[..digits], &tail[close..]);
+                }
+                let mut rest = debug.as_str();
+                while let Some(at) = rest.find("Module(") {
+                    text.push_str(&rest[..at]);
+                    let tail = &rest[at + 7..];
+                    let digits = tail.chars().take_while(char::is_ascii_digit).count();
+                    let index: usize = tail[..digits].parse().unwrap_or(usize::MAX);
+                    if index >= start && index < start + types.len() {
+                        let _ = write!(text, "Rec({})", index - start);
+                    } else {
+                        let _ = write!(text, "Canon({})", canonical.get(index).copied().unwrap_or(usize::MAX));
+                    }
+                    rest = &tail[digits..];
+                }
+                text.push_str(rest);
+                text.push('|');
+            }
+            if let Some(&first) = groups.get(&text) {
+                canonical.extend(first..first + types.len());
+                continue;
+            }
+            groups.insert(text, count);
+            canonical.extend(count..count + types.len());
+            count += types.len();
+            for ty in &types {
+                let CompositeInnerType::Func(func) = &ty.composite_type.inner else { continue };
+                let mut own = true;
+                let mut signature = String::new();
+                for (at, value) in func.params().iter().chain(func.results()).enumerate() {
+                    if at == func.params().len() {
+                        signature.push_str("->");
+                    }
+                    match value {
+                        ValType::Ref(reference) => {
+                            let (top, exact) = match reference.heap_type() {
+                                HeapType::Abstract { ty, .. } => match ty {
+                                    A::Func => ("func", true),
+                                    A::NoFunc => ("func", false),
+                                    A::Extern => ("extern", true),
+                                    A::NoExtern => ("extern", false),
+                                    A::Exn => ("exn", true),
+                                    A::NoExn => ("exn", false),
+                                    A::Cont => ("cont", true),
+                                    A::NoCont => ("cont", false),
+                                    A::Any => ("any", true),
+                                    _ => ("any", false),
+                                },
+                                HeapType::Concrete(index) | HeapType::Exact(index) => {
+                                    let kind = index.as_module_index().and_then(|index| kinds.get(index as usize).copied()).unwrap_or("any");
+                                    (kind, false)
+                                }
+                            };
+                            own &= exact && reference.is_nullable();
+                            let _ = write!(signature, "ref null {top},");
+                        }
+                        other => {
+                            let _ = write!(signature, "{other:?},");
+                        }
+                    }
+                }
+                // A function type of that form is its own trampoline type.
+                if trampolines.insert(signature) && !own {
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+    ensure!(wasm.len() >= 8, "truncated module");
+    let mut at = 8;
+    while at < wasm.len() {
+        let start = at;
+        let id = wasm[at];
+        at += 1;
+        let size = read_leb(&wasm, &mut at)?;
+        let content = at;
+        let end = content + size;
+        if id != 1 {
+            at = end;
+            continue;
+        }
+        let mut cursor = content;
+        let count = read_leb(&wasm, &mut cursor)?;
+        let entries = &wasm[cursor..end];
+        let have = interned(&wasm[content..end])?;
+        let target = have.next_multiple_of(bucket);
+        // A dummy equal to an existing type adds nothing: add more.
+        let mut extra = target - have;
+        let mut padded = section(count, entries, extra);
+        for _ in 0..4 {
+            let now = interned(&padded)?;
+            if now >= target {
+                break;
+            }
+            extra += target - now;
+            padded = section(count, entries, extra);
+        }
+        let mut out = Vec::with_capacity(wasm.len() + padded.len() - size + 8);
+        out.extend_from_slice(&wasm[..start]);
+        out.push(1);
+        leb(padded.len(), &mut out);
+        out.extend_from_slice(&padded);
+        out.extend_from_slice(&wasm[end..]);
+        return Ok(out);
+    }
+    Ok(wasm)
+}
+
 /// The unit's passive element segment for a runtime table.
 fn elements(table: &str) -> String {
     format!("$fs_unit_elements_{}", &table[1..])
@@ -1784,8 +2052,64 @@ fn identifiers(text: &str, out: &mut BTreeSet<String>) {
 /// How a unit starts: a program with its own data, or code compiled while
 /// the runtime runs, whose data the host has already placed.
 enum Entry<'a> {
-    Program { data: &'a [u8], variant: Variant },
+    /// A program's data: its first segment, and any further ones (a unit
+    /// numbered like an earlier version, src/layout.rs).
+    Program { data: &'a [u8], more: &'a [Vec<u8>], variant: Variant },
     Dynamic,
+}
+
+/// The name of a program unit's `index`th data segment.
+fn unit_data_segment(index: usize) -> String {
+    if index == 0 { UNIT_DATA.to_string() } else { format!("{UNIT_DATA}_{index}") }
+}
+
+/// Gaps of at least this many bytes split a layout unit's data into
+/// segments and its sites' cells into separate fills.
+const LAYOUT_GAP: usize = 4096;
+
+/// The data segments (start and bytes) of a unit numbered like an earlier
+/// version, the ranges (start and length) its entry zeroes for property
+/// sites, and how many bytes its data and sites use.
+fn layout_memory(
+    module: &WatModule,
+    data_start: usize,
+    data_end: usize,
+    sites_end: usize,
+    blocks: &[(String, usize, usize)],
+) -> (Vec<(usize, Vec<u8>)>, Vec<(usize, usize)>, usize) {
+    let mut entries: Vec<&(usize, Vec<u8>)> = module.data.iter().filter(|(offset, _)| *offset >= data_start).collect();
+    entries.sort_by_key(|(offset, _)| *offset);
+    let mut segments: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut used = 0;
+    for (offset, bytes) in entries {
+        used += bytes.len().max(1).next_multiple_of(4);
+        match segments.last_mut() {
+            Some((start, segment)) if *offset < *start + segment.len() + LAYOUT_GAP => {
+                let at = *offset - *start;
+                if segment.len() < at + bytes.len() {
+                    segment.resize(at + bytes.len(), 0);
+                }
+                segment[at..at + bytes.len()].copy_from_slice(bytes);
+            }
+            _ => segments.push((*offset, bytes.clone())),
+        }
+    }
+    // The cells of the sites placed after the data, and of each kept block.
+    let mut cells: Vec<(usize, usize)> = blocks.iter().filter(|(_, address, _)| *address < data_end).map(|(_, address, count)| (*address, count * 24)).collect();
+    if sites_end > data_end {
+        cells.push((data_end, sites_end - data_end));
+    }
+    cells.sort_unstable();
+    let mut fills: Vec<(usize, usize)> = Vec::new();
+    for (start, length) in cells {
+        used += if start >= data_end { 0 } else { length };
+        match fills.last_mut() {
+            Some((at, run)) if start < *at + *run + LAYOUT_GAP => *run = (*run).max(start + length - *at),
+            _ => fills.push((start, length)),
+        }
+    }
+    used += sites_end.saturating_sub(data_end);
+    (segments, fills, used)
 }
 
 /// A unit's module as text without its functions and data (for
@@ -1974,6 +2298,63 @@ fn used_types(manifest: &Manifest, named: &mut BTreeSet<String>) -> Vec<bool> {
     }
 }
 
+/// Large units import at least this many functions before their function
+/// imports are padded (`pad_imports`).
+const PADDED_FUNCTION_IMPORTS: usize = 128;
+/// The granularity of padded function imports, and of padded global imports
+/// in a unit that imports at least twice as many globals.
+const FUNCTION_IMPORT_BUCKET: usize = 64;
+const GLOBAL_IMPORT_BUCKET: usize = 32;
+
+/// Rounds a large unit's numbers of imported functions and globals up to a
+/// multiple of a bucket, by importing the first one again under another
+/// name after the others. Wasmtime places imported tables, globals and tags
+/// in the instance's context after every imported function (and defined
+/// globals after all imports), and compiled code addresses them by those
+/// offsets: without padding, a new version of a script that imports one
+/// more or one fewer runtime function moves every table, global and tag
+/// access in the unit, and no function's native code can be reused from
+/// the previous version (docs/compile-reuse.md). The duplicates come after
+/// the imports they repeat, so no import's index changes. Small units keep
+/// exactly their imports.
+fn pad_imports(imports: &mut String) {
+    let mut functions = 0;
+    let mut globals = 0;
+    let mut first_function = None;
+    let mut first_global = None;
+    for line in imports.lines() {
+        if line.contains("\" (func ") || line.contains(" (func $") {
+            functions += 1;
+            first_function.get_or_insert_with(|| line.to_string());
+        } else if line.contains(" (global $") {
+            globals += 1;
+            // A runtime global; the linker resolves `ferroscript:unit` ones itself.
+            if !line.starts_with("(import \"ferroscript:unit\"") {
+                first_global.get_or_insert_with(|| line.to_string());
+            }
+        }
+    }
+    let mut pad = |count: usize, bucket: usize, line: Option<String>, kind: &str| {
+        let Some(line) = line else { return };
+        // `(import "NS" "NAME" (func $name ...))`: rename only the declaration.
+        let Some(at) = line.find(&format!("({kind} $")) else { return };
+        let name_start = at + kind.len() + 2;
+        let name_end = line[name_start..].find([' ', ')']).map_or(line.len(), |end| name_start + end);
+        for index in count..count.next_multiple_of(bucket) {
+            imports.push_str(&line[..name_start]);
+            let _ = write!(imports, "$fs_layout_pad_{kind}_{index}");
+            imports.push_str(&line[name_end..]);
+            imports.push('\n');
+        }
+    };
+    if functions >= PADDED_FUNCTION_IMPORTS {
+        pad(functions, FUNCTION_IMPORT_BUCKET, first_function, "func");
+    }
+    if globals >= 2 * GLOBAL_IMPORT_BUCKET {
+        pad(globals, GLOBAL_IMPORT_BUCKET, first_global, "global");
+    }
+}
+
 /// The unit's module text: its runtime imports, the runtime's types and its
 /// own, data, declarations, globals, functions and element segments.
 /// Without `text`, only the declarations (the module without functions and
@@ -2019,6 +2400,7 @@ fn print_unit<'m>(
         .collect();
     globals.sort_by(|a, b| a.name.cmp(&b.name));
     let mut code = String::new();
+    let mut texts = Vec::new();
     for global in globals {
         if module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
         let text = global_text(global);
@@ -2032,7 +2414,18 @@ fn print_unit<'m>(
             continue;
         }
         defined_globals.insert(global.name.clone());
-        code.push_str(&text);
+        texts.push((global.name.clone(), text));
+    }
+    // In the previous version's order when the unit records its layout
+    // (src/layout.rs); a hole is a global no code reads.
+    let ordered = crate::layout::order(crate::layout::Space::Globals, texts.iter().map(|(name, text)| (name.clone(), text.as_str())).collect());
+    for (index, item) in ordered.iter().enumerate() {
+        match item {
+            Some((_, text)) => code.push_str(text),
+            None => {
+                let _ = write!(code, "(global $fs_layout_hole_{index} i32 (i32.const 0))");
+            }
+        }
         code.push('\n');
     }
     let mut defined_functions = HashSet::new();
@@ -2062,9 +2455,15 @@ fn print_unit<'m>(
         if table.functions.is_empty() {
             continue;
         }
-        let _ = write!(elements, "(elem {} (ref {})", self::elements(name), table.signature);
+        // Holes (src/layout.rs) are null entries.
+        let holes = table.functions.iter().any(String::is_empty);
+        let _ = write!(elements, "(elem {} (ref {}{})", self::elements(name), if holes { "null " } else { "" }, table.signature);
         for function in &table.functions {
-            let _ = write!(elements, " (ref.func {function})");
+            if function.is_empty() {
+                let _ = write!(elements, " (ref.null {})", table.signature);
+            } else {
+                let _ = write!(elements, " (ref.func {function})");
+            }
         }
         elements.push_str(")\n");
     }
@@ -2092,18 +2491,20 @@ fn print_unit<'m>(
         manifest.memory_pages
     );
     let mut declared = Vec::new();
+    // Function and global imports, each in index order.
+    let mut function_imports: Vec<(String, String)> = Vec::new();
+    let mut global_imports: Vec<(String, String)> = Vec::new();
     for name in &referenced {
         if module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
-            writeln!(imports,"(import \"ferroscript:unit\" \"{}\" (global {name} i32))",&name[1..])?;
+            global_imports.push((name.clone(), format!("(import \"ferroscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
         if let Some(function) = manifest.functions.get(name) {
             if !defined_functions.contains(name) {
-                let _ = writeln!(
-                    imports,
-                    "(import \"{namespace}\" \"func/{}\" {})",
+                function_imports.push((name.clone(), format!(
+                    "(import \"{namespace}\" \"func/{}\" {})\n",
                     &name[1..],
                     function.import
-                );
+                )));
             }
             declared.push(name.clone());
         } else if defined_functions.contains(name) {
@@ -2111,12 +2512,11 @@ fn print_unit<'m>(
         }
         if let Some(global) = manifest.globals.get(name) {
             if !defined_globals.contains(name) {
-                let _ = writeln!(
-                    imports,
-                    "(import \"{namespace}\" \"global/{}\" {})",
+                global_imports.push((name.clone(), format!(
+                    "(import \"{namespace}\" \"global/{}\" {})\n",
                     &name[1..],
                     global.import
-                );
+                )));
             }
         }
         if let Some(table) = manifest.tables.get(name) {
@@ -2136,6 +2536,38 @@ fn print_unit<'m>(
             );
         }
     }
+    // Functions referenced as values, in the previous version's order when
+    // the unit records its layout (src/layout.rs). Wasmtime gives each a slot
+    // in the instance's function references in this order, and `ref.func`
+    // addresses its slot; a hole declares a placeholder function that
+    // nothing calls (`finish_unit` adds them).
+    let declared: Vec<String> = if crate::layout::active() {
+        let mut placeholders = (0..).map(|index| format!("${}{index}", crate::layout::ESCAPE_HOLE)).take_while(|name| defined_functions.contains(name));
+        crate::layout::order(crate::layout::Space::Declared, declared.iter().map(|name| (crate::layout::stable_name(name), name.as_str())).collect())
+            .into_iter()
+            .filter_map(|item| match item {
+                Some((_, name)) => Some(name.to_string()),
+                // Without a placeholder left, later slots move.
+                None => placeholders.next(),
+            })
+            .collect()
+    } else {
+        declared
+    };
+    for (space, list) in [(crate::layout::Space::FunctionImports, &function_imports), (crate::layout::Space::GlobalImports, &global_imports)] {
+        let ordered = crate::layout::order(space, list.iter().map(|(name, line)| (name.clone(), line.as_str())).collect());
+        // A hole repeats a runtime import of its kind (the first), so that
+        // later ones keep their indices.
+        let template = list.iter().find(|(_, line)| !line.starts_with("(import \"ferroscript:unit\"")).map(|(name, line)| (name, line));
+        for (index, item) in ordered.iter().enumerate() {
+            match (item, template) {
+                (Some((_, line)), _) => imports.push_str(line),
+                (None, Some((name, line))) => imports.push_str(&line.replacen(&format!("{name} "), &format!("$fs_layout_hole_import_{index} "), 1).replacen(&format!("{name})"), &format!("$fs_layout_hole_import_{index})"), 1)),
+                (None, None) => {}
+            }
+        }
+    }
+    pad_imports(&mut imports);
     // The runtime's types this unit names, with the types they name, in the
     // runtime's order; each a whole recursion group, as the runtime defines
     // it, so each stays canonically the runtime's.
@@ -2144,13 +2576,18 @@ fn print_unit<'m>(
         identifiers(text, &mut named);
     }
     let used_types = used_types(manifest, &mut named);
+    // A unit numbered like an earlier version (src/layout.rs) defines every
+    // runtime type, so that a type's index does not depend on which types
+    // this version happens to use.
+    let all_types = crate::layout::active();
     let mut head = String::from("(module\n");
     head.push_str(&imports);
     for (index, (_, text)) in manifest.types.iter().enumerate() {
-        if used_types[index] {
+        if used_types[index] || all_types {
             head.push_str(text);
         }
     }
+
     head.push_str(&body);
     let mut declare = String::new();
     if !declared.is_empty() {
@@ -2197,15 +2634,22 @@ fn print_unit<'m>(
     exports.push_str(")\n");
     let wat = text.then(|| {
         let mut wat = head.clone();
-        if let Entry::Program { data, .. } = entry {
+        if let Entry::Program { data, more, .. } = entry {
             // Large data goes into the binary directly (`fill_unit_data`)
             // rather than through three characters of text per byte.
-            let data = if data.len() >= BINARY_DATA_BYTES { &[][..] } else { *data };
+            let data = if data.len() >= BINARY_DATA_BYTES && more.is_empty() { &[][..] } else { *data };
             wat.push_str(&format!("(data {UNIT_DATA} \""));
             for byte in data {
                 let _ = write!(wat, "\\{byte:02x}");
             }
             wat.push_str("\")\n");
+            for (index, data) in more.iter().enumerate() {
+                wat.push_str(&format!("(data {} \"", unit_data_segment(index + 1)));
+                for byte in data {
+                    let _ = write!(wat, "\\{byte:02x}");
+                }
+                wat.push_str("\")\n");
+            }
         }
         wat.push_str(&declare);
         wat.push_str(&code);
@@ -2241,10 +2685,18 @@ fn emit_unit(
     let text = !encoding || crate::encode::check() || std::env::var_os("FERROSCRIPT_UNITS_DUMP").is_some();
     let printed = crate::timings::time("print", || print_unit(module, manifest, baseline_globals, &entry, text))?;
     let mut wasm = None;
+    let more_names: Vec<String> = match entry {
+        Entry::Program { more, .. } => (1..=more.len()).map(|index| unit_data_segment(index)[1..].to_string()).collect(),
+        Entry::Dynamic => Vec::new(),
+    };
     if encoding {
         let segments: Vec<_> = match entry {
-            Entry::Program { data, .. } => {
-                vec![crate::encode::Segment::Passive { name: &UNIT_DATA[1..], bytes: data }]
+            Entry::Program { data, more, .. } => {
+                let mut segments = vec![crate::encode::Segment::Passive { name: &UNIT_DATA[1..], bytes: data }];
+                for (index, bytes) in more.iter().enumerate() {
+                    segments.push(crate::encode::Segment::Passive { name: more_names[index].as_str(), bytes });
+                }
+                segments
             }
             Entry::Dynamic => Vec::new(),
         };
@@ -2285,7 +2737,7 @@ fn emit_unit(
     let parse = |wat: &str| -> Result<Vec<u8>> {
         let wasm = wat::parse_str(wat)?;
         match entry {
-            Entry::Program { data, .. } if data.len() >= BINARY_DATA_BYTES => fill_unit_data(wasm, data),
+            Entry::Program { data, more, .. } if data.len() >= BINARY_DATA_BYTES && more.is_empty() => fill_unit_data(wasm, data),
             _ => Ok(wasm),
         }
     };
@@ -2298,6 +2750,11 @@ fn emit_unit(
         }
         None => crate::timings::time("WAT to Wasm", || parse(&wat))?,
     };
+    // A unit numbered like an earlier version (src/layout.rs) has its type
+    // count padded too: Wasmtime defines each tag's exception type after
+    // the module's types, and code that throws or catches addresses it by
+    // that index.
+    let wasm = if crate::layout::active() { pad_type_section(wasm, TYPE_BUCKET)? } else { wasm };
     // Binary-only diagnostics avoid printing a large WAT tree, and preserve
     // invalid output for inspection before the embedder's validation rejects it.
     if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_WASM_DUMP") {
@@ -3864,6 +4321,22 @@ pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result
     })
 }
 
+/// `compile_script`, numbered like the unit `previous` records where that
+/// applies (src/layout.rs), and the new unit's layout record, which a host
+/// keeps for the next version of the script.
+pub fn compile_script_layout(
+    source: &str,
+    options: crate::JavascriptOptions,
+    previous: Option<crate::layout::LayoutRecord>,
+) -> Result<(crate::Artifact, crate::layout::LayoutRecord)> {
+    on_compiler_thread(|| {
+        let runtime = crate::timings::time("runtime", || runtime(Variant::Script, options))?;
+        crate::layout::session(previous, || {
+            crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+        })
+    })
+}
+
 /// `compile_script` with functions that need not run at load compiled on
 /// their first call (lazy.rs). The unit is not cached by its source: its
 /// deferred functions' descriptors live in this process only.
@@ -4763,6 +5236,94 @@ print('later lexical records ok');
                     assert_eq!(result.unwrap(), 0, "{options:?}, batch_bytes={batch_bytes}");
                     assert_eq!(store.data().stdout, expected, "{options:?}, batch_bytes={batch_bytes}");
                 }
+            }
+        }
+    }
+
+    /// A script's unit numbered like the unit of an earlier version
+    /// (src/layout.rs) behaves exactly as the same script compiled on its
+    /// own, across versions that insert code before everything, edit and
+    /// remove functions, add strings and literals, and go back; and the
+    /// functions that did not change keep their code-table indices.
+    #[test]
+    fn layout_units_follow_earlier_versions() {
+        let first = r#"var lib = (function () {
+  function add(a, b) { return a + b; }
+  var mul = function (a, b) { return a * b; };
+  var gone = function () { return "removed later"; };
+  var table = [{ keyAa: 1, keyBb: "x" }, { keyAa: 2, keyBb: "y" }, { keyAa: 3, keyBb: "z" }, { keyAa: 4, keyBb: "w" }];
+  var objs = [];
+  for (var i = 0; i < 5; i++) objs.push({ key: "k" + i, value: add(i, mul(i, 2)) });
+  function shout(s) { return s.toUpperCase() + "!"; }
+  function maker() { return [function (a) { return a + 1; }, function (b) { return b * 2; }, function () { return "c"; }]; }
+  return { add: add, mul: mul, objs: objs, table: table, shout: shout, gone: gone, maker: maker, label: "version one" };
+})();
+print([lib.add(2, 3), lib.maker().map(function (f) { return f(3); }).join(""), lib.mul(4, 5), lib.objs.map(function (o) { return o.key + "=" + o.value; }).join(","),
+  lib.table.map(function (t) { return t.keyAa + t.keyBb; }).join(""), lib.shout("hey"), lib.label, lib.add.toString()].join(" | "));
+"#;
+        let second = r#"var lib = (function () {
+  var inserted = function (x) { return { freshKeyQq: x, otherKeyQq: "a new string" }; };
+  function add(a, b) { return a + b; }
+  var mul = function (a, b) { return a * b; };
+  var table = [{ keyAa: 1, keyBb: "x" }, { keyAa: 2, keyBb: "y" }, { keyAa: 3, keyBb: "z" }, { keyAa: 4, keyBb: "w" }];
+  var objs = [];
+  for (var i = 0; i < 5; i++) objs.push({ key: "k" + i, value: add(i, mul(i, 2)) });
+  function shout(s) { return s.toUpperCase() + "!!"; }
+  function maker() { return [function (a) { return a + 1; }, function (b) { return b * 2; }, function () { return "c"; }]; }
+  return { add: add, mul: mul, objs: objs, table: table, shout: shout, inserted: inserted, maker: maker, label: "version two" };
+})();
+print([lib.add(2, 3), lib.maker().map(function (f) { return f(3); }).join(""), lib.mul(4, 5), lib.objs.map(function (o) { return o.key + "=" + o.value; }).join(","),
+  lib.table.map(function (t) { return t.keyAa + t.keyBb; }).join(""), lib.shout("hey"), lib.label, lib.add.toString(),
+  lib.inserted(7).freshKeyQq, lib.inserted(1).otherKeyQq].join(" | "));
+"#;
+        let run = |options, wasm: &[u8]| {
+            let (store, _, code) = testing::start(options, wasm, false);
+            let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
+            assert!(code.is_ok_and(|code| code == 0), "unit failed: {stdout}");
+            stdout
+        };
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let mut previous: Option<crate::layout::LayoutRecord> = None;
+            let mut records = Vec::new();
+            for source in [first, second, first] {
+                crate::script_sources::register_unhashed(source);
+                let (unit, record) = on_compiler_thread(|| {
+                    let runtime = runtime(Variant::Script, options)?;
+                    crate::layout::session(previous.clone(), || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+                })
+                .unwrap();
+                let plain = testing::units(Variant::Script, options, &[source]).remove(0);
+                assert_eq!(run(options, &unit.wasm), run(options, &plain), "{options:?}");
+                previous = Some(crate::layout::LayoutRecord::decode(&record.encode().unwrap()).unwrap());
+                records.push(record);
+            }
+            // `maker`, `add`, `mul` and others did not change: the
+            // descriptors of the closures `maker` creates, and with function
+            // tables their code-table indices, stay.
+            let descriptors = |record: &crate::layout::LayoutRecord| -> HashMap<(crate::layout::Identity, u32), u32> {
+                record.descriptors.iter().map(|(id, ordinal, address)| ((*id, *ordinal), *address)).collect()
+            };
+            let (one, two) = (descriptors(&records[0]), descriptors(&records[1]));
+            let kept = one.iter().filter(|(key, address)| two.get(*key) == Some(*address)).count();
+            assert!(kept >= 3, "{kept} of {} descriptors kept their addresses ({options:?})", one.len());
+            // A page of two scripts, the first updated.
+            let mut previous: Option<crate::layout::LayoutRecord> = None;
+            for library in [first, second] {
+                let scripts = [library, "print(typeof lib.inserted);"];
+                let (page, record) = on_compiler_thread(|| {
+                    let runtime = runtime(Variant::Script, options)?;
+                    crate::layout::session(previous.clone(), || runtime.compile_page(&scripts))
+                })
+                .unwrap();
+                let plain = on_compiler_thread(|| runtime(Variant::Script, options)?.compile_page(&scripts)).unwrap();
+                assert_eq!(run(options, &page.wasm), run(options, &plain.wasm), "page {options:?}");
+                previous = Some(record);
+            }
+            if options.optimize_function_tables {
+                let indices = |record: &crate::layout::LayoutRecord| -> HashMap<crate::layout::Identity, u32> { record.code.iter().copied().collect() };
+                let (one, two) = (indices(&records[0]), indices(&records[1]));
+                let kept = one.iter().filter(|(id, index)| two.get(*id) == Some(*index)).count();
+                assert!(kept >= 3, "{kept} of {} functions kept their indices ({options:?})", one.len());
             }
         }
     }

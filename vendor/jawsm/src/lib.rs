@@ -278,7 +278,11 @@ mod function_source;
 #[doc(hidden)]
 pub mod global_names;
 pub use function_source::{ShownSource, SourceTable, resolve as resolve_function_sources,
-    resolve_lazy as resolve_lazy_function_sources, script_identity};
+    resolve_lazy as resolve_lazy_function_sources, resolve_placed as resolve_function_sources_placed, script_identity};
+/// Placement of function source descriptors at an earlier version's addresses.
+pub mod source_placement {
+    pub use crate::function_source::{Placed, Placement};
+}
 mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
@@ -7684,7 +7688,7 @@ impl WasmTranslator {
             return None;
         }
         let keyed = self.module.unit_data_base.is_some_and(|base| keys.iter().any(|&position| key(position) as usize >= base));
-        let offset = self.module.add_raw_data(out);
+        let offset = self.module.add_raw_data_hinted(out);
         self.module.data_literal_keys.extend(keys.into_iter().map(|key| offset + key));
         Some((i32::try_from(offset).expect("data offset"), keyed))
     }

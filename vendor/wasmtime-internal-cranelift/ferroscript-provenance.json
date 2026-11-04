@@ -65,7 +65,9 @@
     "Collector::MarkCompact compiles as Collector::Copying (the copying GcCompiler: inline bump allocation, no barriers) and takes the reference-array memmove of array.copy",
     "Record changes that were in the vendored tree but not in this patch: src/compilation_progress.rs and its module in src/lib.rs (an optional process-wide observer of finished function compilations, one relaxed atomic load when disabled) and its call in src/compiler.rs",
     "Collector::Generational compiles as Collector::Copying plus a card mark after every reference stored into a GC object (write_field_at_addr: card_table[(addr - heap base) >> 9] = 1, no branch) and a card-range loop after an array.copy memmove of references; the card table's stores have their own alias region",
-    "The generational card mark is card_table_biased[address >> 9] = 1, without the heap base"
+    "The generational card mark is card_table_biased[address >> 9] = 1, without the heap base",
+    "Record changes that were in the vendored tree but not in this patch: src/func_environ.rs loads the *mut VMStoreContext once at the top of the entry block of functions compiled without optimization instead of reloading it for fuel, epoch checks and GC heap accesses (640b4569)",
+    "Pooled compiler contexts clear their exception tables, which DataFlowGraph::clear (Cranelift 0.137) keeps: Cranelift's incremental cache key hashes them, so a function's key depended on what its context compiled before and the quick tier, which reuses contexts, missed the cache for identical functions (docs/compile-reuse.md). Generated code is unchanged; the stale tables were never referenced"
   ],
   "modified_files": [
     "src/bounds_checks.rs",
@@ -81,17 +83,17 @@
     "src/compilation_progress.rs",
     "src/alias_region.rs"
   ],
-  "patch_sha256": "b116cbc9b161be5068d12acd3438bd7ae5563914abd615b372fefb5976a4c3ef",
+  "patch_sha256": "eb07508458194056519ce636eea09083007981ff15af4693d40a169da3d7da4b",
   "patched_sha256": {
     "src/bounds_checks.rs": "6d6a6d9702c6a44a2e230f7db89c6bc3ecc2c7d0d8523085172c3665684ec2b6",
-    "src/func_environ.rs": "42ac21a17c37968cfd75aec9b2549c5e8564b0fb10e39269b4f032dd987520bb",
+    "src/func_environ.rs": "109b0baa220d0f7a3e6a940b7ae9c3b25bbefe02653103831fb9eeecf7d76a22",
     "src/func_environ/gc.rs": "f021e904106f97afeb5dd2f71c6f82c70bbcd68656ed16a1cab6056d96267b6e",
     "src/translate/cast_facts.rs": "628b82278831f31e40fd25eba90a6d9ed76d234a3e1b82d8148457925c2f6dac",
     "src/translate/code_translator.rs": "fa42052b8204e37f2116c428827fc1a6e0355c824104a087b8ae9934c7392a26",
     "src/translate/func_translator.rs": "40c816e002bd63ac7db71e61d55e168f3f875e8de375ea28e661a1d3dbc957c7",
     "src/translate/mod.rs": "517a6589cc56bbcabf0d58ed70ed9fb87d4bc3bcdba0ba4d59ee66b26b8d6b99",
     "src/translate/stack.rs": "a950cde172d7cd4a022de0b7e2635319d7e4a72fb023bb52d3a7b765bdaa5eb7",
-    "src/compiler.rs": "dac7598e0113635660db6a712856dcfdf28d92fe8abe9aaafcd3b594fb260c11",
+    "src/compiler.rs": "9fa0837617a3bc81dacb555e221fc5b8fda5e78f755991e745816f3f34977ab0",
     "src/lib.rs": "6e62fb3029214d941c880b05182c952d635b2f6affe5f355779b0f2badfb9210",
     "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137",
     "src/alias_region.rs": "ea546924d8c7a6cfc428ccf92cb42c4781ee64007ce38324239a154bfcbe2213"

@@ -51,6 +51,7 @@ mod javascript;
 mod global_records;
 mod late_cleanup;
 pub mod lazy;
+pub mod layout;
 mod lexical_locals;
 mod linear_buffers;
 pub mod load_timings;
