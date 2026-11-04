@@ -1097,3 +1097,31 @@ promotion to a general embedding tier is proposed. The
 [verification receipt](benchmarks/tier0-phase1-2026-11-04.json) includes final
 and intermediate measurements, binary/source identities, all standard Zoo
 scores, the threshold-mode corpus counts and the four shipping sample records.
+
+### Phase 1 continuation: whole-script scopes and control flow
+
+The next opt-in checkpoint replaces per-function oxc reparsing with one oxc
+parse and semantic scope pass per classic script. Bytecode emission resolves
+local registers using oxc symbol/reference IDs. The oxc allocator and scope
+arena are released before Boa parses the eager script/fallback code. The
+emitted bodies retain only owned bytecode, literal code units, canonical-name
+fixups and compact source coverage metadata; no AST mirror or CFG is kept.
+Boa remains the unit's validator and the hot-function parser.
+
+Branches, blocks, `if`, `while`, `do`, `for`, unlabelled break/continue,
+`switch`, conditional/short-circuit/sequence expressions, comparisons,
+bitwise/unary operators, local updates and UTF-16 string literals now emit
+bytecode. Var hoisting scans nested statements without entering child
+functions. Backward branches increment the shared body counter and may
+compile the function in-process; the active frame finishes interpreting,
+with no OSR. A later entry heals through the existing function descriptor.
+
+`FERROSCRIPT_TIER_STATS=1` now reports source-function selection/fallback
+reasons and code-section/data-section bytes separately. Optional
+`FERROSCRIPT_TIER_STATS_START`/`END` byte offsets restrict the source census;
+the page-load driver restricts it to base.js. Code bytes are for the complete
+linked script unit (shim, base and harness), not a source-attributed estimate.
+Literal payloads and bytecode are data bytes and are not compiled as Wasm
+instructions. Measurements and the final gates for this continuation follow
+below; the earlier checkpoint's receipts are not reused as passing evidence
+for these changes.

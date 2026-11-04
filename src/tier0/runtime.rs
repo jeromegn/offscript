@@ -84,6 +84,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
            local.get $count local.get $record i32.load offset=12 i32.lt_u
          end",
     );
+    crate::ecmascript::raw(module, "fs_tier0_backedge", &[("$record", T::I32)], None,
+        &[("$count", T::I32), ("$threshold", T::I32)],
+        "local.get $record i32.load offset=12 local.tee $threshold i32.const -1 i32.ne
+         if
+           local.get $record i32.load offset=8 local.tee $count local.get $threshold i32.lt_u
+           if
+             local.get $count i32.const 1 i32.add local.set $count
+             local.get $record local.get $count i32.store offset=8
+             local.get $count local.get $threshold i32.eq
+             if local.get $record i32.load offset=16 call $fs_lazy_compile end
+           end
+         end");
     let rd = |offset| format!("local.get $pc i32.load16_u offset={offset} local.get $base i32.add");
     let get = |offset| format!("{} table.get $fs_tier0_registers", rd(offset));
     let mut handlers = vec![
@@ -132,8 +144,28 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
             .into(),
     );
     // Keep these byte lengths in lockstep with the compact emitter.
+    let branch = "local.get $pc i32.load offset=1 local.get $pc i32.lt_u
+                  if local.get $record call $fs_tier0_backedge end
+                  local.get $pc i32.load offset=1 local.set $pc br $dispatch";
+    handlers.extend([
+        branch.into(),
+        format!("local.get $acc call $ToBoolean i31.get_s i32.eqz if {branch} end"),
+        format!("local.get $acc call $ToBoolean i31.get_s if {branch} end"),
+    ]);
+    for helper in ["strict_not_equal", "loose_equal", "loose_not_equal", "less_than", "less_than_or_equal", "greater_than", "greater_than_or_equal", "fs_bit_and", "fs_bit_or", "fs_bit_xor", "fs_bit_shl", "fs_bit_shr", "fs_bit_ushr"] {
+        handlers.push(format!("{} local.get $acc call ${helper} local.set $acc", get(1)));
+    }
+    for helper in ["op_minus", "ToNumber", "logical_not", "fs_bit_not", "type_of"] {
+        handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
+    }
+    handlers.push("local.get $scope local.get $pc i32.load offset=1 call $get_variable_for_typeof local.set $acc".into());
+    for helper in ["increment_number", "decrement_number", "ToNumeric"] {
+        handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
+    }
+    handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $new_static_string local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 29, 8, 3, 3, 3, 3, 3, 3, 1, 5,
+        5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9,
     ];
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
@@ -153,6 +185,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
         "fs_tier0_loop",
         &[
             ("$pc", T::I32),
+            ("$record", T::I32),
             ("$base", T::I32),
             ("$scope", T::r#ref("$Scope")),
             ("$this", T::Anyref),
@@ -187,7 +220,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool) -> Result<()> {
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.const 16 i32.add local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
+        "local.get $record i32.const 20 i32.add local.get $record local.get $base local.get $scope local.get $this call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(

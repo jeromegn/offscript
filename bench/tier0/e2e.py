@@ -24,6 +24,7 @@ def main():
     a = p.parse_args()
     work = a.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
+    (work / 'tmp').mkdir(exist_ok=True)
     parts = [Path('/data/ferro-agents/bench/youtube') / name for name in ('dom-shim.js', 'base.js')]
     parts.append(ROOT / 'bench/workloads/page-youtube-base/bench.js')
     source = work / 'page.js'
@@ -33,7 +34,7 @@ def main():
     receipt = {'cpu':a.cpu, 'sources':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in parts}, 'rows':{}}
     for label, binary in [('eager', a.reference.resolve()), ('tiered', a.candidate.resolve())]:
         seed = work / f'{label}-runtime'
-        env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(seed), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1')
+        env = dict(os.environ, TMPDIR=str(work / 'tmp'), XDG_CACHE_HOME=str(work / 'xdg-cache'), XDG_CONFIG_HOME=str(work / 'xdg-config'), FERROSCRIPT_CACHE_DIR=str(seed), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1')
         env.pop('FERROSCRIPT_TIER_THRESHOLD', None)
         subprocess.run(['taskset', '-c', a.cpu, str(binary), 'run', str(warm)], env=env, check=True, capture_output=True, text=True)
         rows = []
@@ -43,7 +44,9 @@ def main():
             for path in (seed / 'runtimes').glob('runtime-*'):
                 shutil.copyfile(path, cache / path.name)
                 (cache / path.name).chmod(0o600)
-            runenv = dict(env, FERROSCRIPT_CACHE_DIR=str(cache.parent), FERROSCRIPT_TIER_STATS='1')
+            runenv = dict(env, FERROSCRIPT_CACHE_DIR=str(cache.parent), FERROSCRIPT_TIER_STATS='1',
+                FERROSCRIPT_TIER_STATS_START=str(len(parts[0].read_bytes()) + 1),
+                FERROSCRIPT_TIER_STATS_END=str(len(parts[0].read_bytes()) + 1 + len(parts[1].read_bytes())))
             output = work / f'{label}-{index}.stdout'
             errors = work / f'{label}-{index}.stderr'
             perf = work / f'{label}-{index}.perf'

@@ -1,0 +1,108 @@
+//! One parser/scope lifetime per classic script. No AST mirror survives emission.
+use std::collections::{BTreeMap, HashMap, HashSet};
+use oxc_ast::{AstKind, ast::*};
+use oxc_ast_visit::Visit;
+use serde::Serialize;
+use super::Body;
+
+pub(crate) struct Catalog {
+    rows: Vec<Row>,
+    by_end: HashMap<u32, usize>,
+    pub coverage: Coverage,
+}
+struct Row {
+    start: u32,
+    end: u32,
+    body: Option<Body>,
+    reason: &'static str,
+}
+#[derive(Default, Serialize)]
+pub(crate) struct Coverage {
+    pub functions: usize,
+    pub scopes: usize,
+    pub symbols: usize,
+    pub references: usize,
+    pub diagnostics: usize,
+    pub interpreted: usize,
+    pub eager: usize,
+    pub reasons: BTreeMap<&'static str, usize>,
+    #[serde(skip)]
+    emitted: Vec<(u32, u32, &'static str)>,
+}
+impl Catalog {
+    pub fn parse(source: &str) -> Self {
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse();
+        let mut result = Self { rows: Vec::new(), by_end: HashMap::new(), coverage: Coverage::default() };
+        if !parsed.diagnostics.is_empty() {
+            result.coverage.diagnostics = parsed.diagnostics.len();
+            return result;
+        }
+        // Compiler mode does not retain an AstNodes mirror or CFG/JSDoc tables.
+        let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
+        let scopes = semantic.semantic.scoping();
+        result.coverage.scopes = scopes.scopes_len();
+        result.coverage.symbols = scopes.symbols_len();
+        result.coverage.references = scopes.references_len();
+        result.coverage.diagnostics = semantic.diagnostics.len();
+        struct Collect<'s> { catalog: &'s mut Catalog, scopes: &'s oxc_semantic::Scoping }
+        impl<'a> Visit<'a> for Collect<'_> {
+            fn enter_node(&mut self, node: AstKind<'a>) {
+                match node {
+                    AstKind::Function(function) => {
+                        let expression = function.r#type != FunctionType::FunctionDeclaration;
+                        let (body, reason) = match super::emit_function(function, expression, self.scopes) {
+                            Ok(body) => (Some(body), "selection context"),
+                            Err(reason) => (None, reason),
+                        };
+                        let index = self.catalog.rows.len();
+                        self.catalog.by_end.insert(function.span.end, index);
+                        self.catalog.rows.push(Row { start: function.span.start, end: function.span.end, body, reason });
+                    }
+                    AstKind::ArrowFunctionExpression(function) => {
+                        self.catalog.rows.push(Row { start: function.span.start, end: function.span.end, body: None, reason: "arrow" });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Collect { catalog: &mut result, scopes }.visit_program(&parsed.program);
+        result.coverage.functions = result.rows.len();
+        // Semantic diagnostics never replace Boa's existing early errors.
+        // If the parsers disagree, retain the eager general fallback.
+        if result.coverage.diagnostics != 0 {
+            for row in &mut result.rows { row.body = None; row.reason = "oxc semantic diagnostic"; }
+        }
+        result
+    }
+    pub fn take(&mut self, start: u32, end: u32) -> Option<Body> {
+        let row = &mut self.rows[*self.by_end.get(&end)?];
+        // Methods may include their property name in Boa's source span; their
+        // function node can start at the parameter list in oxc. End is unique
+        // among ordinary function bodies. Reject ranges that do not enclose it.
+        if row.start < start || row.end != end { return None; }
+
+        row.body.take()
+    }
+    pub fn finish(mut self) -> Coverage {
+        // Store compact source metadata for an exact post-lowering census.
+        self.coverage.emitted.clear();
+        for row in self.rows { self.coverage.emitted.push((row.start, row.end, row.reason)); }
+        self.coverage
+    }
+}
+impl Coverage {
+    pub fn finish(&mut self, interpreted_ends: &HashSet<u32>, start: u32, end: u32) {
+        self.functions = 0;
+        self.interpreted = 0;
+        self.reasons.clear();
+        for &(left, right, reason) in &self.emitted {
+            if left < start || right > end { continue; }
+            self.functions += 1;
+            if reason != "arrow" && interpreted_ends.contains(&right) { self.interpreted += 1; }
+            else { *self.reasons.entry(reason).or_default() += 1; }
+        }
+        self.eager = self.functions - self.interpreted;
+        self.emitted.clear();
+    }
+}

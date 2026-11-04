@@ -911,6 +911,9 @@ fn compile_unit(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
+    let tier0_catalogs = if lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
+        crate::timings::time("tier0 whole-script parse/scopes/emission", || sources.iter().map(|source| crate::tier0::Catalog::parse(source)).collect())
+    } else { Vec::new() };
     let (mut scripts, mut interner) = crate::script_frontend::parse_scripts(sources)?;
     crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
@@ -921,7 +924,7 @@ fn compile_unit(
     // Lazy compilation: which functions to defer, and what a batch needs to
     // know about each script. Page units share one namespace across scripts.
     let lazy = lazy.map(|options| {
-        let selection = crate::timings::time("lazy selection", || crate::lazy::select(&scripts, sources, &interner, options));
+        let selection = crate::timings::time("lazy selection", || crate::lazy::select_catalogs(&scripts, sources, &interner, options, tier0_catalogs));
         let scripts: Vec<(bool, bool)> = scripts
             .iter()
             .zip(&selection.nested)
@@ -1283,6 +1286,17 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names)
         });
     }
+    let tier0_coverage = if let Some(lazy) = &mut lazy {
+        let mut ends: Vec<HashSet<u32>> = (0..sources.len()).map(|_| HashSet::new()).collect();
+        for stub in &stubs {
+            let candidate = &lazy.selection.found[stub.candidate as usize];
+            ends[candidate.script as usize].insert(candidate.end);
+        }
+        let first = std::env::var("FERROSCRIPT_TIER_STATS_START").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
+        let last = std::env::var("FERROSCRIPT_TIER_STATS_END").ok().and_then(|value| value.parse().ok()).unwrap_or(u32::MAX);
+        for (coverage, ends) in lazy.selection.tier0_coverage.iter_mut().zip(ends) { coverage.finish(&ends, first, last); }
+        std::mem::take(&mut lazy.selection.tier0_coverage)
+    } else { Vec::new() };
     let lazy_program = match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
             lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs)
@@ -1418,6 +1432,7 @@ fn finish_unit(
         Some(program) => crate::script_sources::embed(wasm, program.scripts.iter().map(|script| &script.identity)),
         None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
     };
+    crate::tier0::report_wasm(&wasm, &tier0_coverage)?;
     crate::timings::size("unit Wasm", wasm.len());
     Ok(crate::Artifact {
         legacy_wat: String::new(),
@@ -1459,7 +1474,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-straight-line-v2\0");
+        digest.update(b" tier0-whole-script-v3\0");
         digest.update(threshold.to_le_bytes());
     }
     if lazy.eager_prefix != 0 { digest.update(format!(" eager-prefix:{}",lazy.eager_prefix)); }

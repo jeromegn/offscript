@@ -221,6 +221,7 @@ pub(crate) struct SelectionStats {
 pub(crate) struct Selection {
     pub candidates: HashMap<usize, LazyCandidate>,
     pub tier0_bodies: HashMap<u32, crate::tier0::Body>,
+    pub tier0_coverage: Vec<crate::tier0::Coverage>,
     pub found: Vec<Candidate>,
     pub stats: SelectionStats,
     /// Static binding/property names a deferred body will use. They must
@@ -385,6 +386,7 @@ struct Select<'a> {
     /// Inside a `with` body, a class field initializer or a static block.
     blocked: usize,
     selection: &'a mut Selection,
+    tier0: Option<&'a mut crate::tier0::Catalog>,
 }
 
 impl Select<'_> {
@@ -449,7 +451,7 @@ impl Select<'_> {
         }
         let tier0_body = if let Some(threshold) = self.options.tier_threshold {
             if threshold == 0 || !matches!(kind, LazyKind::Declaration | LazyKind::Expression) { return false; }
-            let Some(emitted) = crate::tier0::emit(&self.index.source[start_byte..end_byte], kind == LazyKind::Expression) else { return false };
+            let Some(emitted) = self.tier0.as_mut().and_then(|catalog| catalog.take(start_byte as u32, end_byte as u32)) else { return false };
             Some(emitted)
         } else { None };
         // The names the body may resolve beyond itself: every identifier in
@@ -661,8 +663,17 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
 
 /// Choose the functions of `scripts` to defer.
 pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions) -> Selection {
+    let catalogs = if options.tier_threshold.is_some_and(|threshold| threshold != 0) {
+        sources.iter().map(|source| crate::tier0::Catalog::parse(source)).collect()
+    } else { Vec::new() };
+    select_catalogs(scripts, sources, interner, options, catalogs)
+}
+
+pub(crate) fn select_catalogs(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>) -> Selection {
+    let mut catalogs = catalogs.into_iter();
     let mut selection = Selection::default();
     for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
+        let mut catalog = catalogs.next();
         let nested = jawsm::global_names::nested_bindings(script);
         selection.nested.push(nested.is_some());
         if index < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)) { continue; }
@@ -676,10 +687,12 @@ pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, 
                 invoked: HashSet::new(),
                 blocked: 0,
                 selection: &mut selection,
+                tier0: catalog.as_mut(),
             },
             interner,
         };
         let _ = script.visit_with(&mut visitor);
+        if let Some(catalog) = catalog { selection.tier0_coverage.push(catalog.finish()); }
     }
     selection
 }
