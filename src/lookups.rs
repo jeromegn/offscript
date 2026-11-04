@@ -467,7 +467,32 @@ pub(crate) fn install_site_paths(module: &mut WatModule) -> Result<()> {
                      local.get $target
                      br_on_cast $object_case anyref (ref $Object)
                      drop
-                     ;; Functions, Arrays and primitives (fs_read_method_at).
+                     ;; The cell's -3 mark proves this name is neither
+                     ;; length nor an index: a primitive string has no own
+                     ;; property to shadow its direct prototype's entry.
+                     ;; Read the live entry, so replacements, deletion,
+                     ;; descriptors and realm switches need no invalidation.
+                     (block $string_miss
+                       local.get $site i32.load offset=8 i32.const -3 i32.ne br_if $string_miss
+                       local.get $target ref.test (ref $String)
+                       local.get $target ref.test (ref $StaticString) i32.or i32.eqz br_if $string_miss
+                       (block $string_holder (result (ref $Object))
+                         global.get $global_string_prototype
+                         br_on_cast $string_holder anyref (ref $Object)
+                         drop br $string_miss)
+                       local.tee $held struct.get $PropertyMap $value
+                       ref.test (ref $ProxyRecord) br_if $string_miss
+                       ;; String.prototype is normally a dictionary. Compact
+                       ;; maps retain the general holder path.
+                       local.get $held struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $string_miss
+                       local.get $held struct.get $PropertyMap $size
+                       local.get $site i32.load offset=4 local.tee $hint i32.le_u br_if $string_miss
+                       local.get $held struct.get $PropertyMap $entries local.get $hint
+                       array.get $PropertyEntriesArray br_on_null $string_miss local.tee $property
+                       struct.get $Property $key local.get $name i32.ne br_if $string_miss
+                       local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $string_miss
+                       local.get $property struct.get $Property $value return)
+                     ;; Functions, Arrays and other primitives.
                      (block $function_case (result (ref $Function))
                        local.get $target
                        br_on_cast $function_case anyref (ref $Function)
