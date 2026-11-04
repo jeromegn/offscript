@@ -62,7 +62,7 @@ def main():
     elif a.case == 'write_own':
         emit('load',2); emit('set',0,name=kx,cell=site)
     elif a.case == 'call_direct':
-        emit('load',2); emit('call',1,0); emit('store',2)
+        emit('load',2); emit('call',1,7); emit('store',2)
     elif a.case == 'call_method':
         emit('method',0,name=km,cell=site); emit('store',3)
         emit('load',2); emit('call',3,0); emit('store',2)
