@@ -116,6 +116,26 @@ fn main() -> Result<()> {
     let output = args.next();
     let wasm = std::fs::read(&input)?;
     if let Ok(which) = std::env::var("PROBE_DUMP") {
+        if which == "probes" {
+            return probes(&wasm);
+        }
+        if which == "names" {
+            for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+                if let wasmparser::Payload::CustomSection(section) = payload? {
+                    if let wasmparser::KnownCustom::Name(reader) = section.as_known() {
+                        for name in reader {
+                            if let wasmparser::Name::Function(map) = name? {
+                                for naming in map {
+                                    let naming = naming?;
+                                    println!("{} {}", naming.index, naming.name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
         return dump(&wasm, &which);
     }
     let report_functions: usize = std::env::var("PROBE_FUNCS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -347,6 +367,96 @@ fn dump(wasm: &[u8], which: &str) -> Result<()> {
         for (name, (count, len)) in rows.iter().take(60) {
             println!("  {name:32} {count:>10} {:5.1}% ops {len:>10} B {:5.1}% bytes", 100.0 * *count as f64 / ops_total as f64, 100.0 * *len as f64 / bytes as f64);
         }
+    }
+    Ok(())
+}
+
+/// `PROBE_DUMP=probes`, for a unit compiled with FERROSCRIPT_PROBE_FUNCTIONS
+/// (src/function_probe.rs): for each defined function (module-wide index)
+/// and body size, the ids of the `probe N` strings it references, found as
+/// `i32.const` data offsets.
+fn probes(wasm: &[u8]) -> Result<()> {
+    let mut imported = 0u32;
+    let mut functions: Vec<(u32, usize, Vec<i32>)> = Vec::new();
+    let mut strings: HashMap<i32, u32> = HashMap::new();
+    let mut passive_base: Option<i32> = None;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            wasmparser::Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    if matches!(import?.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)) {
+                        imported += 1;
+                    }
+                }
+            }
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                let index = imported + functions.len() as u32;
+                let mut consts = Vec::new();
+                let mut reader = body.get_operators_reader()?;
+                let mut recent = [None; 3];
+                while !reader.eof() {
+                    match reader.read()? {
+                        wasmparser::Operator::I32Const { value } => {
+                            consts.push(value);
+                            recent = [recent[1], recent[2], Some(value)];
+                        }
+                        wasmparser::Operator::MemoryInit { .. } => {
+                            if let [Some(dest), Some(0), Some(_)] = recent {
+                                passive_base.get_or_insert(dest);
+                            }
+                            recent = [None; 3];
+                        }
+                        _ => recent = [None; 3],
+                    }
+                }
+                functions.push((index, (body.range().end - body.range().start) as usize, consts));
+            }
+            wasmparser::Payload::DataSection(reader) => {
+                for data in reader {
+                    let data = data?;
+                    let base = match data.kind {
+                        wasmparser::DataKind::Active { offset_expr, .. } => {
+                            let mut ops = offset_expr.get_operators_reader();
+                            let Ok(wasmparser::Operator::I32Const { value }) = ops.read() else { continue };
+                            value
+                        }
+                        // A unit's data, copied by memory.init to a fixed offset.
+                        wasmparser::DataKind::Passive => {
+                            eprintln!("passive segment at {passive_base:?}");
+                            passive_base.unwrap_or(0)
+                        }
+                    };
+                    // Segments may pack many strings; scan for UTF-16 "probe ".
+                    let bytes = data.data;
+                    let needle: Vec<u8> = "probe ".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+                    let mut at = 0;
+                    while at + needle.len() <= bytes.len() {
+                        if bytes[at] == b'p' && bytes[at..at + needle.len()] == needle[..] {
+                            let mut end = at + needle.len();
+                            let mut id = 0u32;
+                            let mut digits = 0;
+                            while end + 1 < bytes.len() && bytes[end + 1] == 0 && bytes[end].is_ascii_digit() {
+                                id = id * 10 + u32::from(bytes[end] - b'0');
+                                end += 2;
+                                digits += 1;
+                            }
+                            if digits > 0 {
+                                strings.insert(base + at as i32, id);
+                            }
+                            at = end;
+                        } else {
+                            at += 1;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    eprintln!("probe strings: {}", strings.len());
+    for (index, size, consts) in functions {
+        let ids: Vec<String> = consts.iter().filter_map(|c| strings.get(c)).map(|id| id.to_string()).collect();
+        println!("{index} {size} {}", ids.join(","));
     }
     Ok(())
 }
