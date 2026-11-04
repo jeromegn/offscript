@@ -1506,3 +1506,1844 @@
      /// Get the alias region shared by all memories that cross a module boundary
      /// and whose definition we do not statically know.
      pub fn public_memory_region(&mut self, func: &mut ir::Function) -> ir::AliasRegion {
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -179,0 +180,15 @@
++
++[dependencies.sha2]
++version = "0.10"
++
++[dependencies.serde]
++version = "1.0"
++features = ["derive"]
++
++[dependencies.postcard]
++version = "1.1.3"
++features = ["alloc"]
++default-features = false
++
++[build-dependencies.sha2]
++version = "0.10"
+--- a/build.rs
++++ b/build.rs
+@@ -1,0 +2 @@
++    ferroscript_cache_build_key();
+@@ -24,0 +26,97 @@
++
++// A pre-translation hit cannot rely on CLIF to invalidate generated code after
++// compiler/runtime edits. Hash the actual vendored source and build mode, not
++// only a manually maintained patch/version: development builds must miss too.
++fn ferroscript_cache_build_key() {
++    use sha2::{Digest, Sha256};
++    use std::{
++        env, fs,
++        path::{Path, PathBuf},
++        process::Command,
++    };
++    fn visit(path: &Path, files: &mut Vec<PathBuf>) {
++        println!("cargo:rerun-if-changed={}", path.display());
++        for entry in fs::read_dir(path).expect("vendored compiler source") {
++            let path = entry.unwrap().path();
++            if path.is_dir() {
++                visit(&path, files);
++            } else if !path
++                .extension()
++                .is_some_and(|ext| ext == "orig" || ext == "rej")
++            {
++                files.push(path);
++            }
++        }
++    }
++    fn part(hash: &mut Sha256, bytes: &[u8]) {
++        hash.update((bytes.len() as u64).to_le_bytes());
++        hash.update(bytes);
++    }
++    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
++    let vendor = manifest.parent().unwrap();
++    let mut files = Vec::new();
++    for name in [
++        "wasmtime",
++        "wasmtime-environ",
++        "wasmtime-internal-cranelift",
++        "cranelift-frontend",
++    ] {
++        let root = vendor.join(name);
++        visit(&root.join("src"), &mut files);
++        for name in ["Cargo.toml", "build.rs"] {
++            let path = root.join(name);
++            if path.exists() {
++                println!("cargo:rerun-if-changed={}", path.display());
++                files.push(path);
++            }
++        }
++    }
++    files.sort();
++    let mut hash = Sha256::new();
++    part(&mut hash, b"ferroscript-native-compiler-build-v1");
++    for path in files {
++        part(
++            &mut hash,
++            path.strip_prefix(vendor)
++                .unwrap()
++                .to_str()
++                .unwrap()
++                .as_bytes(),
++        );
++        part(&mut hash, &fs::read(path).unwrap());
++    }
++    let mut modes: Vec<_> = env::vars()
++        .filter(|(key, _)| key.starts_with("CARGO_FEATURE_") || key.starts_with("CARGO_CFG_"))
++        .collect();
++    for key in [
++        "CARGO_ENCODED_RUSTFLAGS",
++        "PROFILE",
++        "OPT_LEVEL",
++        "DEBUG",
++        "TARGET",
++        "HOST",
++        "RUSTC",
++    ] {
++        println!("cargo:rerun-if-env-changed={key}");
++        modes.push((key.to_owned(), env::var(key).unwrap_or_default()));
++    }
++    modes.sort();
++    for (key, value) in modes {
++        part(&mut hash, key.as_bytes());
++        // The rustc path can differ across identical toolchain installations.
++        if key != "RUSTC" {
++            part(&mut hash, value.as_bytes());
++        }
++    }
++    let version = Command::new(env::var_os("RUSTC").unwrap())
++        .arg("-vV")
++        .output()
++        .expect("rustc version");
++    assert!(version.status.success());
++    part(&mut hash, &version.stdout);
++    fs::write(
++        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ferroscript-cache-build-key"),
++        hash.finalize(),
++    )
++    .unwrap();
++}
+--- a/src/compiler.rs
++++ b/src/compiler.rs
+@@ -1,0 +2,2 @@
++use crate::function_cache_stats::{self as stats, Timer, Stamp};
++use std::sync::atomic::Ordering::Relaxed;
+@@ -36 +38,2 @@
+-use std::sync::{Arc, Mutex};
++use std::sync::{Arc, Mutex, OnceLock};
++use crate::pretranslation_cache::{self, Entry as PretranslationEntry, EntryRef as PretranslationEntryRef};
+@@ -57,0 +61,4 @@
++struct CachedInlining {
++    compiled: Option<CompiledFunction>,
++}
++
+@@ -64,0 +72,3 @@
++    pretranslation: Option<([u8; 32], bool)>,
++    pretranslation_reloc_funcs: Vec<ir::UserExternalName>,
++    verify_pretranslation: Option<Box<(CompiledCode, Vec<ir::UserExternalName>)>>,
+@@ -75,0 +86,3 @@
++            pretranslation: None,
++            pretranslation_reloc_funcs: Vec::new(),
++            verify_pretranslation: None,
+@@ -92,0 +106,4 @@
++    pretranslation_engine_key: OnceLock<[u8; 32]>,
++    pretranslation_enabled: bool,
++    pretranslation_verify: bool,
++    profile_cache: bool,
+@@ -143,348 +160,8 @@
+-        }
+-    }
+-
+-    /// Perform an indirect call from Cranelift-generated code to native code in
+-    /// Wasmtime itself.
+-    ///
+-    /// For native platforms this is a simple `call_indirect` instruction but
+-    /// for the Pulley backend this is special as it's transitioning from
+-    /// Cranelift-generated bytecode to native code on the host. That requires a
+-    /// special opcode in the interpreter and is modeled slightly differently in
+-    /// Cranelift IR.
+-    fn call_indirect_host(
+-        &self,
+-        builder: &mut FunctionBuilder<'_>,
+-        hostcall: impl Into<HostCall>,
+-        sig: ir::SigRef,
+-        addr: Value,
+-        args: &[Value],
+-    ) -> ir::Inst {
+-        let signature = &builder.func.dfg.signatures[sig];
+-
+-        // When calling the host we should always be using the platform's
+-        // default calling convention since it'll be calling Rust code in
+-        // Wasmtime itself.
+-        assert_eq!(signature.call_conv, self.isa.default_call_conv());
+-
+-        // If this target is actually pulley then the goal is to emit the custom
+-        // `call_indirect_host` pulley opcode. That's encoded in Cranelift as a
+-        // `call` instruction where the name is `colocated: false`. This will
+-        // force a pulley-specific relocation to get emitted in addition to
+-        // using the `call_indirect_host` instruction.
+-        if self.isa.triple().is_pulley() {
+-            let mut new_signature = signature.clone();
+-            new_signature
+-                .params
+-                .insert(0, ir::AbiParam::new(self.isa.pointer_type()));
+-            let new_sig = builder.func.import_signature(new_signature);
+-            let key = FuncKey::PulleyHostCall(hostcall.into());
+-            let (namespace, index) = key.into_raw_parts();
+-            let name = ir::ExternalName::User(
+-                builder
+-                    .func
+-                    .declare_imported_user_function(ir::UserExternalName { namespace, index }),
+-            );
+-            let func = builder.func.import_function(ir::ExtFuncData {
+-                name,
+-                signature: new_sig,
+-                // This is the signal that a special `call_indirect_host`
+-                // opcode is used to jump from pulley to the host.
+-                colocated: false,
+-                patchable: false,
+-            });
+-            let mut raw_args = vec![addr];
+-            raw_args.extend_from_slice(args);
+-            return builder.ins().call(func, &raw_args);
+-        }
+-
+-        builder.ins().call_indirect(sig, addr, args)
+-    }
+-
+-    fn compile_wasm_to_array_trampoline(
+-        &self,
+-        wasm_func_ty: &WasmFuncType,
+-        key: FuncKey,
+-        symbol: &str,
+-    ) -> Result<CompiledFunctionBody, CompileError> {
+-        log::trace!("compiling wasm-to-array trampoline: {key:?} = {symbol:?}");
+-
+-        let isa = &*self.isa;
+-        let pointer_type = isa.pointer_type();
+-        let wasm_call_sig = wasm_call_signature(isa, wasm_func_ty, &self.tunables);
+-        let array_call_sig = array_call_signature(isa);
+-        let mut alias_regions = AliasRegions::new(isa.pointer_bytes());
+-
+-        let mut compiler = self.function_compiler();
+-        let func = ir::Function::with_name_signature(key_to_name(key), wasm_call_sig);
+-        let (mut builder, block0) = compiler.builder(func);
+-
+-        let args = builder.func.dfg.block_params(block0).to_vec();
+-        let callee_vmctx = args[0];
+-        let caller_vmctx = args[1];
+-
+-        // We are exiting Wasm, so save our PC and FP.
+-        //
+-        // Assert that the caller vmctx really is a core Wasm vmctx, since
+-        // that's what we are assuming with our offsets below.
+-        self.debug_assert_vmctx_kind(
+-            &mut builder,
+-            &mut alias_regions,
+-            caller_vmctx,
+-            wasmtime_environ::VMCONTEXT_MAGIC,
+-        );
+-        let vm_store_context = alias_regions
+-            .vmctx()
+-            .store_context()
+-            .load(&mut builder.cursor(), caller_vmctx);
+-        save_last_wasm_exit_fp_and_pc(
+-            &mut builder,
+-            pointer_type,
+-            &mut alias_regions,
+-            vm_store_context,
+-        );
+-
+-        // Spill all wasm arguments to the stack in `ValRaw` slots.
+-        let (args_base, args_len) = self.allocate_stack_array_and_spill_args(
+-            &mut alias_regions,
+-            wasm_func_ty,
+-            &mut builder,
+-            &args[2..],
+-        );
+-        let args_len = builder.ins().iconst(pointer_type, i64::from(args_len));
+-
+-        // Load the actual callee out of the
+-        // `VMArrayCallHostFuncContext::host_func`.
+-        let func_ref_offset = alias_regions
+-            .offsets()
+-            .get_ptr_size()
+-            .vmarray_call_host_func_context_func_ref();
+-        let callee = alias_regions
+-            .vm_func_ref()
+-            .array_call()
+-            .relative_to(func_ref_offset.into())
+-            .load(&mut builder.cursor(), callee_vmctx);
+-
+-        // Do an indirect call to the callee.
+-        let callee_signature = builder.func.import_signature(array_call_sig);
+-        let call = self.call_indirect_host(
+-            &mut builder,
+-            HostCall::ArrayCall,
+-            callee_signature,
+-            callee,
+-            &[callee_vmctx, caller_vmctx, args_base, args_len],
+-        );
+-
+-        // Increment the "execution version" on the VMStoreContext if
+-        // guest debugging is enabled.
+-        if self.tunables.debug_guest {
+-            let vmstore_ctx_ptr = alias_regions
+-                .vmctx()
+-                .store_context()
+-                .load(&mut builder.cursor(), caller_vmctx);
+-            let old_version = alias_regions
+-                .vm_store_context()
+-                .execution_version()
+-                .load(&mut builder.cursor(), vmstore_ctx_ptr);
+-            let new_version = builder.ins().iadd_imm_s(old_version, 1);
+-            alias_regions.vm_store_context().execution_version().store(
+-                &mut builder.cursor(),
+-                vmstore_ctx_ptr,
+-                new_version,
+-            );
+-        }
+-
+-        // Invoke `raise` if the callee (host) returned an error.
+-        let succeeded = builder.func.dfg.inst_results(call)[0];
+-        self.raise_if_host_trapped(&mut builder, &mut alias_regions, caller_vmctx, succeeded);
+-
+-        // Return results from the array as native return values.
+-        let results = self.load_values_from_array(
+-            &mut alias_regions,
+-            wasm_func_ty.results(),
+-            &mut builder,
+-            args_base,
+-            args_len,
+-        );
+-        builder.ins().return_(&results);
+-        builder.finalize(self.isa().frontend_config());
+-        crate::alias_region::debug_assert_all_mem_insts_have_alias_regions(
+-            &compiler.cx.codegen_context.func,
+-        );
+-
+-        Ok(CompiledFunctionBody {
+-            code: box_dyn_any_compiler_context(Some(compiler.cx)),
+-            needs_gc_heap: false,
+-        })
+-    }
+-
+-    fn compile_wasm_to_builtin(
+-        &self,
+-        key: FuncKey,
+-        symbol: &str,
+-    ) -> Result<CompiledFunctionBody, CompileError> {
+-        log::trace!("compiling wasm-to-builtin trampoline: {key:?} = {symbol:?}");
+-
+-        let isa = &*self.isa;
+-        let ptr_size = isa.pointer_bytes();
+-        let pointer_type = isa.pointer_type();
+-        let mut alias_regions = AliasRegions::new(ptr_size);
+-        let sigs = BuiltinFunctionSignatures::new(self);
+-
+-        let (builtin_func_index, wasm_sig) = match key {
+-            FuncKey::WasmToBuiltinTrampoline(builtin) => (builtin, sigs.wasm_signature(builtin)),
+-            FuncKey::PatchableToBuiltinTrampoline(builtin) => {
+-                let mut sig = sigs.wasm_signature(builtin);
+-                // Patchable functions cannot return anything. We
+-                // raise any errors that occur below so this is fine.
+-                sig.returns.clear();
+-                sig.call_conv = CallConv::PreserveAll;
+-                (builtin, sig)
+-            }
+-            _ => unreachable!(),
+-        };
+-        let host_sig = sigs.host_signature(builtin_func_index);
+-
+-        let mut compiler = self.function_compiler();
+-        let func = ir::Function::with_name_signature(key_to_name(key), wasm_sig.clone());
+-        let (mut builder, block0) = compiler.builder(func);
+-        let vmctx = builder.block_params(block0)[0];
+-
+-        // Debug-assert that this is the right kind of vmctx, and then
+-        // additionally perform the "routine of the exit trampoline" of saving
+-        // fp/pc/etc.
+-        self.debug_assert_vmctx_kind(
+-            &mut builder,
+-            &mut alias_regions,
+-            vmctx,
+-            wasmtime_environ::VMCONTEXT_MAGIC,
+-        );
+-        let vm_store_context = alias_regions
+-            .vmctx()
+-            .store_context()
+-            .load(&mut builder.cursor(), vmctx);
+-        save_last_wasm_exit_fp_and_pc(
+-            &mut builder,
+-            pointer_type,
+-            &mut alias_regions,
+-            vm_store_context,
+-        );
+-
+-        // Now it's time to delegate to the actual builtin. Forward all our own
+-        // arguments to the libcall itself.
+-        let args = builder.block_params(block0).to_vec();
+-        let call = self.call_builtin(
+-            &mut builder,
+-            &mut alias_regions,
+-            vmctx,
+-            &args,
+-            builtin_func_index,
+-            host_sig,
+-        );
+-        let results = builder.func.dfg.inst_results(call).to_vec();
+-
+-        // Libcalls do not explicitly jump/raise on traps but instead return a
+-        // code indicating whether they trapped or not. This means that it's the
+-        // responsibility of the trampoline to check for an trapping return
+-        // value and raise a trap as appropriate. With the `results` above check
+-        // what `index` is and for each libcall that has a trapping return value
+-        // process it here.
+-        match builtin_func_index.trap_sentinel() {
+-            Some(TrapSentinel::Falsy) => {
+-                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, results[0]);
+-            }
+-            Some(TrapSentinel::NegativeTwo) => {
+-                let ty = builder.func.dfg.value_type(results[0]);
+-                let trapped = builder.ins().iconst(ty, -2);
+-                let succeeded = builder.ins().icmp(IntCC::NotEqual, results[0], trapped);
+-                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, succeeded);
+-            }
+-            Some(TrapSentinel::Negative) => {
+-                let ty = builder.func.dfg.value_type(results[0]);
+-                let zero = builder.ins().iconst(ty, 0);
+-                let succeeded =
+-                    builder
+-                        .ins()
+-                        .icmp(IntCC::SignedGreaterThanOrEqual, results[0], zero);
+-                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, succeeded);
+-            }
+-            Some(TrapSentinel::NegativeOne) => {
+-                let ty = builder.func.dfg.value_type(results[0]);
+-                let minus_one = builder.ins().iconst(ty, -1);
+-                let succeeded = builder.ins().icmp(IntCC::NotEqual, results[0], minus_one);
+-                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, succeeded);
+-            }
+-            None => {}
+-        }
+-
+-        // And finally, return all the results of this libcall.
+-        if !wasm_sig.returns.is_empty() {
+-            builder.ins().return_(&results);
+-        } else {
+-            builder.ins().return_(&[]);
+-        }
+-        builder.finalize(self.isa().frontend_config());
+-        crate::alias_region::debug_assert_all_mem_insts_have_alias_regions(
+-            &compiler.cx.codegen_context.func,
+-        );
+-
+-        Ok(CompiledFunctionBody {
+-            code: box_dyn_any_compiler_context(Some(compiler.cx)),
+-            needs_gc_heap: false,
+-        })
+-    }
+-
+-    fn compile_module_startup(
+-        &self,
+-        translation: &ModuleTranslation<'_>,
+-        types: &ModuleTypesBuilder,
+-        key: FuncKey,
+-        ty: &WasmFuncType,
+-    ) -> Result<CompiledFunctionBody, CompileError> {
+-        let mut compiler = self.function_compiler();
+-        let context = &mut compiler.cx.codegen_context;
+-        context.func.signature = wasm_call_signature(&*self.isa, ty, &self.tunables);
+-        let (namespace, index) = key.into_raw_parts();
+-        context.func.name = UserFuncName::User(UserExternalName { namespace, index });
+-        let mut func_env = FuncEnvironment::new(self, translation, types, ty, key, None, 0);
+-        compiler
+-            .cx
+-            .func_translator
+-            .translate_module_startup(&mut context.func, &mut func_env)?;
+-        Ok(CompiledFunctionBody {
+-            code: box_dyn_any_compiler_context(Some(compiler.cx)),
+-            needs_gc_heap: func_env.needs_gc_heap(),
+-        })
+-    }
+-}
+-
+-fn box_dyn_any_compiled_function(f: CompiledFunction) -> Box<dyn Any + Send + Sync> {
+-    let b = box_dyn_any(f);
+-    debug_assert!(b.is::<CompiledFunction>());
+-    b
+-}
+-
+-fn box_dyn_any_compiler_context(ctx: Option<Box<CompilerContext>>) -> Box<dyn Any + Send + Sync> {
+-    let b = box_dyn_any(ctx);
+-    debug_assert!(b.is::<Option<Box<CompilerContext>>>());
+-    b
+-}
+-
+-fn box_dyn_any(x: impl Any + Send + Sync) -> Box<dyn Any + Send + Sync> {
+-    log::trace!(
+-        "making Box<dyn Any + Send + Sync> of {}",
+-        std::any::type_name_of_val(&x)
+-    );
+-    let b = Box::new(x);
+-    let r: &(dyn Any + Sync + Send) = &*b;
+-    log::trace!("  --> {r:#p}");
+-    b
+-}
+-
+-impl wasmtime_environ::Compiler for Compiler {
+-    fn supports_non_collecting_calls(&self) -> bool { true }
+-
+-    fn inlining_compiler(&self) -> Option<&dyn wasmtime_environ::InliningCompiler> {
+-        Some(self)
+-    }
+-
+-    fn compile_function(
++            pretranslation_engine_key: OnceLock::new(),
++            pretranslation_enabled: std::env::var_os("WASMTIME_PRETRANSLATION_CACHE").as_deref() != Some(std::ffi::OsStr::new("0")),
++            pretranslation_verify: std::env::var_os("WASMTIME_PRETRANSLATION_VERIFY").is_some(),
++            profile_cache: std::env::var_os("WASMTIME_FUNCTION_CACHE_PROFILE").is_some(),
++        }
++    }
++
++    fn translate_function(
+@@ -497,0 +175 @@
++        let _timer = Timer::new(self.profile_cache, &stats::TRANSLATE_NS);
+@@ -597,0 +276,5 @@
++        // Reuse ordinary validator scratch, but do not pin the buffers of a
++        // giant body or a compressed declaration of many locals in the Engine.
++        compiler.cx.validator_allocations = if body.as_bytes().len() <= 64 * 1024 && validator.len_locals() <= 4096 {
++            validator.into_allocations()
++        } else { Default::default() };
+@@ -611,0 +295,471 @@
++    }
++
++    fn compile_function_cached(
++        &self,
++        translation: &ModuleTranslation<'_>,
++        key: FuncKey,
++        input: FunctionBodyData<'_>,
++        types: &ModuleTypesBuilder,
++        symbol: &str,
++        inlining: bool,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        // The caller restricts this to standalone modules. Inlining uses an
++        // exact-module key and requires a complete native hit before inlining
++        // can be skipped. Partial hits are retranslated by the caller.
++        // Debug source/value labels, branch hints and instrumentation need a
++        // wider audit and retain ordinary translation.
++        let Some(store) = self.cache_store.as_ref().filter(|_| self.pretranslation_enabled
++            && !self.tunables.debug_native && !self.tunables.debug_guest
++            && !self.tunables.branch_hinting && !self.wmemcheck && self.clif_dir.is_none()) else {
++            return self.translate_function(translation, key, input, types, symbol);
++        };
++        let key_timer = Timer::new(self.profile_cache, &stats::PRE_KEY_NS);
++        let engine_key = self.pretranslation_engine_key.get_or_init(|| pretranslation_cache::engine_key(self, self.emit_debug_checks));
++        let (_, def) = key.unwrap_defined_wasm_function();
++        let cache_key = if inlining { Some((pretranslation_cache::inlining_key(engine_key, translation, types, key), Vec::new())) } else { pretranslation_cache::key(self, engine_key, translation, types, translation.module.func_index(def), &input.body) };
++        let Some((cache_key, reloc_funcs)) = cache_key else {
++            drop(key_timer);
++            return self.translate_function(translation, key, input, types, symbol);
++        };
++        drop(key_timer);
++        stats::PRE_LOOKUPS.fetch_add(1, Relaxed);
++        let cached = (|| {
++            let bytes = {
++                let _timer = Timer::new(self.profile_cache, &stats::PRE_LOOKUP_NS);
++                store.get(&cache_key)
++            }?;
++            let entry = {
++                let _timer = Timer::new(self.profile_cache, &stats::PRE_DECODE_NS);
++                let mut entry = postcard::from_bytes::<PretranslationEntry>(&bytes).ok()?;
++                if entry.magic != *b"FSWASM1\0" { return None; }
++                entry.remap_calls(&reloc_funcs)?;
++                entry
++            };
++            let code_bytes = {
++                let _timer = Timer::new(self.profile_cache, &stats::PRE_LOOKUP_NS);
++                store.get(&entry.compiled_key)
++            }?;
++            let code = {
++                let _timer = Timer::new(self.profile_cache, &stats::PRE_DECODE_NS);
++                entry.decode_code(&input.body, &code_bytes)
++            }?;
++            Some((entry, code))
++        })();
++        let mut verify = None;
++        let mut verify_needs_gc_heap = None;
++        if let Some((entry, code)) = cached {
++            stats::PRE_HITS.fetch_add(1, Relaxed);
++            if self.pretranslation_verify || self.isa.flags().enable_incremental_compilation_cache_checks() {
++                verify = Some(Box::new((code, entry.names)));
++                verify_needs_gc_heap = Some(entry.needs_gc_heap);
++            } else {
++                // A cache hit never bypasses validation under the *current*
++                // module resources and feature set.
++                let mut compiler = self.function_compiler();
++                let mut validator = input.validator.into_validator(mem::take(&mut compiler.cx.validator_allocations));
++                let validation_timer = Timer::new(self.profile_cache, &stats::VALIDATE_NS);
++                let result = validator.validate(&input.body);
++                drop(validation_timer);
++                compiler.cx.validator_allocations = if result.is_ok() && input.body.as_bytes().len() <= 64 * 1024 && validator.len_locals() <= 4096 {
++                    validator.into_allocations()
++                } else { Default::default() };
++                self.contexts.lock().unwrap().push(compiler.cx);
++                result.map_err(wasmtime_environ::WasmError::from)?;
++                let needs_gc_heap = entry.needs_gc_heap;
++                let function = self.materialize_pretranslated(entry, code, &input.body)?;
++                let code = if inlining {
++                    box_dyn_any(CachedInlining { compiled: Some(function) })
++                } else { box_dyn_any_compiled_function(function) };
++                return Ok(CompiledFunctionBody { code, needs_gc_heap });
++            }
++        }
++        let mut result = self.translate_function(translation, key, input, types, symbol)?;
++        if let Some(expected) = verify_needs_gc_heap {
++            assert_eq!(expected, result.needs_gc_heap, "pretranslation GC-heap verification: {symbol}");
++        }
++        let cx = result.code.downcast_mut::<Option<Box<CompilerContext>>>().unwrap().as_mut().unwrap();
++        cx.pretranslation = Some((cache_key, result.needs_gc_heap));
++        cx.pretranslation_reloc_funcs = reloc_funcs;
++        cx.verify_pretranslation = verify;
++        Ok(result)
++    }
++
++    fn materialize_pretranslated(&self, entry: PretranslationEntry, code: CompiledCode, body: &FunctionBody<'_>) -> Result<CompiledFunction, CompileError> {
++        let _timer = Timer::new(self.profile_cache, &stats::MATERIALIZE_NS);
++        let alignment = code.buffer.min_alignment.max(self.isa.function_alignment().preferred);
++        let unwind = if self.isa.flags().unwind_info() {
++            code.create_unwind_info(&*self.isa).map_err(|e| CompileError::Codegen(e.to_string()))?
++        } else { None };
++        let mut result = CompiledFunction::new(code.buffer, PrimaryMap::from(entry.names), alignment);
++        result.set_address_map(body.range().start.try_into().unwrap(), body.as_bytes().len().try_into().unwrap(), self.tunables.generate_address_map);
++        if let Some(unwind) = unwind { result.set_unwind_info(unwind); }
++        Ok(result)
++    }
++
++    /// Perform an indirect call from Cranelift-generated code to native code in
++    /// Wasmtime itself.
++    ///
++    /// For native platforms this is a simple `call_indirect` instruction but
++    /// for the Pulley backend this is special as it's transitioning from
++    /// Cranelift-generated bytecode to native code on the host. That requires a
++    /// special opcode in the interpreter and is modeled slightly differently in
++    /// Cranelift IR.
++    fn call_indirect_host(
++        &self,
++        builder: &mut FunctionBuilder<'_>,
++        hostcall: impl Into<HostCall>,
++        sig: ir::SigRef,
++        addr: Value,
++        args: &[Value],
++    ) -> ir::Inst {
++        let signature = &builder.func.dfg.signatures[sig];
++
++        // When calling the host we should always be using the platform's
++        // default calling convention since it'll be calling Rust code in
++        // Wasmtime itself.
++        assert_eq!(signature.call_conv, self.isa.default_call_conv());
++
++        // If this target is actually pulley then the goal is to emit the custom
++        // `call_indirect_host` pulley opcode. That's encoded in Cranelift as a
++        // `call` instruction where the name is `colocated: false`. This will
++        // force a pulley-specific relocation to get emitted in addition to
++        // using the `call_indirect_host` instruction.
++        if self.isa.triple().is_pulley() {
++            let mut new_signature = signature.clone();
++            new_signature
++                .params
++                .insert(0, ir::AbiParam::new(self.isa.pointer_type()));
++            let new_sig = builder.func.import_signature(new_signature);
++            let key = FuncKey::PulleyHostCall(hostcall.into());
++            let (namespace, index) = key.into_raw_parts();
++            let name = ir::ExternalName::User(
++                builder
++                    .func
++                    .declare_imported_user_function(ir::UserExternalName { namespace, index }),
++            );
++            let func = builder.func.import_function(ir::ExtFuncData {
++                name,
++                signature: new_sig,
++                // This is the signal that a special `call_indirect_host`
++                // opcode is used to jump from pulley to the host.
++                colocated: false,
++                patchable: false,
++            });
++            let mut raw_args = vec![addr];
++            raw_args.extend_from_slice(args);
++            return builder.ins().call(func, &raw_args);
++        }
++
++        builder.ins().call_indirect(sig, addr, args)
++    }
++
++    fn compile_wasm_to_array_trampoline(
++        &self,
++        wasm_func_ty: &WasmFuncType,
++        key: FuncKey,
++        symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        log::trace!("compiling wasm-to-array trampoline: {key:?} = {symbol:?}");
++
++        let isa = &*self.isa;
++        let pointer_type = isa.pointer_type();
++        let wasm_call_sig = wasm_call_signature(isa, wasm_func_ty, &self.tunables);
++        let array_call_sig = array_call_signature(isa);
++        let mut alias_regions = AliasRegions::new(isa.pointer_bytes());
++
++        let mut compiler = self.function_compiler();
++        let func = ir::Function::with_name_signature(key_to_name(key), wasm_call_sig);
++        let (mut builder, block0) = compiler.builder(func);
++
++        let args = builder.func.dfg.block_params(block0).to_vec();
++        let callee_vmctx = args[0];
++        let caller_vmctx = args[1];
++
++        // We are exiting Wasm, so save our PC and FP.
++        //
++        // Assert that the caller vmctx really is a core Wasm vmctx, since
++        // that's what we are assuming with our offsets below.
++        self.debug_assert_vmctx_kind(
++            &mut builder,
++            &mut alias_regions,
++            caller_vmctx,
++            wasmtime_environ::VMCONTEXT_MAGIC,
++        );
++        let vm_store_context = alias_regions
++            .vmctx()
++            .store_context()
++            .load(&mut builder.cursor(), caller_vmctx);
++        save_last_wasm_exit_fp_and_pc(
++            &mut builder,
++            pointer_type,
++            &mut alias_regions,
++            vm_store_context,
++        );
++
++        // Spill all wasm arguments to the stack in `ValRaw` slots.
++        let (args_base, args_len) = self.allocate_stack_array_and_spill_args(
++            &mut alias_regions,
++            wasm_func_ty,
++            &mut builder,
++            &args[2..],
++        );
++        let args_len = builder.ins().iconst(pointer_type, i64::from(args_len));
++
++        // Load the actual callee out of the
++        // `VMArrayCallHostFuncContext::host_func`.
++        let func_ref_offset = alias_regions
++            .offsets()
++            .get_ptr_size()
++            .vmarray_call_host_func_context_func_ref();
++        let callee = alias_regions
++            .vm_func_ref()
++            .array_call()
++            .relative_to(func_ref_offset.into())
++            .load(&mut builder.cursor(), callee_vmctx);
++
++        // Do an indirect call to the callee.
++        let callee_signature = builder.func.import_signature(array_call_sig);
++        let call = self.call_indirect_host(
++            &mut builder,
++            HostCall::ArrayCall,
++            callee_signature,
++            callee,
++            &[callee_vmctx, caller_vmctx, args_base, args_len],
++        );
++
++        // Increment the "execution version" on the VMStoreContext if
++        // guest debugging is enabled.
++        if self.tunables.debug_guest {
++            let vmstore_ctx_ptr = alias_regions
++                .vmctx()
++                .store_context()
++                .load(&mut builder.cursor(), caller_vmctx);
++            let old_version = alias_regions
++                .vm_store_context()
++                .execution_version()
++                .load(&mut builder.cursor(), vmstore_ctx_ptr);
++            let new_version = builder.ins().iadd_imm_s(old_version, 1);
++            alias_regions.vm_store_context().execution_version().store(
++                &mut builder.cursor(),
++                vmstore_ctx_ptr,
++                new_version,
++            );
++        }
++
++        // Invoke `raise` if the callee (host) returned an error.
++        let succeeded = builder.func.dfg.inst_results(call)[0];
++        self.raise_if_host_trapped(&mut builder, &mut alias_regions, caller_vmctx, succeeded);
++
++        // Return results from the array as native return values.
++        let results = self.load_values_from_array(
++            &mut alias_regions,
++            wasm_func_ty.results(),
++            &mut builder,
++            args_base,
++            args_len,
++        );
++        builder.ins().return_(&results);
++        builder.finalize(self.isa().frontend_config());
++        crate::alias_region::debug_assert_all_mem_insts_have_alias_regions(
++            &compiler.cx.codegen_context.func,
++        );
++
++        Ok(CompiledFunctionBody {
++            code: box_dyn_any_compiler_context(Some(compiler.cx)),
++            needs_gc_heap: false,
++        })
++    }
++
++    fn compile_wasm_to_builtin(
++        &self,
++        key: FuncKey,
++        symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        log::trace!("compiling wasm-to-builtin trampoline: {key:?} = {symbol:?}");
++
++        let isa = &*self.isa;
++        let ptr_size = isa.pointer_bytes();
++        let pointer_type = isa.pointer_type();
++        let mut alias_regions = AliasRegions::new(ptr_size);
++        let sigs = BuiltinFunctionSignatures::new(self);
++
++        let (builtin_func_index, wasm_sig) = match key {
++            FuncKey::WasmToBuiltinTrampoline(builtin) => (builtin, sigs.wasm_signature(builtin)),
++            FuncKey::PatchableToBuiltinTrampoline(builtin) => {
++                let mut sig = sigs.wasm_signature(builtin);
++                // Patchable functions cannot return anything. We
++                // raise any errors that occur below so this is fine.
++                sig.returns.clear();
++                sig.call_conv = CallConv::PreserveAll;
++                (builtin, sig)
++            }
++            _ => unreachable!(),
++        };
++        let host_sig = sigs.host_signature(builtin_func_index);
++
++        let mut compiler = self.function_compiler();
++        let func = ir::Function::with_name_signature(key_to_name(key), wasm_sig.clone());
++        let (mut builder, block0) = compiler.builder(func);
++        let vmctx = builder.block_params(block0)[0];
++
++        // Debug-assert that this is the right kind of vmctx, and then
++        // additionally perform the "routine of the exit trampoline" of saving
++        // fp/pc/etc.
++        self.debug_assert_vmctx_kind(
++            &mut builder,
++            &mut alias_regions,
++            vmctx,
++            wasmtime_environ::VMCONTEXT_MAGIC,
++        );
++        let vm_store_context = alias_regions
++            .vmctx()
++            .store_context()
++            .load(&mut builder.cursor(), vmctx);
++        save_last_wasm_exit_fp_and_pc(
++            &mut builder,
++            pointer_type,
++            &mut alias_regions,
++            vm_store_context,
++        );
++
++        // Now it's time to delegate to the actual builtin. Forward all our own
++        // arguments to the libcall itself.
++        let args = builder.block_params(block0).to_vec();
++        let call = self.call_builtin(
++            &mut builder,
++            &mut alias_regions,
++            vmctx,
++            &args,
++            builtin_func_index,
++            host_sig,
++        );
++        let results = builder.func.dfg.inst_results(call).to_vec();
++
++        // Libcalls do not explicitly jump/raise on traps but instead return a
++        // code indicating whether they trapped or not. This means that it's the
++        // responsibility of the trampoline to check for an trapping return
++        // value and raise a trap as appropriate. With the `results` above check
++        // what `index` is and for each libcall that has a trapping return value
++        // process it here.
++        match builtin_func_index.trap_sentinel() {
++            Some(TrapSentinel::Falsy) => {
++                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, results[0]);
++            }
++            Some(TrapSentinel::NegativeTwo) => {
++                let ty = builder.func.dfg.value_type(results[0]);
++                let trapped = builder.ins().iconst(ty, -2);
++                let succeeded = builder.ins().icmp(IntCC::NotEqual, results[0], trapped);
++                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, succeeded);
++            }
++            Some(TrapSentinel::Negative) => {
++                let ty = builder.func.dfg.value_type(results[0]);
++                let zero = builder.ins().iconst(ty, 0);
++                let succeeded =
++                    builder
++                        .ins()
++                        .icmp(IntCC::SignedGreaterThanOrEqual, results[0], zero);
++                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, succeeded);
++            }
++            Some(TrapSentinel::NegativeOne) => {
++                let ty = builder.func.dfg.value_type(results[0]);
++                let minus_one = builder.ins().iconst(ty, -1);
++                let succeeded = builder.ins().icmp(IntCC::NotEqual, results[0], minus_one);
++                self.raise_if_host_trapped(&mut builder, &mut alias_regions, vmctx, succeeded);
++            }
++            None => {}
++        }
++
++        // And finally, return all the results of this libcall.
++        if !wasm_sig.returns.is_empty() {
++            builder.ins().return_(&results);
++        } else {
++            builder.ins().return_(&[]);
++        }
++        builder.finalize(self.isa().frontend_config());
++        crate::alias_region::debug_assert_all_mem_insts_have_alias_regions(
++            &compiler.cx.codegen_context.func,
++        );
++
++        Ok(CompiledFunctionBody {
++            code: box_dyn_any_compiler_context(Some(compiler.cx)),
++            needs_gc_heap: false,
++        })
++    }
++
++    fn compile_module_startup(
++        &self,
++        translation: &ModuleTranslation<'_>,
++        types: &ModuleTypesBuilder,
++        key: FuncKey,
++        ty: &WasmFuncType,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        let mut compiler = self.function_compiler();
++        let context = &mut compiler.cx.codegen_context;
++        context.func.signature = wasm_call_signature(&*self.isa, ty, &self.tunables);
++        let (namespace, index) = key.into_raw_parts();
++        context.func.name = UserFuncName::User(UserExternalName { namespace, index });
++        let mut func_env = FuncEnvironment::new(self, translation, types, ty, key, None, 0);
++        compiler
++            .cx
++            .func_translator
++            .translate_module_startup(&mut context.func, &mut func_env)?;
++        Ok(CompiledFunctionBody {
++            code: box_dyn_any_compiler_context(Some(compiler.cx)),
++            needs_gc_heap: func_env.needs_gc_heap(),
++        })
++    }
++}
++
++fn box_dyn_any_compiled_function(f: CompiledFunction) -> Box<dyn Any + Send + Sync> {
++    let b = box_dyn_any(f);
++    debug_assert!(b.is::<CompiledFunction>());
++    b
++}
++
++fn box_dyn_any_compiler_context(ctx: Option<Box<CompilerContext>>) -> Box<dyn Any + Send + Sync> {
++    let b = box_dyn_any(ctx);
++    debug_assert!(b.is::<Option<Box<CompilerContext>>>());
++    b
++}
++
++fn box_dyn_any(x: impl Any + Send + Sync) -> Box<dyn Any + Send + Sync> {
++    log::trace!(
++        "making Box<dyn Any + Send + Sync> of {}",
++        std::any::type_name_of_val(&x)
++    );
++    let b = Box::new(x);
++    let r: &(dyn Any + Sync + Send) = &*b;
++    log::trace!("  --> {r:#p}");
++    b
++}
++
++impl wasmtime_environ::Compiler for Compiler {
++    fn supports_non_collecting_calls(&self) -> bool { true }
++
++    fn inlining_compiler(&self) -> Option<&dyn wasmtime_environ::InliningCompiler> {
++        Some(self)
++    }
++
++    fn compile_function(
++        &self, translation: &ModuleTranslation<'_>, key: FuncKey,
++        input: FunctionBodyData<'_>, types: &ModuleTypesBuilder, symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        if translation.pretranslation_inlining {
++            self.compile_function_cached(translation, key, input, types, symbol, true)
++        } else {
++            self.translate_function(translation, key, input, types, symbol)
++        }
++    }
++
++    fn compile_function_no_inlining(
++        &self, translation: &ModuleTranslation<'_>, key: FuncKey,
++        input: FunctionBodyData<'_>, types: &ModuleTypesBuilder, symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        self.compile_function_cached(translation, key, input, types, symbol, false)
++    }
++
++    fn retranslate_function(
++        &self, translation: &ModuleTranslation<'_>, key: FuncKey,
++        input: FunctionBodyData<'_>, types: &ModuleTypesBuilder, symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        self.translate_function(translation, key, input, types, symbol)
+@@ -620,0 +775 @@
++        let _timer = Timer::new(self.profile_cache, &stats::TRANSLATE_NS);
+@@ -699,0 +855 @@
++        let _timer = Timer::new(self.profile_cache, &stats::LINK_NS);
+@@ -970,0 +1127,4 @@
++    fn is_pretranslated(&self, body: &CompiledFunctionBody) -> bool {
++        body.code.is::<CachedInlining>()
++    }
++
+@@ -1013,0 +1174 @@
++        let _timer = Timer::new(self.profile_cache, &stats::INLINE_NS);
+@@ -1078,0 +1240,13 @@
++        if let Some(cached) = func_body.code.downcast_mut::<CachedInlining>() {
++            stats::PRE_SKIPPED.fetch_add(1, Relaxed);
++            let function = cached.compiled.take().unwrap();
++            func_body.code = box_dyn_any_compiled_function(function);
++            if let Some(body) = input { crate::compilation_progress::finished(body.as_bytes().len()); }
++            return Ok(());
++        }
++        if func_body.code.is::<CompiledFunction>() {
++            stats::PRE_SKIPPED.fetch_add(1, Relaxed);
++            if let Some(body) = input { crate::compilation_progress::finished(body.as_bytes().len()); }
++            return Ok(());
++        }
++
+@@ -1113 +1287,7 @@
+-struct CraneliftCacheStore(Arc<dyn CacheStore>);
++struct CraneliftCacheStore {
++    store: Arc<dyn CacheStore>,
++    key: std::cell::Cell<Option<[u8; 32]>>,
++    profile: bool,
++    start: Option<Stamp>,
++    excluded_ns: std::cell::Cell<u64>,
++}
+@@ -1117 +1297,15 @@
+-        self.0.get(key)
++        stats::CLIF_LOOKUPS.fetch_add(1, Relaxed);
++        if let Some(start) = self.start {
++            let ns = start.elapsed_ns();
++            stats::CLIF_KEY_NS.fetch_add(ns, Relaxed);
++            self.excluded_ns.set(ns);
++        }
++        self.key.set(Some(key.try_into().unwrap()));
++        let start = self.profile.then(Stamp::now);
++        let value = self.store.get(key);
++        if let Some(start) = start {
++            let ns = start.elapsed_ns();
++            stats::CLIF_LOOKUP_NS.fetch_add(ns, Relaxed);
++            self.excluded_ns.set(self.excluded_ns.get() + ns);
++        }
++        value
+@@ -1120 +1314,7 @@
+-        self.0.insert(key, val);
++        let start = self.profile.then(Stamp::now);
++        self.store.insert(key, val);
++        if let Some(start) = start {
++            let ns = start.elapsed_ns();
++            stats::CLIF_STORE_NS.fetch_add(ns, Relaxed);
++            self.excluded_ns.set(self.excluded_ns.get() + ns);
++        }
+@@ -1127,0 +1328,2 @@
++    compiled_key: &mut Option<[u8; 32]>,
++    profile: bool,
+@@ -1134 +1336,2 @@
+-    let mut cache_store = CraneliftCacheStore(cache_ctx.cache_store.clone());
++    let start = profile.then(Stamp::now);
++    let mut cache_store = CraneliftCacheStore { store: cache_ctx.cache_store.clone(), key: Default::default(), profile, start, excluded_ns: Default::default() };
+@@ -1138,0 +1342,4 @@
++    if let Some(start) = start {
++        stats::CLIF_REST_NS.fetch_add((start.elapsed_ns()).saturating_sub(cache_store.excluded_ns.get()), Relaxed);
++    }
++    *compiled_key = cache_store.key.get();
+@@ -1139,0 +1347 @@
++        stats::CLIF_HITS.fetch_add(1, Relaxed);
+@@ -1692,0 +1901 @@
++        let mut compiled_key = None;
+@@ -1694 +1903 @@
+-            compile_maybe_cached(context, isa, self.cx.incremental_cache_ctx.as_mut());
++            compile_maybe_cached(context, isa, self.cx.incremental_cache_ctx.as_mut(), &mut compiled_key, self.compiler.profile_cache);
+@@ -1712 +1921,16 @@
+-
++        if let Some(expected) = self.cx.verify_pretranslation.take() {
++            assert!(expected.0 == compiled_code, "pretranslation cache verification: {symbol}");
++            assert_eq!(expected.1.as_slice(), context.func.params.user_named_funcs().values().as_slice(), "pretranslation relocation verification: {symbol}");
++        }
++        if let Some((key, needs_gc_heap)) = self.cx.pretranslation.take() {
++            if let Some(compiled_key) = compiled_key {
++                let _timer = Timer::new(self.compiler.profile_cache, &stats::PRE_STORE_NS);
++                let entry = PretranslationEntryRef { magic: *b"FSWASM1\0", compiled_key, names: context.func.params.user_named_funcs().values().as_slice(), needs_gc_heap, base_srcloc_delta: if context.func.params.base_srcloc().is_default() { None } else { Some(context.func.params.base_srcloc().bits().checked_sub(u32::try_from(body_and_tunables.unwrap().0.range().start).unwrap()).expect("function source location precedes body")) }, reloc_funcs: &self.cx.pretranslation_reloc_funcs };
++                if let Ok(bytes) = postcard::to_allocvec(&entry) {
++                    self.compiler.cache_store.as_ref().unwrap().insert(&key, bytes);
++                }
++            }
++        }
++
++
++        let _materialize_timer = Timer::new(self.compiler.profile_cache, &stats::MATERIALIZE_NS);
+@@ -1774,0 +1999,2 @@
++        // Relocation bookkeeping belongs to this request, not to the pool.
++        self.cx.pretranslation_reloc_funcs = Vec::new();
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -487,0 +488,4 @@
++
++mod pretranslation_cache;
++
++pub mod function_cache_stats;
+--- /dev/null
++++ b/src/function_cache_stats.rs
+@@ -0,0 +1,97 @@
++//! Process-wide diagnostic counters, intended for isolated compile probes.
++//! Durations sum worker thread CPU time on 64-bit Linux (elapsed time elsewhere).
++//! Set WASMTIME_FUNCTION_CACHE_PROFILE=1 before constructing the Engine to enable
++//! clocks. Counts remain available without clocks. Hosts normally leave it off.
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::time::Instant;
++macro_rules! counters {
++    ($($name:ident),* $(,)?) => {
++        $(pub(crate) static $name: AtomicU64 = AtomicU64::new(0);)*
++        /// Fixed-order counters; use `NAMES` to label snapshots and subtract
++        /// snapshots around a compile. Concurrent unrelated compiles are included.
++        pub fn snapshot() -> Vec<u64> { vec![$($name.load(Relaxed)),*] }
++        /// Counter names in snapshot order. Durations use nanoseconds.
++        pub const NAMES: &[&str] = &[$(stringify!($name)),*];
++    }
++}
++counters!(
++    PRE_LOOKUPS,
++    PRE_HITS,
++    PRE_SKIPPED,
++    PRE_KEY_NS,
++    PRE_LOOKUP_NS,
++    PRE_DECODE_NS,
++    MATERIALIZE_NS,
++    VALIDATE_NS,
++    TRANSLATE_NS,
++    INLINE_NS,
++    CLIF_LOOKUPS,
++    CLIF_HITS,
++    CLIF_KEY_NS,
++    CLIF_LOOKUP_NS,
++    CLIF_REST_NS,
++    CLIF_STORE_NS,
++    PRE_STORE_NS,
++    LINK_NS
++);
++pub(crate) struct Timer(Option<Stamp>, &'static AtomicU64);
++impl Timer {
++    pub fn new(enabled: bool, counter: &'static AtomicU64) -> Self {
++        Self(enabled.then(Stamp::now), counter)
++    }
++}
++impl Drop for Timer {
++    fn drop(&mut self) {
++        if let Some(start) = self.0 {
++            self.1.fetch_add(start.elapsed_ns(), Relaxed);
++        }
++    }
++}
++
++/// A clock for isolated profiling; thread CPU excludes scheduler stalls on
++/// Linux. Other targets use elapsed time. Never sampled unless profiling is on.
++#[derive(Clone, Copy)]
++pub(crate) struct Stamp {
++    wall: Instant,
++    cpu: Option<u64>,
++}
++impl Stamp {
++    pub fn now() -> Self {
++        Self {
++            wall: Instant::now(),
++            cpu: thread_cpu_ns(),
++        }
++    }
++    pub fn elapsed_ns(self) -> u64 {
++        match (self.cpu, thread_cpu_ns()) {
++            (Some(start), Some(end)) => end.saturating_sub(start),
++            _ => self.wall.elapsed().as_nanos() as u64,
++        }
++    }
++}
++#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
++fn thread_cpu_ns() -> Option<u64> {
++    #[repr(C)]
++    struct Timespec {
++        seconds: std::ffi::c_long,
++        nanos: std::ffi::c_long,
++    }
++    unsafe extern "C" {
++        fn clock_gettime(clock: std::ffi::c_int, out: *mut Timespec) -> std::ffi::c_int;
++    }
++    let mut time = Timespec {
++        seconds: 0,
++        nanos: 0,
++    };
++    // SAFETY: Linux CLOCK_THREAD_CPUTIME_ID is 3; `time` is writable timespec
++    // storage with the platform's C-long layout, and the call retains no pointer.
++    if unsafe { clock_gettime(3, &mut time) } == 0 {
++        Some(time.seconds as u64 * 1_000_000_000 + time.nanos as u64)
++    } else {
++        None
++    }
++}
++#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
++fn thread_cpu_ns() -> Option<u64> {
++    None
++}
+--- /dev/null
++++ b/src/pretranslation_cache.rs
+@@ -0,0 +1,647 @@
++//! Wasm-level index into Cranelift's existing compiled-stencil cache.
++//!
++//! Audit boundary: standalone modules without debug instrumentation. Inlining
++//! uses an exact-module key; no-inlining uses per-function dependencies. Each
++//! operator payload is explicitly classified below; an unrecognized payload
++//! disables this level. Ordinary translation and CLIF caching remain the fallback.
++use crate::compiler::Compiler;
++use cranelift_codegen::{incremental_cache::try_finish_recompile, ir};
++use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
++use std::collections::HashMap;
++use std::hash::{Hash, Hasher};
++use wasmparser::{BlockType, FunctionBody, HeapType, Operator, ValType};
++use wasmtime_environ::*;
++
++type Key = [u8; 32];
++struct HashState(Sha256);
++impl Hasher for HashState {
++    fn finish(&self) -> u64 {
++        unreachable!()
++    }
++    fn write(&mut self, b: &[u8]) {
++        self.0.update(b);
++    }
++}
++fn digest(value: &impl Serialize) -> Key {
++    Sha256::digest(postcard::to_allocvec(value).expect("cache context serialization")).into()
++}
++fn traced_digest(value: &(impl Serialize + TypeTrace), types: &[Key]) -> Key {
++    let mut h = Sha256::new();
++    h.update(digest(value));
++    value
++        .trace(&mut |i| -> Result<(), ()> {
++            h.update(types[i.unwrap_module_type_index().as_u32() as usize]);
++            Ok(())
++        })
++        .unwrap();
++    h.finalize().into()
++}
++
++/// Immutable fingerprints, built once per translation and dropped with it. No
++/// source, code or compiler context is retained across module compilations.
++struct Metadata {
++    types: Vec<Key>,
++    functions: Vec<Key>,
++    globals: Vec<Key>,
++    tables: Vec<Key>,
++    memories: Vec<Key>,
++    tags: Vec<Key>,
++    data: Vec<Key>,
++    elements: Vec<Key>,
++}
++impl Metadata {
++    fn new(t: &ModuleTranslation<'_>, types: &ModuleTypesBuilder, ptr: u8) -> Option<Self> {
++        let m = &t.module;
++        let offsets = VMOffsets::new(ptr, m);
++        // Include transitive references, supertypes and recursion without
++        // recursion on the native stack. Interned indices stay exact: renumbering
++        // is a miss, never an assumed isomorphism.
++        let n = types.wasm_types().count();
++        // Bound the transitive fingerprint work (worst-case quadratic). Large
++        // adversarial type graphs use the existing general compiler/cache.
++        if n > 4096 {
++            return None;
++        }
++        let encoded: Vec<_> = types.wasm_types().map(|(_, ty)| digest(ty)).collect();
++        let mut type_hashes = Vec::with_capacity(n);
++        let mut seen = vec![false; n];
++        let mut pending = Vec::new();
++        let mut work_left = 1_000_000usize;
++        for root in 0..n {
++            seen.fill(false);
++            pending.push(ModuleInternedTypeIndex::from_u32(root as u32));
++            let mut h = Sha256::new();
++            while let Some(i) = pending.pop() {
++                let index = i.as_u32() as usize;
++                if std::mem::replace(&mut seen[index], true) {
++                    continue;
++                }
++                h.update(i.as_u32().to_le_bytes());
++                h.update(encoded[index]);
++                types[i]
++                    .trace(&mut |child| -> Result<(), ()> {
++                        work_left = work_left.checked_sub(1).ok_or(())?;
++                        pending.push(child.unwrap_module_type_index());
++                        Ok(())
++                    })
++                    .ok()?;
++            }
++            type_hashes.push(h.finalize().into());
++        }
++        // Signature values and global loads observe reference kind, nominal
++        // identity, finality and the supertype chain, not the layouts of objects
++        // reachable through their fields. Explicit GC operators below retain the
++        // full transitive layout fingerprints. This avoids pulling a bundle's
++        // changing closure-environment layout into every function's ABI key.
++        let mut headers = Vec::with_capacity(n);
++        for root in 0..n {
++            let mut current = Some(ModuleInternedTypeIndex::from_u32(root as u32));
++            let mut h = Sha256::new();
++            while let Some(i) = current {
++                work_left = work_left.checked_sub(1)?;
++                let ty = &types[i];
++                let kind = match &ty.composite_type.inner {
++                    WasmCompositeInnerType::Func(_) => 0u8,
++                    WasmCompositeInnerType::Array(_) => 1,
++                    WasmCompositeInnerType::Struct(_) => 2,
++                    WasmCompositeInnerType::Cont(_) => 3,
++                    WasmCompositeInnerType::Exn(_) => 4,
++                };
++                h.update(digest(&(
++                    i,
++                    ty.is_final,
++                    ty.supertype,
++                    ty.composite_type.shared,
++                    kind,
++                )));
++                current = ty.supertype.map(|i| i.unwrap_module_type_index());
++            }
++            headers.push(h.finalize().into());
++        }
++        let signatures: Vec<_> = types
++            .wasm_types()
++            .map(|(_, ty)| ty.is_func().then(|| traced_digest(ty, &headers)))
++            .collect();
++        // A direct call reads the ABI/effect flag and (for imports) its
++        // VMFunctionImport slot. It does not read VMFuncRef placement. Keeping
++        // escape layout here would invalidate every escaping function whenever
++        // an unrelated defined global moves the func_refs array.
++        let functions: Vec<_> = m
++            .functions
++            .iter()
++            .map(|(i, f)| {
++                let import_offset = m
++                    .is_imported_function(i)
++                    .then(|| offsets.imported_functions().at(i));
++                digest(&(
++                    f.signature,
++                    f.non_collecting,
++                    signatures[f.signature.unwrap_module_type_index().as_u32() as usize].unwrap(),
++                    import_offset,
++                ))
++            })
++            .collect();
++        let globals = m
++            .globals
++            .iter()
++            .map(|(i, g)| {
++                let (offset, initial) = match m.defined_global_index(i) {
++                    Some(def) => (
++                        offsets.globals().at(def),
++                        m.global_initializers
++                            .binary_search_by_key(&def, |(d, _)| *d)
++                            .ok()
++                            .map(|i| &m.global_initializers[i]),
++                    ),
++                    None => (offsets.imported_globals().at(i), None),
++                };
++                digest(&(
++                    traced_digest(g, &headers),
++                    m.defined_global_index(i),
++                    offset,
++                    initial,
++                    m.is_exported_global(i),
++                ))
++            })
++            .collect();
++        let tables = m
++            .tables
++            .iter()
++            .map(|(i, table)| {
++                let offset = match m.defined_table_index(i) {
++                    Some(def) => offsets.tables().at(def),
++                    None => offsets.imported_tables().at(i),
++                };
++                digest(&(
++                    traced_digest(table, &type_hashes),
++                    m.defined_table_index(i),
++                    offset,
++                    m.is_exported_table(i),
++                ))
++            })
++            .collect();
++        let memories = m
++            .memories
++            .iter()
++            .map(|(i, memory)| {
++                let (offset, owned) = match m.defined_memory_index(i) {
++                    Some(def) if !memory.shared => (
++                        offsets.memories().at(def),
++                        Some(offsets.owned_memories().at(m.owned_memory_index(def))),
++                    ),
++                    Some(def) => (offsets.memories().at(def), None),
++                    None => (offsets.imported_memories().at(i), None),
++                };
++                let defined = m.defined_memory_index(i);
++                let owned_index = defined
++                    .filter(|_| !memory.shared)
++                    .map(|i| m.owned_memory_index(i));
++                digest(&(
++                    memory,
++                    defined,
++                    owned_index,
++                    offset,
++                    owned,
++                    m.is_exported_memory(i),
++                ))
++            })
++            .collect();
++        let tags = m
++            .tags
++            .iter()
++            .map(|(i, tag)| {
++                let offset = m.is_imported_tag(i).then(|| offsets.imported_tags().at(i));
++                digest(&(
++                    traced_digest(tag, &type_hashes),
++                    m.defined_tag_index(i),
++                    offset,
++                ))
++            })
++            .collect();
++        let data = t
++            .runtime_data_map
++            .iter()
++            .map(|(_, i)| {
++                digest(&(
++                    i,
++                    i.map(|i| {
++                        (
++                            &m.runtime_data[i],
++                            offsets.runtime_data_bases().at(i),
++                            offsets.runtime_data_lengths().at(i),
++                        )
++                    }),
++                ))
++            })
++            .collect();
++        let elements = t
++            .passive_elem_map
++            .iter()
++            .map(|(_, i)| digest(&(i, i.map(|i| &m.passive_elements[i]))))
++            .collect();
++        Some(Self {
++            types: m
++                .types
++                .values()
++                .map(|i| type_hashes[i.unwrap_module_type_index().as_u32() as usize])
++                .collect(),
++            functions,
++            globals,
++            tables,
++            memories,
++            tags,
++            data,
++            elements,
++        })
++    }
++}
++
++/// Small index entry. Native code, traps, relocations, stack maps, exception
++/// tables, frame layout and unwind inputs live only in the ordinary CLIF entry.
++#[derive(Deserialize)]
++pub(crate) struct Entry {
++    pub magic: [u8; 8],
++    pub compiled_key: Key,
++    pub names: Vec<ir::UserExternalName>,
++    pub needs_gc_heap: bool,
++    pub base_srcloc_delta: Option<u32>,
++    pub reloc_funcs: Vec<ir::UserExternalName>,
++}
++// Same wire layout as Entry, borrowed to avoid cloning CLIF on stores.
++#[derive(Serialize)]
++pub(crate) struct EntryRef<'a> {
++    pub magic: [u8; 8],
++    pub compiled_key: Key,
++    pub names: &'a [ir::UserExternalName],
++    pub needs_gc_heap: bool,
++    pub base_srcloc_delta: Option<u32>,
++    pub reloc_funcs: &'a [ir::UserExternalName],
++}
++
++/// With module-wide inlining the local key is insufficient: callee bodies,
++/// call-graph strata and the inlining heuristics can change the result. Use an
++/// intentionally conservative exact-module namespace until those dependencies
++/// have a separate audited representation. The caller may consume these native
++/// bodies only when every function hits; a partial hit retranslates all hits to
++/// restore the original inlining graph and decisions.
++pub(crate) fn inlining_key(
++    engine: &Key,
++    t: &ModuleTranslation<'_>,
++    types: &ModuleTypesBuilder,
++    key: FuncKey,
++) -> Key {
++    let module = t
++        .pretranslation_metadata
++        .get_or_init(|| {
++            let mut hash = Sha256::new();
++            hash.update(Sha256::digest(t.wasm));
++            // Module preparation can depend on engine settings outside Tunables,
++            // e.g. the guaranteed dense-image size. Hash its *result*, including
++            // segment remapping and all canonical types, rather than assuming that
++            // identical Wasm necessarily yields identical compilation context.
++            hash.update(digest(&(
++                &t.module,
++                &t.runtime_data_map,
++                &t.passive_elem_map,
++            )));
++            for (index, ty) in types.wasm_types() {
++                hash.update(digest(&(index, ty)));
++            }
++            for trampoline in types.trampoline_types() {
++                hash.update(digest(&trampoline));
++            }
++            Box::new(<Key>::from(hash.finalize()))
++        })
++        .downcast_ref::<Key>()
++        .unwrap();
++    digest(&(
++        b"inlining-prepared-module-v2",
++        engine,
++        module,
++        key.into_raw_parts(),
++    ))
++}
++
++impl Entry {
++    pub fn remap_calls(&mut self, current: &[ir::UserExternalName]) -> Option<()> {
++        if self.reloc_funcs.len() != current.len() {
++            return None;
++        }
++        // Most functions have no local direct calls. Allocate the map only when
++        // there is work; unique targets preserve the original alias pattern.
++        if current.is_empty() {
++            return Some(());
++        }
++        if current.len() <= 8 {
++            for name in &mut self.names {
++                if let Some((_, new)) = self
++                    .reloc_funcs
++                    .iter()
++                    .zip(current)
++                    .find(|(old, _)| *old == name)
++                {
++                    *name = new.clone();
++                }
++            }
++            return Some(());
++        }
++        let mapping: HashMap<_, _> = self.reloc_funcs.iter().zip(current).collect();
++        for name in &mut self.names {
++            if let Some(new) = mapping.get(name) {
++                *name = (*new).clone();
++            }
++        }
++        Some(())
++    }
++
++    pub fn function(&self, body: &FunctionBody<'_>) -> ir::Function {
++        let mut func = ir::Function::new();
++        if let Some(delta) = self.base_srcloc_delta {
++            func.params.ensure_base_srcloc(ir::SourceLoc::new(
++                u32::try_from(body.range().start)
++                    .unwrap()
++                    .checked_add(delta)
++                    .unwrap(),
++            ));
++        }
++        func
++    }
++    pub fn decode_code(
++        &self,
++        body: &FunctionBody<'_>,
++        bytes: &[u8],
++    ) -> Option<cranelift_codegen::CompiledCode> {
++        try_finish_recompile(&self.function(body), bytes).ok()
++    }
++}
++
++pub(crate) fn engine_key(compiler: &Compiler, emit_debug_checks: bool) -> Key {
++    let isa = compiler.isa();
++    let mut hash = HashState(Sha256::new());
++    // A separate namespace and exact vendored compiler/runtime ABI revision.
++    hash.write(b"ferroscript.pretranslation.v2\0");
++    hash.write(include_bytes!(concat!(
++        env!("OUT_DIR"),
++        "/ferroscript-cache-build-key"
++    )));
++    isa.name().hash(&mut hash);
++    isa.triple().hash(&mut hash);
++    isa.flags().hash(&mut hash);
++    isa.isa_flags_hash_key().hash(&mut hash);
++    compiler.tunables().hash(&mut hash);
++    cfg!(debug_assertions).hash(&mut hash);
++    cfg!(gc_zeal).hash(&mut hash);
++    emit_debug_checks.hash(&mut hash);
++    hash.0.finalize().into()
++}
++
++pub(crate) fn key(
++    compiler: &Compiler,
++    engine: &Key,
++    t: &ModuleTranslation<'_>,
++    types: &ModuleTypesBuilder,
++    func: FuncIndex,
++    body: &FunctionBody<'_>,
++) -> Option<(Key, Vec<ir::UserExternalName>)> {
++    let meta = t
++        .pretranslation_metadata
++        .get_or_init(|| Box::new(Metadata::new(t, types, compiler.isa().pointer_bytes())))
++        .downcast_ref::<Option<Metadata>>()
++        .unwrap()
++        .as_ref()?;
++    let mut h = Sha256::new();
++    h.update(engine);
++    h.update(t.module_index().as_u32().to_le_bytes());
++    h.update(meta.functions.get(func.as_u32() as usize)?);
++    let mut scan = Scan { meta, h };
++    for local in body.get_locals_reader().ok()? {
++        scan.val(local.ok()?.1)?;
++    }
++    let mut reader = body.get_operators_reader().ok()?;
++    let bytes = body.as_bytes();
++    let base = body.range().start as usize;
++    let locals_len = reader.original_position() as usize - base;
++    scan.h.update((locals_len as u32).to_le_bytes());
++    scan.h.update(&bytes[..locals_len]);
++    let mut ordinals: HashMap<u32, u32> = HashMap::new();
++    let mut reloc_funcs = Vec::new();
++    while !reader.eof() {
++        let start = reader.original_position() as usize - base;
++        let op = reader.read().ok()?;
++        let end = reader.original_position() as usize - base;
++        match op {
++            // A ref.func could share an ExternalName with a direct call. Until
++            // that alias is independently represented, retain ordinary CLIF
++            // translation for these bodies rather than remapping it implicitly.
++            Operator::RefFunc { .. } => return None,
++            Operator::Call { function_index } | Operator::ReturnCall { function_index }
++                if function_index as usize >= t.module.num_imported_funcs =>
++            {
++                let callee_fingerprint = meta.functions.get(function_index as usize)?;
++                let next = ordinals.len() as u32;
++                let ordinal = *ordinals.entry(function_index).or_insert_with(|| {
++                    let def = t
++                        .module
++                        .defined_func_index(FuncIndex::from_u32(function_index))
++                        .unwrap();
++                    let (namespace, index) =
++                        FuncKey::DefinedWasmFunction(t.module_index(), def).into_raw_parts();
++                    reloc_funcs.push(ir::UserExternalName { namespace, index });
++                    next
++                });
++                // Preserve instruction kind, call aliasing, and encoded width.
++                // Equal widths keep every relative source position unchanged.
++                scan.h.update([1, bytes[start]]);
++                scan.h.update(((end - start) as u32).to_le_bytes());
++                scan.h.update(ordinal.to_le_bytes());
++                scan.h.update(callee_fingerprint);
++            }
++            op => {
++                scan.h.update([0]);
++                scan.h.update(((end - start) as u32).to_le_bytes());
++                scan.h.update(&bytes[start..end]);
++                scan.op(op)?;
++            }
++        }
++    }
++    Some((scan.h.finalize().into(), reloc_funcs))
++}
++struct Scan<'a> {
++    meta: &'a Metadata,
++    h: Sha256,
++}
++impl Scan<'_> {
++    fn entity(&mut self, kind: u8, i: u32) -> Option<()> {
++        let list = match kind {
++            0 => &self.meta.types,
++            1 => &self.meta.functions,
++            2 => &self.meta.globals,
++            3 => &self.meta.tables,
++            4 => &self.meta.memories,
++            5 => &self.meta.tags,
++            6 => &self.meta.data,
++            7 => &self.meta.elements,
++            _ => unreachable!(),
++        };
++        self.h.update([kind]);
++        self.h.update(i.to_le_bytes());
++        self.h.update(list.get(i as usize)?);
++        Some(())
++    }
++    fn heap(&mut self, ty: HeapType) -> Option<()> {
++        match ty {
++            HeapType::Concrete(i) | HeapType::Exact(i) => self.entity(0, i.as_module_index()?),
++            HeapType::Abstract { .. } => Some(()),
++        }
++    }
++    fn val(&mut self, ty: ValType) -> Option<()> {
++        if let ValType::Ref(r) = ty {
++            self.heap(r.heap_type())?;
++        }
++        Some(())
++    }
++    fn block(&mut self, ty: BlockType) -> Option<()> {
++        match ty {
++            BlockType::FuncType(i) => self.entity(0, i),
++            BlockType::Type(ty) => self.val(ty),
++            BlockType::Empty => Some(()),
++        }
++    }
++    #[allow(
++        unreachable_code,
++        unused_variables,
++        reason = "operator payload macro fails closed for unknown fields"
++    )]
++    fn op(&mut self, op: Operator<'_>) -> Option<()> {
++        if let Operator::RefFunc { function_index } = op {
++            let _ = function_index;
++            return None;
++        }
++
++        // Closed classification of payload *fields*. New immediate forms fail
++        // closed, even if wasmparser adds an operator in an existing proposal.
++        macro_rules! field {
++            (function_index, $v:expr) => {
++                self.entity(1, $v)?
++            };
++            (global_index, $v:expr) => {
++                self.entity(2, $v)?
++            };
++            (table_index, $v:expr) => {
++                self.entity(3, $v)?
++            };
++            (table, $v:expr) => {
++                self.entity(3, $v)?
++            };
++            (dst_table, $v:expr) => {
++                self.entity(3, $v)?
++            };
++            (src_table, $v:expr) => {
++                self.entity(3, $v)?
++            };
++            (mem, $v:expr) => {
++                self.entity(4, $v)?
++            };
++            (dst_mem, $v:expr) => {
++                self.entity(4, $v)?
++            };
++            (src_mem, $v:expr) => {
++                self.entity(4, $v)?
++            };
++            (memarg, $v:expr) => {
++                self.entity(4, $v.memory)?
++            };
++            (tag_index, $v:expr) => {
++                self.entity(5, $v)?
++            };
++            (data_index, $v:expr) => {
++                self.entity(6, $v)?
++            };
++            (array_data_index, $v:expr) => {
++                self.entity(6, $v)?
++            };
++            (elem_index, $v:expr) => {
++                self.entity(7, $v)?
++            };
++            (array_elem_index, $v:expr) => {
++                self.entity(7, $v)?
++            };
++            (type_index, $v:expr) => {
++                self.entity(0, $v)?
++            };
++            (struct_type_index, $v:expr) => {
++                self.entity(0, $v)?
++            };
++            (array_type_index, $v:expr) => {
++                self.entity(0, $v)?
++            };
++            (array_type_index_dst, $v:expr) => {
++                self.entity(0, $v)?
++            };
++            (array_type_index_src, $v:expr) => {
++                self.entity(0, $v)?
++            };
++            (hty, $v:expr) => {
++                self.heap($v)?
++            };
++            (ty, $v:expr) => {
++                self.val($v)?
++            };
++            (blockty, $v:expr) => {
++                self.block($v)?
++            };
++            (try_table, $v:expr) => {{
++                self.block($v.ty)?;
++                for catch in $v.catches {
++                    match catch {
++                        wasmparser::Catch::One { tag, .. }
++                        | wasmparser::Catch::OneRef { tag, .. } => self.entity(5, tag)?,
++                        _ => (),
++                    }
++                }
++            }};
++            (from_ref_type, $v:expr) => {
++                self.heap($v.heap_type())?
++            };
++            (to_ref_type, $v:expr) => {
++                self.heap($v.heap_type())?
++            };
++            // Pure immediates: all semantics are already in the body bytes.
++            (value, $v:expr) => {
++                let _ = $v;
++            };
++            (local_index, $v:expr) => {
++                let _ = $v;
++            };
++            (relative_depth, $v:expr) => {
++                let _ = $v;
++            };
++            (targets, $v:expr) => {
++                let _ = $v;
++            };
++            (field_index, $v:expr) => {
++                let _ = $v;
++            };
++            (array_size, $v:expr) => {
++                let _ = $v;
++            };
++            (lane, $v:expr) => {
++                let _ = $v;
++            };
++            (lanes, $v:expr) => {
++                let _ = $v;
++            };
++            ($other:ident, $v:expr) => {
++                let _ = $v;
++                return None;
++            };
++        }
++        macro_rules! operators {
++            ($( @$proposal:ident $op:ident $( { $( $arg:ident: $ty:ty ),* } )? => $visit:ident ($($ann:tt)*))*) => {
++                match op { $( Operator::$op $( { $($arg),* } )? => { $($(field!($arg, $arg);)*)? Some(()) }, )* _ => None }
++            }
++        }
++        wasmparser::for_each_operator!(operators)
++    }
++}

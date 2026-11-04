@@ -85,6 +85,37 @@ fn main() -> Result<()> {
     }
 }
 
+/// Optional perf-stat FIFO control limits instruction counting to one module,
+/// excluding cache priming and process startup. Use perf stat --delay=-1.
+#[cfg(feature = "test262-cache")]
+struct PerfControl {
+    command: std::fs::File,
+    ack: std::io::BufReader<std::fs::File>,
+}
+#[cfg(feature = "test262-cache")]
+impl PerfControl {
+    fn start(index: usize) -> Result<Option<Self>> {
+        let Some(wanted) = std::env::var("PROBE_PERF_INDEX").ok().and_then(|s| s.parse::<usize>().ok()) else { return Ok(None) };
+        if index != wanted { return Ok(None); }
+        let mut control = Self {
+            command: std::fs::OpenOptions::new().write(true).open(std::env::var("PROBE_PERF_CONTROL")?)?,
+            ack: std::io::BufReader::new(std::fs::File::open(std::env::var("PROBE_PERF_ACK")?)?),
+        };
+        control.send("enable\n")?;
+        Ok(Some(control))
+    }
+    fn send(&mut self, command: &str) -> Result<()> {
+        use std::io::{Write, BufRead};
+        self.command.write_all(command.as_bytes())?;
+        self.command.flush()?;
+        let mut response = String::new();
+        self.ack.read_line(&mut response)?;
+        anyhow::ensure!(response.trim_matches(['\0', '\n', '\r']) == "ack", "perf control: {response:?}");
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<()> { self.send("disable\n") }
+}
+
 #[cfg(feature = "test262-cache")]
 mod store {
     use std::borrow::Cow;
@@ -137,6 +168,9 @@ fn cache(args: Vec<String>) -> Result<()> {
     let new_engine = |index: usize| -> Result<wasmtime::Engine> {
         let mut config = ferroscript::runtime_config();
         config.parallel_compilation(!serial);
+        if args.iter().any(|a| a == "--page") {
+            config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No);
+        }
         if bowser {
             config.consume_fuel(true).epoch_interruption(true)
                 .compiler_inlining(wasmtime::Inlining::No)
@@ -160,6 +194,8 @@ fn cache(args: Vec<String>) -> Result<()> {
         }
         let wasm = std::fs::read(path).with_context(|| path.clone())?;
         let before = store.counts();
+        let profile_before = wasmtime::function_cache_stats::snapshot();
+        let mut perf = PerfControl::start(index)?;
         let cpu = cpu_ms();
         let start = std::time::Instant::now();
         let module = if quick {
@@ -169,8 +205,13 @@ fn cache(args: Vec<String>) -> Result<()> {
         };
         let wall = start.elapsed().as_secs_f64() * 1000.0;
         let cpu = cpu_ms() - cpu;
+        if let Some(perf) = &mut perf { perf.stop()?; }
         drop(module);
         let after = store.counts();
+        let profile_after = wasmtime::function_cache_stats::snapshot();
+        if std::env::var_os("WASMTIME_FUNCTION_CACHE_PROFILE").is_some() {
+            eprintln!("profile {path}: {}", wasmtime::function_cache_stats::NAMES.iter().enumerate().map(|(i, name)| format!("{name}={}", profile_after[i] - profile_before[i])).collect::<Vec<_>>().join(" "));
+        }
         let [gets, hits, inserts, bytes] = [0, 1, 2, 3].map(|i| after[i] - before[i]);
         println!(
             "{path}\t{gets}\t{hits}\t{:.1}\t{inserts}\t{:.1}\t{wall:.0}\t{cpu:.0}\t{:.1}",

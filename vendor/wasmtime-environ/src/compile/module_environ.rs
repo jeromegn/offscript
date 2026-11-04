@@ -99,6 +99,12 @@ pub enum KnownGlobal {
 /// Function bodies are not yet translated, and data initializers have not yet
 /// been copied out of the original buffer.
 pub struct ModuleTranslation<'data> {
+    /// Standalone full-tier compilation may use an exact-module cache key.
+    pub pretranslation_inlining: bool,
+    /// Compiler-owned immutable per-module metadata. Lives only for this compile;
+    /// never retained by the Engine or the host's incremental store.
+    pub pretranslation_metadata: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
+
     /// Module information.
     pub module: Module,
 
@@ -322,6 +328,8 @@ impl<'data> ModuleTranslation<'data> {
     pub fn new(module_index: StaticModuleIndex) -> Self {
         Self {
             module: Module::new(module_index),
+            pretranslation_metadata: Default::default(),
+            pretranslation_inlining: false,
             wasm: &[],
             wasm_module_offset: 0,
             function_body_inputs: PrimaryMap::default(),

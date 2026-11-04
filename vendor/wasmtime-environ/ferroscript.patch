@@ -362,3 +362,45 @@
      /// Get this compiler's inliner.
      ///
      /// Consumers of this trait **must** check for when when this method returns
+--- a/src/compile/mod.rs
++++ b/src/compile/mod.rs
+@@ -262,0 +263,22 @@
++
++    /// Compile without module-wide inlining. Implementations may reuse native
++    /// code before translation; the default preserves the ordinary path.
++    fn compile_function_no_inlining(
++        &self,
++        translation: &ModuleTranslation<'_>,
++        key: FuncKey,
++        data: FunctionBodyData<'_>,
++        types: &ModuleTypesBuilder,
++        symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        self.compile_function(translation, key, data, types, symbol)
++    }
++
++    /// Reconstruct ordinary IR after a partial full-tier cache hit. This must
++    /// bypass native lookups so inlining sees every original callee again.
++    fn retranslate_function(
++        &self, translation: &ModuleTranslation<'_>, key: FuncKey,
++        data: FunctionBodyData<'_>, types: &ModuleTypesBuilder, symbol: &str,
++    ) -> Result<CompiledFunctionBody, CompileError> {
++        self.compile_function(translation, key, data, types, symbol)
++    }
+@@ -448,0 +471,4 @@
++    /// Whether this body is already native code from a pre-translation lookup.
++    /// Consumers must bypass inlining only when *all* relevant bodies hit.
++    fn is_pretranslated(&self, _func: &CompiledFunctionBody) -> bool { false }
++
+--- a/src/compile/module_environ.rs
++++ b/src/compile/module_environ.rs
+@@ -101,0 +102,6 @@
++    /// Standalone full-tier compilation may use an exact-module cache key.
++    pub pretranslation_inlining: bool,
++    /// Compiler-owned immutable per-module metadata. Lives only for this compile;
++    /// never retained by the Engine or the host's incremental store.
++    pub pretranslation_metadata: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
++
+@@ -324,0 +331,2 @@
++            pretranslation_metadata: Default::default(),
++            pretranslation_inlining: false,

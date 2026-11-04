@@ -6605,3 +6605,131 @@
                  wasm_call: None,
                  vmctx: NonNull::dangling().into(),
              },
+--- a/src/compile.rs
++++ b/src/compile.rs
+@@ -115,0 +116 @@
++    translation.pretranslation_inlining = !quick && tunables.inlining != Inlining::No;
+@@ -122,0 +124 @@
++        quick || tunables.inlining == Inlining::No,
+@@ -351,0 +354 @@
++        pretranslation_cache: bool,
+@@ -359,0 +363 @@
++            pretranslation_cache,
+@@ -384 +388 @@
+-        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false);
++        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false, false);
+@@ -528,0 +533 @@
++        pretranslation_cache: bool,
+@@ -570,2 +575,5 @@
+-                    let function = compiler
+-                        .compile_function(translation, key, func_body_data, types, &symbol)
++                    let function = if pretranslation_cache {
++                        compiler.compile_function_no_inlining(translation, key, func_body_data, types, &symbol)
++                    } else {
++                        compiler.compile_function(translation, key, func_body_data, types, &symbol)
++                    }
+@@ -735,0 +744,31 @@
++    }
++
++    fn prepare_inlining_output(
++        output: &mut CompileOutput<'a>,
++        inlining_compiler: &dyn InliningCompiler, tunables: &wasmtime_environ::Tunables,
++    ) -> Result<Option<(IndexSet<FuncKey>, bool)>, Error> {
++        let mut calls = None;
++        let size = is_inlining_function(output.key)
++            .then(|| inlining_compiler.size(&output.function))
++            .filter(|&size| size > INLINING_CALLEE_CEILING);
++        if let Some(size) = size {
++            let finish = size > tunables.inlining_sum_size_threshold;
++            if finish || output.validator.is_some() {
++                let mut keys = IndexSet::default();
++                inlining_compiler.calls(&output.function, &mut keys)?;
++                calls = Some((keys, finish));
++            }
++            if finish {
++                inlining_compiler.finish_compiling(
++                    &mut output.function,
++                    output.func_body.take(),
++                    &output.symbol,
++                )?;
++            } else if calls.is_some() {
++                output.function = CompiledFunctionBody {
++                    code: Box::new(Dropped),
++                    needs_gc_heap: output.function.needs_gc_heap,
++                };
++            }
++        }
++        Ok(calls)
+@@ -773,24 +812,4 @@
+-                let mut calls = None;
+-                let size = is_inlining_function(output.key)
+-                    .then(|| inlining_compiler.size(&output.function))
+-                    .filter(|&size| size > INLINING_CALLEE_CEILING);
+-                if let Some(size) = size {
+-                    let finish = size > tunables.inlining_sum_size_threshold;
+-                    if finish || output.validator.is_some() {
+-                        let mut keys = IndexSet::default();
+-                        inlining_compiler.calls(&output.function, &mut keys)?;
+-                        calls = Some((keys, finish));
+-                    }
+-                    if finish {
+-                        inlining_compiler.finish_compiling(
+-                            &mut output.function,
+-                            output.func_body.take(),
+-                            &output.symbol,
+-                        )?;
+-                    } else if calls.is_some() {
+-                        output.function = CompiledFunctionBody {
+-                            code: Box::new(Dropped),
+-                            needs_gc_heap: output.function.needs_gc_heap,
+-                        };
+-                    }
+-                }
++                let pretranslated = inlining_compiler.is_pretranslated(&output.function);
++                let calls = if pretranslated { None } else {
++                    Self::prepare_inlining_output(&mut output, inlining_compiler, tunables)?
++                };
+@@ -798 +817 @@
+-                crate::error::Ok((Some(output), calls))
++                crate::error::Ok((Some(output), (calls, pretranslated)))
+@@ -801,0 +821,35 @@
++        // Exact-module native hits are useful only as a complete set. On any
++        // miss, reconstruct cached functions before building the call graph.
++        // This keeps inlineable CLIF out of the persistent store and preserves
++        // the bounded early-finish policy on cold and partially evicted caches.
++        let complete = outputs.iter().zip(&early)
++            .filter(|(output, _)| is_inlining_function(output.as_ref().unwrap().key))
++            .all(|(_, (_, cached))| *cached)
++            && early.iter().any(|(_, cached)| *cached);
++        if complete {
++            return engine.run_maybe_parallel(outputs, |output| {
++                let mut output = output.unwrap();
++                inlining_compiler.finish_compiling(&mut output.function, output.func_body.take(), &output.symbol)?;
++                compiler.release_caches();
++                Ok(output)
++            });
++        }
++        let (outputs, early): (Vec<_>, Vec<_>) = if early.iter().any(|(_, cached)| *cached) {
++        let mut staged: Vec<_> = outputs.into_iter().zip(early).collect();
++        engine.run_maybe_parallel_mut(&mut staged, |(output, (early, cached))| {
++            if *cached {
++                let output = output.as_mut().unwrap();
++                output.function = compiler.retranslate_function(
++                    output.translation.unwrap(), output.key,
++                    FunctionBodyData { body: output.func_body.clone().unwrap(), validator: output.validator.take().unwrap() },
++                    types, &output.symbol,
++                )?;
++                *early = Self::prepare_inlining_output(output, inlining_compiler, tunables)?;
++                compiler.release_caches();
++            }
++            crate::error::Ok(())
++        })?;
++        staged.into_iter().map(|(output, (early, _))| (output, early)).unzip()
++        } else {
++            (outputs, early.into_iter().map(|(early, _)| early).collect())
++        };
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -561 +561 @@
+-pub use wasmtime_cranelift::compilation_progress;
++pub use wasmtime_cranelift::{compilation_progress, function_cache_stats};
