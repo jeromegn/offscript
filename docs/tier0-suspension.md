@@ -1,12 +1,14 @@
 # Tier 0 suspension lane
 
-Work begins at `f48a8487`. This lane implements per-invocation heap frames for
+Work begins at `f48a8487`; the final integration merges `ed5b51ca` at
+`5308754d`. This lane implements per-invocation heap frames for
 ordinary generators, async functions and async generators. Tiering remains opt-in.
 The bytecode header records the suspension kind; lazy descriptor text kinds and
 the default-off source selection remain unchanged. Native promotion reparses the
 function's actual coroutine kind and uses the existing native transforms.
 
-A frame owns the saved pc, exact register window, current/function Scope,
+A frame owns the saved pc, exact register window, current lexical Scope,
+root cleanup Scope and body-variable Scope,
 receiver, arguments, metadata and handler state. Its one private callback resumes
 the saved bytecode directly. Promotion of the function cannot redirect an older
 suspended invocation. The exact window is allocated on first suspension and
@@ -25,8 +27,8 @@ promise helpers. Async functions use the existing PromiseResolve/reaction queue;
 async generators keep the existing native request queue and driver. Synchronously
 throwing PromiseResolve preparation resumes iteratively at the await site.
 
-Native fallback remains for eval/with, unsupported metadata/context, separate
-parameter environments and anonymous classes in named pattern defaults (their
+Native fallback remains for eval/with, unsupported metadata/context and
+anonymous classes in named pattern defaults (their
 name must exist before static initialization). The initial targeted matrix exposed
 the latter existing pattern-emitter gap when generator bodies became eligible;
 pattern defaults now use the same naming guard as ordinary named expressions.
@@ -82,10 +84,10 @@ Function; the callback cannot run after this state transition. The exact-output
 async fixture covers both paths, and a separate small/large retention control
 checks their completed roots. This is also a native-driver retention correction.
 
-The suspended mixed probe's heap statistics identify **192 frame objects of
+The standalone mixed probe's heap statistics identify **192 frame objects of
 72 bytes each (13,824 bytes)** on this Wasmtime build, in addition to callback
 Functions, saved register arrays, scopes and ordinary protocol objects. Each
-frame stores seven i32 fields and eight GC references; saved arrays use four-byte
+standalone frame stores seven i32 fields and eight GC references; saved arrays use four-byte
 reference elements plus their allocation header/alignment. The interpreter's
 store-wide table still starts empty, has a 65,536-root high-water bound and cannot
 shrink. Pending invocations/requests are live semantic state, rather than a new
@@ -157,3 +159,53 @@ candidate runtime is **1,483,252 Wasm bytes / 8,355,840 native text bytes /
 11,984,200 serialized bytes**, versus reference 1,480,295 / 8,339,456 / 11,957,176.
 Thus fixed native text grows 16 KiB; neither lower frame-allocation traffic nor
 the smaller application body footprint is substituted for that cost.
+
+## Combined suspension, template and class integration
+
+`5308754d` merges `agent/tier0-phase1` at `ed5b51ca`. Both shared opcode
+tables preserve all lane operations, and positive tier-cache identity is v21.
+The incoming separate parameter/body environment requires preserving the
+body-variable Scope across suspension in addition to the root used for cleanup.
+A frame now stores seven i32 fields and nine GC references: **80 actual bytes**.
+The 192 suspended mixed frames occupy 15,360 bytes, 1,536 more than standalone.
+The saved register-array allocation and reuse policy is unchanged. The original
+argument array remains when native creation helpers may consume its ABI; leaf
+frames share the empty argument array. Native started-frame retention remains.
+
+Boundary fixtures cover `super` after yield/await in generator, async and async
+generator methods, and body-var declarations after yield/await when parameter
+defaults created closures. Calls cross promotion while earlier bytecode frames
+stay suspended. The stale native-child fixture now uses a BigInt literal to keep
+its intended fallback boundary; generator, regexp, handler and delete syntax
+have all become interpretable. Its exact stdout stays unchanged.
+
+The final checkpoint follows the lighter lane scope: requested suspension
+directories plus async expressions/arrows, Generator/AsyncGenerator prototypes,
+for-await-of and template literals. Interrupted wider all-lane directory-union
+runs are not checkpoint receipts. The full off/0/infinity/2 expanded matrix and
+samples remain integration work. Final measurements are recorded in the final
+suspension integration section of `tiered-execution.md`.
+
+Final combined receipt: **6,192/6,192 shipping Test262 variants** at off and 2,
+identical passing sets; **670/670 JS cases** at infinity and 2 and in ordinary
+both-variant runs; composed library coverage **308 passed / 16 ignored**, all 56
+selected integrations pass. Final focused boundaries also preserve template-site
+identity across old suspended interpreter frames and promoted native calls.
+
+Cold load is **42.61G instructions / 4.279 s** with the default full bootstrap,
+versus matched f48a8487 **91.21G / 8.677 s**. Explicit quick bootstrap is
+**37.94G / 3.896 s**. Both miss two seconds. Base.js compiles 765 source functions
+initially plus one tier-up, with **4,654,199 full / 5,034,486 quick native bytes**
+through load including helpers/implicit constructors. 184 of the original 185
+suspending bodies interpret; one child remains under selection context. Remaining
+full inclusive blockers are constructor creation context **1,895,883 bytes**
+(overlapping super **1,725,165**) and selection context **388,677 bytes**.
+
+Tiered Zoo's worst instruction change is **+4.408%**; all timed windows have zero
+interpreter entries/compilations. The repeated release gate passes unchanged
+budgets, with worst compile CPU +1.243%, worst score −0.116%, and 110-byte maximum
+output growth. The first release Splay score outlier and the first contended full
+cold series remain in the [receipt](benchmarks/tier0-suspension-merged-2026-11-05.json).
+The full expanded four-threshold matrix is deferred under the lighter checkpoint
+rule. Details, controls and the composed library reruns are in the final
+suspension integration section of [tiered-execution.md](tiered-execution.md).

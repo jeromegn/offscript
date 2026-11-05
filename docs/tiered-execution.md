@@ -1,8 +1,13 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
 Status: tier 0 remains opt-in. Suspension, templates and class/context lanes are
-merged; integrated validation is in progress. Separate checkpoint receipts follow.
-Cold load remains above the 2-second target. The phase-0 dispatch stop criteria were exceeded; their results
+merged through `ed5b51ca`. The final suspension checkpoint passes targeted off/2
+Test262, the JS corpus at infinity/2, Zoo instructions and the repeated release
+perf gate. Default full-bootstrap cold load is **42.61G instructions / 4.28 s**;
+explicit quick bootstrap is **37.94G / 3.90 s**. Both miss the two-second target.
+The final suspension integration section records the latest census and exact
+validation scope; the full expanded threshold matrix remains integration work.
+The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
 to V8 jitless (2.6x fewer instructions today). Its answer is that both
@@ -3032,3 +3037,171 @@ Reproduce with `bench/tier0/e2e.py`, `bench/tier0/load-cost.py`,
 expanded matrix remain continuation work.
 Final `scripts/agents.py check --path .`, `git diff --check` and integration
 ancestry checks pass; `d06bc112` is still the integration branch head at handoff.
+
+## Phase 2: suspension integration checkpoint
+
+Production implementation `5308754d` merges `agent/tier0-phase1` at `ed5b51ca`;
+fixture follow-ups are `76d2d9e3` and `39eaee29`. This incorporates the template
+and class/context lanes without changing their Scope storage or selector
+ownership. Positive tier-cache identity is v21. Earlier standalone receipts above
+remain historical and use their stated source revisions/configurations.
+
+Generator, async and async-generator frames retain their bytecode pc/window,
+receiver, original arguments when the creation ABI needs them, completion state
+and lexical/handler state. Promotion changes future function entries; private
+callbacks resume the saved bytecode directly. The incoming split parameter/body
+environment requires one additional saved Scope reference: root cleanup and body
+var lookup must remain distinct after resumption. This caches stable environment
+identity instead of walking a parent chain on every resume. **Actual frame size
+is 80 bytes** (seven i32 fields, nine GC references), up from 72 standalone. The
+192-frame mixed probe adds exactly 1,536 bytes. No new Scope is allocated merely
+to hold this reference.
+
+Saved register arrays materialize once, at first suspension, and are reused;
+their roots are cleared while the stack owns the window. Completion/escaping
+exceptions release frame roots. Unstarted async-generator return/throw also
+abandons its private continuation without clearing escaped Scope cells. The
+store-wide register table has a 65,536-root high-water bound; each window has at
+most 512 registers. Remaining costs include frame/callback allocation per cold
+coroutine invocation, bounded window copies, protocol result/reaction allocations,
+original argument arrays for creation helpers, and native started-frame retention
+after promotion. Hot native calls do not allocate interpreter frames.
+
+**Lighter checkpoint correctness passes.**
+
+| Selection | Result |
+| --- | --- |
+| Shipping Test262 off / 2 | **6,192/6,192 each**, 3,192 files, identical passing sets |
+| Linked JS corpus infinity / 2 | **670/670 each**, both compiler variants |
+| Ordinary default-off JS | **670/670**, 335 scripts in both compiler variants |
+| Default-off library | **308 pass, 16 ignored**, composed full run plus isolated reruns |
+| Selected integrations | **56/56**, buffers, CLI, modules, pipeline, benchmark, retained |
+| Latest suspension fixtures | **10/10** exact-output cases; two boundary/retention tests pass |
+
+The Test262 manifest is `bench/tier0/suspension-test262-paths.txt`: requested
+coroutine directories plus async expressions/arrows, Generator/AsyncGenerator
+prototypes, for-await-of and template literals. Passing-set SHA-256 is
+`18d1e440a6dd97de1b4bfa8203683e38a1bd474fef35ca02bc836097f23587fe`.
+Both shipping reports are recorded with `test262-progress.py record`, tied to the
+frozen production binary. Interrupted wider all-lane directory-union attempts
+are not checkpoint results. The full expanded off/0/infinity/2 Test262 matrix and
+stratified samples were not run under the user's lighter checkpoint rule.
+
+The broad library run passed 302 tests initially. Five cache-process tests could
+not reopen their own executable when overlapping build profiles replaced it;
+all five pass after builds stop. The sixth failure was the native-child fixture:
+its generator had become eligible. A BigInt literal now retains its intended
+native boundary; exact stdout is unchanged, and its selection/entry assertions
+pass. The full corpus passes at infinity with **4,803,374 entries / 0 compiles**,
+and at 2 with **6,291 entries / 2,962 compiles**, with empty register stacks.
+Subsequent focused checks cover the latest template-site assertions as well.
+
+Boundaries execute at 0, infinity and 2 with both compiler variants and actual
+interpreter-entry/host-compilation assertions. Added integration cases cover
+`super` after suspension in generator/async/async-generator methods, body vars
+after yield/await when parameter defaults created closures, and exact template
+site identity across old suspended bytecode frames and new native calls. These
+preserve native template identity rather than recreating arrays on resumption.
+
+**Cold load improves, but the two-second target remains unmet.** CPU 10, one
+compiler/Rayon thread, three fresh-process program caches containing only the
+precompiled runtime. The workload is unchanged dom-shim.js + base.js + the probe;
+all processes print exactly `object,object,object,undefined`. QUICK_UNITS is set
+in every mode. The lazy bootstrap is a separate control: full is its default;
+quick requires `FERROSCRIPT_LAZY_BOOTSTRAP_TIER=quick`.
+
+| Cold configuration | Median instructions | Median seconds |
+| --- | ---: | ---: |
+| Matched f48a8487, full tiered | 91,210,311,573 | 8.677 |
+| Combined checkpoint, full tiered | 42,610,137,177 | 4.279 |
+| Standalone suspension 50db3343, quick tiered | 63,955,152,243 | 6.096 |
+| Combined checkpoint, quick tiered | 37,941,822,015 | 3.896 |
+| Same-build eager control | 157,731,523,687 | 14.871 |
+
+The matched full-bootstrap comparison reduces instructions **53.28%** and wall
+time **50.69%** across the combined lanes. Full CPU time is 4.236 s versus 8.632 s
+for the reference, close to wall time. A first full-bootstrap series had nearly
+doubled wall times (8.791 / 17.761 s) at stable instruction counts; both series
+are retained, rather than pooling the contended measurements. Explicit quick
+bootstrap reduces instructions 75.95% versus same-build eager. Its standalone
+suspension reference is 50db3343, not f48a8487; those gains include the incoming
+class/template lanes. Neither configuration is a claim of reaching two seconds.
+
+The full-repeat process peak is **350.6–357.7 MiB** versus reference
+465.5–473.5 MiB; quick is 341.6–356.1 MiB and eager 744.1–752.1 MiB. These are
+compile/load process peaks, not steady live guest memory. The completed mixed
+interpreter fixture retains equal **377,096 guest bytes** with 1-byte and 64-KiB
+payloads. Native eager/promoted frames still retain 64/63 large buffers in that
+fixture. All 24 mixed retention samples, object layouts and capacities are in
+the receipt.
+
+**Latest census uses actual CLI load artifacts**, with a 4-MiB initial GC heap.
+Full and quick initial Wasm bytes are identical; their native compiler settings
+and native footprints differ. Base.js has **15,451 source functions**, of which
+**14,686 interpret initially** and **765 compile initially**, plus **one tier-up**
+through load (**766 source functions compiled**). Initial combined units contain
+9,496 defined machine bodies, mainly helper bodies; the tier-up adds 8. Source
+function counts and machine-body counts are deliberately separate.
+
+| Native body bytes | Full bootstrap | Quick bootstrap |
+| --- | ---: | ---: |
+| Base.js initially, including implicit constructors/helpers | 4,650,407 | 5,030,694 |
+| Hot unit | 3,792 | 3,792 |
+| Base.js through load | **4,654,199** | **5,034,486** |
+| Combined units through load | 4,794,927 | 5,327,576 |
+
+Of the original **185 suspension-blocked functions, 184 now interpret**. One
+40-byte async child remains under the selector's enclosing-method boundary:
+7,086 full / 4,305 quick native bytes. It has no unsupported suspension opcode.
+The outer IIFE interprets with zero compiled outer-body bytes; its attributed
+native bytes are still creation/expression helpers, not a compiled IIFE body.
+
+| Remaining full-bootstrap blocker, inclusive | Source functions | Native bytes |
+| --- | ---: | ---: |
+| Constructor creation context | 259 | 1,895,883 |
+| Super calls, overlapping constructor context | 198 | 1,725,165 |
+| Selection context / derived arrows | 506 | 388,677 |
+
+Do not add overlapping categories. Constructor closure/field hooks and selector
+fallback granularity remain owned by the other lanes. Quick helpers alone are
+8,368 machine bodies / 2,451,451 bytes, a substantial remaining compilation cost;
+profiling and reducing helper compilation is a supported next investigation.
+No helper compression, Scope redesign or broader frontend change is attempted
+in this checkpoint.
+
+Footprints are separate from process RSS: initial unit Wasm is **11,191,553
+bytes**, including **9,376,934 data-section bytes**, **7,507,172 header/bytecode
+bytes** and a **59,348-byte directory**. Full native text is 5,537,792 bytes and
+serialized module size is 18,778,368; quick text is 6,127,616 and serialized size
+19,540,288. The fixed shared runtime is 1,485,038 Wasm / 8,368,128 native-text /
+11,997,576 serialized bytes. Serialized images overlap the reported code/data
+representations and must not be summed as independent resident memory.
+
+**Zoo instructions pass** at threshold 2: three warmups, three fresh-process
+samples and zero-iteration setup subtraction. Every measured window has zero
+interpreter entries and zero compilations.
+
+| Zoo | Eager instructions | Tiered instructions | Change |
+| --- | ---: | ---: | ---: |
+| raytrace | 1,528,048,856 | 1,525,785,714 | -0.148% |
+| richards | 1,249,044,789 | 1,304,106,909 | +4.408% |
+| navier-stokes | 2,112,591,513 | 2,113,335,675 | +0.035% |
+| deltablue | 1,442,937,938 | 1,478,597,191 | +2.471% |
+| splay | 2,012,845,970 | 2,033,382,630 | +1.020% |
+| crypto | 1,210,708,286 | 1,211,148,693 | +0.036% |
+
+**Release perf passes on repeat** against the frozen f48a8487 compiler, with the
+user's fixed 5% instruction/score, 15% compile and 2% output budgets unchanged.
+Ten score samples, three compiles and two instruction samples give worst score
+−0.116%, worst compile CPU +1.243%, and maximum output growth **110 bytes**
+(minimal +0.01135%). The first five-score run failed only Splay's best wall score
+−6.865%; median scores differed −0.649% and instruction counts were essentially
+equal. That failed report is preserved beside the passing repeat. No byte-identity
+waiver is claimed for this lane.
+
+The [combined receipt](benchmarks/tier0-suspension-merged-2026-11-05.json) retains
+both cold configurations, both full-bootstrap series, both release perf reports,
+all Zoo/retention samples, passing hashes and exact native footprints. Scratch,
+logs and caches stay under this worktree's target directory. No runner, adapter,
+gate or protected aggregate ledger changes. Remaining checkpoint work is the
+full expanded threshold matrix, the cold two-second goal and the costs above.

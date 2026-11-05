@@ -10,3 +10,4 @@ language/expressions/async-arrow-function
 built-ins/GeneratorPrototype
 built-ins/AsyncGeneratorPrototype
 language/statements/for-await-of
+language/expressions/template-literal
