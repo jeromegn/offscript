@@ -302,3 +302,280 @@ including constructor and private-name environments, native-island capture
 layouts and method/arrow identity. Keep this separate from removing initial
 native code. The current leaf mask is an incremental bridge whose whole-source
 scan explains the density guards; it is not the final oxc-only frontend.
+
+## Native-frontier continuation, 2026-11-05
+
+This continuation starts from `daed6f5a`, merges no-native integration `f9028554`
+and eval integration `f3935df4`, followed by `232f6e2f` and Test262 trunk
+merge `670a2d07` before the final combined gates. Production is `8df555c8`. The measurement control is an archived
+`f9028554` source tree inside this worktree; no other worktree or Bowser source
+is read or changed. Tiering remains opt-in. Positive-tier program identity is
+`tier0-oxc-native-frontiers-v43`; ordinary off compilation keeps its
+existing path and key.
+
+Selection and lowering now use `(script slot, original Span)` identities rather
+than parsed-body addresses. Reconstructed and cloned native fragments can use
+the same identities, while equal text in distinct script slots stays distinct.
+The existing pointer-keyed type-hint table is unrelated and retains its own AST
+lifetime. Ordinary lazy immediately-invoked-function selection also uses spans.
+
+The oxc semantic lifetime records method ranges, simple parameters, ordinary and
+arrow headers, own/nested bindings, external references, strictness, canonical
+names, and lexical `this`, `new.target`, `super` and private-name witnesses.
+Witnesses are compiler metadata: the verification barrier must select every
+summary and emit its stub, or discard the preparation packet and retry the
+original source. They never execute. Constructor field hooks, private-name
+environments and lexical arrow cells still come from the enclosing native class
+context, and bytecode/native captures use the existing immutable oxc Body Scope
+layouts. Native promotion reparses the original function against those layouts.
+
+A factory with a complete tree of simple ordinary/arrow child plans reconstructs
+its creation AST directly from the catalog. Other interpreted bodies retain only
+the smallest native creation/island ranges: class and object setup, regexp and
+tagged-template sites, native/suspending child creation, and any remaining
+native statement boundaries. The source renderer copies those ranges once into
+compact parser input, preserving their enclosing function/class syntax. Metadata
+blocks isolate independent lexical declarations without executing those blocks;
+native helper selection borrows the actual interpreter environment. The native
+fragments retain their original initialization, ordering and identity behavior.
+
+A sparse source map restores every function/class span and tagged-template
+position before scope analysis. It restores scalar columns across non-ASCII,
+CRLF and Unicode line separators, with one shared original-source index. Sparse
+UTF-8/UTF-16/scalar prefix corrections avoid repeatedly decoding the prefix of
+a long minified line. Source descriptors and toString continue using the exact
+original source. Parser or scope errors retry original source for its diagnostic.
+The existing final selection/stub proof also retains its whole-unit fallback.
+
+Non-simple/rest parameter headers, pattern-helper bodies, field/static/with
+subtrees, explicit eager profiles, oxc diagnostics and function instrumentation
+retain their general parser path. The small-body and bulk-literal density guards
+also remain. Native fragments are parsed together in their lexical scaffolding;
+this is not a parser/arena per island. Boa still analyzes compact metadata and
+native fragments. This checkpoint is not a claim of an entirely Boa-free frontend
+or of reaching the approximately 1 G-instruction oxc-only preparation target.
+
+The added regression is `tests/js/tier0-lazy-context.js` with exact stdout. It
+covers named self-bindings, methods/accessors/computed names, constructors,
+private and super contexts, lexical arguments/new.target, old closures across
+promotion, Unicode reflection, native lexical-class fragments and stable template
+sites. Focused preparation proofs run both compiler configurations at 0, 2 and
+infinity and reject any whole-source retry. A sparse-position proof also covers
+CRLF and both Unicode line separators. A fifth proof compares the original and
+prepared arrows' this/new.target/super/private flags. Private and super witnesses
+use a null operand so they do not invent a syntactic `this` use. The regression
+also reads another object's private field before `super()`, then crosses
+constructor tier-up; a private-only arrow must not acquire an unnecessary derived
+receiver cell.
+
+All new maps, sets, headers, fragment ranges, source-map anchors and synthetic
+ASTs are preparation-local and bounded by source/functions/names. Facts walks
+borrow unique names until materialization rather than allocate a String on every
+identifier occurrence. Metadata vectors reserve their final sizes; method range
+recovery uses one compact end index, with exact range lookup for other functions.
+The original source index is reused through restoration. No runtime Function,
+Scope, interpreter frame or Program field, queue, request root, host crossing or
+per-call allocation is added. Native code and shared runtime changes in this
+continuation belong to the merged no-native/eval lanes. Detailed measurements,
+checks, remaining costs and the final source receipt follow below.
+
+### Frozen native-frontier measurements
+
+Source `8df555c8`; three fresh processes per phase/script, CPU 2, one compiler and Rayon thread. Only runtime/fixed engines are cached. Each cell is instructions / seconds. Phase windows are independent and seconds are not additive. Wall times are shared-host observations.
+
+| Load | Before | After |
+| --- | ---: | ---: |
+| Full CLI | 8.7674G / 1.7289s | 7.1526G / 1.2165s |
+| Quick embedding | 8.6093G / 1.3203s | 6.9884G / 1.1319s |
+
+QuickJS-NG combined compile-only: **1.5635G / 0.1412s**. No execution; context creation, file I/O and disposal are outside its window.
+
+
+cli embedding:
+
+| Phase | Before | After |
+| --- | ---: | ---: |
+| parse syntax | 2.2894G / 0.3403s | 0.7212G / 0.1072s |
+| parse scopes | 0.3965G / 0.0628s | 0.2823G / 0.0410s |
+| tier0 whole-script parse/scopes/emission | 1.0268G / 0.1842s | 1.2195G / 0.2336s |
+| frontend | 7.1457G / 1.6220s | 5.5306G / 0.9345s |
+| native | 1.2991G / 0.1253s | 1.2956G / 0.1218s |
+| execute | 0.2353G / 0.0337s | 0.2351G / 0.0337s |
+| runtime | 0.0585G / 0.0109s | 0.0586G / 0.0106s |
+| instantiate | 0.0033G / 0.0006s | 0.0033G / 0.0006s |
+| tier0 native shell | 0.0163G / 0.0009s | 0.0161G / 0.0034s |
+| tier0 source positions | 0.0000G / 0.0000s | 0.0995G / 0.0086s |
+| tier0 binding summaries | 0.1049G / 0.0146s | 0.1307G / 0.0251s |
+| tier0 Boa fallback | 0.0000G / 0.0000s | 0.0000G / 0.0000s |
+| lazy parse | 0.0001G / 0.0001s | 0.0001G / 0.0001s |
+
+bowser embedding:
+
+| Phase | Before | After |
+| --- | ---: | ---: |
+| parse syntax | 2.2892G / 0.3237s | 0.7219G / 0.1102s |
+| parse scopes | 0.3962G / 0.0628s | 0.2822G / 0.0428s |
+| tier0 whole-script parse/scopes/emission | 1.0268G / 0.1862s | 1.2196G / 0.2363s |
+| frontend | 7.1439G / 1.2523s | 5.5344G / 0.9658s |
+| native | 1.1064G / 0.0978s | 1.1007G / 0.0985s |
+| execute | 0.2998G / 0.0326s | 0.2928G / 0.0355s |
+| runtime | 0.0585G / 0.0110s | 0.0586G / 0.0126s |
+| instantiate | 0.0033G / 0.0006s | 0.0033G / 0.0006s |
+| tier0 native shell | 0.0163G / 0.0010s | 0.0161G / 0.0033s |
+| tier0 source positions | 0.0000G / 0.0000s | 0.0995G / 0.0088s |
+| tier0 binding summaries | 0.1049G / 0.0222s | 0.1307G / 0.0260s |
+| tier0 Boa fallback | 0.0000G / 0.0000s | 0.0000G / 0.0000s |
+| lazy parse | 0.0001G / 0.0001s | 0.0001G / 0.0001s |
+
+cli independent API units (compile/link only):
+
+| Script | QuickJS | Frontend, before → after | Native, before → after | Link, before → after | Total, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base.js | 1.5879G / 0.1461s | 7.9244G / 2.2039s → 6.3800G / 1.4627s | 1.1550G / 0.1212s → 1.1549G / 0.1067s | 0.1030G / 0.0191s → 0.1027G / 0.0188s | 9.1879G / 2.2287s → 7.6399G / 1.6138s |
+| dom-shim.js | 0.0025G / 0.0003s | 0.1216G / 0.0238s → 0.1224G / 0.0238s | 0.2103G / 0.0204s → 0.2103G / 0.0183s | 0.0010G / 0.0003s → 0.0010G / 0.0002s | 0.3328G / 0.0380s → 0.3337G / 0.0524s |
+| inline0.js | 0.1370G / 0.0068s | 0.1650G / 0.0279s → 0.1679G / 0.0261s | 0.0213G / 0.0029s → 0.0214G / 0.0031s | 0.0026G / 0.0005s → 0.0026G / 0.0010s | 0.1889G / 0.0259s → 0.1918G / 0.0345s |
+| inline1.js | 0.0369G / 0.0017s | 0.0659G / 0.0152s → 0.0664G / 0.0141s | 0.0099G / 0.0017s → 0.0099G / 0.0022s | 0.0002G / 0.0002s → 0.0002G / 0.0002s | 0.0759G / 0.0134s → 0.0766G / 0.0176s |
+| inline2.js | 0.0048G / 0.0003s | 0.0557G / 0.0111s → 0.0560G / 0.0113s | 0.0081G / 0.0019s → 0.0082G / 0.0017s | 0.0006G / 0.0002s → 0.0006G / 0.0002s | 0.0644G / 0.0164s → 0.0648G / 0.0162s |
+| intersection-observer.min.js | 0.0032G / 0.0004s | 0.0686G / 0.0123s → 0.0670G / 0.0185s | 0.0252G / 0.0046s → 0.0253G / 0.0034s | 0.0003G / 0.0001s → 0.0003G / 0.0001s | 0.0941G / 0.0167s → 0.0926G / 0.0191s |
+| network.js | 0.0091G / 0.0010s | 0.0954G / 0.0207s → 0.0907G / 0.0177s | 0.0299G / 0.0040s → 0.0301G / 0.0069s | 0.0006G / 0.0002s → 0.0006G / 0.0002s | 0.1260G / 0.0237s → 0.1213G / 0.0249s |
+| scheduler.js | 0.0051G / 0.0006s | 0.0752G / 0.0174s → 0.0731G / 0.0154s | 0.0086G / 0.0016s → 0.0087G / 0.0017s | 0.0004G / 0.0002s → 0.0004G / 0.0001s | 0.0842G / 0.0207s → 0.0822G / 0.0195s |
+| spf.js | 0.0254G / 0.0025s | 0.1769G / 0.0353s → 0.1640G / 0.0304s | 0.0342G / 0.0046s → 0.0343G / 0.0043s | 0.0017G / 0.0005s → 0.0017G / 0.0003s | 0.2127G / 0.0423s → 0.1999G / 0.0365s |
+| web-animations-next-lite.min.js | 0.0353G / 0.0032s | 0.2085G / 0.0414s → 0.1831G / 0.0354s | 0.1008G / 0.0103s → 0.1009G / 0.0116s | 0.0018G / 0.0005s → 0.0018G / 0.0004s | 0.3113G / 0.0560s → 0.2854G / 0.0584s |
+| webcomponents-sd.js | 0.0458G / 0.0071s | 0.2723G / 0.0408s → 0.2484G / 0.0383s | 0.0847G / 0.0091s → 0.0847G / 0.0139s | 0.0028G / 0.0006s → 0.0028G / 0.0005s | 0.3600G / 0.0465s → 0.3358G / 0.0552s |
+
+bowser independent API units (compile/link only):
+
+| Script | QuickJS | Frontend, before → after | Native, before → after | Link, before → after | Total, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base.js | 1.5879G / 0.1461s | 7.9301G / 1.7176s → 6.3914G / 1.7598s | 0.9610G / 0.0840s → 0.9614G / 0.1083s | 0.1030G / 0.0177s → 0.1027G / 0.0218s | 8.9945G / 1.8643s → 7.4443G / 1.5554s |
+| dom-shim.js | 0.0025G / 0.0003s | 0.1216G / 0.0168s → 0.1224G / 0.0240s | 0.1906G / 0.0167s → 0.1906G / 0.0225s | 0.0010G / 0.0002s → 0.0010G / 0.0003s | 0.3132G / 0.0360s → 0.3140G / 0.0449s |
+| inline0.js | 0.1370G / 0.0068s | 0.1649G / 0.0281s → 0.1678G / 0.0337s | 0.0135G / 0.0020s → 0.0135G / 0.0020s | 0.0026G / 0.0005s → 0.0026G / 0.0005s | 0.1811G / 0.0265s → 0.1840G / 0.0299s |
+| inline1.js | 0.0369G / 0.0017s | 0.0659G / 0.0119s → 0.0664G / 0.0161s | 0.0076G / 0.0014s → 0.0077G / 0.0042s | 0.0002G / 0.0003s → 0.0002G / 0.0002s | 0.0737G / 0.0130s → 0.0743G / 0.0183s |
+| inline2.js | 0.0048G / 0.0003s | 0.0557G / 0.0135s → 0.0560G / 0.0159s | 0.0065G / 0.0016s → 0.0066G / 0.0012s | 0.0006G / 0.0002s → 0.0006G / 0.0002s | 0.0629G / 0.0121s → 0.0632G / 0.0118s |
+| intersection-observer.min.js | 0.0032G / 0.0004s | 0.0686G / 0.0151s → 0.0670G / 0.0148s | 0.0194G / 0.0035s → 0.0195G / 0.0054s | 0.0003G / 0.0001s → 0.0003G / 0.0002s | 0.0884G / 0.0141s → 0.0869G / 0.0175s |
+| network.js | 0.0091G / 0.0010s | 0.0954G / 0.0209s → 0.0907G / 0.0179s | 0.0239G / 0.0031s → 0.0239G / 0.0031s | 0.0006G / 0.0002s → 0.0006G / 0.0002s | 0.1199G / 0.0284s → 0.1151G / 0.0268s |
+| scheduler.js | 0.0051G / 0.0006s | 0.0752G / 0.0160s → 0.0731G / 0.0127s | 0.0068G / 0.0016s → 0.0069G / 0.0013s | 0.0004G / 0.0001s → 0.0004G / 0.0001s | 0.0823G / 0.0150s → 0.0803G / 0.0167s |
+| spf.js | 0.0254G / 0.0025s | 0.1770G / 0.0335s → 0.1639G / 0.0356s | 0.0276G / 0.0035s → 0.0277G / 0.0062s | 0.0017G / 0.0005s → 0.0017G / 0.0004s | 0.2064G / 0.0423s → 0.1933G / 0.0391s |
+| web-animations-next-lite.min.js | 0.0353G / 0.0032s | 0.2086G / 0.0419s → 0.1829G / 0.0428s | 0.0862G / 0.0121s → 0.0863G / 0.0139s | 0.0018G / 0.0005s → 0.0018G / 0.0004s | 0.2968G / 0.0546s → 0.2712G / 0.0530s |
+| webcomponents-sd.js | 0.0458G / 0.0071s | 0.2726G / 0.0380s → 0.2482G / 0.0443s | 0.0731G / 0.0089s → 0.0732G / 0.0074s | 0.0028G / 0.0007s → 0.0028G / 0.0005s | 0.3486G / 0.0452s → 0.3242G / 0.0509s |
+
+Final warmed Zoo, setup-subtracted, three warmups and three repeats:
+
+| Workload | Instruction change |
+| --- | ---: |
+| raytrace | -0.2413% |
+| richards | +4.4094% |
+| navier-stokes | +0.0371% |
+| deltablue | +2.3733% |
+| splay | +1.0864% |
+| crypto | +0.0292% |
+
+### Measured costs, memory and remaining work
+
+cli Boa syntax/scopes: **2.6859 G → 1.0035 G (-62.64%)**.
+bowser Boa syntax/scopes: **2.6854 G → 1.0041 G (-62.61%)**.
+
+The oxc aggregate rises **1.0268 → 1.2195 G**, including facts/frontier construction. Other frontend work still costs approximately **3.308 G** by subtraction: selection, lowering, passes, placement and metadata encoding remain. Full native compilation remains about **1.296 G**. These phase differences establish where the remaining work is; they do not predict a finished oxc-only frontend's latency.
+
+The combined source keeps **15,602/15,602 functions interpreted initially**, with zero source-function fallback categories and one source promotion through load. Boa elides **3,077 → 9,067 bodies**, **649,163 → 2,169,095 original bytes**. Native ranges/header text are excluded from the final elided-byte count. Summary vector/string capacity grows **2,104,871 → 9,471,629 bytes**, excluding allocator/set-node/AST overhead. More compact facts trade preparation memory for fewer expression AST nodes.
+
+| Initial combined unit | Before Full | After Full | Before quick | After quick |
+| --- | ---: | ---: | ---: | ---: |
+| Native functions | 390 | 390 | 390 | 390 |
+| Native body bytes | 251,740 | 253,054 | 307,572 | 308,602 |
+| Wasm code bytes | 66,368 | 66,587 | 66,368 | 66,587 |
+| Native text bytes | 344,064 | 344,064 | 405,504 | 405,504 |
+| Serialized bytes | 11,307,352 | 11,307,208 | 11,385,248 | 11,385,112 |
+| Wasm data bytes | 10,758,156 | 10,758,044 | 10,758,156 | 10,758,044 |
+| Unit Wasm bytes | 10,894,408 | 10,894,091 | 10,894,408 | 10,894,091 |
+
+Ordinary source-cold Full CLI peak RSS changes **308.22–318.00 → 288.80–295.26 MiB** across three processes. This is mixed compilation/load memory. No steady guest-heap or incremental guest linear-capacity saving is claimed. Wasm data, serialized images and Store copies overlap and must not be added as independent resident allocations. Native bodies grow slightly while text reservation stays constant; this lane does not claim native-code elimination.
+
+Measured 64-bit host layouts: Summary 264, Catalog 344, Body 400, Program 184, BodyKey 20, SourceIndex 64 and WasmTranslator 3,040 bytes. Catalog/Body/Program and runtime Function/Scope/frame fields are unchanged. The compiler key replaces an 8-byte address; the translator has a script-slot field. DynamicState is 720 bytes in the test build, EmbeddingState 160; incoming eval lifecycle changes are separate from this lane. The compiler-local maps/source indexes/facts die during preparation. Existing source pins, interpreter/data/code buffers, caches and native images keep their established bounded lifetimes.
+
+Small-script benefits are not uniform: quick inline0 preparation is **+1.62% instructions** (0.1811 → 0.1840 G). Sparse scripts can still build facts before the coverage guard discards them. The final cheap-literal rejection avoids a facts walk when no native islands require range discovery; staging all facts until coverage/selection is known remains a measured next step. Tiny script times varied between batches, so their instruction counts carry the comparison.
+
+Final Test262: shipping off and 2 both pass **28,576/28,604 variants across 14,819 files**, with identical passing-set SHA-256 `b3501e35f5ad1eefe71ffe26974be5f6a4c46d805bb943774e8e1be501be1bee`. The same 24 runtime failures and four unsupported compiler variants remain.
+
+Final linked corpus: **710/710 at infinity** in both compiler configurations, 4,809,611 entries / zero compilations; **710/710 at 2**, 7,432 entries / 3,338 compilations, zero failures and empty register windows. All ten non-ignored independent/script-unit tests, three background-module tests (including both threaded tests), five preparation proofs and both ordinary whole-module fixture variants pass.
+
+
+### Validation and interpretation
+
+The final source remains opt-in. The JS corpus runs at infinity and 2 in both
+compiler configurations, with exact stdout and empty register windows. The
+script-unit tests include `tests/js/tier0-linked-units.js`, independent/restored
+units, Browser linking and background promotion. Both threaded background tests
+and both ordinary whole-module variants of the new regression also pass. The
+five preparation proofs exercise 0/2/infinity, original binding facts, sparse
+Unicode positions, precise arrow lexical flags and absence of a whole-source
+retry. The expanded full shipping off/0/infinity/2 Test262 matrix remains the
+integration gate before main under the user's checkpoint rule.
+
+Off and threshold 2 have no lost passing variants across the selected function,
+arrow, arguments, lexical, class/super, template, iteration and suspension
+families. Reports were recorded with `scripts/test262-progress.py record`, not
+by editing the aggregate ledgers. The initial 28,604-variant threshold-2 job was
+rejected because a later Cargo integration-test build replaced its executable.
+Its completed rows are retained as an invalid precursor; final jobs use a frozen
+CLI. No rejected report is counted as a gate pass.
+
+All seven paired default-off minimal/Zoo Wasm artifacts remain byte-identical to
+the archived integration control. The ordinary release perf gate is skipped
+under the user's byte-identity waiver. The separate tiering-on Zoo instruction
+gate uses three warmups, three repetitions and setup subtraction; every timed
+window has zero interpreter entries and compilations. Its worst increase stays
+within 5%.
+
+This is a partial architectural checkpoint. Selection still consumes compact
+Boa metadata ASTs, and Boa still analyzes native fragments and synthetic binding
+facts. Bodies with non-simple/rest parameters, native pattern helpers, small or
+literal-heavy bodies and conservative context fallbacks can retain their original
+parse. Native recipes still need frontend/native lowering before their late
+conversion to runtime data. QuickJS parity and an approximately 1 G-instruction
+complete preparation path remain open.
+
+The next step is a direct catalog selection/binding plan carrying canonical name
+IDs, function kinds, free references, lexical/private/constructor context and
+native boundary IDs, rather than walking synthetic declarations/references again.
+The existing oxc Body already owns the runtime Scope layouts; native islands and
+promotion must continue compiling against those exact layouts. `BodyKey` now
+survives fragment reconstruction. Keep the original diagnostic fallback and the
+selection/stub proof until the direct plan covers every supported context.
+Removing native ASTs for setup records requires coordination with the no-native
+lane's earlier recipe/data placement, without inventing another runtime wrapper.
+
+### Reproduction and next-session handoff
+
+Production entry points are `tier0::Catalog::prepare`, `tier0::prepare::Summary`,
+`script_frontend::parse_tiered_scripts`, `lazy::Select::consider`,
+`jawsm::lazy::BodyKey` / `translate_lazy_stub`, and the prepared branches of
+`units::compile_unit_inner` and `compile_dynamic_tracked_inner`. The source
+renderer keeps native boundaries in enclosing syntax; `Summary::body` moves
+those native AST nodes into the metadata packet and synthesizes complete simple
+child trees directly. `Shell::restore_positions` returns the one sparse original
+index reused by restoration. Current name/range tables die during preparation.
+
+Scratch, frozen binaries, controls, failed build attempts, rejected conformance
+precursors and raw repeats stay under `target/lazy-parse2/`. The archived control
+is `before-src` at `f9028554`. Build only with `scripts/agent-cargo.sh`. Release
+probes use its `rustc --release` passthrough under a build slot through the small
+in-worktree `build-driver` launcher, which inherits the wrapper's normal compiler
+environment; no caller changes `RUSTC_WRAPPER` or `CARGO_TARGET_DIR`. Both measured
+sides use release optimization, thin LTO and `CARGO_INCREMENTAL=0`. A first
+archived-source/current-source build reused stale dependency outputs and was
+rejected; the selected release dependencies were rebuilt before measurement.
+
+The `measure-merged.sh`, `merged-report.py`, `identity-merged.py` and
+`diagnostics-merged.py` scratch tools retain the exact final commands. They use
+CPU 2, excluded from the agent build/test CPU pool. Per-script control samples
+come from the same-profile serial control batch; final candidate and QuickJS
+samples are source-identical fresh processes on that CPU. Times on the shared
+host varied substantially; instruction counts are the primary comparison, and
+these are embedding probes rather than measured Bowser navigations.
+
+The [machine-readable receipt](benchmarks/tier0-lazy-frontiers-2026-11-05.json)
+and [compressed passing set](benchmarks/tier0-lazy-frontiers-2026-11-05-passing.json.gz)
+retain all phase/script counters and times, code footprints, layouts, passing-set
+hashes, byte-identity checks, Zoo samples and exact binary provenance. No Bowser
+or other worktree is changed and nothing is pushed.

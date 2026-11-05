@@ -1,7 +1,7 @@
 //! Compact facts for a body whose executable representation is already bytecode.
 //!
 //! The native shell still needs binding/escape facts, but does not need the
-//! expressions of an interpreted leaf. Never lower the summary as native code:
+//! expressions of an interpreted body. Never lower the summary as native code:
 //! callers must verify selection and stub emission, or retry the original source.
 use super::Body;
 use boa_ast::{Statement, StatementListItem, declaration::{LexicalDeclaration, VarDeclaration, Variable, VariableList}, expression::{Expression as E, Identifier}, function::FunctionBody, visitor::{VisitWith, VisitorMut}};
@@ -9,6 +9,7 @@ use boa_interner::{Interner, Sym};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
+use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 use std::{collections::{BTreeSet, HashSet}, ops::ControlFlow};
 
@@ -16,6 +17,14 @@ pub(super) struct Summary {
     pub start: u32,
     pub end: u32,
     interior: std::ops::Range<usize>,
+    method_start: u32,
+    concise: bool,
+    context: Context,
+    private: Vec<String>,
+    header: Option<Header>,
+    children: Vec<(u32, u32)>,
+    fragments: Vec<Fragment>,
+    direct: bool,
     strict: bool,
     root: Vec<String>,
     nested: Vec<String>,
@@ -23,86 +32,179 @@ pub(super) struct Summary {
     canonical: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+struct Fragment { start: u32, end: u32, expression: bool }
+
+struct Header { kind: u8, name: Option<String>, params: Vec<String> }
+
+#[derive(Default)]
+struct Context { this: bool, new_target: bool, super_property: bool, super_call: bool }
+
 impl Summary {
     pub fn bytes(&self) -> usize { self.interior.len() }
     pub fn buffers(&self) -> usize {
-        [&self.root, &self.nested, &self.references, &self.canonical].into_iter()
-            .map(|names| names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>()).sum()
+        let names = |names: &Vec<String>| names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>();
+        [&self.root, &self.nested, &self.references, &self.canonical, &self.private].into_iter().map(names).sum::<usize>()
+            + self.children.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.fragments.capacity() * std::mem::size_of::<Fragment>()
+            + self.header.as_ref().map_or(0, |header| names(&header.params) + header.name.as_ref().map_or(0, String::capacity))
     }
-    pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping) -> Option<Self> {
-        // Methods have additional computed-name, private and class creation
-        // contexts. Keep those, non-simple parameters and every native island
-        // in the original Boa shell for this first range-parsing checkpoint.
-        if function.params.kind != FormalParameterKind::FormalParameter
-            || function.r#async || function.generator || function.id.is_some() && function.r#type == FunctionType::FunctionExpression
-            || function.params.rest.is_some()
-            || function.params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
-            || !body.creations.is_empty() || !body.islands.is_empty() || !body.patterns.is_empty()
-            || !body.context_ops.is_empty() || !body.private_fixups.is_empty() || body.constructor != 0
-            // Binding/name analysis must still see the direct eval call.
-            || body.dynamic_bindings
-        { return None; }
+    pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
         let source_body = function.body.as_ref()?;
-        let interior = source_body.span.start as usize + 1..source_body.span.end as usize - 1;
+        let mut summary = Self::build(function.span, Some(source_body), None, &function.params, function.scope_id.get()?, body, scopes, method_start)?;
+        if !function.r#async && !function.generator && method_start.is_none() {
+            summary.header = Some(Header { kind: if function.r#type == FunctionType::FunctionDeclaration { 0 } else { 1 },
+                name: function.id.as_ref().map(|id| id.name.to_string()), params: parameter_names(&function.params) });
+        }
+        Some(summary)
+    }
+    pub fn arrow(function: &ArrowFunctionExpression<'_>, body: &Body, scopes: &Scoping) -> Option<Self> {
+        let (block, expression) = match &function.body {
+            ArrowFunctionBody::FunctionBody(block) => (Some(block.as_ref()), None),
+            body => (None, body.as_expression()),
+        };
+        let mut summary = Self::build(function.span, block, expression, &function.params, function.scope_id.get()?, body, scopes, None)?;
+        if !function.r#async { summary.header = Some(Header { kind: 2, name: None, params: parameter_names(&function.params) }); }
+        Some(summary)
+    }
+    fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
+        // Native lowering retains the smallest creation/island source ranges.
+        // oxc supplies the binding and lexical facts for the rest of the body.
+        // Binding/name analysis must still see direct eval and its dynamic environment.
+        if body.dynamic_bindings || params.rest.is_some()
+            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
+            || !body.patterns.is_empty()
+        { return None; }
+        let concise = expression.is_some();
+        let interior = if let Some(e) = expression { e.span().start as usize..e.span().end as usize }
+            else { let source_body = source_body?; source_body.span.start as usize + 1..source_body.span.end as usize - 1 };
         if interior.len() < 32 { return None; }
-        // Bulk string literals are cheap for Boa and become expensive trivia
-        // if replaced by one space per source character. Reuse emitted code
-        // density as a conservative proxy for syntax work, without scanning
-        // those literal payloads again just to make an elision decision.
-        if body.code.len() < interior.len() / 8 { return None; }
-        let root = function.scope_id.get()?;
-        struct Facts<'s> {
+        // Without native islands, creation spans are the only retained ranges.
+        // Reject cheap literal payloads before walking their property/name AST.
+        if body.islands.is_empty() {
+            let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
+            if body.code.len() < interior.len().saturating_sub(children) / 8 { return None; }
+        }
+        // Bulk literal payloads parse cheaply. Use emitted-code density after
+        // excluding native ranges to avoid building facts for those payloads.
+        // The existing bytecode supplies this test without another source scan.
+        struct Facts<'a, 's> {
             scopes: &'s Scoping,
             root: ScopeId,
-            locals: BTreeSet<String>,
-            nested: BTreeSet<String>,
-            references: BTreeSet<String>,
-            canonical: BTreeSet<String>,
+            locals: BTreeSet<&'a str>,
+            nested: BTreeSet<&'a str>,
+            references: BTreeSet<&'a str>,
+            canonical: BTreeSet<&'a str>,
             utf16_key: bool,
+            context: Context,
+            private: BTreeSet<&'a str>,
+            fragments: Vec<Fragment>,
         }
-        impl<'a> Visit<'a> for Facts<'_> {
+        impl<'a> Visit<'a> for Facts<'a, '_> {
+            // Child summaries retain their own bindings, references and lexical
+            // witnesses. Visit each body once, rather than once per ancestor.
+            fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+                self.fragments.push(Fragment { start: function.span.start, end: function.span.end, expression: function.r#type != FunctionType::FunctionDeclaration });
+            }
+            fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+                self.fragments.push(Fragment { start: function.span.start, end: function.span.end, expression: true });
+            }
+            fn visit_class(&mut self, class: &Class<'a>) {
+                self.fragments.push(Fragment { start: class.span.start, end: class.span.end, expression: class.r#type != ClassType::ClassDeclaration });
+            }
+            fn visit_statement(&mut self, statement: &oxc_ast::ast::Statement<'a>) {
+                if super::islands::statement_kind(statement).is_some() {
+                    let span = statement.span(); self.fragments.push(Fragment { start: span.start, end: span.end, expression: false });
+                } else { walk::walk_statement(self, statement); }
+            }
+            fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+                if super::islands::variable_island(declaration) {
+                    let span = declaration.span; self.fragments.push(Fragment { start: span.start, end: span.end, expression: false });
+                } else { walk::walk_variable_declaration(self, declaration); }
+            }
+            fn visit_expression(&mut self, expression: &Expression<'a>) {
+                if super::islands::expression_kind(expression).is_some() {
+                    let span = expression.span(); self.fragments.push(Fragment { start: span.start, end: span.end, expression: true });
+                } else { walk::walk_expression(self, expression); }
+            }
+
+            fn visit_this_expression(&mut self, _: &ThisExpression) { self.context.this = true; }
+            fn visit_new_target(&mut self, _: &NewTarget) { self.context.new_target = true; }
+            fn visit_super(&mut self, _: &Super) { self.context.super_property = true; }
+            fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+                if matches!(call.callee, Expression::Super(_)) { self.context.super_call = true; }
+                walk::walk_call_expression(self, call);
+            }
+            fn visit_private_identifier(&mut self, id: &PrivateIdentifier<'a>) { self.private.insert(id.name.as_str()); }
+
             fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
                 let Some(symbol) = id.symbol_id.get() else { return; };
                 let names = if self.scopes.symbol_scope_id(symbol) == self.root { &mut self.locals } else { &mut self.nested };
-                names.insert(id.name.to_string());
-                self.canonical.insert(id.name.to_string());
+                names.insert(id.name.as_str());
+                self.canonical.insert(id.name.as_str());
             }
             fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-                self.canonical.insert(id.name.to_string());
+                self.canonical.insert(id.name.as_str());
                 let local = id.reference_id.get().and_then(|id| self.scopes.get_reference(id).symbol_id())
                     .is_some_and(|symbol| self.scopes.scope_ancestors(self.scopes.symbol_scope_id(symbol)).any(|scope| scope == self.root));
-                if !local { self.references.insert(id.name.to_string()); }
+                if !local { self.references.insert(id.name.as_str()); }
             }
             fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
-                self.canonical.insert(id.name.to_string());
+                self.canonical.insert(id.name.as_str());
             }
             fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
                 if e.operator == oxc_syntax::operator::BinaryOperator::In {
                     if let Expression::StringLiteral(key) = &e.left {
-                        if let Some(key) = key.value.as_str() { self.canonical.insert(key.to_string()); }
+                        if let Some(key) = key.value.as_str() { self.canonical.insert(key); }
                         else { self.utf16_key = true; }
                     }
                 }
                 walk::walk_binary_expression(self, e);
             }
         }
-        let mut facts = Facts { scopes, root, locals: BTreeSet::new(), nested: BTreeSet::new(), references: BTreeSet::new(), canonical: BTreeSet::new(), utf16_key: false };
-        facts.visit_function_body(source_body);
+        let mut facts = Facts { scopes, root, locals: BTreeSet::new(), nested: BTreeSet::new(), references: BTreeSet::new(), canonical: BTreeSet::new(), utf16_key: false, context: Context::default(), private: BTreeSet::new(), fragments: Vec::new() };
+        if let Some(block) = source_body { facts.visit_function_body(block); }
+        if let Some(expression) = expression { facts.visit_expression(expression); }
         if facts.utf16_key { return None; }
-        facts.canonical.extend(body.names.iter().cloned());
+        let retained = facts.fragments.iter().map(|fragment| (fragment.end - fragment.start) as usize).sum::<usize>();
+        if body.code.len() < interior.len().saturating_sub(retained) / 8 { return None; }
+        let mut canonical: BTreeSet<String> = facts.canonical.iter().map(|name| (*name).to_owned()).collect();
+        canonical.extend(body.names.iter().cloned());
+        let mut locals: BTreeSet<String> = facts.locals.into_iter().map(str::to_owned).collect();
+        // Declarations inside retained native ranges still bind the owner (or
+        // a lexical child). Own declarations must shadow external free names
+        // even though their frontier copies are isolated in metadata blocks.
+        for name in scopes.get_bindings(root).keys() {
+            let name = name.as_str();
+            if !locals.contains(name) { locals.insert(name.to_owned()); }
+            if !canonical.contains(name) { canonical.insert(name.to_owned()); }
+        }
+        facts.fragments.sort_unstable_by_key(|fragment| fragment.start);
         Some(Self {
-            start: function.span.start, end: function.span.end, interior,
+            fragments: facts.fragments, direct: body.islands.is_empty(),
+            start: span.start, end: span.end, interior,
+            header: None, children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
+            method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().map(str::to_owned).collect(),
             strict: scopes.scope_flags(root).is_strict_mode(),
-            root: facts.locals.into_iter().collect(), nested: facts.nested.into_iter().collect(),
-            references: facts.references.into_iter().collect(), canonical: facts.canonical.into_iter().collect(),
+            root: locals.into_iter().collect(), nested: facts.nested.into_iter().map(str::to_owned).collect(),
+            references: facts.references.into_iter().map(str::to_owned).collect(), canonical: canonical.into_iter().collect(),
         })
     }
 
-    fn body(&self, interner: &mut Interner) -> FunctionBody {
+    pub fn children(&self) -> &[(u32, u32)] { &self.children }
+    pub fn resolve_children(&mut self, complete: bool) {
+        self.direct &= complete && self.fragments.len() == self.children.len();
+    }
+    pub fn synthesizable(&self) -> bool { self.header.is_some() && self.direct }
+    fn body(&self, interner: &mut Interner, index: &crate::lazy::SourceIndex<'_>, summaries: &std::collections::HashMap<(u32, u32), &Summary>, parsed: Vec<StatementListItem>) -> FunctionBody {
         let variables = |names: &[String], interner: &mut Interner| -> Option<VariableList> {
             VariableList::new(names.iter().map(|name| Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None)).collect())
         };
-        let mut statements = Vec::<StatementListItem>::with_capacity(self.references.len() + 2);
+        let capacity = self.references.len() + usize::from(!self.root.is_empty()) + usize::from(!self.nested.is_empty())
+            + usize::from(self.context.this) + usize::from(self.context.new_target)
+            + usize::from(self.context.super_property) + usize::from(self.context.super_call)
+            + self.private.len() + if self.direct { self.children.len() } else { parsed.len() };
+        let mut statements = Vec::<StatementListItem>::with_capacity(capacity);
         if let Some(vars) = variables(&self.root, interner) { statements.push(Statement::Var(VarDeclaration(vars)).into()); }
         // Nested lexical declarations must not become var-declared names of
         // this function. A same-spelled outer reference can coexist with them.
@@ -113,67 +215,237 @@ impl Summary {
         for name in &self.references {
             statements.push(Statement::Expression(E::Identifier(Identifier::new(interner.get_or_intern(name.as_str())))).into());
         }
+        // These are non-executable metadata witnesses. Native creation and
+        // promotion inspect lexical context through Boa's contains operations.
+        if self.context.this { statements.push(Statement::Expression(E::This).into()); }
+        if self.context.new_target { statements.push(Statement::Expression(E::NewTarget).into()); }
+        if self.context.super_property {
+            let field = boa_ast::expression::access::PropertyAccessField::Expr(Box::new(E::Literal(boa_ast::expression::literal::Literal::Null)));
+            statements.push(Statement::Expression(E::PropertyAccess(boa_ast::expression::access::SuperPropertyAccess::new(field).into())).into());
+        }
+        if self.context.super_call { statements.push(Statement::Expression(E::SuperCall(boa_ast::expression::SuperCall::new(Vec::new()))).into()); }
+        for name in &self.private {
+            let name = boa_ast::function::PrivateName::new(interner.get_or_intern(name.as_str()));
+            statements.push(Statement::Expression(E::PropertyAccess(boa_ast::expression::access::PrivatePropertyAccess::new(E::Literal(boa_ast::expression::literal::Literal::Null), name).into())).into());
+        }
+        if self.direct {
+        for child in &self.children {
+            let summary = summaries[child];
+            let header = summary.header.as_ref().expect("validated source child");
+            let params = boa_ast::function::FormalParameterList::from_parameters(header.params.iter().map(|name|
+                boa_ast::function::FormalParameter::new(Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None), false)).collect());
+            let name = header.name.as_ref().map(|name| Identifier::new(interner.get_or_intern(name.as_str())));
+            let span = boa_ast::Span::new(index.position(child.0 as usize), index.position(child.1 as usize));
+            let body = FunctionBody::default().with_source_span(span);
+            let node = match header.kind {
+                0 => boa_ast::Declaration::FunctionDeclaration(boa_ast::function::FunctionDeclaration::new(name.expect("named declaration"), params, body)).into(),
+                1 => Statement::Expression(E::FunctionExpression(boa_ast::function::FunctionExpression::new(name, params, body, name.is_some()))).into(),
+                2 => Statement::Expression(E::ArrowFunction(boa_ast::function::ArrowFunction::new(None, params, body))).into(),
+                _ => unreachable!(),
+            };
+            statements.push(node);
+        }
+        }
+        // Native fragments retain their own lexical/class AST; their captures
+        // are bridged against the owner's immutable oxc Scope layout.
+        statements.extend(parsed);
         FunctionBody::new(statements, self.strict)
     }
 }
 
-/// Keep line/column positions exactly as Boa reports them (Unicode scalar
-/// columns, not byte columns). The shell is one temporary source allocation;
-/// original source ownership and Function.prototype.toString stay unchanged.
-pub(super) fn shell(source: &str, summaries: &[&Summary]) -> String {
-    let mut text = String::with_capacity(source.len());
-    let mut at = 0;
-    for summary in summaries {
-        text.push_str(&source[at..summary.interior.start]);
-        for ch in source[summary.interior.clone()].chars() {
-            text.push(if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') { ch } else { ' ' });
-        }
-        at = summary.interior.end;
-    }
-    text.push_str(&source[at..]);
-    text
+fn parameter_names(params: &FormalParameters<'_>) -> Vec<String> {
+    params.items.iter().map(|p| match &p.pattern { BindingPattern::BindingIdentifier(id) => id.name.to_string(), _ => unreachable!("simple parameter proof") }).collect()
 }
 
-pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&Summary], interner: &mut Interner) -> (HashSet<usize>, Vec<Sym>) {
-    let index = crate::lazy::SourceIndex::new(source);
-    let by_end: std::collections::HashMap<_, _> = summaries.iter().map(|summary| (summary.end, *summary)).collect();
+/// Source-ordered, nonoverlapping maximal omitted interiors. Descendants are
+/// restored directly from the oxc catalog and do not need their own shell text.
+pub(super) fn outer<'a>(summaries: &[&'a Summary]) -> Vec<&'a Summary> {
+    let mut result = Vec::new();
+    let mut end = 0;
+    for &summary in summaries {
+        if summary.interior.start >= end {
+            end = summary.interior.end;
+            result.push(summary);
+        }
+    }
+    result
+}
+
+/// Only native source ranges and function headers are materialized. Discarded
+/// code has fixed-size scaffolding instead of source-sized whitespace. The map
+/// dies after restoring source metadata.
+pub(crate) struct Shell {
+    pub text: String,
+    pub omitted_bytes: usize,
+    anchors: Vec<(usize, usize)>,
+}
+pub(super) fn shell(source: &str, summaries: &[&Summary]) -> Shell {
+    struct Render<'a> { source: &'a str, summaries: &'a [&'a Summary], shell: Shell }
+    impl Render<'_> {
+        fn insert(&mut self, text: &str, start: usize, end: usize) {
+            self.shell.anchors.push((self.shell.text.len(), start));
+            self.shell.text.push_str(text);
+            self.shell.anchors.push((self.shell.text.len(), end));
+        }
+        fn copy(&mut self, start: usize, end: usize) {
+            self.shell.anchors.push((self.shell.text.len(), start));
+            self.shell.text.push_str(&self.source[start..end]);
+            self.shell.omitted_bytes -= end - start;
+            self.shell.anchors.push((self.shell.text.len(), end));
+        }
+        fn range(&mut self, mut at: usize, end: usize, first: usize) {
+            let mut index = first.max(self.summaries.partition_point(|summary| summary.interior.start < at));
+            while let Some(summary) = self.summaries.get(index).copied() {
+                if summary.interior.end > end { break; }
+                if summary.interior.start < at { index += 1; continue; }
+                self.copy(at, summary.interior.start);
+                self.insert(if summary.concise { "{ " } else { " " }, summary.interior.start, summary.interior.start);
+                if !summary.direct {
+                    for fragment in &summary.fragments {
+                        let (start, end) = (fragment.start as usize, fragment.end as usize);
+                        self.insert(if fragment.expression { "{(" } else { "{ " }, start, start);
+                        self.range(start, end, index + 1);
+                        self.insert(if fragment.expression { ");}" } else { ";}" }, end, end);
+                    }
+                }
+                self.insert(if summary.concise { " }" } else { " " }, summary.interior.end, summary.interior.end);
+                at = summary.interior.end;
+                index += 1;
+            }
+            self.copy(at, end);
+        }
+    }
+    let mut render = Render { source, summaries, shell: Shell { text: String::new(), omitted_bytes: source.len(), anchors: Vec::new() } };
+    render.range(0, source.len(), 0);
+    render.shell
+}
+
+impl Shell {
+    pub fn restore_positions<'s>(&self, script: &mut boa_ast::Script, source: &'s str) -> crate::lazy::SourceIndex<'s> {
+        struct Positions<'a> {
+            original: &'a crate::lazy::SourceIndex<'a>,
+            compact: crate::lazy::SourceIndex<'a>,
+            anchors: &'a [(usize, usize)],
+        }
+        impl Positions<'_> {
+            fn position(&self, position: boa_ast::Position) -> boa_ast::Position {
+                let (byte, _) = self.compact.offsets(position);
+                let index = self.anchors.partition_point(|&(at, _)| at <= byte).saturating_sub(1);
+                let (at, original) = self.anchors[index];
+                self.original.position(original + byte - at)
+            }
+            fn span(&self, span: boa_ast::Span) -> boa_ast::Span {
+                boa_ast::Span::new(self.position(span.start()), self.position(span.end()))
+            }
+        }
+        impl<'ast> VisitorMut<'ast> for Positions<'_> {
+            type BreakTy = ();
+            fn visit_function_body_mut(&mut self, body: &'ast mut FunctionBody) -> ControlFlow<()> {
+                if let Some(span) = body.source_span() { body.set_source_span(self.span(span)); }
+                body.visit_with_mut(self)
+            }
+            fn visit_class_declaration_mut(&mut self, class: &'ast mut boa_ast::function::ClassDeclaration) -> ControlFlow<()> {
+                if let Some(span) = class.source_span() { class.set_source_span(self.span(span)); }
+                class.visit_with_mut(self)
+            }
+            fn visit_class_expression_mut(&mut self, class: &'ast mut boa_ast::function::ClassExpression) -> ControlFlow<()> {
+                if let Some(span) = class.source_span() { class.set_source_span(self.span(span)); }
+                class.visit_with_mut(self)
+            }
+            fn visit_tagged_template_mut(&mut self, template: &'ast mut boa_ast::expression::TaggedTemplate) -> ControlFlow<()> {
+                if let Some(position) = template.position() { template.set_position(self.position(position)); }
+                template.visit_with_mut(self)
+            }
+        }
+        let original = crate::lazy::SourceIndex::new(source);
+        let mut positions = Positions { original: &original, compact: crate::lazy::SourceIndex::new(&self.text), anchors: &self.anchors };
+        let _ = script.visit_with_mut(&mut positions);
+        original
+    }
+}
+
+pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceIndex<'_>, summaries: &[&Summary], interner: &mut Interner, script_index: u32) -> (HashSet<jawsm::lazy::BodyKey>, Vec<Sym>) {
+    let methods = summaries.iter().copied().filter(|summary| summary.method_start < summary.start)
+        .map(|summary| (summary.end, summary)).collect();
+    let by_span = summaries.iter().map(|&summary| ((summary.start, summary.end), summary)).collect();
     struct Restore<'a> {
-        index: crate::lazy::SourceIndex<'a>,
-        by_end: std::collections::HashMap<u32, &'a Summary>,
+        index: &'a crate::lazy::SourceIndex<'a>,
+        methods: std::collections::HashMap<u32, &'a Summary>,
+        by_span: std::collections::HashMap<(u32, u32), &'a Summary>,
         interner: &'a mut Interner,
-        bodies: HashSet<usize>,
+        bodies: HashSet<jawsm::lazy::BodyKey>,
+        script: u32,
     }
     impl<'ast> VisitorMut<'ast> for Restore<'_> {
         type BreakTy = ();
         fn visit_function_body_mut(&mut self, body: &'ast mut FunctionBody) -> ControlFlow<()> {
             if let Some(span) = body.source_span() {
                 let (end, _) = self.index.offsets(span.end());
-                if let Some(summary) = self.by_end.get(&(end as u32)) {
-                    let (start, _) = self.index.offsets(span.start());
-                    // Concise arrows can end at the same token as the function
-                    // they return. Descend through those enclosing bodies;
-                    // only the complete ordinary-function range is opaque.
-                    if start as u32 == summary.start {
-                        *body = summary.body(self.interner).with_source_span(span);
-                        self.bodies.insert(std::ptr::from_ref(body) as usize);
-                        return ControlFlow::Continue(());
-                    }
+                let (start, _) = self.index.offsets(span.start());
+                let summary = self.by_span.get(&(start as u32, end as u32)).copied().or_else(||
+                    self.methods.get(&(end as u32)).copied().filter(|summary|
+                        (summary.method_start..=summary.start).contains(&(start as u32))));
+                if let Some(summary) = summary {
+                    let parsed = if summary.direct { Vec::new() } else { body.take_statements() };
+                    *body = summary.body(self.interner, self.index, &self.by_span, parsed).with_source_span(span);
+                    self.bodies.insert(jawsm::lazy::BodyKey { script: self.script, span });
+                    return body.visit_with_mut(self);
                 }
             }
             body.visit_with_mut(self)
         }
     }
-    let mut restore = Restore { index, by_end, interner, bodies: HashSet::new() };
+    let mut restore = Restore { index, methods, by_span, interner, bodies: HashSet::new(), script: script_index };
     let _ = script.visit_with_mut(&mut restore);
     assert_eq!(restore.bodies.len(), summaries.len(), "tier0 shell lost a source body");
     let bodies = restore.bodies;
-    let mut names = Vec::new();
+    let mut names = Vec::with_capacity(summaries.iter().map(|summary| summary.canonical.len()).sum());
     for summary in summaries { names.extend(summary.canonical.iter().map(|name| interner.get_or_intern(name.as_str()))); }
     (bodies, names)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_positions_roundtrip_sparse_unicode_and_line_terminators() {
+        let source = "aé😀b\r\nc\u{2028}dé\u{2029}last\n";
+        let index = crate::lazy::SourceIndex::new(source);
+        for (at, ch) in source.char_indices() {
+            if ch == '\n' && at != 0 && source.as_bytes()[at - 1] == b'\r' { continue; }
+            let position = index.position(at);
+            let (byte, unit) = index.offsets(position);
+            assert_eq!(byte, at);
+            assert_eq!(unit, source[..at].encode_utf16().count());
+        }
+    }
+
+    #[test]
+    fn lexical_witnesses_preserve_actual_arrow_context() {
+        use boa_ast::visitor::{VisitWith, Visitor};
+        use boa_ast::operations::{contains, ContainsSymbol};
+        use std::{collections::HashMap, ops::ControlFlow};
+        struct Arrows(HashMap<boa_ast::Span, (bool, bool, bool, bool)>);
+        impl<'a> Visitor<'a> for Arrows {
+            type BreakTy = ();
+            fn visit_arrow_function(&mut self, arrow: &'a boa_ast::function::ArrowFunction) -> ControlFlow<()> {
+                let body = arrow.body();
+                self.0.insert(body.source_span().unwrap(), (
+                    contains(body, ContainsSymbol::This), contains(body, ContainsSymbol::NewTarget),
+                    contains(body, ContainsSymbol::Super), boa_ast::operations::all_private_identifiers_valid(body, Vec::new())));
+                arrow.visit_with(self)
+            }
+        }
+        let source = include_str!("../../tests/js/tier0-lazy-context.js");
+        let (original, _) = crate::script_frontend::parse_scripts(&[source]).unwrap();
+        let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
+        let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let (prepared, _, omitted) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
+        assert!(!omitted.is_empty());
+        let mut before = Arrows(HashMap::new()); let mut after = Arrows(HashMap::new());
+        let _ = original[0].visit_with(&mut before); let _ = prepared[0].visit_with(&mut after);
+        assert_eq!(before.0, after.0, "private/super witnesses must not invent a receiver capture");
+    }
+
     #[test]
     fn literal_payloads_and_sparse_callbacks_keep_the_original_parse() {
         let payload = "x".repeat(64 * 1024);
@@ -193,7 +465,10 @@ mod tests {
 
     #[test]
     fn native_shell_executes_leaf_summaries_without_whole_source_retry() {
-        let source = include_str!("../../tests/js/tier0-lazy-parse.js");
+        for (source, stdout) in [
+            (include_str!("../../tests/js/tier0-lazy-parse.js"), include_str!("../../tests/js/tier0-lazy-parse.stdout")),
+            (include_str!("../../tests/js/tier0-lazy-context.js"), include_str!("../../tests/js/tier0-lazy-context.stdout")),
+        ] {
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             for threshold in [0, 2, u32::MAX] {
                 let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
@@ -206,16 +481,20 @@ mod tests {
                 assert!(!phases.iter().any(|phase| phase.name == "tier0 Boa fallback"), "fixture must execute the native shell at threshold {threshold}");
                 let (store, _, result) = crate::units::testing::start(options, &artifact.wasm, true);
                 assert_eq!(result.unwrap(), 0);
-                assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../../tests/js/tier0-lazy-parse.stdout"));
+                assert_eq!(String::from_utf8_lossy(&store.data().stdout), stdout);
             }
         }
     }
 
+    }
+
     #[test]
     fn leaf_summaries_are_selected_and_keep_global_binding_facts() {
-        eprintln!("leaf preparation layouts: summary={} catalog={} body={} program={}",
+        eprintln!("preparation layouts: summary={} catalog={} body={} program={} key={} index={} translator={}",
             std::mem::size_of::<super::Summary>(), std::mem::size_of::<crate::tier0::Catalog>(),
-            std::mem::size_of::<crate::tier0::Body>(), std::mem::size_of::<crate::lazy::Program>());
+            std::mem::size_of::<crate::tier0::Body>(), std::mem::size_of::<crate::lazy::Program>(),
+            std::mem::size_of::<jawsm::lazy::BodyKey>(), std::mem::size_of::<crate::lazy::SourceIndex<'static>>(),
+            std::mem::size_of::<jawsm::WasmTranslator>());
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
         let (original, original_names) = crate::script_frontend::parse_scripts(&[source]).unwrap();

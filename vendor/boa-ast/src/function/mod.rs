@@ -96,11 +96,21 @@ impl FunctionBody {
         self
     }
 
+    /// Updates compiler-owned source metadata after parsing a compact fragment.
+    pub fn set_source_span(&mut self, span: Span) {
+        self.source = SourceSpan::new(span);
+    }
+
     /// The source range of the function this body belongs to, if parsed.
     #[inline]
     #[must_use]
     pub const fn source_span(&self) -> Option<Span> {
         self.source.get()
+    }
+
+    /// Moves native frontier nodes into a compiler-owned summary body.
+    pub fn take_statements(&mut self) -> Vec<StatementListItem> {
+        std::mem::take(&mut self.statements.statements).into_vec()
     }
 
     /// Gets the list of statements.

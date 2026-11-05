@@ -3,6 +3,8 @@
 mod counters;
 #[path = "tier0/support.rs"]
 mod support;
+#[path = "tier0/entry_template.rs"]
+mod entry_template;
 use anyhow::{Context, Result, ensure};
 use ferroscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
 use std::{sync::{Arc, Mutex}, time::Instant};
@@ -12,14 +14,14 @@ use wasmtime::{Engine, Module, Store};
 fn native(engine: &Engine, wasm: &[u8], quick: bool) -> Result<Module> {
     if quick { units::quick_module(engine, wasm) } else { Module::new(engine, wasm).map_err(error) }
 }
-fn start(engine: &Engine, base: &Module, module: &Module) -> Result<Store<Host>> {
+fn start(engine: &Engine, base: &Module, module: &Module) -> Result<(Store<Host>, wasmtime::Instance)> {
     let mut store = Store::new(engine, Host::default());
     store.set_epoch_deadline(1);
     ferroscript::configure_gc_heap(&mut store);
     let (instance, unit) = units::instantiate(&mut store, &linker(engine)?, base, module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "shell failed");
-    Ok(store)
+    Ok((store, instance))
 }
 fn main() -> Result<()> {
     ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
@@ -45,7 +47,7 @@ fn run() -> Result<()> {
     let seed = runtime.compile_lazy_program(&["/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize();", "__fsDrain();"], &policy)?;
     drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
     let empty = runtime.compile_lazy_program(&["", "__fsDrain();"], &policy)?;
-    let mut store = start(&engine, &base, &native(&engine, &empty.wasm, quick)?)?;
+    let (mut store, instance) = start(&engine, &base, &native(&engine, &empty.wasm, quick)?)?;
     let counters = Arc::new(Mutex::new(counters::Counters::open()?));
     let samples = Arc::new(Mutex::new(Vec::new()));
     let active = Arc::new(Mutex::new(Vec::new()));
@@ -69,13 +71,19 @@ fn run() -> Result<()> {
     }));
     let unit = unit?;
     let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
+    let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
     let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
     drop(total);
+    let template = if std::env::var_os("PROBE_ENTRY_TEMPLATE").is_some() {
+        let record = entry_template::record(&unit.unit.wasm)?;
+        let physical = physical_start.checked_add(record.checked_sub(unit.unit.data_start).context("template record precedes data")?).context("template record overflow")?;
+        Some(entry_template::run(&engine, &runtime, &module, &mut store, instance, physical, quick)?)
+    } else { None };
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);
     let _ = entry;
     println!("{}", serde_json::json!({"phase":phase, "configuration":if quick {"bowser"} else {"cli"}, "source_bytes":source_bytes,
-        "seconds":*samples.lock().unwrap(), "compile_only":true, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
+        "seconds":*samples.lock().unwrap(), "compile_only":template.is_none(), "template":template, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
         "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
     Ok(())
 }

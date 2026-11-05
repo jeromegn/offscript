@@ -1013,6 +1013,7 @@ fn compile_unit_inner(
     let lowering = crate::timings::phase("lower");
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
+        translator.lazy_script = index as u32;
         translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (index as u32, None));
         // Every script of a unit is the program's: none is runtime source.
         let identity = crate::backend::translate_user_script(&mut translator, script, sources[index])?;
@@ -1067,7 +1068,8 @@ fn unit_passes(
     options: crate::JavascriptOptions,
     arities: &crate::numeric_locals::RuntimeArities,
     lazy: &crate::bindings::Lazy,
-) -> Result<(WatModule, Vec<String>, crate::lazy::Resolved)> {
+    setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool)>,
+) -> Result<(WatModule, Vec<String>, crate::lazy::Resolved, bool)> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
     for name in crate::backend::top_level(&translator.module) {
@@ -1112,6 +1114,26 @@ fn unit_passes(
         resolved = crate::bindings::optimize_lazy(&mut module, &translator.translated_functions, &suspended, lazy).1;
     }
     drop(binding_phase);
+    let early_sources = setup.is_some();
+    if let Some((stubs, patches, private)) = setup {
+        // Binding analysis still needs the complete native helper bodies.
+        // Resolve their creation metadata now, then remove guarded setup
+        // programs before the numeric, suspension and local pipelines walk it.
+        let offsets = private.then(|| (std::mem::take(&mut module.data_offsets),
+            std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+        ensure!(time("early source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "tier0 early source descriptors exceed address space");
+        if options.optimize_function_tables { time("early share lazy stubs", || crate::lazy::share_stubs(&mut module, stubs))?; }
+        if let Some((offsets, shared, first)) = offsets {
+            module.data_offsets = offsets;
+            module.shared_data_offsets = shared;
+            for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
+        }
+        time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, !translator.eval_code))?;
+        // Missing-name lookup has a rename-compatible linear fallback. Never
+        // feed removed helpers/stubs to each of the following native passes.
+        let live: HashSet<_> = module.functions().into_iter().map(|f| f.name.as_str()).collect();
+        translator.translated_functions.retain(|name| live.contains(name.as_str()));
+    }
     let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, translator).transform();
     if native_async {
@@ -1170,7 +1192,7 @@ fn unit_passes(
     if !options.optimize_lookups {
         site_functions.clear();
     }
-    Ok((module, site_functions, resolved))
+    Ok((module, site_functions, resolved, early_sources))
 }
 
 /// Fold the runtime's configuration into the unit and give its JS functions
@@ -1241,7 +1263,8 @@ fn finish_unit(
         tier0_owners,
     };
     let passes = crate::timings::phase("passes");
-    let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings)?;
+    let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false));
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup)?;
     drop(passes);
     let layout = crate::layout::active() && lazy.is_none();
     if layout {
@@ -1292,7 +1315,7 @@ fn finish_unit(
     // functions' source descriptors (jawsm::function_source).
     // A unit numbered like an earlier version is never lazy: it has no
     // shared stubs, and its descriptors keep their addresses (src/layout.rs).
-    let shared_stubs = if layout {
+    let shared_stubs = if early_sources { options.optimize_function_tables } else if layout {
         let placed = jawsm::resolve_function_sources_placed(&mut module, &translator.source_table, &crate::layout::Descriptors).map_err(anyhow::Error::msg)?;
         crate::layout::record_descriptors(&placed);
         false
@@ -1309,7 +1332,7 @@ fn finish_unit(
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
         false
     };
-    if shared_stubs {
+    if shared_stubs && !early_sources {
         crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?;
     }
     if deferred_index {
@@ -1325,7 +1348,7 @@ fn finish_unit(
         index = Some((offset, size));
     }
     if let Some((_, _, patches)) = &mut tier0 {
-        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors))?;
+        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors, !translator.eval_code))?;
     }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
@@ -1568,7 +1591,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-leaf-facts-eval-roots-v44\0");
+        digest.update(b" tier0-oxc-native-frontiers-setup-eval-roots-v45\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3426,7 +3449,7 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
     Script(&'a boa_ast::Script),
-    PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<usize>),
+    PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
     Module(&'a boa_ast::Module),
 }
 
@@ -3612,7 +3635,8 @@ fn compile_dynamic_unit(
         outer: BTreeMap::new(),
         tier0_owners,
     };
-    let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &bindings)?;
+    let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true));
+    let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();
         let unit_types = module.types.iter().flat_map(type_names).filter(|name| !runtime_types.contains(name.as_str())).collect();
@@ -3627,7 +3651,9 @@ fn compile_dynamic_unit(
     // canonicalize/share their blob with another script or a string literal.
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
         std::mem::take(&mut module.shared_data_offsets), module.data.len()));
-    if shared || tier0.is_some() {
+    if early_sources {
+        // The guarded early path has already placed and rewritten these.
+    } else if shared || tier0.is_some() {
         module.unit_lazy_sites = Some(Vec::new());
         ensure!(crate::timings::time("source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
         if shared { crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?; }
@@ -3640,7 +3666,7 @@ fn compile_dynamic_unit(
         for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
     }
     if let Some((_, _, patches)) = &mut tier0 {
-        crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors)?;
+        crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors, request.kind == DynamicKind::Script)?;
         crate::tier0::patch_creators(&mut module, patches, options.optimize_function_tables);
     }
     let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
@@ -4074,7 +4100,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         ]);
     }
     let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
-    let (mut module, site_functions, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy))?;
+    let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy, None))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
     module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;

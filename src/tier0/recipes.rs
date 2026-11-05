@@ -76,6 +76,41 @@ const CALLS: &[&str] = &[
     "$fs_eval_check_parameter",
     "$fs_wrap_generator_function",
     "$fs_wrap_async_function",
+    "$fs_regexp_literal_record",
+    "$fs_regexp_from_record",
+    "$fs_new_site",
+    "$fs_new_instance",
+    "$fs_should_defer_receiver_allocation",
+    "$fs_create_constructor_metadata",
+    "$constructor_result",
+    "$create_object_literal",
+    "$fs_define_literal_named",
+    "$fs_define_literal_method_named",
+    "$fs_define_literal_accessor_named",
+    "$fs_define_literal_method",
+    "$fs_define_literal_property",
+    "$create_array",
+    "$logical_not",
+    "$fs_resolve_binding",
+    "$fs_box_number",
+    "$is_null_or_undefined",
+    "$fs_create_number_array",
+    "$cast_ref_to_i32_bool",
+    "$ToBoolean",
+    "$fs_typeof_is",
+    "$div",
+    "$call_function",
+    "$strict_equal",
+    "$fs_global_typeof",
+    "$greater_than_or_equal",
+    "$get_variable_for_typeof",
+    "$fs_operator_in_named",
+    "$fs_script_lexicals_instantiated",
+    "$add",
+    "$type_of",
+    "$arguments_declared",
+    "$fs_define_private_field",
+    "$fs_brand_private_element",
 ];
 const TYPES: &[&str] = &[
     "$Scope",
@@ -86,15 +121,27 @@ const TYPES: &[&str] = &[
     "$StaticString",
     "$JSArgs",
     "$FunctionMetadata",
+    "$NewSite",
+    "$Array",
+    "$AnyrefArray",
+];
+// Reference-valued fields only. Their original null checks and casts remain
+// explicit operations in the data program.
+const FIELDS: &[(&str, &str)] = &[
+    ("$NewSite", "$fast"),
+    ("$NewSite", "$prototype"),
+    ("$NewSite", "$metadata"),
+    ("$Object", "$own_prototype"),
+    ("$Array", "$array"),
+    ("$FunctionMetadata", "$new_target"),
 ];
 const GLOBALS: &[&str] = &[
     "$global_scope",
-    "$global_object",
+    "$global_this",
     "$current_home_object",
     "$PROPERTY_WRITABLE",
     "$PROPERTY_ENUMERABLE",
     "$PROPERTY_CONFIGURABLE",
-    "$global_this",
     "$global_strict_mode",
     "$fs_eval_configurable",
     "$fs_tier0_completion",
@@ -104,10 +151,41 @@ const GLOBALS: &[&str] = &[
     "$fs_tier0_eval_this",
     "$fs_tier0_eval_new_target",
 ];
+// 0..=21 retain the setup ABI. Eval-specific operations occupy free slots.
+const STORE_GLOBAL: u8 = 22;
+const REGEXP: u8 = 23;
+const ROOT_STRING: u8 = 24;
 const CALL: u8 = 32;
+
+fn operand_bytes(op: u8) -> usize {
+    match op {
+        1..=4 | 7 | 8 | 12..=14 | 19 | STORE_GLOBAL | ROOT_STRING => 4,
+        15 => 8,
+        REGEXP => 16,
+        _ => 0,
+    }
+}
+
+fn runtime_global(name: &str) -> &str {
+    match name {
+        "$fs_completion" => "$fs_tier0_completion",
+        "$fs_eval_scope" => "$fs_tier0_eval_scope",
+        "$fs_eval_var_scope" => "$fs_tier0_eval_var_scope",
+        "$fs_eval_this" => "$fs_tier0_eval_this",
+        "$fs_eval_new_target" => "$fs_tier0_eval_new_target",
+        name => name,
+    }
+}
 const CAST: u8 = CALL + CALLS.len() as u8;
 const TEST: u8 = CAST + TYPES.len() as u8;
 const GLOBAL: u8 = TEST + TYPES.len() as u8;
+const FIELD_GET: u8 = GLOBAL + GLOBALS.len() as u8;
+const FIELD_SET: u8 = FIELD_GET + FIELDS.len() as u8;
+const _: () = assert!((FIELD_SET as usize + FIELDS.len()) <= 256);
+
+fn cached_global(name: &str) -> bool {
+    ["$fs_regexp_site_", "$fs_new_site_"].iter().any(|prefix| name.starts_with(prefix))
+}
 
 fn supported(ty: &T) -> bool {
     matches!(
@@ -134,18 +212,17 @@ fn signatures(module: &WatModule) -> Vec<Option<(Vec<T>, Vec<T>)>> {
     CALLS
         .iter()
         .map(|name| {
-            // These helpers are installed by the final cleanup/lookup passes,
-            // after the recipe runtime is generated. Use their fixed final ABI.
+            // Final cleanup installs these helpers after the recipe runtime.
             match *name {
-                "$fs_new_function_at" => return module.get_function("fs_tier0_recipe_function")
+                "$fs_new_function_at" => return module.get_function_exact("fs_tier0_recipe_function")
                     .map(|_| (vec![T::r#ref("$Scope"), T::I32, T::I32, T::I32], vec![T::Anyref])),
                 name if name.starts_with("$fs_call_scalar") && name.len() == "$fs_call_scalar0".len() => {
                     let arity = name.as_bytes().last()? - b'0';
-                    return module.get_function("fs_call_scalar").map(|_| (vec![T::Anyref; 2 + arity as usize], vec![T::Anyref]));
+                    return module.get_function_exact("fs_call_scalar").map(|_| (vec![T::Anyref; 2 + arity as usize], vec![T::Anyref]));
                 }
                 _ => {}
             }
-            module.get_function(name).and_then(|function| {
+            module.get_function_exact(name).and_then(|function| {
                 (function.results.len() <= 1
                     && function.params.iter().all(|(_, ty)| supported(ty))
                     && function.results.iter().all(supported))
@@ -167,7 +244,13 @@ struct Program<'a> {
     locals: HashMap<&'a str, u32>,
     signatures: &'a [Option<(Vec<T>, Vec<T>)>],
     constants: Vec<(usize, String)>,
+    literals: Vec<(usize, i32, i32, bool)>,
+    numbers: Vec<(usize, u64)>,
     code_fixups: Vec<(usize, String)>,
+    cache_fixups: Vec<(usize, String)>,
+    module: &'a WatModule,
+    script: bool,
+    eval: bool,
     depth: usize,
     maximum: usize,
 }
@@ -177,7 +260,7 @@ impl Program<'_> {
         self.maximum = self.maximum.max(self.depth);
         let at = self.code.len();
         self.code.push(op);
-        if matches!(op, 1..=4 | 7 | 8 | 12 | 13 | 16) {
+        if operand_bytes(op) == 4 {
             self.code.extend(operand.to_le_bytes());
         }
         Some(at)
@@ -186,9 +269,42 @@ impl Program<'_> {
         let target = self.code.len() as u32;
         self.code[at + 1..at + 5].copy_from_slice(&target.to_le_bytes());
     }
+    fn number(&mut self, value: f64) -> Option<()> {
+        if self.eval {
+            self.op(15, 0, 0, 1)?;
+            self.code.extend(value.to_le_bytes());
+            return Some(());
+        }
+        let at = self.op(19, 0, 0, 1)?;
+        self.numbers.push((at + 1, value.to_bits()));
+        Some(())
+    }
     fn body(&mut self, body: &[W]) -> Option<()> {
         let mut index = 0;
         while index < body.len() {
+            if matches!(&body[index..], [W::RefFunc(_), W::Drop, ..]) {
+                // Compiler capture edges have served their purpose once
+                // binding analysis completes; no function value escapes.
+                index += 2;
+                continue;
+            }
+            if let [W::GlobalGet(name), W::I64Const(0), W::I64Ne, ..] = &body[index..]
+                && name == "$fs_global_lexical_filter"
+            {
+                self.op(20, 0, 0, 1)?;
+                index += 3;
+                continue;
+            }
+            if let [address, W::I32Const(length), W::Call(name), ..] = &body[index..]
+                && name == "$new_static_string"
+                && let Some((address, relocated)) = super::creators::relocation_constant(address)
+            {
+                let at = self.op(12, 0, 0, 1)?;
+                self.literals.push((at + 1, address, *length, relocated));
+                self.names.push((address as u32, true));
+                index += 3;
+                continue;
+            }
             if let Some(inner) = scope_finally(&body[index..]) {
                 self.body(&inner.borrow())?;
                 self.body(&body[index + 3..index + 5])?;
@@ -204,7 +320,7 @@ impl Program<'_> {
                 && let Some((pattern, pattern_relocated)) = super::creators::relocation_constant(pattern)
                 && let Some((flags, flags_relocated)) = super::creators::relocation_constant(flags)
             {
-                let at = self.op(15, 0, 0, 1)?;
+                let at = self.op(REGEXP, 0, 0, 1)?;
                 if pattern_relocated { self.relocations.push(at + 1); }
                 if flags_relocated { self.relocations.push(at + 9); }
                 self.code.extend(pattern.to_le_bytes()); self.code.extend(plen.to_le_bytes());
@@ -236,24 +352,30 @@ impl Program<'_> {
                     ));
                 }
                 W::Nop => {}
-                W::GlobalGet(name) if name.starts_with("$fs_constant_number_") => {
-                    let bits = u64::from_str_radix(name.strip_prefix("$fs_constant_number_")?, 16).ok()?;
-                    self.op(14, 0, 0, 1)?;
-                    self.code.extend(bits.to_le_bytes());
-                }
                 W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
                     let at = self.op(12, 0, 0, 1)?;
                     self.constants.push((at + 1, name.to_string()));
                 }
-                W::GlobalGet(original) => {
-                    let name = match original.as_str() {
-                        "$fs_completion" => "$fs_tier0_completion",
-                        "$fs_eval_scope" => "$fs_tier0_eval_scope",
-                        "$fs_eval_var_scope" => "$fs_tier0_eval_var_scope",
-                        "$fs_eval_this" => "$fs_tier0_eval_this",
-                        "$fs_eval_new_target" => "$fs_tier0_eval_new_target",
-                        name => name,
-                    };
+                W::GlobalGet(name) if name.starts_with("$fs_constant_number_") => {
+                    let global = self.module.globals.get(name.as_str())?;
+                    let [W::F64Const(value), W::StructNew(ty)] = global.init.as_slice() else { return None; };
+                    if global.mutable || ty != "$Number" { return None; }
+                    self.number(*value)?;
+                }
+                W::GlobalGet(name) | W::GlobalSet(name) if !self.eval && cached_global(name) => {
+                    let global = self.module.globals.get(name.as_str())?;
+                    if !global.mutable || !matches!(global.init.as_slice(), [W::RefNull(_)]) { return None; }
+                    let get = matches!(instruction, W::GlobalGet(_));
+                    let at = self.op(if get { 13 } else { 14 }, 0, usize::from(!get), usize::from(get))?;
+                    self.cache_fixups.push((at + 1, name.to_string()));
+                }
+                W::GlobalGet(name) | W::GlobalSet(name) if self.script && name == "$fs_completion" => {
+                    let get = matches!(instruction, W::GlobalGet(_));
+                    self.op(if get { 2 } else { 3 }, 3, usize::from(!get), usize::from(get))?;
+                }
+                W::GlobalSet(name) if name == "$global_strict_mode" => { self.op(21, 0, 1, 0)?; }
+                W::GlobalGet(name) => {
+                    let name = runtime_global(name);
                     self.op(
                         GLOBAL
                             + GLOBALS
@@ -266,22 +388,14 @@ impl Program<'_> {
                     )?;
                 }
                 W::GlobalSet(name) => {
-                    let name = if name == "$fs_completion" { "$fs_tier0_completion" } else { name.as_str() };
+                    let name = runtime_global(name);
                     let index = GLOBALS.iter().position(|candidate| *candidate == name)?;
-                    self.op(13, index as u32, 1, 0)?;
+                    self.op(STORE_GLOBAL, index as u32, 1, 0)?;
                 }
                 W::Block { instructions, signature, .. } if signature.params.is_empty() && signature.result.is_none() => {
                     // Branches are deliberately rejected by the recursive emitter.
                     self.body(&instructions.borrow())?;
                 }
-                W::F64Const(value) => {
-                    self.op(14, 0, 0, 1)?;
-                    self.code.extend(value.to_le_bytes());
-                    // The VM stack already carries the number's boxed value.
-                    // Avoid decoding/reboxing a numeric literal in the next call.
-                    if matches!(body.get(index + 1), Some(W::Call(name)) if name == "$new_number") { index += 1; }
-                }
-                W::StructNew(name) if name == "$Number" => {}
                 W::StructNew(name) if name == "$StaticString" => {
                     let call = CALLS.iter().position(|candidate| *candidate == "$new_static_string")?;
                     self.op(CALL + call as u8, 0, 2, 1)?;
@@ -301,6 +415,21 @@ impl Program<'_> {
                 W::Drop => {
                     self.op(6, 0, 1, 0)?;
                 }
+                W::F64Const(value) => {
+                    self.number(*value)?;
+                    if matches!(body.get(index + 1), Some(W::Call(name)) if matches!(name.as_str(), "$new_number" | "$fs_box_number")) { index += 1; }
+                }
+                W::I32Eqz => { self.op(16, 0, 1, 1)?; }
+                W::RefEq => { self.op(17, 0, 2, 1)?; }
+                W::StructGet(ty, field) | W::StructSet(ty, field) => {
+                    let get = matches!(instruction, W::StructGet(_, _));
+                    if !get && (ty != "$Object" || field != "$own_prototype") { return None; }
+                    let index = FIELDS.iter().position(|(t, f)| *t == ty.as_str() && *f == field.as_str())?;
+                    self.op(if get { FIELD_GET } else { FIELD_SET } + index as u8, 0, if get { 1 } else { 2 }, usize::from(get))?;
+                }
+                W::ArraySet(ty) if ty == "$AnyrefArray" => { self.op(18, 0, 3, 0)?; }
+                // The register representation already boxes f64 operands.
+                W::StructNew(ty) if ty == "$Number" => { self.depth.checked_sub(1)?; }
                 W::RefCast(T::Ref(name, nullable)) => {
                     self.op(
                         CAST + TYPES
@@ -344,6 +473,7 @@ impl Program<'_> {
                     self.code_fixups
                         .push((at + 1, name.trim_start_matches('$').to_owned()));
                 }
+                W::Call(name) if name == "$arguments_declared" => {}
                 W::Call(original) => {
                     let name = if original == "$new_function" {
                         "$fs_tier0_recipe_function"
@@ -379,6 +509,7 @@ impl Program<'_> {
                     self.op(2, *self.locals.get("$parentScope")?, 0, 1)?;
                     self.op(3, *self.locals.get("$scope")?, 1, 0)?;
                 }
+                W::Identifier(text) if text == "local.get $arguments drop" => {}
                 _ => return None,
             }
             index += 1;
@@ -461,10 +592,8 @@ pub(super) fn lower(
     module: &mut WatModule,
     patches: &mut Vec<(u32, String)>,
     creators: &[jawsm::lazy::Tier0Creator],
+    script_roots: bool,
 ) -> Result<HashSet<String>> {
-    if patches.is_empty() || creators.is_empty() {
-        return Ok(HashSet::new());
-    }
     let signatures = signatures(module);
     if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
         use std::io::Write;
@@ -481,9 +610,21 @@ pub(super) fn lower(
                 )?;
             }
         }
+        for name in crate::backend::top_level(module) {
+            if let Some(function) = module.get_function(&name) {
+                writeln!(output, "root {name} {:?}\n{:?}\n", function.locals, function.body.borrow())?;
+            }
+        }
+        for function in module.functions() {
+            if function.name.starts_with("function-") {
+                writeln!(output, "native {} {:?} {:?}\n{:?}\n", function.name, function.params, function.locals, function.body.borrow())?;
+            }
+        }
     }
     let mut records = HashMap::new();
     let mut constants = HashMap::<String, u32>::new();
+    let mut caches = HashMap::<String, u32>::new();
+    let mut numbers = HashMap::<u64, u32>::new();
     let mut native = HashSet::new();
     let mut cells = Vec::new();
     let mut bytes = 0;
@@ -502,22 +643,46 @@ pub(super) fn lower(
         }
     }
     ensure!(next == addresses.len(), "setup opcode missing");
-    let eligible: HashSet<_> = patches.iter().map(|(_, name)| name.as_str()).collect();
-    for creator in creators {
-        // Field hooks and ordinary Functions have an externally visible code
-        // ABI. This checkpoint handles only private borrowed-frame helpers.
-        if creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))
-            || !eligible.contains(creator.helper.as_str())
-            || records.contains_key(&creator.helper)
+    let mut eligible: HashSet<_> = patches.iter().map(|(_, name)| name.as_str()).collect();
+    let roots = crate::backend::top_level(module);
+    fn observes_completion(body: &[W]) -> bool {
+        body.iter().any(|instruction| {
+            let direct = match instruction {
+                W::GlobalGet(name) | W::GlobalSet(name) => name == "$fs_completion",
+                W::Identifier(text) => text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')).any(|word| word == "$fs_completion"),
+                _ => false,
+            };
+            let mut nested = false;
+            super::super::late_cleanup::for_each_list(instruction, |body| nested |= observes_completion(body));
+            direct || nested
+        })
+    }
+    // Completion is private to init and its generated entry, which saves and
+    // restores it on recursive evaluation. Keep the native root if another
+    // body/export could observe intermediate values of the unit global.
+    let private_completion = !module.exports.iter().any(|(_, kind, name)| kind == "global" && name == "$fs_completion")
+        && !module.functions().iter().any(|function| !roots.iter().any(|root| root == function.name.as_str()) && observes_completion(&function.body.borrow()));
+    let mut entries: Vec<_> = creators.iter().map(|creator| (creator.helper.as_str(), false)).collect();
+    for name in &roots {
+        if !script_roots || !private_completion { continue; }
+        eligible.insert(name);
+        entries.push((name.as_str(), true));
+    }
+    let mut scripts = HashMap::new();
+    let fields: HashSet<_> = creators.iter().filter(|creator| creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).map(|creator| creator.helper.as_str()).collect();
+    for (helper, script) in entries {
+        // Helpers retain their four borrowed frame arguments. Script roots
+        // use a generated entry; field hooks use their tagged header cell.
+        if !eligible.contains(helper) || records.contains_key(helper)
         {
             continue;
         }
-        let Some(function) = module.get_function(&creator.helper) else {
+        let Some(function) = module.get_function(helper) else {
             continue;
         };
-        if function.params.len() != 4
+        if (!script && (function.params.len() != 4 || function.results != [T::Anyref]))
+            || (script && (!function.params.is_empty() || !function.results.is_empty()))
             || function.params.iter().any(|(name, _)| name.is_none())
-            || function.results != [T::Anyref]
             || function
                 .locals
                 .values()
@@ -531,7 +696,7 @@ pub(super) fn lower(
             .filter_map(|(name, _)| name.as_ref())
             .chain(function.locals.keys())
             .enumerate()
-            .map(|(i, name)| (name.as_str(), i as u32))
+            .map(|(i, name)| (name.as_str(), (i + if script { 4 } else { 0 }) as u32))
             .collect();
         let mut program = Program {
             code: vec![0; 8],
@@ -540,7 +705,13 @@ pub(super) fn lower(
             locals,
             signatures: &signatures,
             constants: Vec::new(),
+            literals: Vec::new(),
+            numbers: Vec::new(),
             code_fixups: Vec::new(),
+            cache_fixups: Vec::new(),
+            module,
+            script,
+            eval: false,
             depth: 0,
             maximum: 0,
         };
@@ -551,8 +722,12 @@ pub(super) fn lower(
                 program.op(3, (4 + index) as u32, 1, 0);
             }
         }
-        if program.body(&function.body.borrow()).is_none() || program.depth != 1 {
+        if program.body(&function.body.borrow()).is_none() || program.depth != usize::from(!script) {
             continue;
+        }
+        if script {
+            if module.globals.contains_key("$fs_completion") { program.op(2, 3, 0, 1); }
+            else { program.op(5, 0, 0, 1); }
         }
         let local_count = 4 + function.locals.len();
         // The shared register stack has the same fixed bound as fs_tier0_push.
@@ -568,9 +743,56 @@ pub(super) fn lower(
             mut relocations,
             names,
             constants: fixups,
+            literals,
+            numbers: numeric_fixups,
             code_fixups,
+            cache_fixups,
             ..
         } = program;
+        for (operand, bits) in numeric_fixups {
+            let address = if let Some(&address) = numbers.get(&bits) { address } else {
+                let at = (module.data_offset + 3) & !3;
+                let mut data = Vec::with_capacity(12);
+                data.extend(bits.to_le_bytes());
+                data.extend(0u32.to_le_bytes());
+                module.data_offset = at;
+                module.add_raw_data(data);
+                numbers.insert(bits, at as u32);
+                at as u32
+            };
+            code[operand..operand + 4].copy_from_slice(&address.to_le_bytes());
+            relocations.push(operand);
+        }
+        for (operand, offset, length, relocated) in literals {
+            // Pool by the immutable source range, shared with late pool
+            // globals when any helper needs the general native passes.
+            let name = format!("$fs_constant_string_{offset}_{length}");
+            let address = if let Some(&address) = constants.get(&name) { address } else {
+                let at = (module.data_offset + 3) & !3;
+                if relocated { module.unit_data_relocations.push((at, 0)); }
+                let mut data = Vec::with_capacity(12);
+                data.extend(offset.to_le_bytes());
+                data.extend(length.to_le_bytes());
+                data.extend(0u32.to_le_bytes());
+                module.data_offset = at;
+                module.add_raw_data(data);
+                constants.insert(name, at as u32);
+                at as u32
+            };
+            code[operand..operand + 4].copy_from_slice(&address.to_le_bytes());
+            relocations.push(operand);
+        }
+        for (operand, name) in cache_fixups {
+            let address = if let Some(&address) = caches.get(&name) { address } else {
+                let at = (module.data_offset + 3) & !3;
+                module.data_offset = at;
+                module.add_raw_data(vec![0; 4]);
+                caches.insert(name, at as u32);
+                at as u32
+            };
+            code[operand..operand + 4].copy_from_slice(&address.to_le_bytes());
+            relocations.push(operand);
+        }
         for (operand, name) in fixups {
             let address = if let Some(&address) = constants.get(&name) {
                 address
@@ -631,14 +853,19 @@ pub(super) fn lower(
         bytes += code.len();
         module.data_offset = at;
         module.add_raw_data(code);
-        records.insert(creator.helper.clone(), at as u32);
+        if script { scripts.insert(helper.to_owned(), at as u32); }
+        else { records.insert(helper.to_owned(), at as u32); }
     }
-    if records.is_empty() {
+    if records.is_empty() && scripts.is_empty() {
         return Ok(HashSet::new());
     }
     // Verify every use has the private opcode ABI before removing any helper.
     for (address, helper) in patches.iter() {
         if let Some(&record) = records.get(helper) {
+            if fields.contains(helper.as_str()) {
+                cells.push((*address, record | 0x8000_0000, None));
+                continue;
+            }
             let op = *opcodes.get(address).context("setup opcode missing")?;
             let replacement = match op {
                 op if op == super::Op::Closure as u8 => super::Op::RecipeClosure,
@@ -650,7 +877,7 @@ pub(super) fn lower(
                     continue;
                 }
             };
-            cells.push((*address, record, replacement as u8));
+            cells.push((*address, record, Some(replacement as u8)));
         }
     }
     let native_addresses: HashSet<_> = patches
@@ -673,7 +900,7 @@ pub(super) fn lower(
                 break;
             }
             let offset = address as usize - *at;
-            data[offset - 1] = op;
+            if let Some(op) = op { data[offset - 1] = op; }
             data[offset..offset + 4].copy_from_slice(&record.to_le_bytes());
             next += 1;
         }
@@ -682,10 +909,66 @@ pub(super) fn lower(
     if module.unit_data_base.is_some() {
         module
             .unit_data_relocations
-            .extend(cells.iter().map(|&(address, _, _)| (address as usize, 0)));
+            .extend(cells.iter().map(|&(address, _, opcode)| (address as usize, if opcode.is_none() { 0x8000_0000 } else { 0 })));
     }
     patches.extend(code_patches);
+    if removed.iter().any(|name| fields.contains(name.as_str())) {
+        fn remove_edges(body: &mut Vec<W>, fields: &HashSet<&str>) {
+            let mut read = 0;
+            let mut write = 0;
+            while read < body.len() {
+                if matches!(&body[read..], [W::RefFunc(name), W::Drop, ..] if fields.contains(name.trim_start_matches('$'))) {
+                    read += 2;
+                    continue;
+                }
+                super::super::late_cleanup::for_each_list(&body[read], |nested| remove_edges(nested, fields));
+                if write != read { body.swap(write, read); }
+                read += 1;
+                write += 1;
+            }
+            body.truncate(write);
+        }
+        let retired: HashSet<_> = removed.iter().filter(|name| fields.contains(name.as_str())).map(String::as_str).collect();
+        for function in module.functions_mut() { remove_edges(&mut function.body.borrow_mut(), &retired); }
+    }
     module.retain_defined_functions(|function| !removed.contains(function.name.as_str()));
+    for (name, address) in &scripts {
+        let completion = module.globals.contains_key("$fs_completion");
+        let address = module.data_address(*address as i32);
+        let function = module.get_function_mut(name).context("setup script disappeared")?;
+        function.locals.clear();
+        function.set_body(vec![W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope")),
+            W::global_get("$global_this"), W::global_get("$fs_empty_js_args"),
+            if completion { W::global_get("$fs_completion") } else { W::ref_null_any() },
+            address, W::call("$fs_tier0_recipe"),
+            if completion { W::global_set("$fs_completion") } else { W::Drop }]);
+    }
+    if !caches.is_empty() {
+        // A cache can also occur in a helper that retained native code. Give
+        // every remaining use the same cell rather than duplicating its state.
+        fn rewrite(module: &WatModule, body: &tarnik_ast::InstructionsListWrapped, caches: &HashMap<String, W>) {
+            tarnik_ast::rewrite::rewrite_list(module, body, &mut |rewriter, instruction| {
+                let (name, get) = match &instruction {
+                    W::GlobalGet(name) => (name, true),
+                    W::GlobalSet(name) => (name, false),
+                    _ => {
+                        for nested in tarnik_ast::rewrite::nested_lists(&instruction) { rewrite(module, &nested, caches); }
+                        return Some(instruction);
+                    }
+                };
+                let Some(address) = caches.get(name.as_str()) else { return Some(instruction); };
+                let global = &module.globals[name.as_str()];
+                // Setter accepts value then address, preserving stack order.
+                let mut code = vec![address.clone(), W::call(if get { "$fs_tier0_cache_get" } else { "$fs_tier0_cache_set" })];
+                if get && global.ty != T::Anyref { code.push(W::ref_cast(global.ty.clone())); }
+                rewriter.extend(code);
+                None
+            });
+        }
+        let addresses: HashMap<_, _> = caches.iter().map(|(name, &at)| (name.clone(), module.data_address(at as i32))).collect();
+        for function in module.functions() { rewrite(module, &function.body, &addresses); }
+        module.globals.retain(|name, _| !caches.contains_key(name.as_str()));
+    }
     if !constants.is_empty() {
         // Retire pool globals that lost their last native user. Their immutable
         // value is materialized once, on demand, by the program's data cache.
@@ -727,8 +1010,8 @@ pub(super) fn lower(
     }
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         eprintln!(
-            "ferroscript-tier0-setup: {} interpreted helpers, {bytes} data bytes",
-            removed.len()
+            "ferroscript-tier0-setup: {} interpreted helpers, {} script roots, {bytes} data bytes",
+            removed.len(), scripts.len()
         );
     }
     Ok(removed)
@@ -746,7 +1029,8 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
     let mut program = Program {
         code: vec![0; 8], relocations: Vec::new(), names: Vec::new(),
         locals: function.locals.keys().enumerate().map(|(i, name)| (name.as_str(), (4 + i) as u32)).collect(),
-        signatures: &signatures, constants: Vec::new(), code_fixups: Vec::new(), depth: 0, maximum: 0,
+        signatures: &signatures, constants: Vec::new(), literals: Vec::new(), numbers: Vec::new(),
+        code_fixups: Vec::new(), cache_fixups: Vec::new(), module, script: false, eval: true, depth: 0, maximum: 0,
     };
     for (index, (_, ty)) in function.locals.iter().enumerate() {
         if *ty == T::I32 { program.op(1, 0, 0, 1); program.op(3, (4 + index) as u32, 1, 0); }
@@ -761,7 +1045,7 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
     program.op(0, 0, 1, 0);
     program.code[..4].copy_from_slice(&(locals as u32).to_le_bytes());
     program.code[4..8].copy_from_slice(&((locals + program.maximum) as u32).to_le_bytes());
-    let Program { mut code, mut names, constants, .. } = program;
+    let Program { mut code, mut names, constants, literals: literal_fixups, .. } = program;
     let mut literals = HashMap::new();
     for (operand, name) in constants {
         let address = if let Some(&address) = literals.get(&name) { address } else {
@@ -779,8 +1063,17 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
             at as u32
         };
         // Root literals do not become Store-lifetime roots in the helper pool.
-        code[operand - 1] = 16;
+        code[operand - 1] = ROOT_STRING;
         code[operand..operand + 4].copy_from_slice(&address.to_le_bytes());
+    }
+    for (operand, source, length, _) in literal_fixups {
+        let at = (module.data_offset + 3) & !3;
+        module.data_offset = at;
+        let mut data = Vec::with_capacity(8);
+        data.extend(source.to_le_bytes()); data.extend(length.to_le_bytes());
+        module.add_raw_data(data);
+        code[operand - 1] = ROOT_STRING;
+        code[operand..operand + 4].copy_from_slice(&(at as u32).to_le_bytes());
     }
     let record = (module.data_offset + 3) & !3;
     ensure!(record.checked_add(code.len()).is_some_and(|end| end < i32::MAX as usize), "eval root overflow");
@@ -814,6 +1107,14 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     module
         .reference_tables
         .insert("$fs_tier0_constants".into(), (0, u32::MAX));
+    crate::ecmascript::raw(module, "fs_tier0_cache_get", &[("$cell", T::I32)], Some(T::Anyref), &[("$index", T::I32)],
+        "local.get $cell i32.load local.tee $index i32.eqz if (result anyref) ref.null any else local.get $index i32.const 1 i32.sub table.get $fs_tier0_constants end");
+    crate::ecmascript::raw(module, "fs_tier0_cache_set", &[("$value", T::Anyref), ("$cell", T::I32)], None, &[("$index", T::I32)],
+        "local.get $cell i32.load local.tee $index i32.eqz
+         if
+           local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $index i32.const -1 i32.eq if unreachable end
+           local.get $cell local.get $index i32.const 1 i32.add i32.store
+         else local.get $index i32.const 1 i32.sub local.get $value table.set $fs_tier0_constants end");
     crate::ecmascript::raw(
         module,
         "fs_tier0_initialize_binding",
@@ -886,6 +1187,21 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
           local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $index i32.const -1 i32.eq if unreachable end
           local.get $literal local.get $index i32.const 1 i32.add i32.store offset=8
         else local.get $index i32.const 1 i32.sub table.get $fs_tier0_constants local.set $value end {push}"));
+    handlers.push(format!("local.get $pc i32.load offset=1 call $fs_tier0_cache_get local.set $value {push}"));
+    handlers.push(format!("{pop} local.get $pc i32.load offset=1 call $fs_tier0_cache_set"));
+    handlers.push(format!("local.get $pc f64.load offset=1 call $new_number local.set $value {push}"));
+    handlers.push(format!("{top} {top} table.get $fs_tier0_registers call $fs_tier0_recipe_int i32.eqz call $fs_tier0_recipe_box table.set $fs_tier0_registers"));
+    handlers.push(format!("{pop} local.set $value {top} {top} table.get $fs_tier0_registers ref.cast (ref null eq) local.get $value ref.cast (ref null eq) ref.eq call $fs_tier0_recipe_box table.set $fs_tier0_registers"));
+    handlers.push(format!("local.get $sp i32.const 3 i32.sub local.tee $sp table.get $fs_tier0_registers ref.cast (ref $AnyrefArray) local.get $sp i32.const 1 i32.add table.get $fs_tier0_registers call $fs_tier0_recipe_int local.get $sp i32.const 2 i32.add table.get $fs_tier0_registers array.set $AnyrefArray"));
+    handlers.push(format!("local.get $pc i32.load offset=1 local.tee $literal i32.load offset=8 local.tee $index i32.eqz
+        if
+          local.get $literal f64.load call $new_number local.set $value
+          local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $index i32.const -1 i32.eq if unreachable end
+          local.get $literal local.get $index i32.const 1 i32.add i32.store offset=8
+        else local.get $index i32.const 1 i32.sub table.get $fs_tier0_constants local.set $value end {push}"));
+    handlers.push(format!("global.get $fs_global_lexical_filter i64.const 0 i64.ne call $fs_tier0_recipe_box local.set $value {push}"));
+    handlers.push(format!("{pop} call $fs_tier0_recipe_int global.set $global_strict_mode"));
+    assert_eq!(handlers.len(), STORE_GLOBAL as usize);
     let mut stores = String::from("local.get $pc i32.load offset=1 local.set $index ");
     for (index, name) in GLOBALS.iter().enumerate() {
         if let Some(global) = module.globals.get(*name).filter(|global| global.mutable) {
@@ -893,8 +1209,9 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         }
     }
     handlers.push(stores);
-    handlers.push(format!("local.get $pc f64.load offset=1 call $new_number local.set $value {push}"));
+    assert_eq!(handlers.len(), REGEXP as usize);
     handlers.push(format!("ref.null any local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 local.get $pc i32.load offset=9 local.get $pc i32.load offset=13 call $fs_regexp_literal_record call $fs_regexp_from_record local.set $value {push}"));
+    assert_eq!(handlers.len(), ROOT_STRING as usize);
     handlers.push(format!("local.get $pc i32.load offset=1 local.tee $literal i32.load local.get $literal i32.load offset=4 call $new_static_string local.set $value {push}"));
     handlers.resize(CALL as usize, "unreachable".into());
     for (name, signature) in CALLS.iter().zip(signatures) {
@@ -934,6 +1251,16 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             "unreachable".into()
         });
     }
+    for (ty, field) in FIELDS {
+        handlers.push(format!("{top} {top} table.get $fs_tier0_registers ref.cast (ref {ty}) struct.get {ty} {field} table.set $fs_tier0_registers"));
+    }
+    for (ty, field) in FIELDS {
+        // Only own_prototype is mutable in this vocabulary. Other writes
+        // retain native code rather than weakening the Wasm type contract.
+        handlers.push(if *ty == "$Object" && *field == "$own_prototype" {
+            format!("{pop} local.set $value {pop} ref.cast (ref $Object) local.get $value struct.set $Object $own_prototype")
+        } else { "unreachable".into() });
+    }
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
         (0..handlers.len())
@@ -942,9 +1269,7 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             .join(" ")
     );
     for (i, handler) in handlers.iter().enumerate() {
-        let length = if matches!(i, 1..=4 | 7 | 8 | 12 | 13 | 16) {
-            5
-        } else if i == 14 { 9 } else if i == 15 { 17 } else { 1 };
+        let length = 1 + operand_bytes(i as u8);
         dispatch = format!(
             "block $op{i} {dispatch} end {handler} local.get $pc i32.const {length} i32.add local.set $pc br $dispatch"
         );
