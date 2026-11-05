@@ -65,3 +65,6 @@ check(parameterWrite() === 1 && parameterWrite() === 1 && parameterWrite() === 1
 function metaIsland() { return { [new.target ? 'constructed' : 'called']: true, method() { return 1; } }; }
 check(metaIsland().called && metaIsland().called);
 check((new metaIsland()).constructed && (new metaIsland()).constructed);
+
+function parameterFunction(a = 1, read = () => a) { function a() {} return read(); }
+check(parameterFunction() === 1 && parameterFunction() === 1 && parameterFunction() === 1);

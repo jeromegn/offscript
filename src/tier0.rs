@@ -2014,7 +2014,8 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             }
         }
         if non_simple && (emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
-            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()))) {
+            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
+                || body.statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
             // Parameter-created closures capture this environment before body
             // vars exist. Body vars/lexicals get a child environment; a var
             // redeclaring a parameter copies its initialized value once.
