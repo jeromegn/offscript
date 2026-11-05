@@ -22,6 +22,7 @@ def main():
     parser.add_argument('--cpu', default='10')
     parser.add_argument('--repetitions', type=int, default=3)
     parser.add_argument('--iterations', type=int, default=100000)
+    parser.add_argument('--case', action='append', choices=['literal','expression','object','direct','function','botguard'])
     args = parser.parse_args()
     args.work = args.work.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
@@ -63,6 +64,7 @@ def main():
     ]
     try:
         for name, (source, count) in inputs.items():
+            if args.case and name not in args.case: continue
             path = args.work / (name + '.js')
             path.write_text(source)
             timed = args.work / (name + '-timed.js')
