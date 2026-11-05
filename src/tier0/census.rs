@@ -92,15 +92,12 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_object_property(self, node);
     }
 }
-fn bindings(details: &mut Details, scope: Option<oxc_syntax::scope::ScopeId>, scopes: &oxc_semantic::Scoping) {
+fn bindings(details: &mut Details, scope: Option<oxc_syntax::scope::ScopeId>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) {
     let Some(scope) = scope else { return };
     let bindings = scopes.get_bindings(scope);
     details.bindings = bindings.len();
     details.captured_bindings = bindings.values().filter(|&&symbol| {
-        scopes.get_resolved_references(symbol).any(|reference| {
-            scopes.scope_ancestors(reference.scope_id()).take_while(|&id| id != scope)
-                .any(|id| scopes.scope_flags(id).is_function())
-        })
+        fields.captured(symbol, scopes)
     }).count();
 }
 fn params<'a>(scan: &mut Scan, params: &FormalParameters<'a>) {
@@ -112,19 +109,19 @@ fn params<'a>(scan: &mut Scan, params: &FormalParameters<'a>) {
         if let Some(initializer) = &param.initializer { scan.visit_expression(initializer); }
     }
 }
-pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping) -> Details {
+pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default() };
     if f.generator || f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     if let Some(body) = &f.body { scan.visit_function_body(body); }
-    bindings(&mut scan.details, f.scope_id.get(), scopes);
+    bindings(&mut scan.details, f.scope_id.get(), scopes, fields);
     scan.details
 }
-pub(super) fn arrow<'a>(f: &ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping) -> Details {
+pub(super) fn arrow<'a>(f: &ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default() };
     if f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     scan.visit_arrow_function_body(&f.body);
-    bindings(&mut scan.details, f.scope_id.get(), scopes);
+    bindings(&mut scan.details, f.scope_id.get(), scopes, fields);
     scan.details
 }

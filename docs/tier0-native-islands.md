@@ -13,7 +13,7 @@ A unit-local binding helper assigns explicit undefined-valued var initializers
 and skips declarations without an initializer; it is shared by declaration
 patterns and the new islands. Class static blocks retain native var hoisting
 within their own scope.
-Positive-tier cache identity advances to v14; tiering off and threshold zero
+Positive-tier cache identity advances to v15; tiering off and threshold zero
 retain their compiler path and bytecode remains opt-in.
 
 The frontend selects maximal islands by construct kind and direct-body ordinal.
@@ -55,3 +55,19 @@ helper cannot tail-transfer its interpreted caller. The regression compares stri
 verifies the method receiver on non-strict returned spread calls. Native spread
 tail recursion still has its existing call-depth limit; this checkpoint does
 not claim to add that missing native optimization.
+
+Capture planning includes deferred instance-field initializers. A single script
+walk collects their resolved symbols; body emission borrows that set. It excludes
+static initialization and computed keys that execute immediately. Class private
+self-name references belong to the native class environment, so they do not keep
+an unused mutable outer class binding alive. The expanded heap probe covers a
+large static buffer reachable only through such an otherwise unused class.
+
+The matched standalone heap control retains 323,240 bytes for both 1-byte and
+64-KiB unused static buffers at infinity. Eager native execution retains 332,456
+versus 1,380,904 bytes; threshold 2 retains 332,032 versus 1,314,952 bytes. Thus
+interpreter cleanup releases the buffers, while 15 of the 16 promoted native
+factory calls retain their native root lexical class cells. The native control
+retains all 16. Extending native lexical-cell cleanup or separating captured-only
+environments is broader remaining work; these are post-GC guest heap figures,
+not RSS. The existing return/throw/mapped-arguments heap assertion is unchanged.

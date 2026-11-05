@@ -62,4 +62,19 @@ for (var k = 0; k < 3; ++k) {
   print(spreadReturn({ base: 8, call: function(a, b) { return this.base + a + b; } }));
   print(strictSpread(20, 0));
 }
+function fieldOnly(seed) { var value = seed + 7; return class { field = value; }; }
+function blockField(seed) { { const value = seed; return class { field = value; }; } }
+function loopFields() { var classes = []; for (let i = 0; i < 3; ++i) classes.push(class { field = i; }); return classes; }
+var original;
+for (var z = 0; z < 3; ++z) {
+  var Field = fieldOnly(z), Block = blockField(z);
+  if (z === 0) original = Field;
+  var classes = loopFields();
+  print(new Field().field + ':' + new Block().field + ':' + new classes[0]().field + ':' + new classes[1]().field + ':' + new classes[2]().field);
+}
+print(new original().field);
+function selfClass() { class Self { field = Self; self() { return Self; } } return Self; }
+var SelfClass = selfClass();
+print(new SelfClass().field === SelfClass);
+print(new SelfClass().self() === SelfClass);
 print("tier0 statement islands ok");

@@ -2180,7 +2180,7 @@ for declaration-pattern islands. The shared runtime is unchanged. Strict returne
 branches leaving a statement island, catch/var shadowing, constructor metadata,
 with, for-await and block function declarations retain whole-function fallback.
 Tagged-template identity keeps its prior conservative guard. Positive-tier cache
-identity is v14; tiering off and zero retain the existing compiler path.
+identity is v15; tiering off and zero retain the existing compiler path.
 
 The cost audit keeps Scope layouts shared, indexes creation-site lookup rather
 than rescanning a large parent's creations, and leaves regexp-only leaf bindings
@@ -2191,3 +2191,11 @@ See [the lane note](tier0-native-islands.md) for the fallback boundaries.
 
 Checkpoint measurements and final gate results follow after integration-branch
 merge and validation.
+
+The integration audit additionally models delayed instance-field references as
+captures, including block and per-iteration cells. Class declarations' private
+self-name references are separated from their mutable outer name despite sharing
+an oxc symbol. The initial class-lifetime probe retained **340,384 versus
+1,388,832 guest-heap bytes** for 1-byte versus 64-KiB buffers at infinity,
+revealing that unused outer class bindings kept their private static data alive.
+The correction and final repeated measurements are included in this checkpoint.

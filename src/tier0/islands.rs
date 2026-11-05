@@ -3,7 +3,7 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn anonymous_class(e: &Expression<'_>) -> bool {
     match e {
@@ -309,4 +309,117 @@ fn safe_arrow(f: &ArrowFunctionExpression<'_>) -> bool {
     let mut metadata = Metadata(true);
     metadata.visit_arrow_function_expression(f);
     metadata.0
+}
+
+// Instance initializers execute when a later construction occurs. oxc does not
+// put an implicit constructor Function scope around those reference nodes.
+// Class declarations also reuse one semantic symbol for the mutable outer
+// name and the class's private immutable self-name; only the former is ours.
+pub(super) struct Captures {
+    fields: HashSet<oxc_syntax::symbol::SymbolId>,
+    class_scopes: HashMap<oxc_syntax::symbol::SymbolId, oxc_syntax::scope::ScopeId>,
+}
+impl Captures {
+    fn class_self(
+        &self,
+        symbol: oxc_syntax::symbol::SymbolId,
+        scope: oxc_syntax::scope::ScopeId,
+        scopes: &oxc_semantic::Scoping,
+    ) -> bool {
+        self.class_scopes
+            .get(&symbol)
+            .is_some_and(|&class| scopes.scope_ancestors(scope).any(|id| id == class))
+    }
+    pub fn captured(
+        &self,
+        symbol: oxc_syntax::symbol::SymbolId,
+        scopes: &oxc_semantic::Scoping,
+    ) -> bool {
+        if self.fields.contains(&symbol) {
+            return true;
+        }
+        let root = scopes.symbol_scope_id(symbol);
+        let Some(&class) = self.class_scopes.get(&symbol) else {
+            return scopes.get_resolved_references(symbol).any(|reference| {
+                scopes
+                    .scope_ancestors(reference.scope_id())
+                    .take_while(|&id| id != root)
+                    .any(|id| scopes.scope_flags(id).is_function())
+            });
+        };
+        scopes.get_resolved_references(symbol).any(|reference| {
+            let mut function = false;
+            for scope in scopes
+                .scope_ancestors(reference.scope_id())
+                .take_while(|&id| id != root)
+            {
+                if scope == class {
+                    return false;
+                }
+                function |= scopes.scope_flags(scope).is_function();
+            }
+            function
+        })
+    }
+}
+
+// One script walk and one shared result, not one scan/copy per factory.
+pub(super) fn field_captures<'a>(
+    program: &'a Program<'a>,
+    scopes: &oxc_semantic::Scoping,
+) -> Captures {
+    struct Fields<'s> {
+        scopes: &'s oxc_semantic::Scoping,
+        delayed: usize,
+        captures: Captures,
+    }
+    impl<'a> Visit<'a> for Fields<'_> {
+        fn visit_class(&mut self, c: &Class<'a>) {
+            if let (Some(symbol), Some(scope)) = (
+                c.id.as_ref().and_then(|id| id.symbol_id.get()),
+                c.scope_id.get(),
+            ) {
+                if self.scopes.symbol_scope_id(symbol) != scope {
+                    self.captures.class_scopes.insert(symbol, scope);
+                }
+            }
+            walk::walk_class(self, c);
+        }
+        fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
+            self.visit_property_key(&p.key);
+            if let Some(value) = &p.value {
+                self.delayed += usize::from(!p.r#static);
+                self.visit_expression(value);
+                self.delayed -= usize::from(!p.r#static);
+            }
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if self.delayed != 0 {
+                if let Some(reference) = id
+                    .reference_id
+                    .get()
+                    .map(|id| self.scopes.get_reference(id))
+                {
+                    if let Some(symbol) = reference.symbol_id() {
+                        if !self
+                            .captures
+                            .class_self(symbol, reference.scope_id(), self.scopes)
+                        {
+                            self.captures.fields.insert(symbol);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut fields = Fields {
+        scopes,
+        delayed: 0,
+        captures: Captures {
+            fields: HashSet::new(),
+            class_scopes: HashMap::new(),
+        },
+    };
+    fields.visit_program(program);
+    fields.captures
 }

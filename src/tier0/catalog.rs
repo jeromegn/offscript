@@ -65,9 +65,11 @@ impl Catalog {
         result.coverage.symbols = scopes.symbols_len();
         result.coverage.references = scopes.references_len();
         result.coverage.diagnostics = semantic.diagnostics.len();
+        let field_captures = super::islands::field_captures(&parsed.program, scopes);
         struct Collect<'s> {
             catalog: &'s mut Catalog,
             scopes: &'s oxc_semantic::Scoping,
+            field_captures: &'s super::islands::Captures,
             census: bool,
             native_sites: Vec<u32>,
         }
@@ -85,7 +87,7 @@ impl Catalog {
                     AstKind::Function(function) => {
                         let expression = function.r#type != FunctionType::FunctionDeclaration;
                         let (body, reason) =
-                            match super::emit_function(function, expression, self.scopes) {
+                            match super::emit_function(function, expression, self.scopes, self.field_captures) {
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
@@ -96,11 +98,11 @@ impl Catalog {
                             end: function.span.end,
                             body,
                             reason,
-                            details: self.census.then(|| super::census::function(function, self.scopes)),
+                            details: self.census.then(|| super::census::function(function, self.scopes, self.field_captures)),
                         });
                     }
                     AstKind::ArrowFunctionExpression(function) => {
-                        let (body, reason) = match super::emit_arrow(function, self.scopes) {
+                        let (body, reason) = match super::emit_arrow(function, self.scopes, self.field_captures) {
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
@@ -111,7 +113,7 @@ impl Catalog {
                             end: function.span.end,
                             body,
                             reason,
-                            details: self.census.then(|| super::census::arrow(function, self.scopes)),
+                            details: self.census.then(|| super::census::arrow(function, self.scopes, self.field_captures)),
                         });
                     }
                     _ => {}
@@ -121,6 +123,7 @@ impl Catalog {
         let mut collect = Collect {
             catalog: &mut result,
             scopes,
+            field_captures: &field_captures,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
             native_sites: Vec::new(),
         };

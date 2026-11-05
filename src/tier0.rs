@@ -189,6 +189,7 @@ struct Emitter<'a, 's> {
     bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
     scopes: &'s oxc_semantic::Scoping,
+    field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     declarations: std::collections::HashSet<u32>,
     environments: Vec<usize>,
@@ -328,9 +329,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn captured(&self, symbol: oxc_syntax::symbol::SymbolId) -> bool {
-        let root = self.scopes.symbol_scope_id(symbol);
-        self.scopes.get_resolved_references(symbol).any(|reference| self.scopes.scope_ancestors(reference.scope_id())
-            .take_while(|&id| id != root).any(|id| self.scopes.scope_flags(id).is_function()))
+        self.field_captures.captured(symbol, self.scopes)
     }
     fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
@@ -1208,16 +1207,16 @@ struct FunctionInput<'a> {
     arrow: bool,
     suspends: bool,
 }
-fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping) -> std::result::Result<Body, &'static str> {
+fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
     emit_body(FunctionInput {
         params: &f.params, body: f.body.as_deref(), expression: None,
         span: f.span, scope_id: f.scope_id.get(),
         private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
         arrow: false, suspends: f.generator || f.r#async,
-    }, scopes, &mut reason).ok_or(reason)
+    }, scopes, fields, &mut reason).ok_or(reason)
 }
-fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping) -> std::result::Result<Body, &'static str> {
+fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
     let (body, expression) = match &f.body {
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
@@ -1226,9 +1225,9 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
     emit_body(FunctionInput {
         params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
         private_name: None, arrow: true, suspends: f.r#async,
-    }, scopes, &mut reason).ok_or(reason)
+    }, scopes, fields, &mut reason).ok_or(reason)
 }
-fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reason: &mut &'static str) -> Option<Body> {
+fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
     let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspends } = input;
     if suspends {
         *reason = "suspension";
@@ -1334,6 +1333,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         bindings: HashMap::new(),
         scope_bindings: Vec::new(),
         scopes,
+        field_captures: fields,
         branches: Vec::new(),
         declarations: std::collections::HashSet::new(),
         environments: Vec::new(),
@@ -1451,11 +1451,8 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
             // Mapped arguments can escape even without an explicit closure.
             // Their parameter aliases keep the same cells after this return.
             if emitter.body.arguments && slot < emitter.body.parameters as usize { return false; }
-            let Some(root) = scope_id else { return false; };
-            !scopes.get_resolved_references(symbol).any(|reference| {
-                scopes.scope_ancestors(reference.scope_id()).take_while(|&id| id != root)
-                    .any(|id| scopes.scope_flags(id).is_function())
-            })
+            if scope_id.is_none() { return false; }
+            !fields.captured(symbol, scopes)
         }).collect();
     }
     if !emitter.body.layouts.is_empty() {
@@ -1698,6 +1695,31 @@ mod tests {
             eprintln!("tier0 factory retained heap: threshold={threshold} small={small} large={large}");
             assert!(large <= small + 4096, "uncaptured buffers retained: {small} -> {large}");
         }
+    }
+
+    #[test]
+    fn class_island_self_names_do_not_retain_unused_static_buffers() {
+        let live = |size, threshold| {
+            let source = include_str!("../tests/js/tier0-island-class-lifetime.js").replace("var allocationSize = 1;", &format!("var allocationSize = {size};"));
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, Default::default())?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-island-class-lifetime.stdout"));
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        let mut deltas = Vec::new();
+        for threshold in [0, u32::MAX, 2] {
+            let small = live(1, threshold);
+            let large = live(65_536, threshold);
+            eprintln!("tier0 class retained heap: threshold={threshold} small={small} large={large}");
+            deltas.push(large.saturating_sub(small));
+        }
+        assert!(deltas[1] <= 4096, "interpreter retained unused class buffers: {}", deltas[1]);
+        // The native tier currently retains unused root lexical class cells.
+        // Promotion must not retain more than the matched eager control.
+        assert!(deltas[2] <= deltas[0] + 4096, "tier-up increased native retention");
     }
 
     #[test]
