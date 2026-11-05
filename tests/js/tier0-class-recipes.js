@@ -65,8 +65,10 @@ function recipeSecond(value) {
     };
     return RecipeClass;
 }
+var recipeSaved = [];
 for (var recipeRound = 0; recipeRound < 3; recipeRound++) {
     var RecipeFirst = recipeFirst(100 + recipeRound), RecipeSecond = recipeSecond(200 + recipeRound);
+    recipeSaved.push(RecipeFirst, RecipeSecond);
     if (RecipeFirst.toString().indexOf('return value;') < 0 ||
         RecipeSecond.toString().indexOf('return value + 0;') < 0 ||
         RecipeFirst.prototype.read.toString().indexOf('return value;') < 0 ||
@@ -77,3 +79,4 @@ for (var recipeRound = 0; recipeRound < 3; recipeRound++) {
            RecipeFirst.prototype.read !== RecipeSecond.prototype.read, RecipeFirst.name,
            RecipeFirst.length, RecipeFirst.toString().indexOf('class') === 0].join(' '));
 }
+print([new recipeSaved[0]().read(), new recipeSaved[1]().read()].join(' '));
