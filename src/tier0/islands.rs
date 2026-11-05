@@ -35,34 +35,13 @@ pub(super) fn expression_kind(e: &Expression<'_>) -> Option<u8> {
         Expression::ClassExpression(_) => 1,
         Expression::ObjectExpression(o)
             if o.properties.iter().any(|p| match p {
-                ObjectPropertyKind::SpreadProperty(_) => true,
+                ObjectPropertyKind::SpreadProperty(_) => false,
                 ObjectPropertyKind::ObjectProperty(p) => {
                     p.method || p.kind != PropertyKind::Init || anonymous_class(&p.value)
                 }
             }) =>
         {
             2
-        }
-        Expression::ArrayExpression(a)
-            if a.elements
-                .iter()
-                .any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_))) =>
-        {
-            3
-        }
-        Expression::CallExpression(c)
-            if c.arguments
-                .iter()
-                .any(|a| matches!(a, Argument::SpreadElement(_))) =>
-        {
-            4
-        }
-        Expression::NewExpression(c)
-            if c.arguments
-                .iter()
-                .any(|a| matches!(a, Argument::SpreadElement(_))) =>
-        {
-            5
         }
         Expression::FunctionExpression(f) if f.generator || f.r#async => 6,
         Expression::ArrowFunctionExpression(f) if f.r#async => 6,
@@ -139,8 +118,6 @@ pub(super) fn safe<'a>(expression: &'a Expression<'a>) -> bool {
 
 pub(super) fn statement_kind(s: &Statement<'_>) -> Option<u8> {
     match s {
-        Statement::TryStatement(_) => Some(9),
-        Statement::ForOfStatement(_) => Some(10),
         Statement::ForInStatement(_) => Some(11),
         _ => None,
     }
@@ -273,12 +250,7 @@ impl<'a> Visit<'a> for Plan {
             self.site(v.span.start, 12);
             return;
         }
-        if v.declarations
-            .iter()
-            .all(|d| matches!(d.id, BindingPattern::BindingIdentifier(_)))
-        {
-            walk::walk_variable_declaration(self, v);
-        }
+        walk::walk_variable_declaration(self, v);
     }
     fn visit_statement(&mut self, s: &Statement<'a>) {
         if let Some(kind) = statement_kind(s) {

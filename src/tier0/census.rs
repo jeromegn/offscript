@@ -30,9 +30,8 @@ impl<'a> Visit<'a> for Scan {
         }
         match node {
             Statement::ClassDeclaration(c) if !super::islands::safe_class(c) => self.block("native island context"),
-            Statement::TryStatement(_) => self.block("try/catch/finally"),
             Statement::ForInStatement(_) => self.block("for-in"),
-            Statement::ForOfStatement(_) => self.block("for-of"),
+            Statement::ForOfStatement(f) if f.r#await => self.block("suspension"),
             Statement::WithStatement(_) => self.block("with"),
             _ => {}
         }
@@ -44,10 +43,6 @@ impl<'a> Visit<'a> for Scan {
             return;
         }
         if !matches!(node.kind, VariableDeclarationKind::Var | VariableDeclarationKind::Let | VariableDeclarationKind::Const) { self.block("resource binding"); }
-        else if node.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_))) {
-            if super::pattern_island_safe(node) { return; }
-            self.block("pattern context");
-        }
         walk::walk_variable_declaration(self, node);
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {
@@ -69,7 +64,6 @@ impl<'a> Visit<'a> for Scan {
             Expression::BinaryExpression(e) if super::binary_op(e.operator.as_str()).is_none() => self.block("binary operator"),
             Expression::UnaryExpression(e) if e.operator.as_str() == "delete" => self.block("delete"),
             Expression::AssignmentExpression(e) => {
-                if e.left.as_simple_assignment_target().is_none() { self.block("destructuring"); }
                 if !matches!(e.operator.as_str(), "=" | "??=") && e.operator.as_str().strip_suffix('=').and_then(super::binary_op).is_none() {
                     self.block("assignment operator");
                 }
@@ -84,7 +78,6 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_expression(self, node);
     }
     fn visit_spread_element(&mut self, node: &SpreadElement<'a>) {
-        self.block("spread");
         walk::walk_spread_element(self, node);
     }
     fn visit_object_property(&mut self, node: &ObjectProperty<'a>) {
@@ -101,13 +94,11 @@ fn bindings(details: &mut Details, scope: Option<oxc_syntax::scope::ScopeId>, sc
     }).count();
 }
 fn params<'a>(scan: &mut Scan, params: &FormalParameters<'a>) {
-    if params.rest.is_some() { scan.block("rest parameter"); }
     for param in &params.items {
-        if param.initializer.is_some() { scan.block("parameter initializer"); }
-        if !matches!(param.pattern, BindingPattern::BindingIdentifier(_)) { scan.block("destructured parameter"); }
         scan.visit_binding_pattern(&param.pattern);
         if let Some(initializer) = &param.initializer { scan.visit_expression(initializer); }
     }
+    if let Some(rest) = &params.rest { scan.visit_binding_pattern(&rest.rest.argument); }
 }
 pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default() };
