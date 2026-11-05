@@ -1479,6 +1479,15 @@ fn finish_unit(
             "origins": translator.source_table.function_origins(),
             "scripts": translator.source_table.scripts(),
             "coverage": tier0_coverage,
+            // Join source ownership/kind with the actual serialized module's
+            // helper names. This is diagnostic-only; no mirror survives an
+            // ordinary compilation, and source/native counts stay separate.
+            "helpers": translator.tier0_creators.iter().map(|helper| serde_json::json!({
+                "name": helper.helper,
+                "owner": helper.owner,
+                "island": helper.island,
+                "declaration": helper.declaration,
+            })).collect::<Vec<_>>(),
         }))?)?;
     }
     crate::timings::size("unit Wasm", wasm.len());
