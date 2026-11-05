@@ -223,3 +223,31 @@ property cells and directories remain live after promotion. Host artifact caches
 require embedder bounds. No new unbounded process cache or per-call allocation
 was introduced. Stop here for the requested checkpoint; full threshold-matrix
 validation remains the final integration gate before main.
+
+## Guarded data-only entry modules
+
+The no-native continuation adds a shared entry for positive-tier units whose
+root and creation sites are entirely data. `LazyScriptUnit::uses_shared_entry()`
+reports that guard; unsupported code retains the existing native unit path.
+`units::quick_module` automatically shares the fixed entry Module. Full native
+embedders should use `units::script_module(&engine, &unit.unit.wasm, true)` rather
+than constructing a source-specific `Module::new` for every data-only unit.
+The default `embedding::Host::compile_native` uses this entry point.
+
+Optionally call `units::prepare_tier0_entry(&engine, &runtime, full)` alongside
+shared-runtime/engine preparation. It parses no source and creates no source
+compiler worker. The bounded native cache belongs to the exact Engine and
+runtime interface, outside source-specific keys. Its private disk artifacts
+follow the existing 48-file runtime-cache limit and executable-build retirement.
+An embedder can avoid persisting duplicate native images for units reporting a
+shared entry; retain each source's exact Wasm, link metadata and source pins.
+The Wasm still carries the source-specific data/name/namespace relocation record.
+
+The unit root and threshold bind through immutable imports. Completion lives in
+the runtime recipe's private register window, so repeated/reentrant execution
+uses independent completion storage. Linking remains before execution; source
+and namespace pins and the page's completion/error/microtask runner retain their
+existing lifetimes and calling conventions. Direct eval roots and unindexed
+Function stubs retain their native fallback. This path does not remove native
+IR lowering/capture analysis before setup encoding; the measured boundary and
+remaining work are in [the no-native lane report](tier0-no-native.md).

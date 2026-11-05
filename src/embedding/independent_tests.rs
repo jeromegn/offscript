@@ -450,3 +450,62 @@ fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
         }
     }
 }
+
+#[test]
+fn tier0_data_entry_reenters_the_same_instance() {
+    use wasmtime::error::Context as _;
+    use super::*;
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+    let options = crate::JavascriptOptions::default();
+    let linked = testing::linked(Variant::Script, options);
+    let initial = testing::units(Variant::Script, options, &["var dataRecordDepth = 0;"]).remove(0);
+    let initial = crate::units::quick_module(testing::engine(), &initial).unwrap();
+    let types = crate::units::on_compiler_thread(|| {
+        let runtime = crate::units::runtime(Variant::Script, options)?;
+        Ok(runtime.manifest.types.iter().map(|(_, text)| text.as_str()).collect::<String>())
+    }).unwrap();
+    let reader = wasmtime::Module::new(testing::engine(), format!("(module {types} (func (export \"number\") (param anyref) (result f64) local.get 0 ref.cast (ref $Number) struct.get $Number $value))")).unwrap();
+    let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+    store.set_epoch_deadline(1);
+    crate::configure_gc_heap(&mut store);
+    let reader = wasmtime::Instance::new(&mut store, &reader, &[]).unwrap().get_typed_func::<wasmtime::Rooted<wasmtime::AnyRef>, f64>(&mut store, "number").unwrap();
+    let slot = Arc::new(Mutex::new(None::<wasmtime::Func>));
+    let entered = Arc::new(AtomicBool::new(false));
+    let inner = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
+    let (callback_slot, callback_entered, callback_inner) = (slot.clone(), entered.clone(), inner.clone());
+    let callback_reader = reader.clone();
+    let mut linker = crate::host::linker(testing::engine()).unwrap();
+    linker.allow_shadowing(true);
+    linker.func_wrap("wasi_snapshot_preview1", "fd_write", move |mut caller: wasmtime::Caller<'_, crate::host::Host>, _: i32, iovs: i32, count: i32, written: i32| -> wasmtime::Result<i32> {
+        let memory = caller.get_export("memory").and_then(|export| export.into_memory()).context("guest memory")?;
+        let size: u32 = (0..count as usize).map(|index| {
+            let at = iovs as usize + index * 8 + 4;
+            u32::from_le_bytes(memory.data(&caller)[at..at+4].try_into().unwrap())
+        }).sum();
+        let entry = *callback_slot.lock().unwrap();
+        if let Some(entry) = entry && !callback_entered.swap(true, Ordering::SeqCst) {
+            let result = entry.typed::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&caller)?.call(&mut caller, ())?.context("inner completion")?;
+            callback_inner.store(callback_reader.call(&mut caller, result)?.to_bits(), Ordering::SeqCst);
+        }
+        memory.write(&mut caller, written as usize, &size.to_le_bytes())?;
+        Ok(0)
+    }).unwrap();
+    let (runtime, initial) = crate::units::instantiate(&mut store, &linker, &linked.module, &initial).unwrap();
+    enable_dynamic(&mut store, runtime, Variant::Script, options).unwrap();
+    assert_eq!(initial.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ()).unwrap(), 0);
+    let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+    let source = "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));";
+    let snapshot = snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy).unwrap();
+    let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+    assert!(unit.uses_shared_entry().unwrap());
+    let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+    let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+    *slot.lock().unwrap() = Some(entry);
+    let call = entry.typed::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&store).unwrap();
+    let result = call.call(&mut store, ()).unwrap().unwrap();
+    assert_eq!(reader.call(&mut store, result).unwrap(), 0.0, "outer completion survives same-instance reentry");
+    assert_eq!(f64::from_bits(inner.load(Ordering::SeqCst)), 1.0, "inner completion has its own register window");
+    let result = call.call(&mut store, ()).unwrap().unwrap();
+    assert_eq!(reader.call(&mut store, result).unwrap(), 2.0, "repeated entry remains usable");
+    assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+}
