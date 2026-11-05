@@ -1389,6 +1389,7 @@ fn finish_unit(
         for (coverage, ends) in lazy.selection.tier0_coverage.iter_mut().zip(ends) { coverage.finish(&ends, first, last); }
         std::mem::take(&mut lazy.selection.tier0_coverage)
     } else { Vec::new() };
+    let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
     let lazy_program = match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
             lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs, true)
@@ -1487,6 +1488,9 @@ fn finish_unit(
               i32.const {size} global.set $fs_unit_index_size
               i32.const {count} global.set $fs_unit_index_count "
         );
+    }
+    if let Some(threshold) = tier_policy {
+        let _ = write!(link, " i32.const {} global.set $fs_tier0_policy_threshold ", threshold as i32);
     }
     if let Some((directory, count, _)) = &tier0 {
         let _ = write!(link, " i32.const {directory} global.set $fs_tier0_directory i32.const {count} global.set $fs_tier0_count ");
@@ -3286,6 +3290,11 @@ impl Runtime {
     pub(crate) fn compile_lazy_script(&self, request: &DynamicRequest, independent: bool, lazy: &crate::lazy::LazyOptions) -> std::result::Result<CompiledLazyUnit, DynamicError> {
         self.compile_dynamic_tracked(request, true, independent, Some(lazy))
     }
+    pub(crate) fn compile_tiered_eval(&self, request: &DynamicRequest, threshold: u32) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        self.compile_dynamic_tracked(request, false, false, Some(&crate::lazy::LazyOptions {
+            tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
+        }))
+    }
     pub(crate) fn independent_layout(&self)->(u32,usize) {
         (((self.manifest.data_end as u64).div_ceil(65536)*65536) as u32,
           self.manifest.tables.get("$fs_js_code_table").map_or(0,|table|table.functions.len()))
@@ -3380,7 +3389,7 @@ impl Runtime {
                 source.into()
             }
         };
-        let prepared = if shell && request.kind == DynamicKind::Script
+        let prepared = if shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval)
             && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
             let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![crate::tier0::Catalog::prepare(&source)]);
             let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
@@ -3558,6 +3567,7 @@ fn compile_dynamic_unit(
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
         let mut selection = time("lazy selection", || match catalogs.take() {
+            Some(catalogs) if request.kind == DynamicKind::Eval => crate::lazy::select_eval_catalogs(script, text.parsed, &translator.interner, options, catalogs),
             Some(catalogs) => crate::lazy::select_catalogs(std::slice::from_ref(script), &[text.parsed], &translator.interner, options, catalogs),
             None => crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options),
         });
@@ -3658,6 +3668,17 @@ fn compile_dynamic_unit(
     let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
     lower_tables(&mut module, runtime, request.table_length)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
+    let coverage = if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        if let Some(lazy) = &mut lazy {
+            let spans = stubs.iter().map(|stub| {
+                let candidate = &lazy.selection.found[stub.candidate as usize];
+                (candidate.start, candidate.end)
+            }).collect();
+            for coverage in &mut lazy.selection.tier0_coverage { coverage.finish(&spans, 0, u32::MAX); }
+            std::mem::take(&mut lazy.selection.tier0_coverage)
+        } else { Vec::new() }
+    } else { Vec::new() };
+    let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
     let lazy_program = lazy.take().map(|lazy| lazy_program(&mut module, &translator, lazy, stubs, &resolved,
         runtime, request.table_length, &[text.parsed], shared, false)).transpose()?;
     if lazy_program.is_some() { crate::lazy::relocate_stub_ids(&mut module)?; }
@@ -3712,6 +3733,9 @@ fn compile_dynamic_unit(
         .map(|name| (name.to_string(), request.table_length))
         .collect();
     let mut link = table_link(&module, &bases)?;
+    if let Some(threshold) = tier_policy {
+        write!(link, " i32.const {} global.set $fs_tier0_policy_threshold ", threshold as i32)?;
+    }
     if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
     for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
     // The host may run one instance again for the same source, so link only
@@ -3788,6 +3812,7 @@ fn compile_dynamic_unit(
     let mut wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
     append_data_literal_keys(&mut wasm, &relocations);
     crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
+    crate::tier0::report_wasm(&wasm, &coverage)?;
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();

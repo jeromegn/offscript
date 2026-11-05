@@ -794,12 +794,20 @@ pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, 
 }
 
 pub(crate) fn select_catalogs(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>) -> Selection {
+    select_catalogs_mode(scripts, sources, interner, options, catalogs, false)
+}
+
+pub(crate) fn select_eval_catalogs(script: &Script, source: &str, interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>) -> Selection {
+    select_catalogs_mode(std::slice::from_ref(script), &[source], interner, options, catalogs, true)
+}
+
+fn select_catalogs_mode(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>, eval: bool) -> Selection {
     let names = catalogs.iter().flat_map(|catalog| catalog.predeclared.iter().copied()).collect();
     let mut catalogs = catalogs.into_iter();
     let mut selection = Selection { names, ..Default::default() };
     for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
         let mut catalog = catalogs.next();
-        let nested = jawsm::global_names::nested_bindings(script);
+        let nested = if eval { None } else { jawsm::global_names::nested_bindings(script) };
         selection.nested.push(nested.is_some());
         if index < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|scripts| scripts.contains(&index)) {
             if let Some(catalog) = catalog { selection.tier0_coverage.push(catalog.finish()); }
@@ -1140,7 +1148,7 @@ impl Program {
             digest.finalize().into()
         })
     }
-    fn retained_bytes(&self) -> usize {
+    pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
             + self.scripts.iter().map(|script| script.text.retained_bytes()).sum::<usize>()

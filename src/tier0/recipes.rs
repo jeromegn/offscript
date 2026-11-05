@@ -1144,17 +1144,17 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         )))]
     };
     function.add_instruction(W::r#try(
-        vec![W::Identifier(
-            "local.get $record local.get $base call $fs_tier0_recipe_loop local.set $result".into(),
-        )],
+        vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $record local.get $base call $fs_tier0_recipe_loop local.set $result",
+        ))],
         vec![
             ("$JSException".into(), cleanup("$JSException")),
             ("$GeneratorReturn".into(), cleanup("$GeneratorReturn")),
         ],
         None,
     ));
-    function.add_instruction(W::Identifier(
-        "local.get $base local.get $size call $fs_tier0_pop local.get $result".into(),
-    ));
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $base local.get $size call $fs_tier0_pop local.get $result",
+    )));
     Ok(())
 }

@@ -393,11 +393,12 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     };
     ensure!(pending.dispatched, "tier-up was not dispatched");
     let runtime = state.runtime;
+    let base = pending.base;
     ensure!(
         global_i32(store, runtime, "fs_tier0_top")? == 0,
         "install tier-up between guest turns"
     );
-    let entry = link_script_unit(store, &compiled.unit, &compiled.module)?;
+    let entry = link_tier_up_unit(store, &compiled.unit, &compiled.module, base)?;
     let strict = global_i32(store, runtime, "global_strict_mode")?;
     let result = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]);
     set_global_i32(store, runtime, "global_strict_mode", strict as u32)?;
@@ -485,6 +486,30 @@ mod tests {
         assert_eq!(result.unwrap(), 0);
         enable_background_tier_up(&mut store, limit).unwrap();
         (store, runtime)
+    }
+
+    #[test]
+    fn eval_namespace_promotes_through_existing_background_queue() {
+        let (mut store, runtime) = setup(crate::JavascriptOptions::default(), 64);
+        turn(&mut store, include_str!("../../tests/js/tier0-eval-background.js"));
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].functions() >= 2);
+        let identity = requests[0].request.program.scripts[0].identity;
+        let program = std::sync::Arc::downgrade(&requests[0].request.program);
+        let engine = testing::engine().clone();
+        let compiled = std::thread::spawn(move || requests[0].compile(&engine,
+            |engine, wasm, _| wasmtime::Module::new(engine, wasm).map_err(|e| anyhow::anyhow!("{e:#}"))))
+            .join().unwrap().unwrap();
+        assert!(install_tier_up(&mut store, compiled).unwrap());
+        turn(&mut store, "if (evalBgSaved(2) !== 18 || evalBgFactory(20)(1) !== 29) throw Error('promoted eval'); if (evalBgSaved.toString() !== 'function evalBgChild(y) { captured += y; return x + captured; }') throw Error('eval source'); print('eval background after');");
+        assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
+        assert_eq!(global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
+        assert_eq!(store.data().stdout, b"eval background before\neval background after\n");
+        assert!(program.upgrade().is_some());
+        drop(store);
+        assert!(program.upgrade().is_none(), "dynamic namespace has no process-global Program pin");
+        assert!(crate::script_sources::retain(identity).is_none(), "Store teardown releases transient reflected source");
     }
 
     #[test]

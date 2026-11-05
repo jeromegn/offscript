@@ -121,6 +121,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "$fs_tier0_top",
         "$fs_tier0_entries",
         "$fs_tier0_background",
+        "$fs_tier0_policy_threshold",
     ] {
         module.globals.insert(
             name.into(),

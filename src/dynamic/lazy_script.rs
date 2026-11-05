@@ -27,6 +27,7 @@ pub(crate) struct Linked {
     pub program: Arc<crate::lazy::Program>,
     pub script_index: usize,
     pub promotion: Option<Vec<u64>>,
+    pub dynamic_key: Option<[u8; 32]>,
 }
 
 impl LazyScriptSnapshot {
@@ -162,10 +163,7 @@ pub fn link_lazy_script_unit<T: crate::embedding::Host>(
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     ensure!(state.variant == unit.variant && crate::units::option_bits(state.options) == crate::units::option_bits(unit.options), "lazy script compiler configuration mismatch");
     ensure!(crate::units::runtime_id(module).as_deref() == Some(unit.runtime_id.as_str()), "lazy script runtime mismatch");
-    let base = match state.lazy_scripts.last() {
-        Some(script) => script.base.checked_add(u32::try_from(script.program.functions())?).context("lazy namespace overflow")?,
-        None => u32::try_from(state.lazy.as_ref().map_or(0, |program| program.functions()))?,
-    };
+    let base = state.next_lazy_base();
     ensure!(u64::from(base) + unit.program.functions() as u64 <= i32::MAX as u64, "lazy namespace exhausted");
     link_script_unit_with_lazy(store, &unit.unit, module, Some((unit, base)))
 }
@@ -191,7 +189,9 @@ pub(super) fn pin<T: crate::embedding::Host>(
     let mut context = store.as_context_mut();
     let host = context.data_mut().ferroscript_mut();
     let promotion = host.lazy_promotion_enabled().then(Vec::new);
-    host.dynamic.as_mut().unwrap().lazy_scripts.push(Linked { program, base, script_index, promotion });
+    let state = host.dynamic.as_mut().unwrap();
+    state.lazy_next = base + program.functions() as u32;
+    state.lazy_scripts.push(Linked { program, base, script_index, promotion, dynamic_key: None });
 }
 
 /// Grow geometrically, preserving initial and linked IDs. Old linear-memory
@@ -201,6 +201,13 @@ pub(super) fn register_tier0<T: crate::embedding::Host>(
     memory: wasmtime::Memory, data_start: u32, unit: &LazyScriptUnit, base: u32,
 ) -> Result<()> {
     let Some(tier0) = &unit.tier0 else { return Ok(()) };
+    register_tier0_data(store, runtime, memory, data_start, tier0, base)
+}
+
+pub(super) fn register_tier0_data<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, runtime: wasmtime::Instance,
+    memory: wasmtime::Memory, data_start: u32, tier0: &crate::tier0::linked::Data, base: u32,
+) -> Result<()> {
     let count = base.checked_add(tier0.count).context("tier0 directory overflow")?;
     let old_count = global_i32(store, runtime, "fs_tier0_count")? as u32;
     let mut directory = global_i32(store, runtime, "fs_tier0_directory")? as u32;

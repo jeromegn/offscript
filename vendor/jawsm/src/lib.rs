@@ -1996,7 +1996,9 @@ impl WasmTranslator {
                 ]);
             }
             if !self.strict {
-                let mut code = vec![W::i32_const(0), W::global_set("$fs_eval_configurable")];
+                self.current_function().add_local_exact("$fs_eval_var_environment", WasmType::r#ref("$Scope"));
+                self.current_function().add_local_exact("$fs_eval_lexical_scope", WasmType::r#ref("$Scope"));
+                let mut code = vec![W::local_get("$scope"), W::local_set("$fs_eval_var_environment")];
                 code.extend(match &environment {
                     Some(environment) => caller_scope(&environment.scope),
                     None => vec![W::local_get("$scope")],
@@ -2010,6 +2012,14 @@ impl WasmTranslator {
                     W::call("$fs_predeclare_lexical"),
                 ];
                 self.current_function().add_instructions(unit_declarations);
+            }
+            if !self.strict {
+                // Hoisted functions capture the eval lexical environment,
+                // while their bindings belong to the variable environment.
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::local_set("$fs_eval_lexical_scope"),
+                    W::i32_const(0), W::global_set("$fs_eval_configurable"),
+                ]);
             }
         } else if !lexical_names.is_empty() || !var_names.is_empty() {
             // Validate all names before changing the global environment.
