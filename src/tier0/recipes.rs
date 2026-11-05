@@ -150,6 +150,7 @@ const GLOBALS: &[&str] = &[
     "$fs_tier0_eval_var_scope",
     "$fs_tier0_eval_this",
     "$fs_tier0_eval_new_target",
+    "$global_object",
 ];
 // 0..=21 retain the setup ABI. Eval-specific operations occupy free slots.
 const STORE_GLOBAL: u8 = 22;
