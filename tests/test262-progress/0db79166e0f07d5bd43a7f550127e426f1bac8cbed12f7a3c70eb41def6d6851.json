@@ -1,0 +1,27 @@
+{
+  "id": "0db79166e0f07d5bd43a7f550127e426f1bac8cbed12f7a3c70eb41def6d6851",
+  "label": "native-array-pattern-elision-dstr",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-05T04:44:49.997253+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "87c656bd0378c4a9920023a358c603fafd8688250f6dc8b08d88424ebc0d8ffb",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/native-elision/test262-after-dstr",
+  "binary_sha256": "6abd1410a63d55d5b1ad8ce8a9bfc5068630875608e8499217a5b4f6b7a9b43e",
+  "result_integrity": "sha256",
+  "files": 1451,
+  "variants": 2755,
+  "statuses": {
+    "pass": 2755
+  },
+  "positive": {
+    "pass": 2381
+  },
+  "files_all_variants_pass": 1451
+}

@@ -2907,6 +2907,28 @@ impl WasmTranslator {
         value
     }
 
+    // Emit once per module, only when lowering a native array-pattern hole.
+    // Keep this out of the shared runtime so programs without elisions pay no
+    // code-size cost; linked units can call the existing iterator primitives.
+    fn ensure_pattern_elision_step(&mut self) {
+        if self.module.get_function("$fs_iterator_elision_step").is_some() {
+            return;
+        }
+        let mut function = WatFunction::new("fs_iterator_elision_step");
+        function.add_param("$iterator", &WasmType::Anyref);
+        function.add_param("$next", &WasmType::Anyref);
+        function.set_results(vec![WasmType::Anyref]);
+        // Intrinsic next methods still compute their values. Only the user
+        // result's value getter is skipped; next/result/done validation stays.
+        function.add_instructions(vec![
+            W::local_get("$iterator"), W::local_get("$next"),
+            W::call("$get_iterator_next"), W::call("$is_iterator_done"),
+            W::r#if(vec![W::global_get("$fs_iterator_done_marker"), W::Return], None),
+            W::ref_null_any(),
+        ]);
+        self.module.add_function(function);
+    }
+
     // IteratorStepValue marks an iterator exhausted when next, done, or value
     // throws. Set the flag before invoking guest code and clear it only once
     // an element has been obtained; cleanup must not close a failed step.
@@ -2930,7 +2952,7 @@ impl WasmTranslator {
             W::r#if(vec![
                 W::i32_const(1), W::local_set(done),
                 W::local_get(iterator), W::local_get(next),
-                W::call("$fs_iterator_step"), W::local_set(step),
+                W::call(if read_value { "$fs_iterator_step" } else { "$fs_iterator_elision_step" }), W::local_set(step),
                 W::local_get(step), W::call("$fs_iterator_step_done"), W::I32Eqz,
                 W::r#if(available, None),
                 W::ref_null_any(), W::local_set(step),
@@ -3355,6 +3377,7 @@ impl WasmTranslator {
                 for element in array_pattern.bindings() {
                     match element {
                         boa_ast::pattern::ArrayPatternElement::Elision => {
+                            self.ensure_pattern_elision_step();
                             bindings.extend(Self::pattern_iterator_step(&iterator, &next, &done, &step, &value, false));
                         }
                         boa_ast::pattern::ArrayPatternElement::SingleName {
