@@ -3679,8 +3679,12 @@ impl Runtime {
         self.compile_lazy_for_cache(request, false).map(|compiled| compiled.unit)
     }
 
+    pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<DynamicUnit> {
+        Ok(compile_lazy_unit(self, request, false, Some(ids))?.unit)
+    }
+
     pub(crate) fn compile_lazy_for_cache(&self, request: &crate::lazy::LazyRequest, track: bool) -> std::result::Result<CompiledLazyUnit, DynamicError> {
-        compile_lazy_unit(self, request, track).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
+        compile_lazy_unit(self, request, track, None).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
     }
 }
 
@@ -3767,10 +3771,11 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
-fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool) -> Result<CompiledLazyUnit> {
+fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool, background_ids: Option<&[u32]>) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let program = &request.program;
-    let ids = program.batch(request.batch as usize).context("lazy batch")?;
+    let batch_ids = program.batch(request.batch as usize).context("lazy batch")?;
+    let ids = background_ids.map(crate::lazy::BatchIds::Owned).unwrap_or(batch_ids);
     // Each function's text, wrapped to parse on its own, with the
     // strictness of the code around it.
     let mut interner = Interner::default();
@@ -3826,6 +3831,10 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     drop(parsing);
     let manifest = &runtime.manifest;
     let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
+    if background_ids.is_some() {
+        translator.module.unit_data_base = Some(request.data_start as usize);
+        translator.module.unit_table_base = Some(request.table_length);
+    }
     let lookups = track.then(|| translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
@@ -3966,8 +3975,10 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         }
     }
     let relocations = data_literal_relocations(&module, &data, data_start)?;
+    if background_ids.is_some() { index_data_literal_keys(&module, &mut data, data_start, &names)?; }
     let bases = module.function_tables.keys().map(|name| (name.to_string(), request.table_length)).collect();
-    let link = table_link(&module, &bases)?;
+    let mut link = table_link(&module, &bases)?;
+    for instruction in &module.unit_initializers { write!(link, " {instruction}")?; }
     module.globals.insert(
         "$fs_unit_linked".into(),
         Global { name: "$fs_unit_linked".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },

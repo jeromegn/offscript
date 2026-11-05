@@ -1821,16 +1821,20 @@ pub(crate) fn compact_body_installs(module: &mut WatModule, expected: usize) -> 
     let mut rewritten = 0;
     while read < body.len() {
         let install = match body.get(read..read + 11) {
-            Some([W::I32Const(id), W::LocalGet(scope), W::I32Const(code), W::RefNull(_), W::Call(new),
+            Some([W::I32Const(id), W::LocalGet(scope), code, W::RefNull(_), W::Call(new),
                 W::I32Const(strict), W::Call(with_strict), W::I32Const(_length), W::Call(with_length),
                 W::I32Const(count), W::Call(install)])
                 if scope == "$scope" && new == "$new_function" && with_strict == "$fs_function_with_strict"
                     && with_length == "$fs_function_with_length" && install == "$fs_lazy_install"
-                    && *id >= 0 && *code >= 0 && *count > *id => Some((*id, *code, *strict, *count)),
+                    && *id >= 0 && *count > *id && match code {
+                        W::I32Const(code) => *code >= 0,
+                        W::GlobalGet(name) => name.starts_with("$fs_unit_code_"),
+                        _ => false,
+                    } => Some((*id, code.clone(), *strict, *count)),
             _ => None,
         };
         if let Some((id, code, strict, count)) = install {
-            for instruction in [W::i32_const(id), W::i32_const(code), W::i32_const(strict & crate::call_protocol::PLAIN),
+            for instruction in [W::i32_const(id), code, W::i32_const(strict & crate::call_protocol::PLAIN),
                 W::i32_const(count), W::call("$fs_lazy_install_code")] {
                 body[write] = instruction;
                 write += 1;
@@ -2107,7 +2111,14 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load
                  local.tee $record
                  if
-                   local.get $record call $fs_tier0_cold
+                   local.get $record call $fs_tier0_cold i32.eqz
+                   if
+                     global.get $fs_tier0_background
+                     local.get $record i32.load offset=12 i32.const 0 i32.ne i32.and
+                     if local.get $id call $fs_lazy_compile
+                     else i32.const 0 local.set $record end
+                   end
+                   local.get $record
                    if
                      local.get $record local.get $scope local.get $this local.get $arguments local.get $id local.get $meta
                      return_call $fs_tier0_run

@@ -306,3 +306,7 @@ mod lazy_promotion_tests {
         assert!(state.take_lazy_eager_profile().is_empty());
     }
 }
+
+/// Host-owned background compilation of hot interpreted functions.
+pub use crate::dynamic::{enable_background_tier_up, take_tier_up_requests, install_tier_up, cancel_tier_up,
+    TierUpRequest, TierUpTicket, CompiledTierUp, TierUpTotals, take_tier_up_totals};

@@ -99,6 +99,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "$fs_tier0_count",
         "$fs_tier0_top",
         "$fs_tier0_entries",
+        "$fs_tier0_background",
     ] {
         module.globals.insert(
             name.into(),
