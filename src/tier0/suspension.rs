@@ -223,7 +223,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     resume.add_instruction(W::r#try(vec![W::Identifier(crate::allocator::flat_body(
         "local.get $frame local.get $value call $fs_tier0_step local.set $result"))],
         vec![("$JSException".into(), vec![W::Identifier(crate::allocator::flat_body(
-            "local.set $result local.get $kind i32.const 2 i32.eq
+            "local.set $result local.get $frame call $fs_tier0_dispose local.get $kind i32.const 2 i32.eq
              if local.get $promise i32.const 0 local.get $result call $fs_async_settle ref.null any return end
              local.get $result throw $JSException"))])], None));
     resume.add_instruction(W::Identifier(crate::allocator::flat_body(

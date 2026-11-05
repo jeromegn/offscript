@@ -229,7 +229,7 @@ enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
 struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
 
 #[derive(Clone)]
-enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16) }
+enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16) }
 #[derive(Clone)]
 struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
 
@@ -500,6 +500,12 @@ impl<'a> Emitter<'a, '_> {
                 CleanupKind::Finally(block) => self.block(block)?,
                 CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
                 CleanupKind::AsyncIterator(iterator) => self.async_close(iterator, false)?,
+                CleanupKind::PatternIterator(iterator, done) => {
+                    self.reg_op(Op::Load, done);
+                    let exhausted = self.jump(Op::JumpTrue);
+                    self.reg_op(Op::IteratorClose, iterator);
+                    self.patch(exhausted, self.body.code.len());
+                },
             }
             self.branches.extend(branches);
             self.catch_names.extend(catches);
@@ -731,7 +737,7 @@ impl<'a> Emitter<'a, '_> {
         self.op(Op::IteratorNext);
         let next = self.temp()?; self.reg_op(Op::Store, next);
         let done = self.temp()?; self.op(Op::False); self.reg_op(Op::Store, done);
-        let (slot, on_throw) = self.handler(CleanupKind::Handler)?;
+        let (slot, on_throw) = self.handler(CleanupKind::PatternIterator(iterator, done))?;
         for target in elements {
             let item_mark = self.next;
             let prepared = if let Some(target) = target { Some(self.prepare_target(target)?) } else { None };
@@ -2461,6 +2467,7 @@ mod tests {
                     (include_str!("../tests/js/tier0-suspension.js"), include_str!("../tests/js/tier0-suspension.stdout")),
                     (include_str!("../tests/js/tier0-suspension-control.js"), include_str!("../tests/js/tier0-suspension-control.stdout")),
                     (include_str!("../tests/js/tier0-suspension-async.js"), include_str!("../tests/js/tier0-suspension-async.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-pattern-close.js"), include_str!("../tests/js/tier0-suspension-pattern-close.stdout")),
                 ] {
                     let source = format!("// suspension boundary {nonce}\n{source}");
                     let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
