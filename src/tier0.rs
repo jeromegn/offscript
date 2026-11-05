@@ -2597,7 +2597,11 @@ mod tests {
                     if source.contains("tier0 syntax ok") {
                         assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-syntax.stdout"));
                     }
-                    assert!(store.data().stdout.ends_with(b" ok\n"));
+                    if source.contains("head${x}tail") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-template-sites.stdout"));
+                    } else {
+                        assert!(store.data().stdout.ends_with(b" ok\n"));
+                    }
                 }
             }
         }
