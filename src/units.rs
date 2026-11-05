@@ -4581,9 +4581,9 @@ pub fn prepare_tier0_entry(engine: &wasmtime::Engine, runtime: &Runtime, full: b
 /// Compile an independent script's entry; guarded data-only entries reuse one
 /// immutable Module per runtime and exact Engine, outside source cache keys.
 pub fn script_module(engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> Result<wasmtime::Module> {
-    if let Some(module) = script_record::module(engine, wasm, full)? { return Ok(module); }
-    if full { wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}")) }
-    else { quick_module(engine, wasm) }
+    if !full { return quick_module(engine, wasm); }
+    if let Some(module) = script_record::module(engine, wasm, true)? { return Ok(module); }
+    wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
 /// Compile a waiting script with the Engine's quick compiler. Data-only

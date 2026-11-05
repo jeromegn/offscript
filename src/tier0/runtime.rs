@@ -629,19 +629,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
-    let mut dispatch = format!(
-        "local.get $pc i32.load8_u br_table {} $bad",
-        (0..handlers.len())
-            .map(|i| format!("$op{i}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    for (i, handler) in handlers.iter().enumerate() {
-        dispatch = format!(
-            "block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch",
-            lengths[i]
+        let mut dispatch = format!(
+            "local.get $pc i32.load8_u br_table {} $bad",
+            (0..handlers.len())
+                .map(|i| format!("$op{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
         );
-    }
+        for (i, handler) in handlers.iter().enumerate() {
+            dispatch = format!(
+                "block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch",
+                lengths[i]
+            );
+        }
         dispatch
     } else { String::new() };
     crate::ecmascript::raw(

@@ -679,3 +679,9 @@ linking still binds them once. This changes no emitted Wasm or data; it removes
 one additional full relocation scan on the Bowser API path. Stateful namespace
 binding still scans its relocation records; a separate compact namespace list
 would be a measured wire-format follow-up, not a claimed saving here.
+
+Fixed entry images use the existing private runtime-cache policy (48 files,
+oldest removed after writes, with old executable builds retired), alongside the
+eight-entry process cache. The audit also removes a duplicate record-section
+parse on quick native fallback; an unsupported unit now takes one eligibility
+scan before ordinary native compilation. Neither audit changes guest bytes.
