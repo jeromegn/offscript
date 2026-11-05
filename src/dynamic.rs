@@ -2514,9 +2514,21 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
         Some(ref filtered) => register_hashed_names(caller, runtime, memory, filtered.iter().copied())?,
         None => register_hashed_names(caller, runtime, memory, names)?,
     }
+    if let Some(wasm) = wasm {
+        if let Some(tier0) = crate::tier0::linked::Data::read(wasm).map_err(Failure::Trap)? {
+            let base = caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base();
+            tier0.bind_namespace(wasm, &mut memory.data_mut(&mut *caller)[data_start as usize..data_start as usize + data.len()], base).map_err(Failure::Trap)?;
+        }
+    }
+    let record = wasm.map(crate::units::script_record::read).transpose().map_err(Failure::Trap)?.flatten();
     let imports = runtime_imports_with(caller, runtime, module, |caller, import| {
-        if import.module() != "ferroscript:unit" || import.name() != "fs_unit_lazy_base" { return Ok(None); }
-        let base = caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base();
+        if import.module() != "ferroscript:unit" { return Ok(None); }
+        let base = if matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
+            let record = record.context("script entry record missing")?;
+            if import.name() == "fs_unit_record" { record.root } else { record.threshold }
+        } else if import.name() == "fs_unit_lazy_base" {
+            caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base()
+        } else { return Ok(None); };
         Ok(Some(wasmtime::Global::new(&mut *caller,
             wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const),
             wasmtime::Val::I32(base as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into()))
@@ -2524,6 +2536,10 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports));
     recycle_runtime_imports(caller, runtime, imports);
     let instance = instance.map_err(convert)?;
+    if record.is_some() {
+        instance.get_typed_func::<(), ()>(&mut *caller, "ferroscript.dynamic.link").map_err(convert)?
+            .call(&mut *caller, ()).map_err(convert)?;
+    }
     let entry = instance
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
@@ -2772,6 +2788,12 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, Ok)).transpose()?;
     let mut imports = Vec::new();
     for import in module.imports() {
+        if import.module() == "ferroscript:unit" && matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
+            let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
+            let value = if import.name() == "fs_unit_record" { record.root } else { record.threshold };
+            imports.push(wasmtime::Global::new(&mut *store, wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const), wasmtime::Val::I32(value as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into());
+            continue;
+        }
         if import.module() == "ferroscript:unit" && import.name() == "fs_unit_lazy_base" {
             let base = lazy.context("lazy namespace missing")?.1;
             imports.push(wasmtime::Global::new(&mut *store, wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const), wasmtime::Val::I32(base as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into());
@@ -2891,7 +2913,10 @@ fn link_independent_script<T:crate::embedding::Host>(
     let imports=runtime_imports_with(store,runtime,module, |store,import| {
         if import.module()=="ferroscript:unit" {
             let name=import.name();
-            let value=if name=="fs_unit_lazy_base" {lazy.context("lazy namespace missing")?.1}
+            let value=if name=="fs_unit_record" || name=="fs_unit_policy_threshold" {
+                let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
+                if name=="fs_unit_record" { address(record.root)? } else { record.threshold }
+            } else if name=="fs_unit_lazy_base" {lazy.context("lazy namespace missing")?.1}
             else if name=="fs_unit_table_base" {table_length}
             else if name=="fs_unit_key_table" {data_end}
             else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}
@@ -2918,7 +2943,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     if let Some((lazy, base)) = lazy {
         lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
         if let Some(tier0) = &lazy.tier0 {
-            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, address)?;
+            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, base, address)?;
         }
     }
     set_arena(store,runtime,table_end,end)?;

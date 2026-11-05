@@ -14,6 +14,10 @@ pub(crate) fn raw(
     if let Some(ty) = result {
         function.add_result(ty);
     }
+    if !tarnik_ast::keep_body(name) {
+        module.add_function(function);
+        return;
+    }
     for (name, ty) in locals {
         function.add_local_exact(*name, ty.clone());
     }

@@ -118,6 +118,12 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
 }
 
 impl LazyScriptUnit {
+    /// Whether this unit executes through fixed shared entry code; its source
+    /// preparation/link data remains in this record, outside the native key.
+    pub fn uses_shared_entry(&self) -> Result<bool> {
+        Ok(crate::units::script_record::read(&self.unit.wasm)?.is_some())
+    }
+
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
         let unit = self.unit.link_metadata()?;
         let descriptors = crate::lazy::encode(&self.program);
@@ -140,6 +146,7 @@ impl LazyScriptUnit {
         ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
         let unit = ScriptUnit::restore(wasm, unit)?;
         validate_sites(&unit, &program, &sites)?;
+        crate::units::script_record::validate(&unit.wasm, &unit.data, unit.data_start)?;
         let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
         if let Some(data) = &tier0 { data.validate(&unit.wasm, &unit.data, program.functions())?; }
         ensure!(!program.tiered || program.functions() == 0 || tier0.is_some(), "tiered script cache lacks bytecode placement; recompile the source");
@@ -159,6 +166,7 @@ pub fn link_lazy_script_unit<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, unit: &LazyScriptUnit, module: &wasmtime::Module,
 ) -> Result<wasmtime::Func> {
     validate_sites(&unit.unit, &unit.program, &unit.sites)?;
+    crate::units::script_record::validate(&unit.unit.wasm, &unit.unit.data, unit.unit.data_start)?;
     if let Some(data) = &unit.tier0 { data.validate(&unit.unit.wasm, &unit.unit.data, unit.program.functions())?; }
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     ensure!(state.variant == unit.variant && crate::units::option_bits(state.options) == crate::units::option_bits(unit.options), "lazy script compiler configuration mismatch");
@@ -173,6 +181,9 @@ pub(super) fn patch_sites<T: crate::embedding::Host>(
     data_start: u32, unit: &LazyScriptUnit, base: u32,
 ) -> Result<()> {
     let data = memory.data_mut(store);
+    if let Some(tier0) = &unit.tier0 {
+        tier0.bind_namespace(&unit.unit.wasm, &mut data[data_start as usize..data_start as usize + unit.unit.data.len()], base)?;
+    }
     for &at in &unit.sites {
         let original = u32::from_le_bytes(unit.unit.data[at as usize..at as usize + 4].try_into()?);
         let address = data_start as usize + at as usize;

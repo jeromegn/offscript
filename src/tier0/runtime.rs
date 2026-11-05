@@ -628,6 +628,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         5, 5, 5, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
+    let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
     let mut dispatch = format!(
         "local.get $pc i32.load8_u br_table {} $bad",
         (0..handlers.len())
@@ -641,6 +642,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             lengths[i]
         );
     }
+        dispatch
+    } else { String::new() };
     crate::ecmascript::raw(
         module,
         "fs_tier0_loop",
@@ -676,36 +679,39 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ],
         "",
     );
-    let caught = crate::allocator::flat_body(&format!(
-        "local.set $acc local.get $handler i32.eqz if local.get $acc throw $JSException end
-         local.get $handler_slot i32.const 2 i32.add table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $restore_scope
-         block $unwound loop $unwind
-           local.get $scope local.get $restore_scope ref.eq br_if $unwound
-           local.get $scope call $fs_tier0_leave_scope local.set $scope br $unwind
-         end end ref.null $Scope local.set $restore_scope ref.null $JSArgs local.set $args
-         ref.null $Function local.set $super_constructor
-         ref.null any local.set $super_receiver ref.null any local.set $super_result
-         local.get $handler_slot i32.const 3 i32.add ref.null any
-         local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
-         local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
-         local.get $handler local.set $pc br $dispatch"));
-    module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.load offset=20 i32.const 5120 i32.and i32.eqz local.set $initialized
-         local.get $record i32.load offset=20 i32.const 4096 i32.and if
-           local.get $this ref.cast (ref $JSArgs) local.set $cell
-           local.get $cell i32.const 0 array.get $JSArgs local.set $this
-         end
-         local.get $resume_value local.set $acc
-         local.get $frame ref.is_null i32.eqz if
-           local.get $frame struct.get $fs_tier0_frame $handler local.set $handler
-           local.get $frame struct.get $fs_tier0_frame $handler_slot local.get $base i32.add local.set $handler_slot
-         end")));
-    module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
-        W::r#loop("$dispatch", vec![W::r#try(
-            vec![W::Identifier(crate::allocator::flat_body(&dispatch))],
-            vec![("$JSException".into(), vec![W::Identifier(caught)])], None)]),
-    ]));
-    module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier("unreachable\n".into()));
+    if tarnik_ast::keep_body("fs_tier0_loop") {
+        let caught = crate::allocator::flat_body(&format!(
+            "local.set $acc local.get $handler i32.eqz if local.get $acc throw $JSException end
+             local.get $handler_slot i32.const 2 i32.add table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $restore_scope
+             block $unwound loop $unwind
+               local.get $scope local.get $restore_scope ref.eq br_if $unwound
+               local.get $scope call $fs_tier0_leave_scope local.set $scope br $unwind
+             end end ref.null $Scope local.set $restore_scope ref.null $JSArgs local.set $args
+             ref.null $Function local.set $super_constructor
+             ref.null any local.set $super_receiver ref.null any local.set $super_result
+             local.get $handler_slot i32.const 3 i32.add ref.null any
+             local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
+             local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
+             local.get $handler local.set $pc br $dispatch"));
+        module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier(crate::allocator::flat_body(
+            "local.get $record i32.load offset=20 i32.const 5120 i32.and i32.eqz local.set $initialized
+             local.get $record i32.load offset=20 i32.const 4096 i32.and if
+               local.get $this ref.cast (ref $JSArgs) local.set $cell
+               local.get $cell i32.const 0 array.get $JSArgs local.set $this
+             end
+             local.get $resume_value local.set $acc
+             local.get $frame ref.is_null i32.eqz if
+               local.get $frame struct.get $fs_tier0_frame $handler local.set $handler
+               local.get $frame struct.get $fs_tier0_frame $handler_slot local.get $base i32.add local.set $handler_slot
+             end")));
+        module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
+            W::r#loop("$dispatch", vec![W::r#try(
+                vec![W::Identifier(crate::allocator::flat_body(&dispatch))],
+                vec![("$JSException".into(), vec![W::Identifier(caught)])], None)]),
+        ]));
+        module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier("unreachable\n".into()));
+
+    }
 
     crate::ecmascript::raw(module, "fs_tier0_release",
         &[("$scope", T::r#ref("$Scope")), ("$record", T::I32)], None,

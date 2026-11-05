@@ -138,8 +138,7 @@ pub trait Host: 'static {
     /// A host may isolate native code generation in a killable, bounded
     /// process. The returned module must belong to the supplied engine.
     fn compile_native(&mut self, engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> anyhow::Result<wasmtime::Module> {
-        if full { wasmtime::Module::new(engine, wasm).map_err(|e|anyhow::anyhow!("{e:#}")) }
-        else { crate::units::quick_module(engine, wasm) }
+        crate::units::script_module(engine, wasm, full)
     }
 
 }

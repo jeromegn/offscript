@@ -612,3 +612,63 @@ Post-merge independent totals, **M instructions / milliseconds**, alongside newl
 The final initial-unit census is 12 functions, 13,402 Full / 16,286 Quick native body bytes, 3,158 Wasm code-body bytes and 24,576 native text bytes in either configuration. The final actual release CLI cross-check is 6.561 G instructions / 1.613 s, with expected stdout in every sample.
 
 The final measurements retain the same remaining native helper groups and unfinished loader/lowering work listed above. Default-off identity still permits skipping the release perf gate; the explicit tiered Zoo gate passes. `scripts/agents.py check --path .` and `git diff --check` pass at handoff. No push is performed.
+
+## Third session: guarded islands and script-record loader (working notes)
+
+Start: fast-forward `99fd2619` to integration `2e676e61`. The current lazy-parse
+branch was inspected through `f42d6be6`/`b89642c4`: it owns interned selection
+plans, canonical symbols, simple parameters/declarations, free-reference
+summaries and stable child identities. Native fragments still use AST selection,
+with the oxc Body as the sole owner of interpreter Scope layouts. This lane
+reuses those facts and must not create another scope/source catalog. Its setup
+IR still needs native-island capture edges until that plan covers the fragments;
+removing binding analysis ahead of that proof would change native promotion.
+
+The in-progress encoder adds guarded JSArgs array creation/stores, signed i31
+extraction, slice intrinsic calls and tagged-template setup. Template i64 source
+identities are transported as two exact i32 words, with a distinct namespace
+relocation kind. Both stateful and independent linking bind the namespace before
+execution. Runtime helpers reconstruct the original 64-bit identity. Evaluated
+sites share the existing template registry across later native promotion.
+
+The script-record path requires a recognized recipe-only root and no remaining
+source native function, code-table entry or unit initializer. Unknown shapes and
+direct eval roots retain their general native entry. The common runtime entry
+owns completion in the recipe register window, including recursive execution;
+it preserves the existing strictness and JS-exception boundary. A tiny portable
+entry imports only the root record and policy plus fixed runtime helpers. Their
+values live in a custom link section, separate from its code prefix. Existing
+link metadata transports data/names/creator fixups, descriptors, source pins and
+namespace placement; cached unit data stays immutable.
+
+`units::script_module(engine, wasm, full)` shares the immutable entry Module;
+`quick_module` and the default embedding Host use it automatically. A process
+LRU holds at most eight exact Engine/code/mode entries, with no source or Store
+roots. The private disk key starts `runtime-tier0-entry` and binds compiler build,
+code, engine compatibility and full/quick mode. `prepare_tier0_entry` optionally
+prepares that fixed code alongside the shared runtime/engines, without parsing
+source or creating/prewarming a compiler worker. The preparation probe uses
+this bootstrap and leaves the source worker cold in both measurements.
+
+Scratch and frozen baseline binaries are in `target/no-native3/`. Measurements,
+conformance, the WAT/binary equality corpus, and allocation/retention review are
+pending; none of these working notes is a gate receipt or a parity claim.
+
+The common template is also cached once in the compiler Runtime view; source
+units copy only its small immutable code prefix before appending their link
+record. Eligible units skip constructing the old native link/run carriers that
+would be discarded. The unchanged general fallback remains the capture-analysis
+boundary. Tests explicitly require distinct sources to reuse the same native
+image, repeated execution to return a completion and restore strictness, and
+repeated throws to release every register window and preserve the JS exception.
+
+Fresh-thread diagnostic, test262-profile Rust compiler build, three acknowledged
+counter windows on CPU 10: baseline reconstruction **45.039M / 9.099 ms →
+34.145M / 6.218 ms**; installation **16.497M / 2.226 ms → 5.696M / 0.803 ms**.
+The 11.24M-instruction generated signature/interface stage is unchanged.
+`ecmascript::raw` now honors the existing body filter during baseline installation;
+the recipe dispatcher skips its discarded handlers, and the main dispatcher
+skips its nested dispatch-string construction while retaining the complete
+helper interface and order. The full-vs-filtered baseline proof passes Script
+shipping/unoptimized and Test262; Browser was added to the final proof. These
+are compiler reconstruction costs, not native runtime or resident-memory wins.

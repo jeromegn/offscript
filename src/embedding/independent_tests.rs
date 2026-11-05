@@ -401,3 +401,52 @@ fn script_metadata_bulk_decode_capacity_and_legacy_wire() {
     assert_eq!(restored.data.capacity(), restored.data.len());
     eprintln!("script metadata capacity: bytes={} legacy={} bulk={}", unit.data.len(), legacy.capacity(), restored.data.capacity());
 }
+
+#[test]
+fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
+    use super::*;
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for independent in [false, true] {
+            let initial = testing::units(Variant::Script, options, &["var recordRuns = 0;"]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &initial, true);
+            assert_eq!(result.unwrap(), 0);
+            let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
+            let mut shared_image = None;
+            for source in ["recordRuns += 1; recordRuns;", "'use strict'; recordRuns += 2; recordRuns;"] {
+                let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy) }
+                    else { snapshot_lazy_script_unit(&mut store, source, 0, &lazy) }.unwrap();
+                let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+                assert!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(), "script uses the common entry");
+                let first = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+                let second = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+                assert_eq!(first.image_range(), second.image_range(), "immutable native Module reused");
+                if let Some(image) = &shared_image { assert_eq!(&first.image_range(), image, "unrelated source shares entry code"); }
+                shared_image = Some(first.image_range());
+                let unit = LazyScriptUnit::restore(unit.unit.wasm.clone(), &unit.link_metadata().unwrap(), source).unwrap();
+                let entry = link_lazy_script_unit(&mut store, &unit, &first).unwrap();
+                let strict = runtime.get_global(&mut store, "global/global_strict_mode").unwrap();
+                let before = strict.get(&mut store).i32();
+                for _ in 0..2 {
+                    let mut result = [wasmtime::Val::AnyRef(None)];
+                    entry.call(&mut store, &[], &mut result).unwrap();
+                    assert!(matches!(result[0], wasmtime::Val::AnyRef(Some(_))), "script completion returned");
+                    assert_eq!(strict.get(&mut store).i32(), before, "caller strictness restored");
+                    assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+                }
+            }
+            let source = "function dataRecordThrow() { throw 17; } dataRecordThrow();";
+            let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, 1, &lazy) }
+                else { snapshot_lazy_script_unit(&mut store, source, 1, &lazy) }.unwrap();
+            let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+            assert_eq!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(), options.optimize_function_tables,
+                "the unindexed Function ABI retains its native stub fallback");
+            let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+            let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            for _ in 0..2 {
+                assert!(entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).is_err());
+                assert!(store.take_pending_exception().is_some(), "JS exception survives shared entry");
+                assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0), "throw releases the recipe window");
+            }
+        }
+    }
+}

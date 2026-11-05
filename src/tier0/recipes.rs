@@ -103,6 +103,13 @@ const CALLS: &[&str] = &[
     "$arguments_declared",
     "$fs_define_private_field",
     "$fs_brand_private_element",
+    "$fs_global_resolve_binding",
+    "$fs_get_binding_reference",
+    "$fs_intrinsic_slice_1",
+    "$fs_template_set",
+    "$fs_template_finish",
+    "$fs_tier0_recipe_template_get",
+    "$fs_tier0_recipe_template_put",
 ];
 const TYPES: &[&str] = &[
     "$Scope",
@@ -144,7 +151,7 @@ const FIELD_GET: u8 = GLOBAL + GLOBALS.len() as u8;
 const FIELD_SET: u8 = FIELD_GET + FIELDS.len() as u8;
 
 fn cached_global(name: &str) -> bool {
-    ["$fs_regexp_site_", "$fs_new_site_"].iter().any(|prefix| name.starts_with(prefix))
+    ["$fs_regexp_site_", "$fs_new_site_", "$fs_template_site_"].iter().any(|prefix| name.starts_with(prefix))
 }
 
 fn supported(ty: &T) -> bool {
@@ -187,12 +194,16 @@ fn signatures(module: &WatModule) -> Vec<Option<(Vec<T>, Vec<T>)>> {
         .collect()
 }
 
+type Calls = HashMap<&'static str, u8, foldhash::fast::RandomState>;
+
 struct Program<'a> {
     code: Vec<u8>,
     relocations: Vec<usize>,
+    namespaces: Vec<usize>,
     names: Vec<(u32, bool)>,
     locals: HashMap<&'a str, u32>,
     signatures: &'a [Option<(Vec<T>, Vec<T>)>],
+    calls: &'a Calls,
     constants: Vec<(usize, String)>,
     literals: Vec<(usize, i32, i32, bool)>,
     numbers: Vec<(usize, u64)>,
@@ -276,6 +287,16 @@ impl Program<'_> {
                         super::creators::relocation_kind(body, index) == 2,
                     ));
                 }
+                W::GlobalGet(name) if name == "$fs_tier0_template_namespace" => {
+                    let global = self.module.globals.get(name.as_str())?;
+                    if global.mutable || global.ty != T::I32 || global.init != [W::I32Const(0)] { return None; }
+                    let at = self.op(1, 0, 0, 1)?;
+                    self.namespaces.push(at + 1);
+                }
+                W::I64Const(value) => {
+                    self.op(1, *value as u32, 0, 1)?;
+                    self.op(1, (*value as u64 >> 32) as u32, 0, 1)?;
+                }
                 W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
                     let at = self.op(12, 0, 0, 1)?;
                     self.constants.push((at + 1, name.to_string()));
@@ -338,6 +359,9 @@ impl Program<'_> {
                     self.op(if get { FIELD_GET } else { FIELD_SET } + index as u8, 0, if get { 1 } else { 2 }, usize::from(get))?;
                 }
                 W::ArraySet(ty) if ty == "$AnyrefArray" => { self.op(18, 0, 3, 0)?; }
+                W::ArrayNew(ty) if ty == "$JSArgs" => { self.op(22, 0, 2, 1)?; }
+                W::ArraySet(ty) if ty == "$JSArgs" => { self.op(23, 0, 3, 0)?; }
+                W::I31GetS => { self.op(24, 0, 1, 1)?; }
                 // The register representation already boxes f64 operands.
                 W::StructNew(ty) if ty == "$Number" => { self.depth.checked_sub(1)?; }
                 W::RefCast(T::Ref(name, nullable)) => {
@@ -375,24 +399,22 @@ impl Program<'_> {
                     )?;
                 }
                 W::RefFunc(name) => {
-                    self.signatures[CALLS
-                        .iter()
-                        .position(|&name| name == "$fs_tier0_recipe_function")?]
-                    .as_ref()?;
+                    self.signatures[*self.calls.get("$fs_tier0_recipe_function")? as usize].as_ref()?;
                     let at = self.op(1, 0, 0, 1)?;
                     self.code_fixups
                         .push((at + 1, name.trim_start_matches('$').to_owned()));
                 }
                 W::Call(name) if name == "$arguments_declared" => {}
                 W::Call(original) => {
-                    let name = if original == "$new_function" {
-                        "$fs_tier0_recipe_function"
-                    } else {
-                        original.as_str()
+                    let name = match original.as_str() {
+                        "$new_function" => "$fs_tier0_recipe_function",
+                        "$fs_tier0_template_get" => "$fs_tier0_recipe_template_get",
+                        "$fs_tier0_template_put" => "$fs_tier0_recipe_template_put",
+                        other => other,
                     };
-                    let call = CALLS.iter().position(|candidate| *candidate == name)?;
-                    let (params, results) = self.signatures[call].as_ref()?;
-                    self.op(CALL + call as u8, 0, params.len(), results.len())?;
+                    let call = *self.calls.get(name)?;
+                    let (params, results) = self.signatures[call as usize].as_ref()?;
+                    self.op(CALL + call, 0, params.len(), results.len())?;
                 }
                 W::If { then, r#else } => {
                     let jump = self.op(7, 0, 1, 0)?;
@@ -508,6 +530,7 @@ pub(super) fn lower(
     creators: &[jawsm::lazy::Tier0Creator],
 ) -> Result<HashSet<String>> {
     let signatures = signatures(module);
+    let calls: Calls = CALLS.iter().enumerate().map(|(index, &name)| (name, index as u8)).collect();
     if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
         use std::io::Write;
         let mut output = std::fs::File::create(path)?;
@@ -614,9 +637,11 @@ pub(super) fn lower(
         let mut program = Program {
             code: vec![0; 8],
             relocations: Vec::new(),
+            namespaces: Vec::new(),
             names: Vec::new(),
             locals,
             signatures: &signatures,
+            calls: &calls,
             constants: Vec::new(),
             literals: Vec::new(),
             numbers: Vec::new(),
@@ -653,6 +678,7 @@ pub(super) fn lower(
         let Program {
             mut code,
             mut relocations,
+            namespaces,
             names,
             constants: fixups,
             literals,
@@ -754,6 +780,7 @@ pub(super) fn lower(
                 .unit_data_relocations
                 .extend(relocations.into_iter().map(|offset| (at + offset, 0)));
         }
+        module.unit_data_relocations.extend(namespaces.into_iter().map(|offset| (at + offset, 2)));
         if module.unit_lazy_sites.is_some() {
             module.unit_name_uses.extend(names);
         }
@@ -988,6 +1015,70 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         &[],
         "local.get $value ref.test (ref i31) if (result i32) local.get $value ref.cast (ref i31) i31.get_s else local.get $value ref.cast (ref $Number) struct.get $Number $value i32.trunc_f64_s end",
     );
+    crate::ecmascript::raw(module, "fs_tier0_recipe_template_get",
+        &[("$base", T::I32), ("$low", T::I32), ("$high", T::I32)], Some(T::Anyref), &[],
+        "local.get $base local.get $low i64.extend_i32_u local.get $high i64.extend_i32_u i64.const 32 i64.shl i64.or call $fs_tier0_template_get");
+    crate::ecmascript::raw(module, "fs_tier0_recipe_template_put",
+        &[("$base", T::I32), ("$low", T::I32), ("$high", T::I32), ("$value", T::Anyref)], None, &[],
+        "local.get $base local.get $low i64.extend_i32_u local.get $high i64.extend_i32_u i64.const 32 i64.shl i64.or local.get $value call $fs_tier0_template_put");
+    install_loop(module);
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_recipe",
+        &[
+            ("$scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$meta", T::Anyref),
+            ("$record", T::I32),
+        ],
+        Some(T::Anyref),
+        &[("$base", T::I32), ("$size", T::I32), ("$result", T::Anyref)],
+        "",
+    );
+    let function = module.get_function_mut("fs_tier0_recipe").unwrap();
+    function.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $record i32.load offset=4 local.tee $size call $fs_tier0_push local.set $base local.get $base local.get $scope table.set $fs_tier0_registers local.get $base i32.const 1 i32.add local.get $this table.set $fs_tier0_registers local.get $base i32.const 2 i32.add local.get $arguments table.set $fs_tier0_registers local.get $base i32.const 3 i32.add local.get $meta table.set $fs_tier0_registers")));
+    let cleanup = |exception: &str| {
+        vec![W::Identifier(crate::allocator::flat_body(&format!(
+            "local.set $result local.get $base local.get $size call $fs_tier0_pop local.get $result throw {exception}"
+        )))]
+    };
+    function.add_instruction(W::r#try(
+        vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $record local.get $base call $fs_tier0_recipe_loop local.set $result",
+        ))],
+        vec![
+            ("$JSException".into(), cleanup("$JSException")),
+            ("$GeneratorReturn".into(), cleanup("$GeneratorReturn")),
+        ],
+        None,
+    ));
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $base local.get $size call $fs_tier0_pop local.get $result",
+    )));
+    // The recipe's private register window owns completion across reentry.
+    crate::ecmascript::raw(module, "fs_tier0_script_record", &[("$record", T::I32)], Some(T::Anyref),
+        &[("$strict", T::I32), ("$result", T::Anyref)], "");
+    let entry = module.get_function_mut("fs_tier0_script_record").unwrap();
+    entry.add_instruction(W::Identifier(crate::allocator::flat_body("global.get $global_strict_mode local.set $strict")));
+    entry.add_instruction(W::r#try(
+        vec![W::Identifier(crate::allocator::flat_body("global.get $global_scope ref.cast (ref $Scope) global.get $global_this global.get $fs_empty_js_args ref.null any local.get $record call $fs_tier0_recipe local.set $result"))],
+        vec![("$JSException".into(), vec![W::Identifier(crate::allocator::flat_body("local.set $result i32.const 0 global.set $fs_eval_configurable local.get $result throw $JSException"))])], None));
+    entry.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $strict global.set $global_strict_mode i32.const 0 global.set $fs_eval_configurable local.get $result")));
+    Ok(())
+}
+
+fn install_loop(module: &mut WatModule) {
+    if !tarnik_ast::keep_body("fs_tier0_recipe_loop") {
+    crate::ecmascript::raw(
+        module,
+        "fs_tier0_recipe_loop",
+        &[("$record", T::I32), ("$base", T::I32)],
+        Some(T::Anyref),
+        &[], "",
+    );
+        return;
+    }
     let signatures = signatures(module);
     let load = |slot: &str| format!("{slot} table.get $fs_tier0_registers");
     let pop = "local.get $sp i32.const 1 i32.sub local.tee $sp table.get $fs_tier0_registers";
@@ -1041,6 +1132,9 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         else local.get $index i32.const 1 i32.sub table.get $fs_tier0_constants local.set $value end {push}"));
     handlers.push(format!("global.get $fs_global_lexical_filter i64.const 0 i64.ne call $fs_tier0_recipe_box local.set $value {push}"));
     handlers.push(format!("{pop} call $fs_tier0_recipe_int global.set $global_strict_mode"));
+    handlers.push(format!("{pop} call $fs_tier0_recipe_int local.set $index {top} {top} table.get $fs_tier0_registers local.get $index array.new $JSArgs table.set $fs_tier0_registers"));
+    handlers.push(format!("local.get $sp i32.const 3 i32.sub local.tee $sp table.get $fs_tier0_registers ref.cast (ref $JSArgs) local.get $sp i32.const 1 i32.add table.get $fs_tier0_registers call $fs_tier0_recipe_int local.get $sp i32.const 2 i32.add table.get $fs_tier0_registers array.set $JSArgs"));
+    handlers.push(format!("{top} {top} table.get $fs_tier0_registers ref.cast (ref i31) i31.get_s call $fs_tier0_recipe_box table.set $fs_tier0_registers"));
     handlers.resize(CALL as usize, "unreachable".into());
     for (name, signature) in CALLS.iter().zip(signatures) {
         let Some((params, results)) = signature else {
@@ -1122,39 +1216,4 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             "local.get $record i32.const 8 i32.add local.set $pc local.get $base local.get $record i32.load i32.add local.set $sp block $bad loop $dispatch {dispatch} end end unreachable"
         ),
     );
-    crate::ecmascript::raw(
-        module,
-        "fs_tier0_recipe",
-        &[
-            ("$scope", T::r#ref("$Scope")),
-            ("$this", T::Anyref),
-            ("$arguments", T::r#ref("$JSArgs")),
-            ("$meta", T::Anyref),
-            ("$record", T::I32),
-        ],
-        Some(T::Anyref),
-        &[("$base", T::I32), ("$size", T::I32), ("$result", T::Anyref)],
-        "",
-    );
-    let function = module.get_function_mut("fs_tier0_recipe").unwrap();
-    function.add_instruction(W::Identifier(crate::allocator::flat_body("local.get $record i32.load offset=4 local.tee $size call $fs_tier0_push local.set $base local.get $base local.get $scope table.set $fs_tier0_registers local.get $base i32.const 1 i32.add local.get $this table.set $fs_tier0_registers local.get $base i32.const 2 i32.add local.get $arguments table.set $fs_tier0_registers local.get $base i32.const 3 i32.add local.get $meta table.set $fs_tier0_registers")));
-    let cleanup = |exception: &str| {
-        vec![W::Identifier(crate::allocator::flat_body(&format!(
-            "local.set $result local.get $base local.get $size call $fs_tier0_pop local.get $result throw {exception}"
-        )))]
-    };
-    function.add_instruction(W::r#try(
-        vec![W::Identifier(crate::allocator::flat_body(
-            "local.get $record local.get $base call $fs_tier0_recipe_loop local.set $result",
-        ))],
-        vec![
-            ("$JSException".into(), cleanup("$JSException")),
-            ("$GeneratorReturn".into(), cleanup("$GeneratorReturn")),
-        ],
-        None,
-    ));
-    function.add_instruction(W::Identifier(crate::allocator::flat_body(
-        "local.get $base local.get $size call $fs_tier0_pop local.get $result",
-    )));
-    Ok(())
 }
