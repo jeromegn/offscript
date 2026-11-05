@@ -1,6 +1,6 @@
 # Background tier-up embedding API
 
-Work in progress on `agent/tier0-bg-tierup`; tiering and background compilation
+Checkpoint complete on `agent/tier0-bg-tierup`; tiering and background compilation
 remain opt-in. The CLI keeps synchronous lazy/tier-up compilation. Independent
 script units belong to `agent/tier0-units` and are outside this lane.
 
@@ -84,10 +84,9 @@ drain. Cancelled bytecode headers stay at infinity; no extra GC roots are kept.
 request enqueue, snapshot and install page-thread times. It does not retain
 source or detailed per-request histories.
 
-Validation, timings, memory/code-size checks and checkpoint status will be added
-below after the threaded harness and lane gates finish.
+The final checkpoint receipt, timing limits and remaining costs are recorded below.
 
-## Measurement checkpoint in progress
+## Measurements and initial performance diagnosis
 
 The integration baseline `df7abc8a` and `test262/trunk` were merged before the
 checkpoint runs. The direct worker harness passes in shipping and unoptimized
@@ -131,7 +130,7 @@ facts for scalar/funcref loads, allowing imported site addresses to be reused
 across helpers and loops. Mutable globals retain their previous flags; import
 matching requires equal mutability. The threaded harness and infinity corpus
 (690 cases, 4,808,240 entries, zero compilations) already pass this follow-up.
-The final threshold-2 corpus and release Zoo probe remain running at this point.
+The completed threshold-2 corpus and release Zoo follow-up are recorded below.
 
 Before that backend follow-up, source-cold load instruction medians are
 **14.816 G Full embedding / 13.578 G quick embedding / 14.860 G actual CLI**,
@@ -153,3 +152,88 @@ Reproduction and raw work are `bench/tier0/background.py`, the optional
 `target/bg-tierup/`. Background timing data is under
 `target/bg-tierup/perf-final/background/results.json`; the pre-follow-up async
 and synchronous Zoo comparisons are `perf-final/steady-{background,sync}.json`.
+
+
+## Final checkpoint receipt
+
+Production source `820295c5`, with the final harness/layout assertions through
+`cb834e28`, passes the checkpoint. Integration `df7abc8a` is an ancestor and
+`test262/trunk` was already up to date. Nothing is pushed and no Bowser source
+is changed. The full off/0/infinity/2 matrix remains the separate final integration
+requirement; this checkpoint does not promote tiering to the default.
+
+The immutable-load follow-up passes both full linked JS corpus configurations:
+**690/690 at infinity and 690/690 at 2**, with the same 4,808,240 / 6,775 entries
+and zero / 3,197 compilations. Register windows are empty after every case.
+Both threaded Rust test functions pass, exercising shipping and unoptimized
+modes; the standalone fixture also passes both ordinary whole-module variants.
+The selected Test262 passing set remains identical as above; those frozen CLI
+reports test `e0147b5d`, before the native scalar-flag optimization. The backend
+follow-up is additionally covered by the full corpus and threaded harness.
+Shipping records were created only with `scripts/test262-progress.py record`.
+
+| Final async Zoo, setup-subtracted median of three | Instructions vs eager |
+| --- | ---: |
+| RayTrace | +0.578% |
+| Richards | **+4.754%** |
+| Navier-Stokes | +0.116% |
+| DeltaBlue | +2.693% |
+| Splay | -32.299% |
+| Crypto | -0.250% |
+
+Every timed window has **zero interpreter entries and zero compilations**.
+The fixed **5% instruction gate passes**. These are linked-unit steady workloads,
+not a browser navigation score or an attribution of all batching gains to one
+optimizer change. Richards' repeatable +5.157% precursor is retained in the receipt;
+readonly/movable scalar loads remove its regression without changing the budget.
+
+Final source-cold, shared-runtime/engines-cached instruction medians are
+**14,815,713,444 Full / 13,572,448,543 quick**, versus integration
+14,816,771,284 / 13,574,038,004: **-0.0071% / -0.0117%**. Load markers match in
+all six processes. Final wall medians are 2.428 / 2.215 s on the loaded host;
+they do not establish a new two-second result. Repeats retain nearly identical
+instructions while wall time varies. The earlier actual CLI control is 14.860 G.
+Default-off minimal and six Zoo portable outputs remain byte-identical, so the
+user's ordinary release-perf waiver applies.
+
+**Concrete memory/code accounting (64-bit host).** `Queue` and `Option<Queue>`
+are 88 bytes, a pending namespace 56, worker request 112, ticket 16, and completed
+result 168, before their owned buffers. `embedding::State` stays 160 bytes. The
+linked dynamic State is 704 bytes in the test build, including 16 test-only
+counter bytes; its queue option contributes 88 bytes even when disabled. The
+new guest i32 mode global consumes one 16-byte VMGlobalDefinition slot. Pending
+vectors are bounded by 256 requested batches; alias IDs are bounded by the
+program's function count. Snapshot-only header sets/ID vectors die after draining.
+Program/name ownership is shared, and completed request pins are removed.
+
+The fixed shared runtime is **1,486,581 Wasm bytes** (+101), including 880,577
+code bytes (+44); native bodies are **7,106,869 bytes** (+3,969), native text
+**8,388,608** (+4,096), serialized image **12,022,680** (+4,136), with 3,995
+functions. Runtime and hot-unit data/native images are overlapping representations,
+not additive RSS. Function and suspended-frame layouts are unchanged. A new native
+unit still grows linear capacity by at least 64 KiB and keeps code/data for the
+Store lifetime; batching amortizes that capacity. Canonical-name snapshot traffic
+and the existing compiler/name caches remain costs, not claimed RSS savings.
+
+Bowser's first calls are `enable_background_tier_up(&mut store, 64)` after
+`enable_dynamic`, then `take_tier_up_requests` between turns. Send each request
+and an Engine clone to a bounded worker; call `request.compile(&engine, native)`
+there. On the page thread call `install_tier_up` for success or `cancel_tier_up`
+with the saved ticket after an error/cancellation. Dropping a queued request alone
+does not cancel Store bookkeeping. Use nonblocking bounded job/result channels;
+if a job is rejected, cancel its ticket. Drop the page Store on teardown without
+joining workers; discard late results. `examples/tier0_background.rs` and the
+library harness demonstrate this protocol, including actual threads.
+
+The remaining priorities are the first canonical-name snapshot (2.105 ms in the
+base probe), copying name snapshots when names grow during in-flight work, and
+native/data retention for the Store lifetime. These are measured or explicit
+lifetime costs. Per-script unit/cache invalidation remains the independent lane's
+scope. No OSR, forced Rust-thread cancellation, or broader cache architecture is
+introduced here.
+
+The [machine-readable receipt](benchmarks/tier0-background-tierup-2026-11-05.json)
+retains raw repeats, the rejected performance precursor, layouts, runtime footprint,
+exact passing hashes and default-off identity checks. `agents.py check --path .`,
+Python syntax compilation and `git diff --check` pass. No protected runner,
+adapter, gate, script or aggregate progress ledger is modified.
