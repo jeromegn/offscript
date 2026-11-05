@@ -2,6 +2,11 @@
 
 Starts at `f48a8487`. The integration branch is `agent/tier0-phase1`; no
 `test262/trunk` merge is intended for this lane. Tiering remains opt-in.
+Final merged checkpoint: `75163e8c` merges integration `d06bc112`, measured at
+`8b246b86`; the [merged receipt](benchmarks/tier0-templates-merged-2026-11-05.json)
+and final section of [the tiering design](tiered-execution.md) supersede the
+historical development checks and failure below. Current positive cache family
+is `tier0-classes-templates-v20`.
 
 Tagged templates evaluate tags, receivers, substitutions and calls in bytecode.
 A native helper only gets the site's frozen cooked/raw arrays. Each helper and
@@ -89,3 +94,52 @@ with --link whole. This file has no tagged template and its native compiler
 path is unchanged by this lane. The failure is retained, not removed from the
 corpus or rebaselined. It prevents a claim that default-off gates are green;
 class/iteration storage is outside this lane's requested changes.
+
+## Merged checkpoint
+
+The class lane's field-initializer escape-analysis correction fixes that old
+failure without changing this lane's Scope storage. The merge retains both
+opcode sets, one guarded new.target handler, class constructor classification,
+actual constructor metadata for islands and the template-only leaf helper.
+The native-child fallback regression now uses a generator (its previous regex,
+try and delete constructs became interpretable). The existing template-site
+boundary test compares its exact stdout instead of applying the generic `ok`
+marker assertion.
+
+Final correctness: library 306 passed / 0 failed / 16 ignored; ordinary JS
+660/660; linked corpus 660/660 at infinity and 2 in both compiler variants.
+The expanded targeted Test262 selection is 2,376/2,376 at off, 0, infinity and 2,
+plus the same passing set in an unoptimized infinity run. Full matrix and
+samples are left for continuation under the lighter checkpoint rule; the merged
+class/template directory union is recorded in the benchmark manifests. Minimal
+and six Zoo default Wasm outputs are byte-identical to the initial checkpoint,
+so the explicit waiver applies to the release perf gate.
+
+Cold load on CPU 10, three repetitions, threshold 1000: 66.793 G instructions /
+6.851 s, versus same-build eager 157.626 G / 15.116 s and starting checkpoint
+91.216 G / 9.467 s. Initial base.js native source functions are 949, plus one
+tier-up through load; native bytes including implicit constructors are
+9,605,881. The 6,547-binding outer IIFE is interpreted with zero compiled body
+bytes or outer tier-ups. Its native-attributed census bytes are explicitly
+mini-islands: 4,787 creation helpers / 308,343 native bytes and 1,369 expression
+helpers / 1,372,533 bytes. This attribution changed with the incoming class
+lane and is not a reappearance of the compiled outer body.
+
+Zoo's worst instruction increase is Richards +4.408%, with three warmups and
+zero timed interpreter entries/compilations for every program. The cold two-second
+gate remains unmet. Wasmtime compilation is 40.612 G instructions and the Rust
+frontend 21.800 G, together 93.44% of cold instructions; whole load execution is
+only 0.241 G / 31.95 ms. Remaining native blockers are suspension 4.970 MB,
+constructor context 1.896 MB (overlapping super calls 1.725 MB), selection /
+derived arrows 0.381 MB. Their inclusive sizes must not be added together.
+
+The changed path was checked for repeated work and retention: template objects
+retain one immutable Store node per evaluated site and reuse existing native
+local caches; first visits in new modules still search the list. There is no
+per-call template map/array copy or host crossing. Separate body environments
+are allocated only when parameter/body semantics need them. Named ordinary
+deletes avoid key-string and descriptor materialization; general exotics retain
+the existing fallback. Native helper code and bytecode are both counted in the
+receipt, separately from process RSS. Broader first-site indexing, helper
+compression and shared-frontend work need profiling rather than speculative
+changes in this checkpoint.
