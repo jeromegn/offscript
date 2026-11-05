@@ -136,9 +136,10 @@ to the original bytecode record, so later unit linking cannot retarget their
 hooks. Both flags survive
 promotion without enlarging Function or introducing another Function wrapper.
 The empty JSArgs singleton is reused. Native inline fields create a class-side Scope only when their code accesses
-that environment. Borrowed initializer helpers establish their own scope (the
-optimized binding pass can remove an unused one); immutable empty binding
-metadata is shared. No persistent AST or new unbounded cache is introduced.
+that environment. Borrowed initializer helpers also establish their own scope only when their
+code accesses it. Private definitions/brands resolve directly from the class-side
+parent, so literal public/private fields need no extra field Scope. Immutable
+empty binding metadata is shared. No persistent AST or new unbounded cache is introduced.
 
 The boundary fixture covers constructor closures retained across promotion,
 lexical-this TDZ and post-super reads, nested arrows, lexical new.target and
@@ -155,7 +156,7 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v25. Final gate
+restriction in every mode. The positive-tier cache identity is v26. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.
 
 A duplicate lowering of an initializer-bearing parsed constructor keeps its

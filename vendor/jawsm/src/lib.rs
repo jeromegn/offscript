@@ -6319,7 +6319,6 @@ impl WasmTranslator {
             // Borrowed-frame ABI: never build a scalar adapter that consults
             // current_function, which still names the running constructor.
             function.add_instruction(W::Identifier("local.get $arguments drop".into()));
-            function.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
             self.module.add_function(function);
             helper
         } else { constructor_function_name.clone() };
@@ -6373,7 +6372,7 @@ impl WasmTranslator {
         for (_, slot, kind, _) in &private_descriptor_layout {
             if *kind == PRIVATE_INSTANCE_METHOD || *kind == PRIVATE_INSTANCE_ACCESSOR {
                 additional_constructor_instructions.push(W::local_get("$this"));
-                additional_constructor_instructions.extend(self.private_environment_instructions(0));
+                additional_constructor_instructions.extend([W::local_get("$parentScope"), W::i32_const(0), W::call("$fs_private_environment_at")]);
                 additional_constructor_instructions.extend([
                     W::i32_const(*slot),
                     W::call("$fs_brand_private_element"),
@@ -6743,7 +6742,7 @@ impl WasmTranslator {
                         .expect("private field declaration is in the current class environment");
                     let mut instructions = vec![
                         W::local_get("$this"),
-                        ..self.private_environment_instructions(depth),
+                        W::local_get("$parentScope"), W::i32_const(depth), W::call("$fs_private_environment_at"),
                         W::i32_const(slot),
                         ..assign,
                         W::call("$fs_define_private_field"),
@@ -6946,6 +6945,11 @@ impl WasmTranslator {
             assert!(!additional_constructor_instructions.is_empty());
             {
                 let function = self.module.get_function_mut(&field_function_name).unwrap();
+                if rebind_field_scope(&mut additional_constructor_instructions, "$scope") {
+                    function.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
+                } else {
+                    function.locals.remove(tarnik_ast::NameText::new("$scope"));
+                }
                 function.add_instructions(std::mem::take(&mut additional_constructor_instructions));
                 function.add_instruction(W::ref_null_any());
                 self.translated_functions.push(field_function_name.clone());
