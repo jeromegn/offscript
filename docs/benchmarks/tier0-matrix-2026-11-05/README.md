@@ -11,7 +11,7 @@ results hash. The original reports and logs remain under this worktree's
 `target/`. Each `*-nonpassing.json` preserves every non-passing variant and its
 structured outcome, including messages and diagnostics.
 
-The off, zero and infinity shipping runs each pass 91,595 variants and have
+The off, zero, infinity and threshold-2 shipping runs each pass 91,595 variants and have
 identical passing sets (SHA-256
 `eefe16eeeb7729a38c0542a79b5f6b1908a2d995e7d6eebda897fdacd3f7cced`).
 Their 103 shared non-passing variants are baseline failures, not tiering losses.
