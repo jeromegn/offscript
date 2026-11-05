@@ -4,9 +4,9 @@
 use anyhow::{Context, Result, ensure};
 use tarnik_ast::{Name, WatInstruction as W, WatModule};
 
-pub(super) fn outline(
+pub(super) fn outline<'a>(
     module: &mut WatModule,
-    creators: &[jawsm::lazy::Tier0Creator],
+    creators: impl Iterator<Item = &'a jawsm::lazy::Tier0Creator>,
 ) -> Result<()> {
     if module.get_function("fs_tier0_class_methods").is_none() {
         return Ok(());
