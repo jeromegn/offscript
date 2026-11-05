@@ -148,10 +148,14 @@ pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&
                 let (end, _) = self.index.offsets(span.end());
                 if let Some(summary) = self.by_end.get(&(end as u32)) {
                     let (start, _) = self.index.offsets(span.start());
-                    assert_eq!(start as u32, summary.start, "tier0 shell source identity");
-                    *body = summary.body(self.interner).with_source_span(span);
-                    self.bodies.insert(std::ptr::from_ref(body) as usize);
-                    return ControlFlow::Continue(());
+                    // Concise arrows can end at the same token as the function
+                    // they return. Descend through those enclosing bodies;
+                    // only the complete ordinary-function range is opaque.
+                    if start as u32 == summary.start {
+                        *body = summary.body(self.interner).with_source_span(span);
+                        self.bodies.insert(std::ptr::from_ref(body) as usize);
+                        return ControlFlow::Continue(());
+                    }
                 }
             }
             body.visit_with_mut(self)

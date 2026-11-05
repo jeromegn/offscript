@@ -1,6 +1,7 @@
 language/function-code
 language/statements/function
 language/expressions/function
+language/expressions/arrow-function
 language/arguments-object
 language/statements/let
 language/statements/const

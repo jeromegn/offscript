@@ -60,4 +60,14 @@ check(new Context().method(), 16);
 var contextual = Context.make();
 check(contextual(2), 10);
 check(contextual(2), 10);
+// Both concise arrows share their end token with the returned ordinary body.
+var sharedEndFactory = () => () => function (value) {
+    var doubled = value * 2;
+    return doubled + outside;
+};
+var sharedEndLeaf = sharedEndFactory()();
+check(sharedEndLeaf(2), 11);
+check(sharedEndLeaf(3), 13);
+check(sharedEndFactory()()(4), 15);
+check(sharedEndLeaf.toString().indexOf('var doubled = value * 2;') >= 0, true);
 print('tier0 lazy parse ok');
