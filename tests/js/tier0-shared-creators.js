@@ -21,6 +21,12 @@ function strictFactory() {
 function sloppyFactory() {
     return function sloppyReceiver() { return this; };
 }
+function firstPropertyIsland(object) {
+    return {method() { return 1; }, value: object.a};
+}
+function secondPropertyIsland(object) {
+    return {method() { return 2; }, value: object.b};
+}
 function regexFactory() {
     return [/a+/g, /b+/i, /a+/g];
 }
@@ -59,6 +65,11 @@ for (var n = 0; n < 5; n++) {
     check(regex[1].test('BBB'), 'regexp flags');
 }
 check(first[0](1) === 10 && first[2]() === 10 && other[2]() === 30, 'old closures heal with their own scope');
+var propertyObject = {a: 11, b: 22};
+for (var i = 0; i < 5; i++) {
+    check(firstPropertyIsland(propertyObject).value === 11, 'first island cache key');
+    check(secondPropertyIsland(propertyObject).value === 22, 'second island cache key');
+}
 var t1 = templateFactory(1), t2 = templateFactory(2), site = t1(tag)[0];
 for (var n = 0; n < 5; n++) {
     check(t1(tag)[0] === site && t2(tag)[0] === site, 'template identity across closures and tiers');

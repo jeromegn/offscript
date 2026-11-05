@@ -22,7 +22,15 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
     for (_, name) in patches.iter() {
         if !allowed.contains(name.as_str()) || !visited.insert(name.as_str()) { continue; }
         let function = module.get_function(name).context("tier0 helper")?;
+        // Late site placement assumes a constant named-property key. Keep
+        // those operations private to their original site rather than sharing
+        // one cell across keys that could become record loads.
+        if function.params.len() != 4 || function.params[3].0.as_ref().is_none_or(|name| name != "$meta") { continue; }
         let body = function.body.borrow();
+        if body.iter().any(|instruction| matches!(instruction, W::Call(name) if matches!(name.as_str(),
+            "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value"
+            | "$fs_read_named_property_at" | "$fs_read_method_at" | "$set_property_value_at"
+            | "$fs_local_string_method_at"))) { continue; }
         if body.len() > 64 || body.iter().any(|instruction| instruction.is_block_type()
             || matches!(instruction, W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == "$meta")
             || matches!(instruction, W::Identifier(text) if text != "local.get $parentScope local.set $scope")) {
