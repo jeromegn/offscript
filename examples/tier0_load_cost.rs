@@ -103,7 +103,10 @@ fn run() -> Result<()> {
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);
     let entries = instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
+    let constant_slots = instance.get_table(&mut store, "table/fs_tier0_constants").map(|table| table.size(&store));
+    let register_capacity = instance.get_table(&mut store, "table/fs_tier0_registers").map(|table| table.size(&store));
     println!("{}", serde_json::json!({"phase":phase, "configuration":if bowser { "bowser" } else { "cli" }, "seconds":*samples.lock().unwrap(), "entries":entries,
+        "constant_reference_slots":constant_slots, "register_reference_capacity":register_capacity,
         "tierups":store.data_mut().state.take_lazy_profiles().len(), "output":String::from_utf8_lossy(&store.data().output),
         "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
     Ok(())

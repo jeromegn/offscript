@@ -156,6 +156,16 @@ pub(super) fn share_implicit(module: &mut WatModule, names: &[String]) -> Result
         let Some(function) = module.get_function(name) else {
             continue;
         };
+        if let [W::LocalGet(scope), W::LocalGet(this), W::LocalGet(arguments), W::LocalGet(meta), W::ReturnCall(helper)] = function.body.borrow().as_slice()
+            && scope == "$parentScope" && this == "$this" && arguments == "$arguments" && meta == "$meta"
+            && matches!(helper.as_str(), "$fs_tier0_default_base" | "$fs_tier0_default_derived")
+            && let Some(shared) = module.get_function(helper)
+            && function.params.iter().map(|(_, ty)| ty).eq(shared.params.iter().map(|(_, ty)| ty))
+            && function.results == shared.results
+        {
+            replacements.insert(name.as_str(), helper.clone());
+            continue;
+        }
         let mut fingerprint = Fingerprint(DefaultHasher::new());
         write!(
             &mut fingerprint,
@@ -228,6 +238,15 @@ pub(super) fn share_implicit(module: &mut WatModule, names: &[String]) -> Result
         rewrite(&mut function.body.borrow_mut(), &replacements);
     }
     module.retain_defined_functions(|function| !replacements.contains_key(function.name.as_str()));
+    if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
+        use std::io::Write;
+        let mut output = std::fs::File::create(std::path::PathBuf::from(path).with_extension("implicit"))?;
+        for (name, _) in shapes.values().flatten() {
+            if let Some(function) = module.get_function(name) {
+                writeln!(output, "{} {:?} {:?}\n{:?}\n", function.name, function.params, function.locals, function.body.borrow())?;
+            }
+        }
+    }
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         eprintln!(
             "ferroscript-tier0-implicit-constructors: {} bodies removed, {} shapes",

@@ -159,9 +159,9 @@ pub(super) fn place_codes(module: &mut WatModule) -> Result<()> {
         patches.push((address as u32, code as u32));
     }
     drop(body);
-    if module.unit_table_base.is_some() {
+    if let Some(base) = module.unit_table_base {
         // Kind 1 is a code-table index, as distinct from an address/tag mask.
-        module.unit_data_relocations.extend(patches.iter().map(|&(at, _)| (at as usize, 1)));
+        module.unit_data_relocations.extend(patches.iter().filter(|&&(_, code)| code as usize >= base).map(|&(at, _)| (at as usize, 1)));
     }
     write_cells(module, &mut patches)?;
     module.retain_defined_functions(|function| function.name != "fs_tier0_patch_creators");
