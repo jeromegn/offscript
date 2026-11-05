@@ -485,6 +485,17 @@ mod tests {
     }
 
     #[test]
+    fn ascii_source_positions_preserve_crlf_and_empty_lines() {
+        let source = "a\r\nb\rc\n\nlast";
+        let index = crate::lazy::SourceIndex::new(source);
+        for (byte, line, column) in [(0, 1, 1), (1, 1, 2), (3, 2, 1), (5, 3, 1), (7, 4, 1), (8, 5, 1), (12, 5, 5)] {
+            let position = boa_ast::Position::new(line, column);
+            assert_eq!(index.position(byte), position);
+            assert_eq!(index.offsets(position), (byte, byte));
+        }
+    }
+
+    #[test]
     fn lexical_witnesses_preserve_actual_arrow_context() {
         use boa_ast::visitor::{VisitWith, Visitor};
         use boa_ast::operations::{contains, ContainsSymbol};

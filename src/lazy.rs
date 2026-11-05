@@ -279,6 +279,21 @@ pub(crate) struct SourceIndex {
 
 impl SourceIndex {
     pub(crate) fn new(source: &str) -> Self {
+        if source.is_ascii() {
+            // Scalar, byte and UTF-16 offsets coincide. Large JSON bootstraps
+            // need only a few line starts, not a decoder/correction per byte.
+            let bytes = source.as_bytes();
+            let mut lines = vec![(0, 0, 0)];
+            for (at, &byte) in bytes.iter().enumerate() {
+                let next = match byte {
+                    b'\r' => at + 1 + usize::from(bytes.get(at + 1) == Some(&b'\n')),
+                    b'\n' if at == 0 || bytes[at - 1] != b'\r' => at + 1,
+                    _ => continue,
+                };
+                lines.push((next, next, next));
+            }
+            return Self { source_bytes: source.len(), lines, wide: Vec::new() };
+        }
         let mut lines = vec![(0, 0, 0)];
         let mut wide = Vec::new();
         let (mut units, mut scalars) = (0, 0);
