@@ -1,7 +1,9 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: an opt-in straight-line tier-0 checkpoint is implemented (see "Phase 1
-checkpoint"). The phase-0 dispatch stop criteria were exceeded; their results
+Status: tier 0 remains opt-in; the latest checkpoint covers optional chains,
+nullish expressions, untagged templates and labels (see the final Phase 2
+section). Correctness and Zoo instruction gates pass; cold load still exceeds
+2 seconds. The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
 to V8 jitless (2.6x fewer instructions today). Its answer is that both
@@ -2008,3 +2010,147 @@ unchanged. The [lexical checkpoint receipt](benchmarks/tier0-phase2-lexical-2026
 contains raw cold samples, source-weighted code counts, native footprints,
 heap measurements, both samples, exact passing-set comparisons and every
 perf attempt.
+
+## Phase 2: optional chains, nullish expressions, templates and labels
+
+The `agent/tier0-syntax-a` lane starts at `44e1c31d`; implementation is
+`ec42f517`, with the explicit matrix manifest in `2ddfd2cd`. It interprets
+optional named/computed reads and calls, short-circuits the entire current
+chain before skipped keys/arguments, and preserves method receivers across
+parentheses. Grouping ends a chain's short-circuit region. `??` and `??=` use
+nullish branches; assignment resolves and reads a reference once before RHS
+effects. There are no `??=` occurrences in this base.js, but it is covered.
+Untagged templates preserve cooked UTF-16 and perform ToString with the string
+hint before the next substitution. Tagged templates keep the native identity
+fallback. Labelled loops reuse their existing test/update and lexical-unwind
+paths; labelled non-loop breaks have distinct targets. Optional returned calls
+reuse the interpreter's existing self-tail-call path.
+
+These paths add no host crossing, argument wrapper, label map, guest cache or
+queue. Labels and guard fixups die with emission. Template concatenation uses
+one reusable temporary and existing string/conversion helpers. The bytecode
+cache policy is v12. Headers/bytecode/initializers/layouts grow from 2,929,745
+to **4,014,799 bytes**, plus a **45,136-byte directory**. Initial unit data is
+5,872,568 bytes and total portable Wasm 12,031,794 bytes: native compilation
+savings remain the objective, and data growth offsets code savings in the
+portable artifact. The shared runtime adds **117 Wasm bytes**, reaching
+**1,478,964 Wasm / 11,936,472 serialized native / 8,323,072 native text bytes**;
+serialized size and text pages are unchanged. Register windows still start
+empty, cap at 65,536 roots and clear on pop. Existing temporary roots can live
+until overwritten or popped; strings and their conversions still allocate.
+Scope storage and finer fallback granularity belong to the parallel lane.
+
+**Cold-load gate: not met.** On CPU 10, one compiler thread, quick program
+units and only the shared runtime initially cached, the three-run median is
+**18.202 s / 130,423,086,649 instructions**, versus matched eager **16.662 s /
+156,940,831,948 instructions**. Instructions fall **16.90%**, and **11.52%**
+from the lexical checkpoint's 147.407G. Wall times remain variable on the shared
+host; this is not a wall-speed win or completion of the 2-second target. The
+repeat reserves CPUs 10/11 from this worktree's current Test262 workers after
+its other test jobs finish; external load remains uncontrolled. The earlier
+busier series is retained separately (17.528 s / 130.425G tiered; 32.257 s /
+156.981G eager). All loads reach `object,object,object,undefined`.
+
+The final load compiles **4,319 / 15,451 explicit base.js functions (27.95%)**,
+including **one tier-up**: initially **11,133 interpreted / 4,318 native**,
+releasing **1,033** more functions than the lexical checkpoint. With the actual
+quick-unit settings, base-attributed native bodies, including 250 implicit
+constructors and native islands, total **22,732,470 bytes through load**; the
+combined shim/base unit totals **22,886,593 bytes**. These include the hot
+batch's **4,275 native bytes / 602 Wasm code bytes**. For comparison with the
+previous census's speed-optimized native compilation, the matched source
+census is **5,324,934 Wasm / 22,271,288 native body bytes through load**,
+**60.75% / 64.07%** of the preserved eager base footprint. The two native
+configurations are recorded separately; the prior census's optimized machine
+bytes must not be described as the quick compiler's exact output.
+
+The initial combined unit emits **5,366,476 Wasm code bytes**. Its quick
+native artifact has **23,601,152 text bytes / 41,337,016 serialized bytes**,
+separate from the cached runtime and live guest data. Its **1,403 creation
+islands / 38 declaration islands** are included in the census.
+Cold process peak RSS is **537.7–562.2 MiB tiered**, versus **733.5–750.6 MiB
+eager**. These peaks combine compilation, execution and native mappings;
+they do not measure steady guest heap or prove that lower allocation traffic
+alone reduced resident memory.
+
+The remaining source-weighted blockers below use the same speed-optimized
+native configuration as the preceding census. Inclusive weights overlap;
+alone Wasm bytes are gross opportunities before new bytecode/island overhead.
+
+| Blocker | Functions | Inclusive Wasm bytes | Inclusive native bytes | Alone functions / Wasm bytes |
+| --- | ---: | ---: | ---: | ---: |
+| for-of | 638 | 2,116,201 | 8,600,217 | 460 / 544,024 |
+| try/catch/finally | 366 | 1,859,290 | 8,247,934 | 220 / 204,355 |
+| spread | 274 | 1,535,622 | 5,929,103 | 143 / 176,745 |
+| suspension | 185 | 787,289 | 4,898,117 | 111 / 286,979 |
+| regexp | 122 | 1,174,548 | 4,112,498 | 87 / 75,354 |
+| super | 1,114 | 1,175,071 | 3,953,870 | 431 / 218,043 |
+| class constructor context | 1,095 | 1,119,047 | 3,754,741 | 402 / 155,459 |
+| parameter initializer | 617 | 639,462 | 2,528,223 | 408 / 249,070 |
+
+Optional chains, coalescing, untagged templates and labels are gone from this
+blocker set. The three remaining template-bearing native bodies use tagged
+templates (two alone, 1,683 Wasm bytes). The outer IIFE still owns **998,284
+Wasm / 3,368,445 optimized native bytes across 82 native bodies**, with
+**6,547 bindings / 6,203 captured**. Its joint blockers are class/method context,
+for-of, regexp, spread, handlers, tagged templates and suspending-child creation.
+The parallel outer lane owns storage and finer native fallback; no changes to
+those mechanisms are included here.
+
+**Steady-state instruction gate: passes.** Threshold 2 versus eager, two
+warmups and three fresh-process samples, with zero-iteration setup subtracted.
+Every measured window has zero interpreter entries and zero compilations.
+
+| Zoo | Eager instructions | Tiered instructions | Change |
+| --- | ---: | ---: | ---: |
+| RayTrace | 1,528,636,798 | 1,528,716,946 | +0.005% |
+| Richards | 1,249,255,317 | 1,304,314,885 | +4.407% |
+| Navier-Stokes | 2,139,358,945 | 2,136,557,992 | -0.131% |
+| DeltaBlue | 1,442,914,498 | 1,477,981,926 | +2.430% |
+| Splay | 1,689,160,993 | 1,707,567,811 | +1.090% |
+| Crypto | 1,211,705,456 | 1,212,121,855 | +0.034% |
+
+**Default-off gate: passes.** There are **303 passing library tests, 16
+ignored, 634 JS cases / 317 scripts** in both compiler configurations and
+**56 passing integration tests** across the requested targets. The linked
+corpus also passes all 634 cases at infinity (**4,676,000 interpreter entries,
+zero compilations**) and 2 (**4,888 entries / 2,828 compilations**), with empty
+register windows afterward. The boundary test compares exact syntax outputs
+at 0, infinity and 2 and proves actual entries and native compilation. The
+ordinary minimal and six Zoo Wasm files are byte-identical to the saved
+pre-change reference; the release perf gate is skipped under the user's
+explicit byte-identity rule.
+
+**Correctness gate: passes.** The explicit expanded matrix is the union of
+the complete expressions, statements, function-code, arguments-object,
+Function, destructuring and rest-parameter directories and the deterministic
+8-per-group sample. The manifest also explicitly lists optional-chaining,
+coalesce, logical-assignment, template-literal and labeled; they are already
+contained in the parent directories, so this remains **22,013 files / 41,989
+variants**. Shipping off, 0, infinity and 2 each report **41,932 passes,
+45 runtime failures, 8 unsupported variants and 4 timeouts**, with exactly
+identical passing sets. The separate shipping and unoptimized samples each
+pass **3,955 / 3,962 variants**, with identical passing sets; the same three
+runtime failures and four shipping timeouts/unoptimized crashes remain.
+The complete shipping matrix also reruns the development selection with
+`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`. No runner, adapter, gate or protected
+aggregate ledger was changed.
+
+`agent/tier0-phase1` (`44e1c31d`) was merged before the checkpoint gate and
+checked again before handoff; it was already an ancestor both times. This
+lane follows the user's integration-branch instruction instead of merging
+`test262/trunk`. `scripts/agents.py check --path .` and diff checks pass.
+Five shipping measurements were recorded with `scripts/test262-progress.py
+record`; final-gate output, private caches, binaries and scratch remain inside
+this worktree.
+The [syntax checkpoint receipt](benchmarks/tier0-syntax-a-2026-11-05.json)
+contains passing-set hashes, all cold samples, both exact native configurations,
+source-weighted blockers, native and bytecode footprints, corpus counts and
+Zoo windows. The [lane note](tier0-syntax-a.md) records implementation details,
+intermediate checks and the labelled-iterator integration boundary.
+
+This completes the requested syntax lane as an opt-in checkpoint. The cold
+2-second gate remains red. Next work is the parallel outer-IIFE storage/finer
+fallback integration and the weighted remaining for-of, handler, spread,
+regexp and class/context paths. Interpreter suspension, eval/with and random
+call-by-call tiering schedules remain gaps.
