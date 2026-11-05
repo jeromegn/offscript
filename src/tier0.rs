@@ -1415,7 +1415,9 @@ impl<'a> Emitter<'a, '_> {
             Expression::UnaryExpression(u) if u.operator.as_str() == "delete" => self.delete(&u.argument)?,
             Expression::UnaryExpression(u) => {
                 if u.operator.as_str() == "typeof" {
-                    if let Expression::Identifier(id) = &u.argument {
+                    let mut argument = &u.argument;
+                    while let Expression::ParenthesizedExpression(p) = argument { argument = &p.expression; }
+                    if let Expression::Identifier(id) = argument {
                         if self.local(id).is_none() {
                             if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
                                 || Some(id.name.as_str()) == self.private_name

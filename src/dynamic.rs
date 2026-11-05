@@ -1962,7 +1962,7 @@ fn compile<T: crate::embedding::Host>(
     } else { None };
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
-        let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
+        let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
@@ -1984,6 +1984,7 @@ fn compile<T: crate::embedding::Host>(
             break unit;
         }
         reserve = unit.unit.data.len() + 4096;
+        for source in unit.unit.sources.drain(..) { source.release(); }
     };
     let data_start = request.data_start;
     let identity = compiled.lazy_program.as_ref().and_then(|program| program.scripts.first()).map(|script| script.identity);
@@ -2116,12 +2117,13 @@ fn release_units<T: crate::embedding::Host>(
         // own, in its own globals, which are GC roots: clear the caches of
         // units that are not running (a site recreates its cache on its next
         // construction) so that they do not keep their units.
-        let native: Vec<_> = units.iter().enumerate().filter_map(|(i, unit)| unit.instance.map(|instance| (i, instance))).collect();
-        let instances: Vec<_> = native.iter().map(|&(_, instance)| instance).collect();
-        let mut running = vec![false; units.len()];
-        for ((index, instance), active) in native.into_iter().zip(wasmtime::ferroscript::instances_on_stack(&*caller, &instances)) {
-            running[index] = active;
-            if !active { wasmtime::ferroscript::clear_struct_globals(&mut *caller, instance, &new_site).map_err(trap)?; }
+        let instances: Vec<_> = units.iter().filter_map(|unit| unit.instance).collect();
+        let mut native_running = wasmtime::ferroscript::instances_on_stack(&*caller, &instances).into_iter();
+        let mut running: Vec<_> = units.iter().map(|unit| unit.instance.is_some() && native_running.next().unwrap()).collect();
+        for (unit, &active) in units.iter().zip(&running) {
+            if let Some(instance) = unit.instance.filter(|_| !active) {
+                wasmtime::ferroscript::clear_struct_globals(&mut *caller, instance, &new_site).map_err(trap)?;
+            }
         }
         // Data roots share runtime code. Their active records form a linked
         // stack in the existing bounded register table, without GC allocation.
@@ -2197,8 +2199,7 @@ fn release_units<T: crate::embedding::Host>(
             }
         }
         let candidates: Vec<usize> = (0..units.len()).filter(|&i| !blocked.contains(&units[i].key)).collect();
-        let native: Vec<_> = candidates.iter().filter_map(|&i| units[i].instance.map(|instance| (i, instance))).collect();
-        let instances: Vec<_> = native.iter().map(|&(_, instance)| instance).collect();
+        let instances: Vec<_> = candidates.iter().filter_map(|&i| units[i].instance).collect();
         let clear: Vec<_> = CODE_TABLES.iter().filter_map(|name| runtime.get_table(&mut *caller, name)).collect();
         // SAFETY: the candidates' code indices are in no Function object
         // (above) and so in nothing else; Wasmtime checks the rest.
@@ -2208,8 +2209,8 @@ fn release_units<T: crate::embedding::Host>(
             unsafe { wasmtime::ferroscript::release_instances(&mut *caller, &instances, &clear) }.map_err(trap)?
         };
         let mut gone = vec![false; units.len()];
-        for &i in &candidates { gone[i] = units[i].instance.is_none(); }
-        for (&(i, _), &released) in native.iter().zip(&released) { gone[i] = released; }
+        let mut released = released.into_iter();
+        for i in candidates { gone[i] = if units[i].instance.is_some() { released.next().unwrap() } else { true }; }
         let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
         let mut kept = Vec::new();
         let mut removed = Vec::new();

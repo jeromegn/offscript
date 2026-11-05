@@ -592,3 +592,14 @@ The cached-call driver now uses an unreachable `with` to keep its caller eager:
 an unreachable direct eval no longer excludes that caller from tier zero.
 
 Final measurements, gates and remaining costs are recorded below at checkpoint.
+
+The first checkpoint Test262 comparison exposes one previously unselected
+interpreter bug: `typeof (missing)` evaluated the parenthesized identifier as
+an ordinary read and threw. The emitter now unwraps parentheses for the typeof
+reference rule; the new direct-eval regression covers a strict eval's private
+function declaration followed by `typeof ((name))`. The final selection also
+includes the typeof directory. The rejected comparison is retained in scratch.
+The allocation audit removes two temporary native-instance/index pair vectors
+from each release pass and releases rejected compilation attempts' transient
+source holds before retrying a larger dynamic arena reservation. These host
+bookkeeping changes do not alter emitted Wasm. Policy identity advances to v43.

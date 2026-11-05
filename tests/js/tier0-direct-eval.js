@@ -23,6 +23,8 @@ function directStrict(p) {
     'use strict';
     eval('var strictAdded = 1');
     directCheck(typeof strictAdded, 'undefined', 'inherited strict var');
+    eval('function strictHidden() {}');
+    directCheck(typeof ((strictHidden)), 'undefined', 'strict function and parenthesized typeof');
     eval('arguments[0] = 8');
     directCheck(p, 3, 'strict unmapped arguments');
     return eval('(function () { return this; })')();
