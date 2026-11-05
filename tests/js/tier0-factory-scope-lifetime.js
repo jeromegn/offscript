@@ -1,16 +1,20 @@
 var allocationSize = 1;
 function lifetimeFactory(n, size) {
-    var dead = new Uint8Array(size);
-    dead[0] = n;
-    return function () { try { return n; } finally {} };
+    {
+        let dead = new Uint8Array(size);
+        dead[0] = n;
+        return function () { try { return n; } finally {} };
+    }
 }
 var retainedClosures = [];
 for (var i = 0; i < 16; i++) retainedClosures.push(lifetimeFactory(i, allocationSize));
 function throwingLifetimeFactory(n, size) {
-    var dead = new Uint8Array(size);
-    dead[0] = n;
-    retainedClosures.push(function () { try { return n; } finally {} });
-    throw n;
+    {
+        const dead = new Uint8Array(size);
+        dead[0] = n;
+        retainedClosures.push(function () { try { return n; } finally {} });
+        throw n;
+    }
 }
 for (var i = 0; i < 16; i++) {
     try { throwingLifetimeFactory(i, allocationSize); } catch (e) { if (e !== i) throw e; }

@@ -39,12 +39,7 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_statement(self, node);
     }
     fn visit_variable_declaration(&mut self, node: &VariableDeclaration<'a>) {
-        if node.kind != VariableDeclarationKind::Var { self.block("lexical binding"); }
-        for declaration in &node.declarations {
-            if !matches!(declaration.id, BindingPattern::BindingIdentifier(_)) {
-                self.block("destructuring");
-            }
-        }
+        if !matches!(node.kind, VariableDeclarationKind::Var | VariableDeclarationKind::Let | VariableDeclarationKind::Const) { self.block("resource binding"); }
         walk::walk_variable_declaration(self, node);
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {

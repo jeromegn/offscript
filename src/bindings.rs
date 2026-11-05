@@ -422,8 +422,13 @@ fn resolve_outer(name: &str, id: i32, functions: &NameMap<Function>) -> OuterBin
             if let Some(binding) = owner.private.filter(|binding| binding.id == id) {
                 return OuterBinding::Slot { depth, slot: 0, binding, fixed: true };
             }
+            for (at, environment) in owner.environments.iter().rev().enumerate() {
+                if let Some(&OuterBinding::Slot { slot, binding, fixed, .. }) = environment.get(&id) {
+                    return OuterBinding::Slot { depth: depth + usize::from(owner.private.is_some()) + at, slot, binding, fixed };
+                }
+            }
             if let Some(&binding) = owner.bindings.get(&id) {
-                let depth = depth + usize::from(owner.private.is_some());
+                let depth = depth + usize::from(owner.private.is_some()) + owner.environments.len();
                 return match binding {
                     OuterBinding::Slot { depth: at, slot, binding, fixed } => OuterBinding::Slot { depth: depth + at, slot, binding, fixed },
                     OuterBinding::Dynamic { depth: at } => OuterBinding::Dynamic { depth: depth + at },
@@ -688,6 +693,7 @@ pub(crate) struct Tier0Owner {
     pub parent: Name,
     pub bindings: std::sync::Arc<BTreeMap<i32, OuterBinding>>,
     pub private: Option<crate::environments::Binding>,
+    pub environments: Vec<std::sync::Arc<BTreeMap<i32, OuterBinding>>>,
     pub hops: usize,
 }
 
