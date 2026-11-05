@@ -412,13 +412,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $meta ref.is_null if ref.null any local.set $acc else local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.set $acc end".into());
     crate::ecmascript::raw(module, "fs_tier0_initialize_fields",
         &[("$this", T::Anyref), ("$meta", T::Anyref)], None,
-        &[("$constructor", T::r#ref("$Function")), ("$id", T::I32), ("$record", T::I32), ("$code", T::I32)],
+        &[("$constructor", T::r#ref("$Function")), ("$code", T::I32)],
         &format!("local.get $meta call $fs_current_constructor ref.cast (ref $Function) local.set $constructor
           local.get $constructor struct.get $Function $strict i32.const 64 i32.and i32.eqz if return end
-          local.get $constructor struct.get $Function $source i32.load offset=16 local.tee $id
-          global.get $fs_tier0_count i32.ge_u if return end
-          global.get $fs_tier0_directory local.get $id i32.const 2 i32.shl i32.add i32.load local.tee $record i32.eqz if return end
-          local.get $record i32.load offset=32 local.tee $code i32.const -1 i32.eq if return end
+          local.get $constructor struct.get $Function $source i32.load offset=20
+          i32.load offset=32 local.set $code
           local.get $constructor struct.get $Function $scope local.get $this
           global.get $fs_empty_js_args ref.null any local.get $code {creator_call} drop"));
     handlers.push(format!("local.get $cell ref.is_null if

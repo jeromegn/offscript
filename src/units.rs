@@ -1246,7 +1246,9 @@ fn finish_unit(
         crate::layout::record_descriptors(&placed);
         false
     } else if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
-        jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?
+        let shared = jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
+        ensure!(shared || !translator.source_table.has_tier0_initializers(), "tier0 initializer descriptors exceed the address range");
+        shared
     } else if tier0.is_some() {
         // Field hooks also need stable constructor ids in the generic ABI.
         // Preserve extended descriptors without sharing unindexed stubs.
@@ -1514,7 +1516,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-classes-context-v21\0");
+        digest.update(b" tier0-classes-context-v22\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {

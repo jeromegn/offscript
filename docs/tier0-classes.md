@@ -130,7 +130,9 @@ and promoted bodies. The immutable creator index occupies a new four-byte
 header word (36 bytes total). Creator metadata reserves kind 255 for these hooks,
 separate from expression-island ordinals. A constructor-only descriptor flag
 reuses packed bit 2, otherwise used only by globally named declarations; Function
-strict bit 6 marks closures with extended initializer descriptors. Both survive
+strict bit 6 marks closures with extended initializer descriptors. An extra descriptor word on initializer-bearing constructors points directly
+to the original bytecode record, so later unit linking cannot retarget their
+hooks. Both flags survive
 promotion without enlarging Function or introducing another Function wrapper.
 The empty JSArgs singleton is reused. Native inline fields create a class-side Scope only when their code accesses
 that environment. Borrowed initializer helpers establish their own scope (the
@@ -152,5 +154,5 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v21. Final gate
+restriction in every mode. The positive-tier cache identity is v22. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.

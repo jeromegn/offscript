@@ -2136,6 +2136,9 @@ pub(crate) fn place(
     let mut placed = HashMap::<u32, u32>::new();
     for stub in stubs {
         if let Some(offset) = placed.get(&stub.candidate) {
+            if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+                translator.source_table.record_tier0_initializer(stub.id, *offset);
+            }
             directory.extend(offset.to_le_bytes());
             continue;
         }
@@ -2182,6 +2185,7 @@ pub(crate) fn place(
             "tier0 bytecode exceeds address space"
         );
         if let Some(helper) = islands.get(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            translator.source_table.record_tier0_initializer(stub.id, at as u32);
             patches.push(((at + 32) as u32, helper.clone()));
         }
         for creation in body.creations {
