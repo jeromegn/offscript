@@ -115,3 +115,45 @@ the existing library assertion still expects one: regexp and handlers ceased to
 force native execution at the preceding syntax-b integration. The source and
 assertion are unchanged in this lane. Baseline observations are preserved under
 `target/suspension-reference/`; final receipts keep these failures explicit.
+
+Final targeted shipping selection: **6,078/6,078 variants at off and 2**, identical
+passing sets, 3,135 files. Final linked corpus: **658/658 infinity** (4,772,464
+entries, no compilation) and **657/658 threshold 2** (5,846 entries / 3,098
+compilations); the sole failure is the reproduced baseline class-field capture.
+All ten new JS variants and both focused boundary/retention tests pass. The
+release-config library-test LTO build was interrupted; the successful final
+semantic checks used the normal agent test profile. Release CLI/probes and the
+shipping Test262 selection were built and tested separately.
+
+The final cold series sets the **separate lazy-bootstrap quick flag explicitly**.
+On one CPU, three-run medians are **63.906G instructions / 6.641 s**, matched
+reference **76.189G / 8.036 s**, eager **157.827G / 16.106 s**. The target is still
+red. A separate full-bootstrap series (71.797G / 6.924 s) is preserved rather than
+pooled. Actual load-cache native inspection uses the CLI's **4-MiB GC heap**:
+base native bodies through load **12,256,193 bytes**, matched reference
+**14,868,192**, eager **34,759,402**. Earlier probe figures used different heap,
+inlining and bootstrap settings; the final receipt labels them separately. Exact
+actual-cache function sizes match a recompiled quick4 configuration. The initial
+native artifact has 12,931,072 text / 27,366,320 serialized bytes.
+
+Net native source functions through load fall **2,760 → 2,611**, with one tier-up.
+Of the 185 old suspension bodies, 160 interpret; 22 remain in selection/creation
+contexts, two retain delete, one a separate parameter environment. The broader
+context walk stops at already selected methods, retaining some coroutine children;
+that selector/fallback work is left to the context lane. No Scope representation
+or general fallback-granularity change is included here.
+
+Zoo instruction changes stay within 5% (largest +4.408% Richards). The complete
+release perf gate passes: worst compile CPU +1.25%, worst score -0.52%, output
++110 bytes, string scaling3.9937. Default-off broad integration still has the two
+baseline library failures and class-field JS failure described above. This is a
+suspension checkpoint with those integration blockers explicit, not a merge-ready
+claim. The full gate tables, census and remaining work are in
+[tiered execution](tiered-execution.md#phase-2-generators-and-async-suspension-suspension-lane)
+and the [receipt](benchmarks/tier0-suspension-2026-11-05.json).
+
+Fixed shared-runtime costs are counted separately from application bodies. The
+candidate runtime is **1,483,252 Wasm bytes / 8,355,840 native text bytes /
+11,984,200 serialized bytes**, versus reference 1,480,295 / 8,339,456 / 11,957,176.
+Thus fixed native text grows 16 KiB; neither lower frame-allocation traffic nor
+the smaller application body footprint is substituted for that cost.
