@@ -1328,6 +1328,11 @@ impl Drop for State {
 }
 
 impl State {
+    fn eval_key(&self, base: u32) -> Option<[u8; 32]> {
+        let at = self.lazy_scripts.partition_point(|script| script.base < base);
+        self.lazy_scripts.get(at).filter(|script| script.base == base)?.dynamic_key
+    }
+
     fn next_lazy_base(&self) -> u32 {
         self.lazy_next.max(self.lazy.as_ref().map_or(0, |program| program.functions() as u32))
     }
@@ -2227,8 +2232,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             }
         } }
     };
-    let dynamic_eval = caller.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.iter()
-        .any(|script| script.base == id_base && script.dynamic_key.is_some());
+    let dynamic_eval = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_key(id_base).is_some();
     let local_id = id - id_base;
     let Some(batch) = program.function_batch(local_id as usize) else {
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
@@ -2352,8 +2356,10 @@ fn compile_lazy<T: crate::embedding::Host>(
     let linking = std::time::Instant::now();
     let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
     let (entry, instance) = link_unit_module(caller, runtime, memory, &unit, &module)?;
-    let count = code_count(&unit.wasm).context("lazy code count")?;
-    retain_eval_promotion(caller, id_base, instance, table_length as u32..table_length as u32 + count, &module);
+    if dynamic_eval {
+        let count = code_count(&unit.wasm).context("lazy code count")?;
+        retain_eval_promotion(caller, id_base, instance, table_length as u32..table_length as u32 + count, &module);
+    }
     let link_time = linking.elapsed();
     if profiling {
         let totals = &mut caller.data_mut().ferroscript_mut().lazy_totals;
@@ -2422,7 +2428,7 @@ fn retain_eval_promotion<T: crate::embedding::Host>(
 ) {
     let mut context = store.as_context_mut();
     let state = context.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-    let Some(key) = state.lazy_scripts.iter().find(|script| script.base == base).and_then(|script| script.dynamic_key) else { return; };
+    let Some(key) = state.eval_key(base) else { return; };
     let image = module.image_range();
     let weight = (image.end as usize).saturating_sub(image.start as usize) + UNIT_OVERHEAD;
     state.releasable.push(Releasable { instance, key, code, weight, sources: Vec::new(), namespace: None, identity: None });
@@ -2941,11 +2947,14 @@ fn link_tier_up_unit<T: crate::embedding::Host>(
     module: &wasmtime::Module, base: u32,
 ) -> Result<wasmtime::Func> {
     ensure!(unit.position_independent, "tier-up unit must be relocatable");
-    let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    let context = store.as_context();
+    let state = context.data().ferroscript().dynamic.as_ref().context("dynamic state")?;
+    let runtime = state.runtime;
+    let promotion = state.eval_key(base).map(|_| base);
     let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
     let data_start = u32::try_from(memory.data_size(&*store))?;
     let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
-    link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, Some(base))
+    link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, promotion)
 }
 
 /// A script unit's link record for the cache: everything but its Wasm.
