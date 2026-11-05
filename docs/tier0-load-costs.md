@@ -373,3 +373,40 @@ the authority. The summary must not retain an Oxc arena or a second source copy;
 its ownership should match Program/Script records and existing bounded caches.
 No production Boa parse/scope skipping is claimed by the shared-runtime cache
 measurement or by class-code sharing.
+
+## Fourth-session final receipt
+
+Source `75c4f50e` merges integration `abb72232` (`f20f5297`). Direct recipe tail
+calls were rejected: Full Wasmtime duplicated the recipe at every site, growing
+native bodies by 10,374 bytes. Typed code references preserve sharing in both
+native tiers. The guarded path converts 234 of 1,199 class sites into 234 thunks
+and ten shared bodies. Class native bytes fall **908,396 -> 839,108**; combined
+initial/hot bodies fall **1,358,733 -> 1,289,445**. The 965 general class bodies
+still occupy 813,515 bytes. The records add 4,484 data bytes; initial linear
+reservation stays 163 pages. Ten global cells/function-reference definitions add
+160/320 host bytes, plus unmeasured associated metadata/capacity. No guest heap
+or peak-RSS improvement is claimed.
+
+Full/quick embedding instructions are **14.817 G / 13.574 G**. After all own gates
+finish, three alternating baseline/candidate Full CLI processes measure
+**15.114 G / 1.836 s** versus **14.860 G / 1.820 s**; the serial quick probe is
+**13.574 G / 1.620 s**. Both pass the two-second shared-runtime definition. The
+original shared-runtime baseline also passes (15.111 G / 1.836 s CLI, 13.708 G /
+1.614 s quick). The historical engines-cold controls remain above two seconds.
+Concurrent gate-time wall samples are retained separately as noisy repeats.
+
+Linked JS passes 688 cases in both variants at infinity/2; the new fixture passes
+both variants at 0 and all eight selected whole-module cases pass. Shipping
+off/2 each have exactly 19,337 / 19,365 passing Test262 variants, with the same
+passing set as the previous receipt; unoptimized methods pass 627/627. Default-off
+minimal/Zoo Wasm hashes match; the release gate uses the user's waiver. Zoo's
+worst warmed instruction delta is Richards +4.4084%, with zero timed entries or
+compilations. The full threshold matrix/sample remain deferred by the lighter
+checkpoint rule. See the final section of tiered-execution.md and
+`benchmarks/tier0-load-costs-code-roots-2026-11-05.json` for the complete receipt.
+
+**Remaining:** Boa syntax/scopes still cost 3.457 G and no lazy Boa parsing is
+implemented. The contracts above are the starting point for the next session.
+Sharing more class shapes requires preserving named control-flow targets and
+other per-site metadata through the general fallback; the remaining class bodies
+and 257,164 bytes of native for-in islands remain the largest native census costs.
