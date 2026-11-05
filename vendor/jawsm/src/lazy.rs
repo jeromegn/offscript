@@ -92,6 +92,21 @@ pub struct Tier0Creator {
     pub derived_context: bool,
 }
 
+/// Immutable lexical metadata needed only by contextual bytecode/promotions.
+/// Layouts are outermost first; empty class environments consume no depth.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct BodyContext {
+    pub private_names: Vec<Vec<String>>,
+    pub lexical_cell: bool,
+    pub constructor_hooks: bool,
+}
+impl BodyContext {
+    pub fn private(&self, name: &str) -> Option<(u32, u32)> {
+        self.private_names.iter().rev().enumerate().find_map(|(depth, names)|
+            names.iter().position(|candidate| candidate == name).map(|slot| (depth as u32, slot as u32)))
+    }
+}
+
 /// A stub the translator emitted for a deferred function.
 #[derive(Clone, Debug)]
 pub struct LazyStub {
@@ -110,6 +125,7 @@ pub struct LazyStub {
     /// ExpectedArgumentCount (the function's `length`).
     pub expected_arguments: i32,
     pub initializers: bool,
+    pub context: Option<std::sync::Arc<BodyContext>>,
 }
 
 /// Whether reads of `undefined` in `script` may compile to the value itself,
@@ -140,7 +156,7 @@ impl WasmTranslator {
         let constructor = candidate.tier0 && matches!(candidate.kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor);
         let blocked = [
             ((self.pending_derived_constructor || self.pending_derived_super_cell) && !constructor, "derived constructor"),
-            (self.pending_derived_arrow_context, "derived arrow context"),
+            (self.pending_derived_arrow_context && !candidate.tier0, "derived arrow context"),
             (self.source_override.is_some() && !constructor, "class constructor"),
             (self.with_depth > 0, "with"),
             (self.in_field_initializer, "field initializer"),
@@ -193,6 +209,19 @@ impl WasmTranslator {
             self.pending_derived_constructor = false;
             self.pending_derived_super_cell = false;
         }
+        let lexical_cell = candidate.tier0 && std::mem::take(&mut self.pending_derived_arrow_context);
+        let private = candidate.tier0 && (!boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
+            || !boa_ast::operations::all_private_identifiers_valid(body, Vec::new()));
+        let context = if lexical_cell || private {
+            let context = BodyContext {
+                private_names: if private { self.private_name_environments.iter().filter(|e| !e.is_empty()).map(|e|
+                    e.iter().map(|(name, _, _, _)| self.interner.resolve_expect(*name).to_string()).collect()).collect() } else { Vec::new() },
+                lexical_cell,
+                constructor_hooks: lexical_cell && self.tier0_constructor_hooks,
+            };
+            if let Some(shared) = self.tier0_body_contexts.get(&context) { Some(shared.clone()) }
+            else { let shared = std::sync::Arc::new(context); self.tier0_body_contexts.insert(shared.clone()); Some(shared) }
+        } else { None };
         let enclosing_strict = self.strict;
         let strict = enclosing_strict || body.strict();
         let function_name =
@@ -235,9 +264,10 @@ impl WasmTranslator {
             strict,
             expected_arguments,
             initializers: candidate.initializers,
+            context: context.clone(),
         });
         if candidate.tier0 {
-            self.outline_tier0_creations(candidate.candidate, params, body, strict, &candidate.islands, candidate.kind, candidate.initializers);
+            self.outline_tier0_creations(candidate.candidate, params, body, strict, &candidate.islands, candidate.kind, candidate.initializers, lexical_cell);
         }
         // Bit 6 is private tier-0 initializer metadata; bits 8+ are realm tags.
         // It survives healing, while ordinary source descriptors never acquire it.
@@ -288,10 +318,17 @@ impl WasmTranslator {
         scopes: &FunctionScopes,
         strict: bool,
         initializers: bool,
+        context: Option<&BodyContext>,
         nested: Option<HashSet<Sym>>,
         undefined_constant: bool,
         source: LazySource<'_>,
     ) -> String {
+        let old_private = std::mem::take(&mut self.private_name_environments);
+        if let Some(context) = context {
+            self.pending_derived_arrow_context = context.lexical_cell;
+            self.private_name_environments = context.private_names.iter().map(|names| names.iter().enumerate()
+                .map(|(slot, name)| (self.interner.get_or_intern(name.as_str()), slot as i32, 0, 0)).collect()).collect();
+        }
         let sources = FunctionSources::fragment(source.text, source.prefix_units, source.base_unit, source.identity);
         self.strict = strict;
         self.nested_names = nested;
@@ -309,7 +346,7 @@ impl WasmTranslator {
         // The creation sequence stays the stub's.
         self.pending_derived_constructor = kind == LazyKind::DerivedConstructor;
         self.pending_derived_super_cell = kind == LazyKind::DerivedConstructor && crate::constructor_calls_super_from_arrow_parts(params, body);
-        let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, initializers);
+        let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, initializers || context.is_some_and(|c| c.constructor_hooks));
         if suspension == 3 {
             let next = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
             self.async_generator_functions.push(next);
@@ -332,6 +369,7 @@ impl WasmTranslator {
                 function.body.borrow_mut().splice(0..0, hook);
             }
         }
+        self.private_name_environments = old_private;
         self.function_sources = None;
         self.nested_names = None;
         self.undefined_reads = None;
@@ -340,7 +378,7 @@ impl WasmTranslator {
 }
 
 impl WasmTranslator {
-    fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool, requests: &[(u8, u32)], kind: LazyKind, initializers: bool) {
+    fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool, requests: &[(u8, u32)], kind: LazyKind, initializers: bool, lexical_cell: bool) {
         use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
         use std::ops::ControlFlow;
         #[derive(Clone, Copy)]
@@ -430,7 +468,7 @@ impl WasmTranslator {
             self.module.add_function(initialize);
         }
         for creation in collect.creations {
-            let derived_context = kind == LazyKind::DerivedConstructor && match creation {
+            let derived_context = (kind == LazyKind::DerivedConstructor || lexical_cell) && match creation {
                 Creation::Arrow(f) => Self::arrow_contains_lexical_context(f.parameters()) || Self::arrow_contains_lexical_context(f.body()),
                 _ => false,
             };
@@ -529,9 +567,15 @@ impl WasmTranslator {
                 Island::Var(v) => boa_ast::operations::contains(v, boa_ast::operations::ContainsSymbol::NewTarget),
                 Island::Lexical(v) => boa_ast::operations::contains(v, boa_ast::operations::ContainsSymbol::NewTarget),
             };
+            let contextual = ((kind == LazyKind::DerivedConstructor || lexical_cell) && !matches!(site.0, 0 | 14))
+                || (new_target && matches!(site.0, 11 | 12));
             if new_target {
                 function.add_local_exact("$new_target", WasmType::Anyref);
-                function.add_instruction(W::Identifier("local.get $meta ref.test (ref $FunctionMetadata) if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end local.set $new_target".into()));
+                function.add_instruction(W::Identifier(if contextual {
+                    "local.get $this ref.cast (ref $JSArgs) i32.const 1 array.get $JSArgs local.set $new_target"
+                } else {
+                    "local.get $meta ref.test (ref $FunctionMetadata) if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end local.set $new_target"
+                }.into()));
             }
             self.enter_function(function);
             self.enter_lexical_function(false);
@@ -543,7 +587,9 @@ impl WasmTranslator {
             let tail_barrier = self.tail_call_barrier_depth;
             self.tail_call_barrier_depth = 0;
             self.derived_constructor_frames.push(false);
-            self.derived_lexical_context_frames.push(false);
+            self.derived_lexical_context_frames.push(contextual);
+            let hooks = initializers || self.tier0_constructor_hooks;
+            let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, hooks);
             let previous = self.strict; self.strict = strict;
             let pending = self.pending_body_scope.take();
             let mut code = match island {
@@ -560,6 +606,7 @@ impl WasmTranslator {
             self.current_function().add_instructions(std::mem::take(&mut code));
             self.pending_body_scope = pending;
             self.strict = previous;
+            self.tier0_constructor_hooks = previous_hooks;
             self.derived_constructor_frames.pop();
             self.derived_lexical_context_frames.pop();
             self.tail_call_barrier_depth = tail_barrier;
@@ -573,7 +620,7 @@ impl WasmTranslator {
                 let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
                 initialize(&mut cursor);
             }
-            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site), derived_context: false });
+            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site), derived_context: contextual });
         }
     }
 }

@@ -208,3 +208,30 @@ instruction increase is 4.408%, within 5%. Exact protocols, measurements,
 remaining native boundaries and memory accounting are in the final class-context
 section of tiered-execution.md and its linked JSON receipt. The full expanded
 threshold matrix remains integration work under the lighter checkpoint rule.
+
+## Remaining body contexts (third session, in progress)
+
+This continuation starts at integration 363b49c2. Private get/set/in bytecode
+uses the existing private environment and brand helpers with immutable depth/slot
+operands; calls and optional access preserve their receiver and short circuit.
+Derived arrows share the native lexical-this cell, including its TDZ and escaped
+super binding. Constructor islands borrow that cell when they need lexical state.
+Declaration islands that observe new.target carry it in the same compact cell
+while retaining their fourth ABI operand for the function var environment.
+
+Context metadata is interned for one translation, then retained by the immutable
+lazy Program only for contextual functions. Linking shares its optional map and
+class layouts. The 33-byte function descriptors and 36-byte body headers stay the
+same size; Program adds one optional Arc word. Positive tier descriptors use a new
+version and a deduplicated context tail; legacy/default-off bytes retain their
+format. Promotion parses small synthetic lexical wrappers rather than reparsing
+the whole script or retaining an AST. Private field environments and closure cells
+have ordinary reachability; no Function wrapper, per-private-access allocation,
+new host crossing or global context cache is added. Scope storage and helper
+compression remain outside this lane.
+
+The first development actual-load census selects all 15,451 base.js source
+functions, with zero syntax fallback categories and one subsequent hot tier-up.
+This is a development result, not the final release receipt. Validation and exact
+release instruction/native-byte costs will be recorded after the integration
+merge and frozen-binary checkpoint.
