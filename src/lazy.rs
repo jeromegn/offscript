@@ -519,6 +519,7 @@ impl Select<'_> {
         let mut free: Vec<Sym> = free_names.into_iter().collect();
         free.sort_unstable();
         let candidate = u32::try_from(self.selection.found.len()).unwrap_or(u32::MAX);
+        let islands = tier0_body.as_ref().map_or_else(Vec::new, |body| body.island_requests());
         if let Some(body) = tier0_body { self.selection.tier0_bodies.insert(candidate, body); }
         self.selection.found.push(Candidate {
             script: self.script,
@@ -528,7 +529,7 @@ impl Select<'_> {
             kind,
             global_name,
         });
-        self.selection.candidates.insert(key, LazyCandidate { candidate, free, tier0: self.options.tier_threshold.is_some() });
+        self.selection.candidates.insert(key, LazyCandidate { candidate, free, tier0: self.options.tier_threshold.is_some(), islands });
         self.selection.stats.deferred += 1;
         self.selection.stats.deferred_bytes += end_byte - start_byte;
         true

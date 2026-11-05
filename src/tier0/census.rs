@@ -24,9 +24,12 @@ impl<'a> Visit<'a> for Scan {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
     fn visit_class(&mut self, _: &Class<'a>) {}
     fn visit_statement(&mut self, node: &Statement<'a>) {
+        if super::islands::statement_kind(node).is_some() {
+            if !super::islands::safe_statement(node) { self.block("native island completion/context"); }
+            return;
+        }
         match node {
-            Statement::FunctionDeclaration(f) if f.generator || f.r#async => self.block("suspending function creation"),
-            Statement::ClassDeclaration(_) => self.block("class"),
+            Statement::ClassDeclaration(c) if !super::islands::safe_class(c) => self.block("native island context"),
             Statement::TryStatement(_) => self.block("try/catch/finally"),
             Statement::ForInStatement(_) => self.block("for-in"),
             Statement::ForOfStatement(_) => self.block("for-of"),
@@ -39,6 +42,10 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_statement(self, node);
     }
     fn visit_variable_declaration(&mut self, node: &VariableDeclaration<'a>) {
+        if super::islands::variable_island(node) {
+            if !super::islands::safe_variable(node) { self.block("native island context"); }
+            return;
+        }
         if !matches!(node.kind, VariableDeclarationKind::Var | VariableDeclarationKind::Let | VariableDeclarationKind::Const) { self.block("resource binding"); }
         else if node.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_))) {
             if super::pattern_island_safe(node) { return; }
@@ -47,6 +54,10 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_variable_declaration(self, node);
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {
+        if super::islands::expression_kind(node).is_some() {
+            if !super::islands::safe(node) { self.block("native island context"); }
+            return;
+        }
         match node {
             Expression::FunctionExpression(f) if f.generator || f.r#async => self.block("suspending function creation"),
             Expression::ArrowFunctionExpression(f) if f.r#async => self.block("suspending function creation"),

@@ -65,6 +65,7 @@ pub struct LazyCandidate {
     pub free: Vec<Sym>,
     /// This body is emitted by the host bytecode compiler.
     pub tier0: bool,
+    pub islands: Vec<(u8, u32)>,
 }
 
 /// A small native creation sequence called directly by an interpreted frame.
@@ -78,6 +79,7 @@ pub struct Tier0Creator {
     pub child: String,
     pub private_name: Option<Sym>,
     pub declaration: Option<u32>,
+    pub island: Option<(u8, u32)>,
 }
 
 /// A stub the translator emitted for a deferred function.
@@ -206,7 +208,7 @@ impl WasmTranslator {
             expected_arguments,
         });
         if candidate.tier0 {
-            self.outline_tier0_creations(candidate.candidate, body, strict);
+            self.outline_tier0_creations(candidate.candidate, body, strict, &candidate.islands);
         }
         let strict = i32::from(strict);
         let site = self
@@ -281,24 +283,76 @@ impl WasmTranslator {
 }
 
 impl WasmTranslator {
-    fn outline_tier0_creations(&mut self, owner: u32, body: &FunctionBody, strict: bool) {
+    fn outline_tier0_creations(&mut self, owner: u32, body: &FunctionBody, strict: bool, requests: &[(u8, u32)]) {
         use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
         use std::ops::ControlFlow;
         #[derive(Clone, Copy)]
         enum Creation<'a> { Function(&'a FunctionExpression), Arrow(&'a ArrowFunction), Declaration(&'a FunctionDeclaration) }
         #[derive(Clone, Copy)]
         enum Pattern<'a> { Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
-        struct Collect<'a> { creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
+        #[derive(Clone, Copy)]
+        enum Island<'a> { Expression(&'a boa_ast::Expression), Declaration(&'a boa_ast::Declaration), Statement(&'a boa_ast::Statement), Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
+        fn anonymous_class(e: &boa_ast::Expression) -> bool {
+            match e { boa_ast::Expression::ClassExpression(c) => c.name().is_none(), boa_ast::Expression::Parenthesized(p) => anonymous_class(p.expression()), _ => false }
+        }
+        fn class_initializer(list: &[boa_ast::declaration::Variable]) -> bool {
+            list.iter().all(|v| matches!(v.binding(), boa_ast::declaration::Binding::Identifier(_)))
+                && list.iter().any(|v| v.init().is_some_and(anonymous_class))
+        }
+        fn island_kind(e: &boa_ast::Expression) -> Option<u8> {
+            use boa_ast::{Expression as E, expression::literal::PropertyDefinition as P};
+            Some(match e {
+                E::RegExpLiteral(_) => 0,
+                E::Assign(a) if anonymous_class(a.rhs()) => 13,
+                E::ClassExpression(_) => 1,
+                E::ObjectLiteral(o) if o.properties().iter().any(|p| matches!(p, P::MethodDefinition(_) | P::SpreadObject(_)) || matches!(p, P::Property(_, e) if anonymous_class(e))) => 2,
+                E::ArrayLiteral(a) if a.as_ref().iter().flatten().any(|e| matches!(e, E::Spread(_))) => 3,
+                E::Call(c) if c.args().iter().any(|e| matches!(e, E::Spread(_))) => 4,
+                E::New(c) if c.arguments().iter().any(|e| matches!(e, E::Spread(_))) => 5,
+                E::GeneratorExpression(_) | E::AsyncFunctionExpression(_) | E::AsyncGeneratorExpression(_) | E::AsyncArrowFunction(_) => 6,
+                _ => return None,
+            })
+        }
+        struct Collect<'a> { islands: Vec<((u8, u32), Island<'a>)>, counts: [u32; 14], creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
         impl<'a> Visitor<'a> for Collect<'a> {
             type BreakTy = ();
+            fn visit_statement(&mut self, s: &'a boa_ast::Statement) -> ControlFlow<()> {
+                use boa_ast::Statement as S;
+                let kind = match s { S::Try(_) => 9, S::ForOfLoop(_) => 10, S::ForInLoop(_) => 11, _ => return s.visit_with(self) };
+                let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
+                self.islands.push(((kind, ordinal), Island::Statement(s)));
+                ControlFlow::Continue(())
+            }
+            fn visit_expression(&mut self, e: &'a boa_ast::Expression) -> ControlFlow<()> {
+                if let Some(kind) = island_kind(e) {
+                    let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
+                    self.islands.push(((kind, ordinal), Island::Expression(e)));
+                    ControlFlow::Continue(())
+                } else { e.visit_with(self) }
+            }
+            fn visit_declaration(&mut self, d: &'a boa_ast::Declaration) -> ControlFlow<()> {
+                use boa_ast::Declaration as D;
+                let kind = match d { D::ClassDeclaration(_) => 7, D::GeneratorDeclaration(_) | D::AsyncFunctionDeclaration(_) | D::AsyncGeneratorDeclaration(_) => 8, _ => return d.visit_with(self) };
+                let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
+                self.islands.push(((kind, ordinal), Island::Declaration(d)));
+                ControlFlow::Continue(())
+            }
             fn visit_var_declaration(&mut self, declaration: &'a boa_ast::declaration::VarDeclaration) -> ControlFlow<()> {
                 let ordinal = self.ordinal; self.ordinal += 1;
+                if class_initializer(declaration.0.as_ref()) {
+                    let ordinal = self.counts[12]; self.counts[12] += 1;
+                    self.islands.push(((12, ordinal), Island::Var(declaration))); return ControlFlow::Continue(());
+                }
                 if declaration.0.as_ref().iter().any(|v| matches!(v.binding(), boa_ast::declaration::Binding::Pattern(_))) {
                     self.patterns.push((ordinal, Pattern::Var(declaration))); ControlFlow::Continue(())
                 } else { declaration.visit_with(self) }
             }
             fn visit_lexical_declaration(&mut self, declaration: &'a boa_ast::declaration::LexicalDeclaration) -> ControlFlow<()> {
                 let ordinal = self.ordinal; self.ordinal += 1;
+                if class_initializer(declaration.variable_list().as_ref()) {
+                    let ordinal = self.counts[12]; self.counts[12] += 1;
+                    self.islands.push(((12, ordinal), Island::Lexical(declaration))); return ControlFlow::Continue(());
+                }
                 if declaration.variable_list().as_ref().iter().any(|v| matches!(v.binding(), boa_ast::declaration::Binding::Pattern(_))) {
                     self.patterns.push((ordinal, Pattern::Lexical(declaration))); ControlFlow::Continue(())
                 } else { declaration.visit_with(self) }
@@ -307,8 +361,20 @@ impl WasmTranslator {
             fn visit_arrow_function(&mut self, f: &'a ArrowFunction) -> ControlFlow<()> { self.creations.push(Creation::Arrow(f)); ControlFlow::Continue(()) }
             fn visit_function_declaration(&mut self, f: &'a FunctionDeclaration) -> ControlFlow<()> { self.creations.push(Creation::Declaration(f)); ControlFlow::Continue(()) }
         }
-        let mut collect = Collect { creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
+        let mut collect = Collect { islands: Vec::new(), counts: [0; 14], creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
         let _ = body.visit_with(&mut collect);
+        if (!requests.is_empty() || !collect.patterns.is_empty()) && self.module.get_function("$fs_tier0_initialize_binding").is_none() {
+            let mut initialize = WatFunction::new("fs_tier0_initialize_binding");
+            initialize.add_param("$scope", &WasmType::r#ref("$Scope"));
+            initialize.add_param("$key", &WasmType::I32);
+            initialize.add_param("$value", &WasmType::Anyref);
+            initialize.add_param("$flags", &WasmType::I32);
+            initialize.add_param("$function_scope", &WasmType::r#ref("$Scope"));
+            // Vars already exist. Source initializers assign even undefined;
+            // a declaration without an initializer does not assign at all.
+            initialize.add_instruction(W::Identifier("local.get $flags i32.const 4 i32.and if local.get $flags i32.const 32 i32.and i32.eqz if local.get $function_scope local.get $key local.get $value call $fs_put_binding_reference end else local.get $scope local.get $key local.get $value local.get $flags call $declare_variable end".into()));
+            self.module.add_function(initialize);
+        }
         for creation in collect.creations {
             let (span, private_name) = match creation {
                 Creation::Function(f) => (f.body().source_span(), f.name().map(|id| id.sym())),
@@ -363,7 +429,74 @@ impl WasmTranslator {
             self.derived_lexical_context_frames.pop();
             self.exit_lexical_function();
             self.exit_function();
-            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None });
+            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None, island: None });
+        }
+        let requests: HashSet<_> = requests.iter().copied().collect();
+            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
+                while let Some(instruction) = cursor.next() {
+                    // Class static blocks own their vars, even though native
+                    // lowering emits them inline inside this helper.
+                    if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
+                    if instruction == W::call("$declare_variable") {
+                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
+                    }
+                    if instruction.is_block_type() {
+                        let mut arms = cursor.enter_block().unwrap();
+                        while arms.next(cursor) { initialize(cursor); }
+                        cursor.exit_block();
+                    }
+                }
+            }
+        for (site, island) in collect.islands {
+            if !requests.contains(&site) { continue; }
+            let helper = self.gen_function_name(Some("tier0_island".into()));
+            self.translated_functions.push(helper.clone());
+            let mut function = WatFunction::new(helper.clone());
+            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.set_results(vec![WasmType::Anyref]);
+            function.locals.insert("$scope".into(), WasmType::r#ref("$Scope"));
+            function.add_instruction(W::Identifier("local.get $parentScope".into()));
+            function.add_instruction(W::local_set("$scope"));
+            self.enter_function(function);
+            self.enter_lexical_function(false);
+            self.async_function_scopes.push(false);
+            self.suspendable_function_scopes.push(false);
+            self.suspending_function_stack.push(false);
+            self.tail_self_targets.push(None);
+            self.derived_super_cell_frames.push(false);
+            let tail_barrier = self.tail_call_barrier_depth;
+            self.tail_call_barrier_depth = 0;
+            self.derived_constructor_frames.push(false);
+            self.derived_lexical_context_frames.push(false);
+            let previous = self.strict; self.strict = strict;
+            let pending = self.pending_body_scope.take();
+            let mut code = match island {
+                Island::Expression(e) => self.translate_expression(e, true),
+                Island::Declaration(d) => { let mut code = self.translate_declaration(d); code.push(W::ref_null_any()); code }
+                Island::Statement(s) => { let mut code = self.translate_statement(s); code.push(W::ref_null_any()); code }
+                Island::Var(v) => { let mut code = self.translate_var(v); code.push(W::ref_null_any()); code }
+                Island::Lexical(v) => { let mut code = self.translate_lexical(v); code.push(W::ref_null_any()); code }
+            };
+            self.current_function().add_instructions(std::mem::take(&mut code));
+            self.pending_body_scope = pending;
+            self.strict = previous;
+            self.derived_constructor_frames.pop();
+            self.derived_lexical_context_frames.pop();
+            self.tail_call_barrier_depth = tail_barrier;
+            self.derived_super_cell_frames.pop();
+            self.tail_self_targets.pop();
+            self.suspending_function_stack.pop();
+            self.suspendable_function_scopes.pop();
+            self.async_function_scopes.pop();
+            self.exit_lexical_function(); self.exit_function();
+            if matches!(site.0, 9..=12) {
+                let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
+                initialize(&mut cursor);
+            }
+            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site) });
         }
         for (ordinal, pattern) in collect.patterns {
             let helper = self.gen_function_name(Some("tier0_pattern".into()));
@@ -391,21 +524,9 @@ impl WasmTranslator {
             // Bindings already exist in the interpreter. Hide initialization
             // from var hoisting and explicitly retain the function var target
             // while defaults/computed keys read the current lexical environment.
-            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
-                while let Some(instruction) = cursor.next() {
-                    if instruction == W::call("$declare_variable") {
-                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_pattern_binding")]);
-                    }
-                    if instruction.is_block_type() {
-                        let mut arms = cursor.enter_block().unwrap();
-                        while arms.next(cursor) { initialize(cursor); }
-                        cursor.exit_block();
-                    }
-                }
-            }
             let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
             initialize(&mut cursor);
-            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: Some(ordinal) });
+            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: Some(ordinal), island: None });
         }
     }
 }

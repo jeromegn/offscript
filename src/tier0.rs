@@ -7,6 +7,7 @@ use tarnik_ast::WatModule;
 
 mod catalog;
 mod census;
+mod islands;
 mod runtime;
 pub(crate) use catalog::{Catalog, Coverage};
 
@@ -116,6 +117,7 @@ pub(crate) struct Body {
     layouts: Vec<LexicalLayout>,
     layout_fixups: Vec<(usize, usize)>,
     patterns: Vec<(usize, u32)>,
+    islands: Vec<(usize, u8, u32, Vec<usize>)>,
     names: Vec<String>,
     fixups: Vec<(usize, u32)>,
     scope_keys: Vec<u32>,
@@ -130,6 +132,12 @@ pub(crate) struct Body {
     jumps: Vec<usize>,
     registers: u16,
     parameters: u32,
+}
+
+impl Body {
+    pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
+        self.islands.iter().map(|&(_, kind, ordinal, _)| (kind, ordinal)).collect()
+    }
 }
 
 enum Reference<'a> {
@@ -180,6 +188,7 @@ struct Emitter<'a, 's> {
     declarations: std::collections::HashSet<u32>,
     environments: Vec<usize>,
     declaration_ordinals: HashMap<u32, u32>,
+    island_sites: HashMap<u32, (u8, u32)>,
     name_indices: HashMap<&'a str, u32>,
     next: u16,
     // Named expressions have a private self-binding that the enclosing Scope
@@ -284,6 +293,13 @@ impl<'a> Emitter<'a, '_> {
         self.body.creations.push(Creation { at: self.body.code.len(), start: span.start, end: span.end, environments: self.environments.clone() });
         self.body.code.extend(0u32.to_le_bytes());
     }
+    fn island(&mut self, start: u32) -> Option<()> {
+        let &(kind, ordinal) = self.island_sites.get(&start)?;
+        self.op(Op::Pattern); // same borrowed lexical/function-Scope ABI
+        self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone()));
+        self.body.code.extend(0u32.to_le_bytes());
+        Some(())
+    }
     fn function_name(&mut self, name: &str) {
         self.op(Op::FunctionName);
         let units: Vec<_> = name.encode_utf16().collect();
@@ -310,7 +326,7 @@ impl<'a> Emitter<'a, '_> {
         self.scopes.get_resolved_references(symbol).any(|reference| self.scopes.scope_ancestors(reference.scope_id())
             .take_while(|&id| id != root).any(|id| self.scopes.scope_flags(id).is_function()))
     }
-    fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>) -> Option<bool> {
+    fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for declaration in declarations {
             let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const => 1, VariableDeclarationKind::Var => continue, _ => return self.unsupported("resource binding") };
@@ -326,6 +342,15 @@ impl<'a> Emitter<'a, '_> {
                 }
             }
         }
+        for class in classes {
+            let id = class.id.as_ref()?;
+            let symbol = id.symbol_id.get()?;
+            self.bindings.insert(symbol, 0);
+            let captured = self.captured(symbol);
+            layout.captured |= captured;
+            let key = self.name_index(id.name.as_str());
+            layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured });
+        }
         if layout.bindings.is_empty() { return Some(false); }
         let index = self.body.layouts.len();
         self.body.layouts.push(layout);
@@ -335,8 +360,11 @@ impl<'a> Emitter<'a, '_> {
         self.body.code.extend(0u32.to_le_bytes());
         Some(true)
     }
-    fn enter_block(&mut self, statements: impl IntoIterator<Item = &'a Statement<'a>>) -> Option<bool> {
-        self.enter_lexicals(statements.into_iter().filter_map(|statement| if let Statement::VariableDeclaration(v) = statement { Some(v.as_ref()) } else { None }))
+    fn enter_block<I>(&mut self, statements: I) -> Option<bool>
+    where I: IntoIterator<Item = &'a Statement<'a>>, I::IntoIter: Clone {
+        let statements = statements.into_iter();
+        self.enter_lexicals(statements.clone().filter_map(|statement| if let Statement::VariableDeclaration(v) = statement { Some(v.as_ref()) } else { None }),
+            statements.filter_map(|statement| if let Statement::ClassDeclaration(c) = statement { Some(c.as_ref()) } else { None }))
     }
     fn leave_scopes(&mut self, count: usize) -> Option<()> {
         if count != 0 { self.op(Op::LeaveScope); self.word(count.try_into().ok()?); }
@@ -347,6 +375,10 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
+        if islands::variable_island(v) {
+            if !islands::safe_variable(v) { return self.unsupported("native island context"); }
+            return self.island(v.span.start);
+        }
         if v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_))) {
             if !pattern_island_safe(v) { return self.unsupported("pattern context"); }
             self.op(Op::Pattern);
@@ -463,6 +495,10 @@ impl<'a> Emitter<'a, '_> {
     }
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
+        if islands::expression_kind(expr).is_some() {
+            if !islands::safe(expr) { return self.unsupported("native island context"); }
+            return self.island(oxc_span::GetSpan::span(expr).start);
+        }
         match expr {
             Expression::StringLiteral(literal) => {
                 self.op(Op::String);
@@ -804,6 +840,10 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn statement(&mut self, statement: &'a Statement<'a>) -> Option<()> {
+        if islands::statement_kind(statement).is_some() {
+            if !islands::safe_statement(statement) { return self.unsupported("native island completion/context"); }
+            return self.island(oxc_span::GetSpan::span(statement).start);
+        }
         match statement {
             Statement::EmptyStatement(_) => {}
             Statement::ExpressionStatement(s) => self.expr(&s.expression)?,
@@ -867,7 +907,7 @@ impl<'a> Emitter<'a, '_> {
             }
             Statement::ForStatement(s) => {
                 let declaration = s.init.as_ref().and_then(|init| if let ForStatementInit::VariableDeclaration(v) = init { Some(v.as_ref()) } else { None });
-                let entered = self.enter_lexicals(declaration)?;
+                let entered = self.enter_lexicals(declaration, std::iter::empty())?;
                 let clone = entered && declaration.is_some_and(|v| v.kind == VariableDeclarationKind::Let) && self.body.layouts[*self.environments.last()?].captured;
                 if let Some(init) = &s.init {
                     if let ForStatementInit::VariableDeclaration(v) = init {
@@ -955,6 +995,10 @@ impl<'a> Emitter<'a, '_> {
                 self.end_branch(0);
                 self.leave_block(entered)?;
                 self.next = mark;
+            }
+            Statement::ClassDeclaration(c) => {
+                if !islands::safe_class(c) { return self.unsupported("native island context"); }
+                self.island(c.span.start)?;
             }
             Statement::FunctionDeclaration(f) if self.declarations.contains(&f.span.end) => {},
             _ => return self.unsupported(statement_reason(statement)),
@@ -1127,11 +1171,21 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
     if let Some(expression) = expression { arguments.visit_expression(expression); }
     struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: HashMap<u32, u32> }
     impl<'a> Visit<'a> for Creations {
+        fn visit_statement(&mut self, s: &Statement<'a>) {
+            if islands::statement_kind(s).is_some() { self.closures = true; }
+            else { oxc_ast_visit::walk::walk_statement(self, s); }
+        }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if let Some(kind) = islands::expression_kind(e) { self.closures |= kind != 0; }
+            else { oxc_ast_visit::walk::walk_expression(self, e); }
+        }
+        fn visit_class(&mut self, _: &Class<'a>) { self.closures = true; }
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.closures = true; }
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.closures = true; }
         fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
             let ordinal = self.declarations.len() as u32;
             self.declarations.insert(v.span.start, ordinal);
+            if islands::variable_island(v) { self.closures = true; return; }
             self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
             self.lexical |= v.kind != VariableDeclarationKind::Var;
             oxc_ast_visit::walk::walk_variable_declaration(self, v);
@@ -1140,6 +1194,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
     let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
     if let Some(body) = body { creations.visit_function_body(body); }
     if let Some(expression) = expression { creations.visit_expression(expression); }
+    let mut island_plan = islands::Plan::new();
+    if let Some(body) = body { island_plan.visit_function_body(body); }
+    if let Some(expression) = expression { island_plan.visit_expression(expression); }
+    // Regexp creation reads no borrowed bindings. Keep a leaf's register
+    // locals and avoid allocating a Scope just to create the literal.
+    let has_islands = island_plan.sites.values().any(|&(kind, _)| kind != 0);
     let mut emitter = Emitter {
         body: Body {
             code: {
@@ -1151,13 +1211,14 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
             layouts: Vec::new(),
             layout_fixups: Vec::new(),
             patterns: Vec::new(),
+            islands: Vec::new(),
             names: Vec::new(),
             fixups: Vec::new(),
             scope_keys: Vec::new(),
             binding_flags: Vec::new(),
             release: Vec::new(),
             release_arguments: !arrow && arguments.observed && !arguments.captured,
-            own_scope: creations.closures || creations.lexical || creations.patterns || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            own_scope: has_islands || creations.closures || creations.lexical || creations.patterns || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
             arguments: !arrow && arguments.observed,
             arrow,
             strings: Vec::new(),
@@ -1173,6 +1234,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         declarations: std::collections::HashSet::new(),
         environments: Vec::new(),
         declaration_ordinals: std::mem::take(&mut creations.declarations),
+        island_sites: island_plan.sites,
         name_indices: HashMap::new(),
         next: 0,
         failure: None,
@@ -1200,7 +1262,6 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
     if let Some(body) = body {
         for statement in &body.statements {
             if let Statement::FunctionDeclaration(f) = statement {
-                if f.generator || f.r#async { *reason = "suspending function creation"; return None; }
                 emitter.binding(f.id.as_ref()?)?;
                 emitter.declarations.insert(f.span.end);
             }
@@ -1213,6 +1274,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         failed: bool,
     }
     impl<'a> Visit<'a> for Hoist<'_, 'a, '_> {
+        fn visit_class(&mut self, _: &Class<'a>) {}
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
         fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
@@ -1236,6 +1298,10 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         // Function-body lexicals can share the function environment: simple
         // parameters cannot redeclare them, and eval/with remain native.
         for statement in &body.statements {
+            if let Statement::ClassDeclaration(c) = statement {
+                emitter.binding(c.id.as_ref()?)?;
+                *emitter.body.binding_flags.last_mut()? = 2;
+            }
             if let Statement::VariableDeclaration(v) = statement {
                 let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const => 1, VariableDeclarationKind::Var => continue, _ => return None };
                 for d in &v.declarations {
@@ -1251,9 +1317,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         for statement in &body.statements {
             if let Statement::FunctionDeclaration(f) = statement {
                 let name = f.id.as_ref()?.name.as_str();
-                emitter.closure(f.span);
-                emitter.function_name(name);
-                emitter.name(Op::WriteVar, name);
+                if f.generator || f.r#async { emitter.island(f.span.start)?; }
+                else {
+                    emitter.closure(f.span);
+                    emitter.function_name(name);
+                    emitter.name(Op::WriteVar, name);
+                }
             }
         }
         for statement in &body.statements {
@@ -1300,6 +1369,16 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
     let parents: HashMap<u32, tarnik_ast::Name> = stubs.iter().map(|stub| (stub.candidate, stub.function.as_str().into())).collect();
     let mut layouts = HashMap::new();
     let mut lexical_layouts = HashMap::new();
+    let mut creation_environments = HashMap::<_, Vec<_>>::new();
+    let mut island_environments = HashMap::new();
+    for (&owner, body) in bodies {
+        for creation in &body.creations {
+            creation_environments.entry((owner, creation.end)).or_default().push(creation);
+        }
+        for (_, kind, ordinal, environments) in &body.islands {
+            island_environments.insert((owner, *kind, *ordinal), environments);
+        }
+    }
     for index in 0..translator.tier0_creators.len() {
         let creator = translator.tier0_creators[index].clone();
         if creator.declaration.is_some() { continue; }
@@ -1317,9 +1396,15 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             }
             Arc::new(bindings)
         }).clone();
-        let creation = body.creations.iter().filter(|creation| creation.end == creator.end && creation.start >= creator.start).min_by_key(|creation| creation.start - creator.start).expect("creator lexical environment");
+        let environment_layouts = if let Some((kind, ordinal)) = creator.island {
+            island_environments[&(creator.owner, kind, ordinal)]
+        } else {
+            &creation_environments[&(creator.owner, creator.end)].iter()
+                .filter(|creation| creation.start >= creator.start)
+                .min_by_key(|creation| creation.start - creator.start).expect("creator lexical environment").environments
+        };
         let mut environments = Vec::new();
-        for &layout in &creation.environments {
+        for &layout in environment_layouts {
             let environment = lexical_layouts.entry((creator.owner, layout)).or_insert_with(|| {
                 let mut bindings = BTreeMap::new();
                 for (slot, binding) in body.layouts[layout].bindings.iter().enumerate() {
@@ -1338,7 +1423,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
         // A large factory shares one immutable layout across all creation
         // sites. In particular do not copy 6,547 bindings for each child of
         // the page bootstrap when its remaining syntax becomes supported.
-        owners.insert(creator.child, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), environments });
+        owners.insert(if creator.island.is_some() { creator.helper } else { creator.child }, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), environments });
     }
     owners
 }
@@ -1358,6 +1443,7 @@ pub(crate) fn place(
     for creator in &translator.tier0_creators {
         creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone()));
     }
+    let islands: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|c| c.island.map(|(kind, ordinal)| ((c.owner, kind, ordinal), c.helper.clone()))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     let mut bytes = 0;
     let mut placed = HashMap::<u32, u32>::new();
@@ -1420,6 +1506,10 @@ pub(crate) fn place(
             let helper = patterns.get(&(stub.candidate, ordinal)).with_context(|| format!("missing tier0 pattern declaration {ordinal}"))?;
             patches.push(((at + operand) as u32, helper.clone()));
         }
+        for (operand, kind, ordinal, _) in body.islands {
+            let helper = islands.get(&(stub.candidate, kind, ordinal)).context("missing tier0 native island")?;
+            patches.push(((at + operand) as u32, helper.clone()));
+        }
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
         for (slot, index) in body.scope_keys.into_iter().enumerate() {
@@ -1465,7 +1555,8 @@ pub(crate) fn place(
         );
     }
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_none()).count());
+        eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_none() && creator.island.is_none()).count());
+        eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some()).count());
         eprintln!("ferroscript-tier0-patterns: {} native declaration helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_some()).count());
     }
     Ok(Some((at, stubs.len(), patches)))
@@ -1539,6 +1630,9 @@ mod tests {
                     include_str!("../tests/js/tier0-factories.js"),
                     include_str!("../tests/js/tier0-lexical.js"),
                     include_str!("../tests/js/tier0-pattern-bindings.js"),
+                    include_str!("../tests/js/tier0-native-islands.js"),
+                    include_str!("../tests/js/tier0-statement-islands.js"),
+                    include_str!("../tests/js/tier0-outer-scope.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",
@@ -1606,6 +1700,13 @@ mod tests {
                     }
                     if source.contains("tier0 lexical ok") {
                         assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-lexical.stdout"));
+                    }
+                    for (marker, expected) in [
+                        ("tier0 native islands ok", include_str!("../tests/js/tier0-native-islands.stdout")),
+                        ("tier0 statement islands ok", include_str!("../tests/js/tier0-statement-islands.stdout")),
+                        ("tier0 outer scope ok", include_str!("../tests/js/tier0-outer-scope.stdout")),
+                    ] {
+                        if source.contains(marker) { assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected); }
                     }
                     assert!(store.data().stdout.ends_with(b" ok\n"));
                 }

@@ -206,6 +206,19 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn bootstrap_sized_captures_do_not_consume_temporary_registers() {
+        let source = include_str!("../../tests/js/tier0-outer-scope.js");
+        let start = source.find("function largeCaptured").unwrap();
+        let end = source[..source.find("\nvar saved;").unwrap()].trim_end().len();
+        let mut catalog = super::Catalog::parse(source);
+        let body = catalog.take(start as u32, end as u32).expect("bootstrap-sized factory selected");
+        assert!(body.own_scope);
+        assert_eq!(body.scope_keys.len(), 6_548);
+        assert!(body.registers < 16, "only expression temporaries are roots");
+        assert_eq!(body.release.iter().filter(|&&release| !release).count(), 6_547);
+    }
+
+    #[test]
     fn scope_parameter_count_does_not_narrow_to_a_register_index() {
         // The old register plan rejected these before the u16 count could
         // overflow. Scope storage must keep the u32 header/JSArgs count.

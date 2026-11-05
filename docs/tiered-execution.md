@@ -2008,3 +2008,40 @@ unchanged. The [lexical checkpoint receipt](benchmarks/tier0-phase2-lexical-2026
 contains raw cold samples, source-weighted code counts, native footprints,
 heap measurements, both samples, exact passing-set comparisons and every
 perf attempt.
+
+## Phase 2: outer storage and native islands (outer lane)
+
+This lane starts at `44e1c31d`. The prior lexical checkpoint already removed
+binding count from the 512-temporary-register budget. A new executable fixture
+uses **6,547 captured bindings**, matching the outer IIFE, and preserves escaped
+cells across parent tier-up. The frontend proof checks 6,548 Scope slots including
+its parameter and fewer than 16 temporary registers. The implementation keeps
+the bounded register table and shares immutable layouts across native children.
+
+Native islands now cover class definitions, object methods/accessors, spread,
+regexp literals, creation of suspending children, and self-contained try,
+for-of and for-in statements. Anonymous class naming contexts are outlined as
+complete declarations, assignments or object literals so native lowering sets
+the name before static initialization and preserves static `name` overrides.
+Class static blocks keep their own var scope. Helpers get independent native
+control-flow/suspension metadata and borrow the interpreter's Scope, receiver
+and original arguments without a Function wrapper or another JS call entry.
+
+A var initializer in an island must assign even `undefined`; a var declaration
+without an initializer must preserve the existing cell. A small **unit-local**
+binding helper now distinguishes those operations and also fixes that distinction
+for declaration-pattern islands. The shared runtime is unchanged. Returns,
+branches leaving a statement island, catch/var shadowing, constructor metadata,
+with, for-await and block function declarations retain whole-function fallback.
+Tagged-template identity keeps its prior conservative guard. Positive-tier cache
+identity is v12; tiering off and zero retain the existing compiler path.
+
+The cost audit keeps Scope layouts shared, indexes creation-site lookup rather
+than rescanning a large parent's creations, and leaves regexp-only leaf bindings
+in registers. Native helpers and metadata remain unit/Store-owned; no new
+per-call bridge object, argument copy, host transition or unbounded cache is
+introduced. Native constructs still have their ordinary semantic allocations.
+See [the lane note](tier0-native-islands.md) for the fallback boundaries.
+
+Checkpoint measurements and final gate results follow after integration-branch
+merge and validation.
