@@ -7020,9 +7020,8 @@ impl WasmTranslator {
                     W::Return,
                 ]);
             }
-            // Field initializers can read lexical variables, so every class's
-            // instance initializers run after the constructor has established
-            // its local scope. Base-class fields precede the constructor body;
+            // Field initializers use the class-side lexical environment.
+            // Base-class fields precede parameter binding and the body;
             // default derived constructors first forward through super(), then
             // initialize their own fields before returning.
             let mut body = constructor_function.body.borrow_mut();

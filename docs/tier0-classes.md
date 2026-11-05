@@ -190,3 +190,21 @@ The final integration merge includes template and suspension checkpoint
 8/9. Suspended-frame initialization remains inside its existing handler, while
 base field initialization precedes parameter binding and uses the same cleanup
 path. Every interpreter entry starts after the 36-byte header.
+
+Final continuation checkpoint: semantic head 5fbebb94 incorporates integration
+409f0490. The optimized class/with selection passes the off-vs2 equality gate
+(6,378 / 6,406 variants, no lost prior passes); 308 library, 672 ordinary JS and
+56 integration tests pass. The linked corpus passes 672 cases at each of
+infinity and 2. Boundaries run both compiler variants at 0/infinity/2.
+Default-off minimal/six Zoo outputs match 409f0490 byte for byte.
+
+Repeated full-bootstrap cold load is 34.48G instructions / 3.67 s, still above
+two seconds. Base.js compiles 511 source functions initially and one on tier-up,
+with 2,972,647 native body bytes through load. Only five constructor contexts
+remain blocked (69,951 overlapping native bytes), alongside 506 selection/
+derived-arrow contexts (392,894 bytes). Creation/expression helpers are the next
+large native compilation cost (9,262 bodies / 2,397,753 bytes). Zoo's worst
+instruction increase is 4.408%, within 5%. Exact protocols, measurements,
+remaining native boundaries and memory accounting are in the final class-context
+section of tiered-execution.md and its linked JSON receipt. The full expanded
+threshold matrix remains integration work under the lighter checkpoint rule.

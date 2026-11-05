@@ -1,0 +1,1946 @@
+{
+  "recorded_utc": "2026-11-05T08:59:45.674083+00:00",
+  "implementation_head": "5fbebb94f7aadc926671d587c68f1c246037b3ad",
+  "integration_head": "409f049069277f742161cdcbb192c417804fb05f",
+  "previous_class_checkpoint": "d06bc112",
+  "branch": "agent/tier0-classes",
+  "compiler_sha256": "2305b842384fa483adee64a1ad4694db4921df4362d7f8b7e026c57fed2d43e9",
+  "probe_sha256": "9eb73970ccacb976cf32646692b6c564e1ea7c6368c4654f1ea9c7235805675a",
+  "positive_cache_identity": "tier0-classes-context-templates-suspension-v31",
+  "status": "lighter checkpoint passes; full threshold matrix and two-second cold-load goal remain open",
+  "protocol": {
+    "build": "scripts/agent-cargo.sh; release-configured test262 profile, opt3 including Jawsm/packages, thin LTO, debug/assertions/overflow off",
+    "cold": "CPU10, one compiler/Rayon thread, QUICK_UNITS=1, default FULL lazy bootstrap, default threshold1000; three fresh caches per mode with only matching runtime seeded; same-build eager control. Repeated once for noisy seconds, series retained separately. No own concurrent jobs.",
+    "census": "actual load-cache serialized ELF symbols and matching dumped Wasm, not recompilation; native body bytes exclude text alignment and trampolines",
+    "steady": "CPU10 threshold2, three warmups, three fresh-process samples, zero-iteration setup subtraction, no interpreter entries or compilations in any perf window",
+    "correctness": "lighter checkpoint: shipping class/private/super/field/with selection off vs2, both-variant JS corpus infinity/2, library boundaries0/infinity/2; no full expanded threshold matrix"
+  },
+  "correctness": {
+    "test262": {
+      "off": {
+        "directory": "target/test262-agent/20261105T084915.829457719Z",
+        "report_sha256": "9fa73e693dc360a416fec04f50b02c9acc421bea5c39fc46727e5a756a568a57",
+        "results_sha256": "419b23c81b80e2cbc6ac9c305301dc37cbd8346e714550d546307c67c626bbe9",
+        "selection_sha256": "a9aafcf2534cd480f3c900509f19d1307e2c04ffeb92f1c3a6d94f149e9d716b",
+        "files": 3311,
+        "variants": 6406,
+        "statuses": {
+          "pass": 6378,
+          "runtime-failure": 24,
+          "unsupported-compiler": 4
+        }
+      },
+      "2": {
+        "directory": "target/test262-agent/20261105T084915.828951944Z",
+        "report_sha256": "89fe2aadee93bf598e604fbf2262c65c98537d6fc19e856c20ea0c8a008ed169",
+        "results_sha256": "0ba692052c69c193075cafdfd2694f1ee3d3d182efdfe5b79c68cc88d3063af8",
+        "selection_sha256": "a9aafcf2534cd480f3c900509f19d1307e2c04ffeb92f1c3a6d94f149e9d716b",
+        "files": 3311,
+        "variants": 6406,
+        "statuses": {
+          "pass": 6378,
+          "runtime-failure": 24,
+          "unsupported-compiler": 4
+        }
+      }
+    },
+    "comparison": {
+      "files": 3311,
+      "variants": 6406,
+      "off": {
+        "pass": 6378,
+        "unsupported-compiler": 4,
+        "runtime-failure": 24
+      },
+      "2": {
+        "pass": 6378,
+        "unsupported-compiler": 4,
+        "runtime-failure": 24
+      },
+      "passing_sets_identical": true,
+      "passing_set_sha256": "a24c9d88eec02e80b426c908151f2f47d85d0b0a39ac91d7b0fa3da0395894cd",
+      "lost_passing_variants_against_d06bc112": [],
+      "new_passing_variants_against_d06bc112": [],
+      "reports": {
+        "off": "/data/ferro-agents/agents/tier0-classes/target/test262-agent/20261105T084915.829457719Z",
+        "2": "/data/ferro-agents/agents/tier0-classes/target/test262-agent/20261105T084915.828951944Z"
+      },
+      "source_commit": "5fbebb94f7aadc926671d587c68f1c246037b3ad"
+    },
+    "library": {
+      "passed": 308,
+      "failed": 0,
+      "ignored": 16,
+      "receipt": "target/tier0-classes-cont/all-merged-default-gate.log"
+    },
+    "ordinary_js": {
+      "scripts": 336,
+      "cases": 672,
+      "passed": 672,
+      "failed": 0,
+      "compiler_variants": [
+        "default",
+        "unoptimized"
+      ]
+    },
+    "integrations": {
+      "passed": 56,
+      "failed": 0,
+      "targets": {
+        "modules": 20,
+        "pipeline": 9,
+        "retained": 6,
+        "benchmark": 4,
+        "buffers": 5,
+        "cli": 12
+      }
+    },
+    "corpus": {
+      "inf": {
+        "cases": 672,
+        "interpreter_entries": 4804058,
+        "compilations": 0,
+        "failures": 0
+      },
+      "2": {
+        "cases": 672,
+        "interpreter_entries": 6379,
+        "compilations": 3007,
+        "failures": 0
+      }
+    },
+    "focused": "class-context exact stdout and >=4 initializer-bearing selected constructors; boundaries 0/infinity/2 in both compiler variants, entry/compile assertions and empty register stack; final merged threshold2 focused corpus30 cases/414 entries/253 compiles",
+    "known_nonpassing_paths": [
+      "language/expressions/class/elements/fields-run-once-on-double-super.js",
+      "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
+      "language/statements/class/elements/private-field-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
+      "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
+      "language/statements/class/elements/private-method-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
+      "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
+      "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
+      "language/statements/class/elements/privatefieldset-evaluation-order-1.js"
+    ],
+    "broader_matrix": "not run under lighter checkpoint rule"
+  },
+  "cold": {
+    "merged-cold": {
+      "cpu": "10",
+      "sources": {
+        "/data/ferro-agents/bench/youtube/dom-shim.js": "8edb868578e4e5ffa2f072cde87e4dde750005c576e42fe507313e4a7ca6ad89",
+        "/data/ferro-agents/bench/youtube/base.js": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3",
+        "/data/ferro-agents/agents/tier0-classes/bench/workloads/page-youtube-base/bench.js": "3aaadcb78da69b7a21ffe6e6b317a5fb10975782602a859dbb0496251838adb3"
+      },
+      "rows": {
+        "eager": [
+          {
+            "seconds": 14.714300006162375,
+            "instructions": 158073122860,
+            "peak_rss_kib": 766124,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8805035,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852936}\n"
+          },
+          {
+            "seconds": 14.601305726915598,
+            "instructions": 158084905917,
+            "peak_rss_kib": 756224,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8805035,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852936}\n"
+          },
+          {
+            "seconds": 18.356396982911974,
+            "instructions": 158108539516,
+            "peak_rss_kib": 758896,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8805035,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852936}\n"
+          }
+        ],
+        "tiered": [
+          {
+            "seconds": 3.7502919861581177,
+            "instructions": 34487766887,
+            "peak_rss_kib": 354896,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-lazy: predeclared 15002 static names (237850 UTF-16 bytes)\nferroscript-tier0: 15091 interpreted bodies, 7992969 header/bytecode bytes, 60364 directory bytes\nferroscript-tier0-creators: 7593 native creation helpers\nferroscript-tier0-islands: 1669 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\nferroscript-lazy: 15602 functions considered; deferred 15091 (5264959 of 2668385 bytes) in 15091 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 0 unsupported, kept by the translator {\"derived arrow context\": 506}\nferroscript-lazy: 28177 free names (28177 placed by the binding optimizer); descriptors 1364312 bytes\nferroscript-tier0-coverage: {\"code_bytes\":852190,\"code_functions\":10095,\"data_bytes\":9865140,\"scripts\":[{\"diagnostics\":0,\"eager\":511,\"functions\":15451,\"interpreted\":14940,\"reasons\":{\"constructor island context\":5,\"selection context\":506},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11161866}\nferroscript-lazy-state: store 0 program 9e6469101f3bfc4e batch 1417 data 10878976 table 11449 native B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1417 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1417 (1 functions, 46 bytes) for function 1400: compile 7.9 ms, Wasmtime and link 8.5 ms, total 16.6 ms; unit 3144 bytes; native cache miss, lookup 0.074 ms, native 8.411 ms, link 0.115 ms, persist 0.183 ms, data 64 bytes, names 1, compiler attempts 1\n"
+          },
+          {
+            "seconds": 4.040545639814809,
+            "instructions": 34483886197,
+            "peak_rss_kib": 357532,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-lazy: predeclared 15002 static names (237850 UTF-16 bytes)\nferroscript-tier0: 15091 interpreted bodies, 7992969 header/bytecode bytes, 60364 directory bytes\nferroscript-tier0-creators: 7593 native creation helpers\nferroscript-tier0-islands: 1669 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\nferroscript-lazy: 15602 functions considered; deferred 15091 (5264959 of 2668385 bytes) in 15091 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 0 unsupported, kept by the translator {\"derived arrow context\": 506}\nferroscript-lazy: 28177 free names (28177 placed by the binding optimizer); descriptors 1364312 bytes\nferroscript-tier0-coverage: {\"code_bytes\":852190,\"code_functions\":10095,\"data_bytes\":9865140,\"scripts\":[{\"diagnostics\":0,\"eager\":511,\"functions\":15451,\"interpreted\":14940,\"reasons\":{\"constructor island context\":5,\"selection context\":506},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11161866}\nferroscript-lazy-state: store 0 program 9e6469101f3bfc4e batch 1417 data 10878976 table 11449 native B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1417 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1417 (1 functions, 46 bytes) for function 1400: compile 10.9 ms, Wasmtime and link 4.7 ms, total 15.9 ms; unit 3144 bytes; native cache miss, lookup 0.121 ms, native 4.495 ms, link 0.171 ms, persist 0.301 ms, data 64 bytes, names 1, compiler attempts 1\n"
+          },
+          {
+            "seconds": 4.193854967830703,
+            "instructions": 34486733365,
+            "peak_rss_kib": 347024,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-lazy: predeclared 15002 static names (237850 UTF-16 bytes)\nferroscript-tier0: 15091 interpreted bodies, 7992969 header/bytecode bytes, 60364 directory bytes\nferroscript-tier0-creators: 7593 native creation helpers\nferroscript-tier0-islands: 1669 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\nferroscript-lazy: 15602 functions considered; deferred 15091 (5264959 of 2668385 bytes) in 15091 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 0 unsupported, kept by the translator {\"derived arrow context\": 506}\nferroscript-lazy: 28177 free names (28177 placed by the binding optimizer); descriptors 1364312 bytes\nferroscript-tier0-coverage: {\"code_bytes\":852190,\"code_functions\":10095,\"data_bytes\":9865140,\"scripts\":[{\"diagnostics\":0,\"eager\":511,\"functions\":15451,\"interpreted\":14940,\"reasons\":{\"constructor island context\":5,\"selection context\":506},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11161866}\nferroscript-lazy-state: store 0 program 9e6469101f3bfc4e batch 1417 data 10878976 table 11449 native B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1417 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1417 (1 functions, 46 bytes) for function 1400: compile 5.0 ms, Wasmtime and link 3.7 ms, total 8.9 ms; unit 3144 bytes; native cache miss, lookup 0.073 ms, native 3.615 ms, link 0.082 ms, persist 0.203 ms, data 64 bytes, names 1, compiler attempts 1\n"
+          }
+        ]
+      },
+      "medians": {
+        "eager": {
+          "instructions": 158084905917,
+          "seconds": 14.714300006162375,
+          "peak_rss_kib": 758896
+        },
+        "tiered": {
+          "instructions": 34486733365,
+          "seconds": 4.040545639814809,
+          "peak_rss_kib": 354896
+        }
+      }
+    },
+    "merged-cold-repeat": {
+      "cpu": "10",
+      "sources": {
+        "/data/ferro-agents/bench/youtube/dom-shim.js": "8edb868578e4e5ffa2f072cde87e4dde750005c576e42fe507313e4a7ca6ad89",
+        "/data/ferro-agents/bench/youtube/base.js": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3",
+        "/data/ferro-agents/agents/tier0-classes/bench/workloads/page-youtube-base/bench.js": "3aaadcb78da69b7a21ffe6e6b317a5fb10975782602a859dbb0496251838adb3"
+      },
+      "rows": {
+        "eager": [
+          {
+            "seconds": 16.482932094018906,
+            "instructions": 158093492638,
+            "peak_rss_kib": 757096,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8805035,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852936}\n"
+          },
+          {
+            "seconds": 15.772828368935734,
+            "instructions": 158095931804,
+            "peak_rss_kib": 759460,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8805035,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852936}\n"
+          },
+          {
+            "seconds": 14.524464345071465,
+            "instructions": 158087222790,
+            "peak_rss_kib": 766064,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8805035,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852936}\n"
+          }
+        ],
+        "tiered": [
+          {
+            "seconds": 3.6432950070593506,
+            "instructions": 34481670932,
+            "peak_rss_kib": 368788,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-lazy: predeclared 15002 static names (237850 UTF-16 bytes)\nferroscript-tier0: 15091 interpreted bodies, 7992969 header/bytecode bytes, 60364 directory bytes\nferroscript-tier0-creators: 7593 native creation helpers\nferroscript-tier0-islands: 1669 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\nferroscript-lazy: 15602 functions considered; deferred 15091 (5264959 of 2668385 bytes) in 15091 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 0 unsupported, kept by the translator {\"derived arrow context\": 506}\nferroscript-lazy: 28177 free names (28177 placed by the binding optimizer); descriptors 1364312 bytes\nferroscript-tier0-coverage: {\"code_bytes\":852190,\"code_functions\":10095,\"data_bytes\":9865140,\"scripts\":[{\"diagnostics\":0,\"eager\":511,\"functions\":15451,\"interpreted\":14940,\"reasons\":{\"constructor island context\":5,\"selection context\":506},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11161866}\nferroscript-lazy-state: store 0 program 9e6469101f3bfc4e batch 1417 data 10878976 table 11449 native B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1417 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1417 (1 functions, 46 bytes) for function 1400: compile 3.9 ms, Wasmtime and link 3.3 ms, total 7.3 ms; unit 3144 bytes; native cache miss, lookup 0.068 ms, native 3.200 ms, link 0.070 ms, persist 0.188 ms, data 64 bytes, names 1, compiler attempts 1\n"
+          },
+          {
+            "seconds": 3.709188940934837,
+            "instructions": 34487482428,
+            "peak_rss_kib": 364288,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-lazy: predeclared 15002 static names (237850 UTF-16 bytes)\nferroscript-tier0: 15091 interpreted bodies, 7992969 header/bytecode bytes, 60364 directory bytes\nferroscript-tier0-creators: 7593 native creation helpers\nferroscript-tier0-islands: 1669 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\nferroscript-lazy: 15602 functions considered; deferred 15091 (5264959 of 2668385 bytes) in 15091 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 0 unsupported, kept by the translator {\"derived arrow context\": 506}\nferroscript-lazy: 28177 free names (28177 placed by the binding optimizer); descriptors 1364312 bytes\nferroscript-tier0-coverage: {\"code_bytes\":852190,\"code_functions\":10095,\"data_bytes\":9865140,\"scripts\":[{\"diagnostics\":0,\"eager\":511,\"functions\":15451,\"interpreted\":14940,\"reasons\":{\"constructor island context\":5,\"selection context\":506},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11161866}\nferroscript-lazy-state: store 0 program 9e6469101f3bfc4e batch 1417 data 10878976 table 11449 native B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1417 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1417 (1 functions, 46 bytes) for function 1400: compile 6.5 ms, Wasmtime and link 3.7 ms, total 10.4 ms; unit 3144 bytes; native cache miss, lookup 0.074 ms, native 3.574 ms, link 0.080 ms, persist 0.188 ms, data 64 bytes, names 1, compiler attempts 1\n"
+          },
+          {
+            "seconds": 3.670256274053827,
+            "instructions": 34484453956,
+            "peak_rss_kib": 363180,
+            "exit": 0,
+            "stdout": "object,object,object,undefined\n",
+            "stderr": "ferroscript-lazy: predeclared 15002 static names (237850 UTF-16 bytes)\nferroscript-tier0: 15091 interpreted bodies, 7992969 header/bytecode bytes, 60364 directory bytes\nferroscript-tier0-creators: 7593 native creation helpers\nferroscript-tier0-islands: 1669 native expression helpers\nferroscript-tier0-fields: 0 class initializer helpers\nferroscript-tier0-patterns: 0 native declaration helpers\nferroscript-lazy: 15602 functions considered; deferred 15091 (5264959 of 2668385 bytes) in 15091 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 0 unsupported, kept by the translator {\"derived arrow context\": 506}\nferroscript-lazy: 28177 free names (28177 placed by the binding optimizer); descriptors 1364312 bytes\nferroscript-tier0-coverage: {\"code_bytes\":852190,\"code_functions\":10095,\"data_bytes\":9865140,\"scripts\":[{\"diagnostics\":0,\"eager\":511,\"functions\":15451,\"interpreted\":14940,\"reasons\":{\"constructor island context\":5,\"selection context\":506},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11161866}\nferroscript-lazy-state: store 0 program 9e6469101f3bfc4e batch 1417 data 10878976 table 11449 native B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1417 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1417 (1 functions, 46 bytes) for function 1400: compile 3.8 ms, Wasmtime and link 3.6 ms, total 7.6 ms; unit 3144 bytes; native cache miss, lookup 0.068 ms, native 3.497 ms, link 0.081 ms, persist 0.182 ms, data 64 bytes, names 1, compiler attempts 1\n"
+          }
+        ]
+      },
+      "medians": {
+        "eager": {
+          "instructions": 158093492638,
+          "seconds": 15.772828368935734,
+          "peak_rss_kib": 759460
+        },
+        "tiered": {
+          "instructions": 34484453956,
+          "seconds": 3.670256274053827,
+          "peak_rss_kib": 364288
+        }
+      }
+    }
+  },
+  "native_census": {
+    "summary": {
+      "initial": {
+        "functions": 10095,
+        "text_bytes": 3899392,
+        "serialized_bytes": 16743680,
+        "native_body_bytes": 3112777,
+        "wasm_code_bytes": 852190
+      },
+      "hot": {
+        "functions": 8,
+        "text_bytes": 8192,
+        "serialized_bytes": 21656,
+        "native_body_bytes": 3792,
+        "wasm_code_bytes": 615
+      },
+      "hot_report": {
+        "code_bytes": 615,
+        "code_functions": 8,
+        "data_bytes": 0,
+        "sources": [
+          [
+            0,
+            176937,
+            176983
+          ]
+        ],
+        "wasm_bytes": 3144
+      },
+      "base_start": 9396,
+      "base_end": 2668102,
+      "source_sha256": "4c02903f751fe5376f31fb4e49b1b7cd71eeebc0c4f40ce82f7e6307d799b478",
+      "actual_native_paths": [
+        "/data/ferro-agents/agents/tier0-classes/target/tier0-classes-cont/merged-census/cache/runtimes/unit-v11-pcde72f642cd7160c-b92aac7f810651b1c-L9e6469101f3bfc4e-aa4acceb2138bd27.cwasm",
+        "/data/ferro-agents/agents/tier0-classes/target/tier0-classes-cont/merged-census/cache/runtimes/unit-v11-pcde72f642cd7160c-b92aac7f810651b1c-B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85-1447cd54f343773cb4f76bc94f7ae2eb8b97de20cd7d7cd1ab5329cc90ed5dbe.cwasm"
+      ]
+    },
+    "attribution": {
+      "total": {
+        "functions": 10095,
+        "wasm_bytes": 852190,
+        "native_bytes": 3112777
+      },
+      "creation_helpers": {
+        "functions": 7593,
+        "wasm_bytes": 180357,
+        "native_bytes": 750198
+      },
+      "pattern_helpers": {
+        "functions": 0,
+        "wasm_bytes": 0,
+        "native_bytes": 0
+      },
+      "native_islands": {
+        "functions": 1669,
+        "wasm_bytes": 420108,
+        "native_bytes": 1647555
+      },
+      "field_initializers": {
+        "functions": 0,
+        "wasm_bytes": 0,
+        "native_bytes": 0
+      },
+      "base": {
+        "functions": 15451,
+        "wasm_bytes": 712300,
+        "native_bytes": 2859527
+      },
+      "base_with_synthetic": {
+        "source_functions": 15451,
+        "synthetic_native_functions": 250,
+        "wasm_bytes": 738200,
+        "native_bytes": 2968855
+      },
+      "captured_owners": {
+        "functions": 3,
+        "wasm_bytes": 14280,
+        "native_bytes": 53444,
+        "bindings": 15
+      },
+      "eager_base": {
+        "functions": 511,
+        "wasm_bytes": 112175,
+        "native_bytes": 462845
+      },
+      "interpreted_base": {
+        "functions": 14940,
+        "wasm_bytes": 600125,
+        "native_bytes": 2396682
+      },
+      "unattributed": {
+        "functions": 62,
+        "wasm_bytes": 113650,
+        "native_bytes": 142851
+      },
+      "outside": {
+        "functions": 17,
+        "wasm_bytes": 340,
+        "native_bytes": 1071
+      },
+      "synthetic_constructors": {
+        "functions": 250,
+        "wasm_bytes": 25900,
+        "native_bytes": 109328
+      },
+      "categories": {
+        "selection context": {
+          "functions": 506,
+          "wasm_bytes": 94280,
+          "native_bytes": 392894,
+          "alone_functions": 506,
+          "alone_wasm_bytes": 94280,
+          "alone_native_bytes": 392894
+        },
+        "super call": {
+          "functions": 5,
+          "wasm_bytes": 17895,
+          "native_bytes": 69951,
+          "alone_functions": 0,
+          "alone_wasm_bytes": 0,
+          "alone_native_bytes": 0
+        },
+        "constructor island context": {
+          "functions": 5,
+          "wasm_bytes": 17895,
+          "native_bytes": 69951,
+          "alone_functions": 0,
+          "alone_wasm_bytes": 0,
+          "alone_native_bytes": 0
+        },
+        "class constructor context": {
+          "functions": 5,
+          "wasm_bytes": 17895,
+          "native_bytes": 69951,
+          "alone_functions": 0,
+          "alone_wasm_bytes": 0,
+          "alone_native_bytes": 0
+        }
+      },
+      "bundles": {
+        "selection context": {
+          "functions": 506,
+          "wasm_bytes": 94280,
+          "native_bytes": 392894
+        },
+        "class constructor context, constructor island context, super call": {
+          "functions": 5,
+          "wasm_bytes": 17895,
+          "native_bytes": 69951
+        }
+      },
+      "unattributed_largest": [
+        {
+          "index": 9767,
+          "name": "fs_tier0_patch_creators",
+          "native_bytes": 92646,
+          "wasm_bytes": 99736
+        },
+        {
+          "index": 9744,
+          "name": "init",
+          "native_bytes": 28697,
+          "wasm_bytes": 10033
+        },
+        {
+          "index": 10350,
+          "name": "fs_unit_run",
+          "native_bytes": 2293,
+          "wasm_bytes": 409
+        },
+        {
+          "index": 10349,
+          "name": "fs_args_entry_4_15",
+          "native_bytes": 375,
+          "wasm_bytes": 51
+        },
+        {
+          "index": 10305,
+          "name": "fs_global_read_1172",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10306,
+          "name": "fs_global_read_2080",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10307,
+          "name": "fs_global_read_2128",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10308,
+          "name": "fs_global_read_2140",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10309,
+          "name": "fs_global_read_2168",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10310,
+          "name": "fs_global_read_2180",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10311,
+          "name": "fs_global_read_3344",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10312,
+          "name": "fs_global_read_3352",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10313,
+          "name": "fs_global_read_7512",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10314,
+          "name": "fs_global_read_7520",
+          "native_bytes": 373,
+          "wasm_bytes": 68
+        },
+        {
+          "index": 10315,
+          "name": "fs_global_read_8320",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10316,
+          "name": "fs_global_read_8984",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10317,
+          "name": "fs_global_read_9252",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10318,
+          "name": "fs_global_read_26480",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10319,
+          "name": "fs_global_read_41816",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10320,
+          "name": "fs_global_read_51600",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10321,
+          "name": "fs_global_read_52184",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10322,
+          "name": "fs_global_read_155292",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10323,
+          "name": "fs_global_read_419204",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10324,
+          "name": "fs_global_read_420136",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10325,
+          "name": "fs_global_read_420516",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10326,
+          "name": "fs_global_read_421708",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10327,
+          "name": "fs_global_read_421756",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10328,
+          "name": "fs_global_read_421888",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10329,
+          "name": "fs_global_read_421980",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        },
+        {
+          "index": 10330,
+          "name": "fs_global_read_422040",
+          "native_bytes": 373,
+          "wasm_bytes": 71
+        }
+      ],
+      "outside_largest": [
+        {
+          "index": 256,
+          "name": "tier0_create-1",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            2874,
+            2960
+          ]
+        },
+        {
+          "index": 257,
+          "name": "tier0_create-2",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            2874,
+            2960
+          ]
+        },
+        {
+          "index": 258,
+          "name": "tier0_create-3",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            5162,
+            5250
+          ]
+        },
+        {
+          "index": 259,
+          "name": "tier0_create-4",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            5251,
+            5398
+          ]
+        },
+        {
+          "index": 260,
+          "name": "tier0_create-5",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            5251,
+            5398
+          ]
+        },
+        {
+          "index": 261,
+          "name": "tier0_create-6",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            5251,
+            5398
+          ]
+        },
+        {
+          "index": 262,
+          "name": "tier0_create-7",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            6844,
+            6900
+          ]
+        },
+        {
+          "index": 263,
+          "name": "tier0_create-8",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            6943,
+            7064
+          ]
+        },
+        {
+          "index": 264,
+          "name": "tier0_create-9",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            6943,
+            7064
+          ]
+        },
+        {
+          "index": 265,
+          "name": "tier0_create-10",
+          "native_bytes": 63,
+          "wasm_bytes": 20,
+          "origin": [
+            7701,
+            7913
+          ]
+        }
+      ]
+    },
+    "largest_native_source_functions": [
+      {
+        "details": {
+          "bindings": 15,
+          "blockers": {
+            "class constructor context": 1,
+            "constructor island context": 1,
+            "super call": 1
+          },
+          "captured_bindings": 10
+        },
+        "end": 2559026,
+        "interpreted": false,
+        "reason": "constructor island context",
+        "start": 2557598,
+        "wasm_bytes": 6031,
+        "native_bytes": 21342,
+        "native_functions": 1,
+        "blockers": [
+          "class constructor context",
+          "constructor island context",
+          "super call"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 10,
+          "blockers": {
+            "class constructor context": 1,
+            "constructor island context": 1,
+            "super call": 1
+          },
+          "captured_bindings": 3
+        },
+        "end": 1233797,
+        "interpreted": false,
+        "reason": "constructor island context",
+        "start": 1232473,
+        "wasm_bytes": 3956,
+        "native_bytes": 19133,
+        "native_functions": 1,
+        "blockers": [
+          "class constructor context",
+          "constructor island context",
+          "super call"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 3,
+          "blockers": {
+            "class constructor context": 1,
+            "constructor island context": 1,
+            "super call": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 1307519,
+        "interpreted": false,
+        "reason": "constructor island context",
+        "start": 1306481,
+        "wasm_bytes": 2849,
+        "native_bytes": 13991,
+        "native_functions": 1,
+        "blockers": [
+          "class constructor context",
+          "constructor island context",
+          "super call"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 5,
+          "blockers": {
+            "class constructor context": 1,
+            "constructor island context": 1,
+            "super call": 1
+          },
+          "captured_bindings": 2
+        },
+        "end": 2496595,
+        "interpreted": false,
+        "reason": "constructor island context",
+        "start": 2495247,
+        "wasm_bytes": 4293,
+        "native_bytes": 12969,
+        "native_functions": 1,
+        "blockers": [
+          "class constructor context",
+          "constructor island context",
+          "super call"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 1,
+          "blockers": {},
+          "captured_bindings": 0
+        },
+        "end": 1232813,
+        "interpreted": false,
+        "reason": "selection context",
+        "start": 1232773,
+        "wasm_bytes": 988,
+        "native_bytes": 7086,
+        "native_functions": 11,
+        "blockers": [
+          "selection context"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 1,
+          "blockers": {},
+          "captured_bindings": 0
+        },
+        "end": 2147367,
+        "interpreted": false,
+        "reason": "selection context",
+        "start": 2147091,
+        "wasm_bytes": 879,
+        "native_bytes": 5062,
+        "native_functions": 1,
+        "blockers": [
+          "selection context"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 1,
+          "blockers": {},
+          "captured_bindings": 0
+        },
+        "end": 1344797,
+        "interpreted": false,
+        "reason": "selection context",
+        "start": 1344550,
+        "wasm_bytes": 921,
+        "native_bytes": 4835,
+        "native_functions": 1,
+        "blockers": [
+          "selection context"
+        ]
+      }
+    ],
+    "base_source_functions": 15451,
+    "base_initial_interpreted": 14940,
+    "base_initial_native": 511,
+    "base_tierups": 1,
+    "base_compiled_through_load": 512,
+    "base_native_bytes_through_load": 2972647,
+    "combined_native_bytes_through_load": 3116569
+  },
+  "footprint": {
+    "initial_unit_wasm_bytes": 11161866,
+    "initial_unit_data_bytes": 9865140,
+    "header_and_bytecode_bytes": 7992969,
+    "directory_bytes": 60364,
+    "source_descriptor_bytes": 1364312,
+    "runtime": {
+      "functions": 3994,
+      "text_bytes": 8376320,
+      "serialized_bytes": 12010096,
+      "native_body_bytes": 7095449,
+      "wasm_code_bytes": 879627
+    },
+    "engines": {
+      "Intl": {
+        "functions": 782,
+        "text_bytes": 888832,
+        "serialized_bytes": 1141296,
+        "native_body_bytes": 870997,
+        "wasm_code_bytes": null
+      },
+      "regex": {
+        "functions": 252,
+        "text_bytes": 593920,
+        "serialized_bytes": 833928,
+        "native_body_bytes": 583134,
+        "wasm_code_bytes": null
+      }
+    },
+    "cache_files": {
+      "runtime-v11-script-7ff-pcde72f642cd7160c-b92aac7f810651b1c.wasm": 1485503,
+      "runtime-v11-script-7ff-pcde72f642cd7160c-b92aac7f810651b1c.manifest": 1183186,
+      "unit-v11-pcde72f642cd7160c-b92aac7f810651b1c-L9e6469101f3bfc4e.lazy": 956913,
+      "unit-v11-pcde72f642cd7160c-b92aac7f810651b1c-L9e6469101f3bfc4e-aa4acceb2138bd27.cwasm": 16743680,
+      "runtime-v11-script-7ff-pcde72f642cd7160c-b92aac7f810651b1c-7321caf7fd017ee5-aa4acceb2138bd27.cwasm": 12010096,
+      "runtime-engine-regex-pcde72f642cd7160c-b92aac7f810651b1c-2e9653c6690f4d68c18c6d3c96efaaa955e4032c7d55312f6827240ff4945b3b-aa4acceb2138bd27.cwasm": 833928,
+      "runtime-engine-Intl-pcde72f642cd7160c-b92aac7f810651b1c-1a4166f191aed9764b557c665d3fc3dca71b32aac24181ffa4399de64439759e-aa4acceb2138bd27.cwasm": 1141296,
+      "unit-v11-pcde72f642cd7160c-b92aac7f810651b1c-B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85-1447cd54f343773cb4f76bc94f7ae2eb8b97de20cd7d7cd1ab5329cc90ed5dbe.cwasm": 21656,
+      "unit-v11-pcde72f642cd7160c-b92aac7f810651b1c-B2763fd5e59a92405136f45e725eaf84146145bd0445bf68c13b627ab039bbf85.link": 168
+    }
+  },
+  "zoo": {
+    "cpu": "10",
+    "rows": {
+      "raytrace": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.075598805,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1528055200
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.079490109,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1528055199
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.078456646,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1528055200
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.62e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 6.71e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.12e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              }
+            ]
+          },
+          "run_instructions": 1528055200,
+          "setup_instructions": 6378,
+          "instructions": 1528048822,
+          "seconds": 0.078455734
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.077644601,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 48,
+                "warm_interpreter_entries": 52,
+                "warmups": 3,
+                "instructions": 1525792262
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.079106827,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 48,
+                "warm_interpreter_entries": 52,
+                "warmups": 3,
+                "instructions": 1525789300
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.079927307,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 48,
+                "warm_interpreter_entries": 52,
+                "warmups": 3,
+                "instructions": 1525789572
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.51e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6415
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.62e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6415
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.41e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6415
+              }
+            ]
+          },
+          "run_instructions": 1525789572,
+          "setup_instructions": 6415,
+          "instructions": 1525783157,
+          "seconds": 0.079105886
+        },
+        "change_percent": -0.14827176771973205,
+        "wall_speed_change_percent": -0.8218756313531528
+      },
+      "richards": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.055070253,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1249050980
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.060287567,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1249050981
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.05411668,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1249050982
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 8.11e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.61e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 6.51e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              }
+            ]
+          },
+          "run_instructions": 1249050981,
+          "setup_instructions": 6378,
+          "instructions": 1249044603,
+          "seconds": 0.055069492
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.060007601,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "warmups": 3,
+                "instructions": 1304113325
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.056637978,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "warmups": 3,
+                "instructions": 1304113327
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.058117936,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "warmups": 3,
+                "instructions": 1304113321
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.11e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "warmups": 3,
+                "instructions": 6415
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 8.82e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "warmups": 3,
+                "instructions": 6415
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 8.41e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "warmups": 3,
+                "instructions": 6415
+              }
+            ]
+          },
+          "run_instructions": 1304113325,
+          "setup_instructions": 6415,
+          "instructions": 1304106910,
+          "seconds": 0.058117095
+        },
+        "change_percent": 4.408353942505294,
+        "wall_speed_change_percent": -5.243901127542594
+      },
+      "navier-stokes": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.093618321,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 2165594735
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.096223605,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 2165593875
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.097941653,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 2165594229
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002185775,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 53003530
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002080379,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 53002577
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002145009,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 53002734
+              }
+            ]
+          },
+          "run_instructions": 2165594229,
+          "setup_instructions": 53002734,
+          "instructions": 2112591495,
+          "seconds": 0.094078596
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.087327016,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "warmups": 3,
+                "instructions": 2167027101
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.091474672,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "warmups": 3,
+                "instructions": 2167027167
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.0932067,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "warmups": 3,
+                "instructions": 2167027030
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.00201594,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "warmups": 3,
+                "instructions": 53691421
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002160067,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "warmups": 3,
+                "instructions": 53691421
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002073968,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "warmups": 3,
+                "instructions": 53691422
+              }
+            ]
+          },
+          "run_instructions": 2167027101,
+          "setup_instructions": 53691421,
+          "instructions": 2113335680,
+          "seconds": 0.08940070400000001
+        },
+        "change_percent": 0.03522616661864042,
+        "wall_speed_change_percent": 5.232500182548883
+      },
+      "deltablue": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.067038534,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1442944316
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.067127631,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1442943968
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.066629539,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1442943972
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.022e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 6.11e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.062e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6378
+              }
+            ]
+          },
+          "run_instructions": 1442943972,
+          "setup_instructions": 6378,
+          "instructions": 1442937594,
+          "seconds": 0.067037512
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.068288491,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "warmups": 3,
+                "instructions": 1478603522
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.06804957,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "warmups": 3,
+                "instructions": 1478603838
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.069601314,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "warmups": 3,
+                "instructions": 1478603557
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.763e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6415
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.61e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6415
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.843e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6415
+              }
+            ]
+          },
+          "run_instructions": 1478603557,
+          "setup_instructions": 6415,
+          "instructions": 1478597142,
+          "seconds": 0.068286728
+        },
+        "change_percent": 2.4713160256049083,
+        "wall_speed_change_percent": -1.8293686585774238
+      },
+      "splay": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.226837135,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 3717364959
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.237878782,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 3717369409
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.225275011,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 3717369597
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.093959257,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1704436013
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.087958571,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1704436368
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.103610073,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1704435555
+              }
+            ]
+          },
+          "run_instructions": 3717369409,
+          "setup_instructions": 1704436013,
+          "instructions": 2012933396,
+          "seconds": 0.132877878
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.231675686,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "warmups": 3,
+                "instructions": 3756102407
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.228449865,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "warmups": 3,
+                "instructions": 3756102386
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.220009851,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "warmups": 3,
+                "instructions": 3756102408
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.093678873,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "warmups": 3,
+                "instructions": 1722637463
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.094171596,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "warmups": 3,
+                "instructions": 1722637469
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.092291798,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "warmups": 3,
+                "instructions": 1722719782
+              }
+            ]
+          },
+          "run_instructions": 3756102407,
+          "setup_instructions": 1722637469,
+          "instructions": 2033464938,
+          "seconds": 0.134770992
+        },
+        "change_percent": 1.019981189680652,
+        "wall_speed_change_percent": -1.4046895195369613
+      },
+      "crypto": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.052108628,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1210781273
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.052417099,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1210579201
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051329316,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1210686711
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.11e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 7162
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.52e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 7162
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.41e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 7162
+              }
+            ]
+          },
+          "run_instructions": 1210686711,
+          "setup_instructions": 7162,
+          "instructions": 1210679549,
+          "seconds": 0.052107687
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.053882596,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 63,
+                "warm_interpreter_entries": 70,
+                "warmups": 3,
+                "instructions": 1211122732
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.053518712,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 63,
+                "warm_interpreter_entries": 70,
+                "warmups": 3,
+                "instructions": 1210710811
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.052535434,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 63,
+                "warm_interpreter_entries": 70,
+                "warmups": 3,
+                "instructions": 1211032470
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 3.928e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "warmups": 3,
+                "instructions": 7199
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.573e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "warmups": 3,
+                "instructions": 7472
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.52e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "warmups": 3,
+                "instructions": 7199
+              }
+            ]
+          },
+          "run_instructions": 1211032470,
+          "setup_instructions": 7199,
+          "instructions": 1211025271,
+          "seconds": 0.053517139000000005
+        },
+        "change_percent": 0.028556028743165207,
+        "wall_speed_change_percent": -2.6336460175870102
+      }
+    }
+  },
+  "default_off_output_identity": {
+    "reference": "409f0490 integration receipt docs/benchmarks/tier0-suspension-merged-2026-11-05.json",
+    "results": {
+      "minimal": {
+        "bytes": 969127,
+        "sha256": "a4cb0fc6e70a3604bfb4fa19e1a8b4ae7c28c85d533ff51dd51a0e6516b51422",
+        "reference_sha256": "a4cb0fc6e70a3604bfb4fa19e1a8b4ae7c28c85d533ff51dd51a0e6516b51422",
+        "identical": true
+      },
+      "raytrace": {
+        "bytes": 1512723,
+        "sha256": "fe9a9d7c95fe4af48bfdb2c346828921420cf721b72e4b7725d11e669468c52c",
+        "reference_sha256": "fe9a9d7c95fe4af48bfdb2c346828921420cf721b72e4b7725d11e669468c52c",
+        "identical": true
+      },
+      "richards": {
+        "bytes": 1484110,
+        "sha256": "34a02b007cd377263bead4e4c4b27f5477cfc5b211f27f203d2ff42d5923ec0b",
+        "reference_sha256": "34a02b007cd377263bead4e4c4b27f5477cfc5b211f27f203d2ff42d5923ec0b",
+        "identical": true
+      },
+      "navier-stokes": {
+        "bytes": 1488923,
+        "sha256": "a0f7ca0c612339644ef7add2b7e08c1e0774a8c7cd26c8a1c3d7902547eba741",
+        "reference_sha256": "a0f7ca0c612339644ef7add2b7e08c1e0774a8c7cd26c8a1c3d7902547eba741",
+        "identical": true
+      },
+      "deltablue": {
+        "bytes": 1502135,
+        "sha256": "0d152165c5ef7d51e0f8b11275bd7377c241b2aa0b520ab19706a18c22fe820f",
+        "reference_sha256": "0d152165c5ef7d51e0f8b11275bd7377c241b2aa0b520ab19706a18c22fe820f",
+        "identical": true
+      },
+      "splay": {
+        "bytes": 1008193,
+        "sha256": "fe4083fd906bdde00aa7380726e610ebf6e2023c68dae102a12854d24132894c",
+        "reference_sha256": "fe4083fd906bdde00aa7380726e610ebf6e2023c68dae102a12854d24132894c",
+        "identical": true
+      },
+      "crypto": {
+        "bytes": 1596205,
+        "sha256": "e9cf1409561505e3de46925d3296da2e30795e942fd529ee0b453c1d7472c243",
+        "reference_sha256": "e9cf1409561505e3de46925d3296da2e30795e942fd529ee0b453c1d7472c243",
+        "identical": true
+      }
+    },
+    "release_perf": "skipped under user byte-identical waiver; integration repeated release perf remains reference"
+  },
+  "memory_audit": {
+    "new_per_record_bytes": 4,
+    "new_initializer_constructor_descriptor_bytes": 4,
+    "function_layout_bytes": 48,
+    "derived_arrow_cell_slots": {
+      "lexical_reads": 3,
+      "arrow_super_call": 6
+    },
+    "field_hook": "one helper per selected explicit source constructor, shared before/after promotion; empty JSArgs reused, no Function wrapper or argument copy",
+    "scope": "field environment allocated only when emitted code accesses it; private definitions and brands use class-side parent directly; capture fixed point keeps only precise free cells",
+    "lifetimes": "initializer descriptor refers to original immutable bytecode record retained with unit; no new unbounded cache; closure cells follow ordinary reachability",
+    "retention_correctness": "class-island test passes at0/infinity/2; interpreter payload-dependent retained growth <=4096 bytes, tier2 no worse than eager plus4096. Native lexical class cells still retain unused buffers. No new exact guest-heap or steady-RSS claim.",
+    "resident": "cold process peak includes compiler/runtime/program and temporaries; serialized images overlap code/data representations and must not be summed as independent resident memory"
+  },
+  "remaining": [
+    "506 selection/derived-arrow-context source functions,392894 inclusive native bytes",
+    "5 overlapping constructor island/class/super-call fallbacks,69951 inclusive native bytes",
+    "private-name accesses in bodies and lexical derived-arrow bodies remain native; class/static evaluation and initializer expressions retain native helpers",
+    "implicit constructors native; arrow-super with instance elements retains existing syntax restriction; duplicate initializer-bearing parsed constructor second lowering native",
+    "9262 creation/expression helper bodies,2397753 bytes; helper compilation and Scope/argument/coercion cost remain",
+    "full expanded off/0/infinity/2 matrix and stratified samples, cold<=2s"
+  ]
+}
