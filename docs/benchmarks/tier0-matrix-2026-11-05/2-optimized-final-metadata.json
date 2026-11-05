@@ -1,0 +1,29 @@
+{
+  "mode": "2",
+  "stage": "final fresh repeat",
+  "returncode": 0,
+  "elapsed_seconds": 3883.7696692943573,
+  "log": "target/tier0-matrix/2-final.log",
+  "source_revision": "df7abc8aa55b3384300956fdae6a6dcf0622b202",
+  "report": "target/test262-agent/20261105T161639.929724216Z",
+  "total": 91698,
+  "passing": 91595,
+  "passing_file": "target/tier0-matrix/2-final-passing.json",
+  "passing_sha256": "eefe16eeeb7729a38c0542a79b5f6b1908a2d995e7d6eebda897fdacd3f7cced",
+  "workers": 16,
+  "configuration": "shipping optimized",
+  "threshold": "2",
+  "statuses": {
+    "pass": 91595,
+    "runtime-failure": 87,
+    "runtime-crash": 4,
+    "unsupported-compiler": 8,
+    "timeout": 4
+  },
+  "selection_sha256": "981e71acd534e8739087f96e8b827f2ca72cf1ffe72159008b4b38cb93c77db8",
+  "report_sha256": "7537cc67942870707413cdd2ebc8ada7e4b694ef142bbf6947a1d56ac413d367",
+  "results_sha256": "ff7d0dba261a16706b7ebec91a9baa767059e72e496992059bb72dff60797e7b",
+  "passing_archive": "docs/benchmarks/tier0-matrix-2026-11-05/2-optimized-final-passing.json.gz",
+  "passing_archive_sha256": "785ef17b4678c61b7fc80ad79c3524467e20bd756297aa62a325433f01d1af50",
+  "nonpassing_file": "docs/benchmarks/tier0-matrix-2026-11-05/2-optimized-final-nonpassing.json"
+}
