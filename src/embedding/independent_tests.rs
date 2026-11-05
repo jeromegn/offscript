@@ -350,6 +350,9 @@ fn tier0_browser_linked_page() {
         enable_dynamic(&mut store, runtime, Variant::Browser, Default::default()).unwrap();
         store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
         page.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START).unwrap().call(&mut store, ()).unwrap();
+        let background = threshold == 2;
+        if background { enable_background_tier_up(&mut store, 64).unwrap(); }
+        let mut requests = 0;
         let run = page.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED).unwrap();
         for (index, source) in include_str!("../../tests/js/tier0-linked-units.js").replace("print(", "void (").split("// LINKED SCRIPT\n").enumerate() {
             let snapshot = LazyScriptSnapshot::independent(Variant::Browser, Default::default(), source.into(), index, policy.clone());
@@ -358,9 +361,29 @@ fn tier0_browser_linked_page() {
             let restored = LazyScriptUnit::restore(unit.unit.wasm.clone(), &unit.link_metadata().unwrap(), source).unwrap();
             let entry = link_lazy_script_unit(&mut store, &restored, &module).unwrap();
             assert_eq!(run.call(&mut store, Some(entry)).unwrap(), 0, "{}", String::from_utf8_lossy(&store.data().stdout));
+            if background {
+                let queued = take_tier_up_requests(&mut store).unwrap();
+                requests += queued.len();
+                for request in queued.into_iter().rev() {
+                    let compiled = request.compile(testing::engine(), |engine, wasm, full| {
+                        assert!(full);
+                        wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+                    }).unwrap();
+                    assert!(install_tier_up(&mut store, compiled).unwrap());
+                }
+            }
+        }
+        if background {
+            assert!(requests > 0, "linked namespaces must queue tier-ups");
+            let source = "function linkedPost(v) { return linkedCaller(v); } if (linkedPost(3) !== 40 || linkedLongValue() !== linkedLongKey || linkedTemplate() !== linkedTemplateFirst || linkedClassFactory(5).method() !== 10) throw Error('installed linked bodies');";
+            let unit = compile_lazy_script_unit(&mut store, source, 3, &policy).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            assert_eq!(run.call(&mut store, Some(entry)).unwrap(), 0, "{}", String::from_utf8_lossy(&store.data().stdout));
+            assert!(take_tier_up_requests(&mut store).unwrap().is_empty(), "installation survives later script linking");
         }
         let compiles = store.data_mut().ferroscript_mut().take_lazy_profiles().len();
-        if threshold == 2 { assert!(compiles > 0); } else { assert_eq!(compiles, 0); }
+        assert_eq!(compiles, 0, "Browser linked tier-ups use the worker path");
         assert!(runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap() > 0);
     }
 }
