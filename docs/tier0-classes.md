@@ -116,8 +116,9 @@ returns. This is a code-level lifetime correction, not a measured RSS claim.
 
 The continuation removes the blanket constructor-creation guard. Ordinary
 closures use the existing creator ABI and lexical layouts. A derived constructor
-allocates the existing six-slot native context cell only when it first creates
-an arrow that borrows lexical this/super/new.target. Such arrows keep native
+allocates the existing native context cell only when it first creates
+an arrow that borrows lexical this/super/new.target. Three slots suffice for
+lexical reads; six are used only when an arrow in the constructor calls super(). Such arrows keep native
 bodies for now; their creation borrows the cell, including its uninitialized-this
 state. Interpreter this/super/return operations refresh from it, and direct
 super calls publish the binding before initializing fields. No cell is allocated
@@ -154,5 +155,5 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v22. Final gate
+restriction in every mode. The positive-tier cache identity is v23. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.

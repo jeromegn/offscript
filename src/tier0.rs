@@ -169,6 +169,7 @@ pub(crate) struct Body {
     arrow: bool,
     non_simple: bool,
     constructor: u8,
+    derived_super_cell: bool,
     strings: Vec<Vec<u16>>,
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
@@ -1773,6 +1774,30 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         *reason = "suspension";
         return None;
     }
+    // Three slots suffice for lexical this/new.target. Only an arrow that
+    // calls super() must retain the running constructor, entry receiver and
+    // metadata as well. Decide once, before any arrow can share the cell.
+    struct ArrowSuper { arrow: bool, found: bool }
+    impl<'a> oxc_ast_visit::Visit<'a> for ArrowSuper {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            let outer = std::mem::replace(&mut self.arrow, true);
+            oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+            self.arrow = outer;
+        }
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            self.found |= self.arrow && matches!(c.callee, Expression::Super(_));
+            oxc_ast_visit::walk::walk_call_expression(self, c);
+        }
+    }
+    let derived_super_cell = if constructor == 2 {
+        use oxc_ast_visit::Visit;
+        let mut scan = ArrowSuper { arrow: false, found: false };
+        scan.visit_formal_parameters(params);
+        if let Some(body) = body { scan.visit_function_body(body); }
+        scan.found
+    } else { false };
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
     // Closures and observed arguments need shared Scope storage. Leaf
@@ -1881,6 +1906,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             arrow,
             non_simple,
             constructor,
+            derived_super_cell,
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -2173,7 +2199,7 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        let scope_flags = (u32::from(body.constructor == 2) << 8) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+        let scope_flags = (u32::from(body.derived_super_cell) << 9) | (u32::from(body.constructor == 2) << 8) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());

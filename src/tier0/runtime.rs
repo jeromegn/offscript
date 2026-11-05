@@ -420,7 +420,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $constructor struct.get $Function $scope local.get $this
           global.get $fs_empty_js_args ref.null any local.get $code {creator_call} drop"));
     handlers.push(format!("local.get $cell ref.is_null if
-        local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.get $meta call $fs_create_derived_super_cell local.set $cell
+        local.get $record i32.load offset=20 i32.const 512 i32.and
+        if
+          local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.get $meta call $fs_create_derived_super_cell local.set $cell
+        else
+          ref.null any local.get $this local.get $initialized
+          local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target call $fs_ensure_derived_this_cell local.set $cell
+        end
         local.get $initialized if
           local.get $cell i32.const 0 local.get $this array.set $JSArgs
           local.get $cell i32.const 2 global.get $global_this array.set $JSArgs
