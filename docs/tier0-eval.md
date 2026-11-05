@@ -1,8 +1,9 @@
 # Dynamic tier-zero execution
 
-Latest: the second-session checkpoint below interprets eval-defined functions
-and reclaims their namespaces. The eval root remains native; botguard latency,
-cached native-cost parity, interpreted direct eval and Function remain open.
+Latest: the third-session checkpoint below interprets supported eval roots,
+ordinary direct-eval callers and Function-constructor bodies. Botguard's first
+eval performs no native compilation at either threshold. General root/caller
+fallbacks and cached-call overhead remain; the measured boundary is below.
 
 Work starts from main/integration `520005ee` on `agent/tier0-eval`. Tiering
 remains opt-in. This first checkpoint introduces guarded, data-only **indirect
@@ -627,3 +628,125 @@ not RSS or committed heap capacity. Native general-root fallback retains its
 existing handoff behavior. Escaped eval closures still keep their complete
 caller Scope. The final corpus/selection and quiet measurements follow these
 fixes; precursor timing files are retained separately under `pre-retention`.
+
+## Third-session checkpoint results — 2026-11-05
+
+Production source is `2e99a2a5` (policy v44), following integration `232f6e2f`
+and the `test262/trunk` merge `34d53538`. No common data-only loader was available
+on the integration branch when this work started; this checkpoint reuses the
+namespace and arena path. The [machine receipt](benchmarks/tier0-eval-session3-2026-11-05.json)
+contains binary/source hashes, every timing sample, census, layout, output hashes
+and gate results. The [passing variant set](benchmarks/tier0-eval-session3-2026-11-05-passing.json.gz)
+is retained independently of scratch logs.
+
+Cold botguard results below are medians of five fresh processes per binary and
+threshold, alternating the frozen second-session binary with this checkpoint.
+Measurements run serially on reserved CPU 2 with one compiler/Rayon thread.
+The first guest eval turn excludes outer-script/runtime setup and subsequent
+background worker drains. QuickJS-NG is the same native 0.16.2 reference.
+The derived body is 62,727 bytes, SHA-256
+`a5be03c9e3db0e854f572ff97e6dfc98c1044500b4772a1daba57e40f574971a`.
+
+| First eval, ms | Before | After | QuickJS-NG |
+|---|---:|---:|---:|
+| Threshold 10,000 | 131.62 | **34.78** | 11 |
+| Threshold 2 | 131.04 | **33.18** | 8 |
+
+Both candidate configurations record **zero native callbacks and zero native
+Wasm bytes in the first turn**, in every sample. The preceding binary makes
+one native callback, producing 66,062/66,058 bytes at 10,000/2. The historical
+second-session figures were 143 ms versus QuickJS-NG's 11 ms, following the
+earlier 1,170 ms native-function baseline; the table uses a fresh matched baseline
+instead of combining those sessions. First-turn reduction here is 73.6%/74.7%.
+It remains slower than QuickJS-NG.
+
+An earlier CPU-10 run had a 335 ms candidate outlier; its repeat became heavily
+contended, with the unchanged baseline rising to 253–393 ms. All six CPU-10
+samples remain in the receipt. The primary CPU-2 run retains every sample too:
+candidate ranges are 31.05–47.60 ms and 32.59–41.96 ms. No outlier was removed
+from either set.
+
+At threshold 10,000 no functions promote over four turns. At threshold 2 the
+candidate drains five functions after the first turn and thirteen after the
+second, then zero. Worker compilation/install time is outside first-turn
+latency and remains in the receipt. Page-rounded guest linear memory after four
+turns is unchanged from the paired baseline: 1,245,184 bytes at 10,000 and
+1,376,256 at 2. This is not a process-memory measurement.
+
+Cached costs use three fresh processes, three 100,000-call batches per process,
+and the median of per-process medians, serially on CPU 2. Identical eager callers
+are maintained by an unreachable `with`. Units below are microseconds per call;
+off columns are native controls. The direct expression still selects the native
+root fallback, so that row does not demonstrate a data-root speedup.
+
+| Cached workload | Before off | Before 2 | After off | After 2 | QuickJS-NG |
+|---|---:|---:|---:|---:|---:|
+| Literal `1` | 2.42 | 2.46 | 2.41 | 2.45 | 0.77 |
+| Short indirect expression | 0.46 | 0.53 | 0.48 | 0.54 | 1.02 |
+| JSON object | 0.66 | 0.78 | 0.69 | 0.77 | 3.01 |
+| Short direct expression | 0.41 | 0.41 | 0.43 | 0.46 | 1.27 |
+| Function construction + call | 1.09 | 1.07 | 1.08 | 1.24 | 2.25 |
+
+There is no cached-cost improvement to claim. Function construction at threshold
+2 costs about 16% more than before; direct expression costs about 12% more.
+These small-call paths need context/setup profiling before additional fast paths.
+Short indirect expressions remain about 13% above this checkpoint's native
+control. Historical 0.63/1.66 microsecond numbers used a different session's
+conditions; the matched rows above supersede them for this change.
+
+The botguard census is **288 functions, 288 interpreted, zero eager**; Oxc
+records 609 scopes, 1,368 symbols and 7,171 references. Boa leaf elision covers
+129 bodies / 34,553 source bytes, retaining 108,342 bytes of summary capacity.
+The unused transport shell is 3,810 Wasm bytes with three defined functions and
+123 code bytes; it is emitted for existing metadata extraction but never passed
+to native compilation or instantiation. Placement stores 223,164 data bytes.
+An independently instrumented run reports 51.0 ms dynamic preparation / 50.8 ms
+CPU: Oxc parse/scopes/emission 1.7/1.2/3.6 ms, Boa parsing 10.5 ms, lowering
+4.1 ms and binding 1.9 ms. Nested timings overlap and instrumentation changes
+latency; these are not additive explanations of the uninstrumented 35 ms median.
+Residual creator/placement/preparation work still needs a profile. Eager Boa
+alone is comparable to the reference's complete first turn.
+
+Fixed tiered runtime Wasm grows 1,492,208 → 1,494,973 bytes (+2,765). Matched
+native census grows 4,002 → 4,005 functions, native bodies 4,868,133 → 4,879,279
+bytes (+11,146), text 6,131,712 → 6,144,000 (+12,288), serialized image
+9,656,552 → 9,673,864 (+17,312). These representations overlap and must not be
+summed as resident memory. Host State is 720 → 728 bytes, Releasable 120 → 128;
+namespace 80, expression cache 96 and Program 184 are unchanged. Seven additional
+16-byte VMGlobals add 112 bytes in this build, plus unmeasured import/export
+metadata. Root-entry host handles allocate together on first use. Each active
+root uses two slots in the existing bounded 65,536-reference register table,
+without a per-call root object. Table/arena/name/directory high-water capacity,
+and native promoted-code Store/group lifetimes, remain costs. Escaped closures
+intentionally retain their caller Scope. No resident-memory reduction is claimed.
+
+Final checks on production source `2e99a2a5`:
+
+- JS corpus, both compiler configurations: **718/718 at infinity**, with
+  `FERROSCRIPT_CHECK_ENCODE=1`, 4,810,064 entries / zero compiles; **718/718 at 2**,
+  7,527 entries / 3,479 compiles. Raw instruction additions use `flat_body`.
+- Targeted Test262 directories: eval-code, eval, Function, GeneratorFunction,
+  AsyncFunction, AsyncGeneratorFunction, call expressions and typeof. Shipping
+  off/2 and unoptimized 2 all have **1,686 pass / 1,698 variants**; twelve failures
+  are inherited. **Zero lost, gained or changed outcomes**. Optimized threshold-2
+  selection was rerun through the required agent wrapper.
+- Four eval host tests, three background tests, ten independent-unit tests,
+  caller retention at infinity/2, active/native release and repeated large-eval
+  audits pass. Six dynamic JS fixtures match exact expected stdout on QuickJS-NG.
+- Seven default-off outputs have identical hashes. Per the checkpoint rule,
+  the ordinary release perf gate is skipped; the merge queue owns that gate.
+- Zoo instructions, threshold 2 versus eager, three warmups/three samples and
+  setup subtraction on CPU 2: raytrace −0.269%, Richards +4.409%, Navier–Stokes
+  +0.037%, DeltaBlue +2.263%, Splay +1.086%, Crypto +0.047%. All remain within the
+  fixed tier-zero 5% budget. Every hot window has zero interpreter entries and
+  zero compiles. Wall scores remain noisy; this is the instruction gate.
+- `scripts/agents.py check --path .` and `git diff --check` pass. The complete
+  Test262 off/0/infinity/2 matrix remains assigned to final integration.
+
+This checkpoint completes the botguard no-native-first-eval target and adds the
+guarded direct-eval/constructor paths described above. It does not cover every
+eval root or caller: loop/EH/unrecognized initializer instructions, contextual
+callers, unsupported parameter forms and unoptimized dynamic units keep native
+fallbacks. There is no root OSR/promotion. Remaining work is cached context/setup
+cost, broader root/caller coverage, and measured preparation/placement costs;
+profiling those is the next step before changing architecture.
