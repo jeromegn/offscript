@@ -9,3 +9,6 @@ true true RepeatedClassName 1 constructor,read
 25 45 true true
 6 15
 102 1 100
+100 200 true true RecipeClass 0 true
+101 201 true true RecipeClass 0 true
+102 202 true true RecipeClass 0 true

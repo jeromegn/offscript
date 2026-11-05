@@ -53,3 +53,27 @@ function makeReentrant(Parent) {
 }
 var Reentrant = makeReentrant(savedClasses[0]);
 print([new Reentrant(1).read(), entered, new reentrantClass(1).read()].join(' '));
+function recipeFirst(value) {
+    var RecipeClass = class {
+        read() { return value; }
+    };
+    return RecipeClass;
+}
+function recipeSecond(value) {
+    var RecipeClass = class {
+        read() { return value + 0; }
+    };
+    return RecipeClass;
+}
+for (var recipeRound = 0; recipeRound < 3; recipeRound++) {
+    var RecipeFirst = recipeFirst(100 + recipeRound), RecipeSecond = recipeSecond(200 + recipeRound);
+    if (RecipeFirst.toString().indexOf('return value;') < 0 ||
+        RecipeSecond.toString().indexOf('return value + 0;') < 0 ||
+        RecipeFirst.prototype.read.toString().indexOf('return value;') < 0 ||
+        RecipeSecond.prototype.read.toString().indexOf('return value + 0;') < 0) {
+        throw new Error('class recipe source descriptors must stay per site');
+    }
+    print([new RecipeFirst().read(), new RecipeSecond().read(), RecipeFirst !== RecipeSecond,
+           RecipeFirst.prototype.read !== RecipeSecond.prototype.read, RecipeFirst.name,
+           RecipeFirst.length, RecipeFirst.toString().indexOf('class') === 0].join(' '));
+}
