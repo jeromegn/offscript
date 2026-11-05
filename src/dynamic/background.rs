@@ -489,6 +489,17 @@ mod tests {
 
     #[test]
     fn background_thread_installs_between_turns_with_old_closures_and_frames() {
+        eprintln!(
+            "background layout bytes: queue_option={} queue={} pending={} request={} ticket={} result={} dynamic_state={} embedding_state={}",
+            std::mem::size_of::<Option<Queue>>(),
+            std::mem::size_of::<Queue>(),
+            std::mem::size_of::<Pending>(),
+            std::mem::size_of::<TierUpRequest>(),
+            std::mem::size_of::<TierUpTicket>(),
+            std::mem::size_of::<CompiledTierUp>(),
+            std::mem::size_of::<State>(),
+            std::mem::size_of::<crate::embedding::State>()
+        );
         for options in [
             crate::JavascriptOptions::default(),
             crate::JavascriptOptions::UNOPTIMIZED,
