@@ -181,7 +181,9 @@ pub(super) fn patch_sites<T: crate::embedding::Host>(
     data_start: u32, unit: &LazyScriptUnit, base: u32,
 ) -> Result<()> {
     let data = memory.data_mut(store);
-    if let Some(tier0) = &unit.tier0 {
+    // Independent placement binds namespace operands in its relocation walk.
+    // Do not scan its entire relocation table a second time here.
+    if !unit.unit.position_independent && let Some(tier0) = &unit.tier0 {
         tier0.bind_namespace(&unit.unit.wasm, &mut data[data_start as usize..data_start as usize + unit.unit.data.len()], base)?;
     }
     for &at in &unit.sites {

@@ -672,3 +672,10 @@ skips its nested dispatch-string construction while retaining the complete
 helper interface and order. The full-vs-filtered baseline proof passes Script
 shipping/unoptimized and Test262; Browser was added to the final proof. These
 are compiler reconstruction costs, not native runtime or resident-memory wins.
+
+The link audit removes a redundant namespace pass for independent units: their
+existing address/code relocation walk already binds namespace operands. Stateful
+linking still binds them once. This changes no emitted Wasm or data; it removes
+one additional full relocation scan on the Bowser API path. Stateful namespace
+binding still scans its relocation records; a separate compact namespace list
+would be a measured wire-format follow-up, not a claimed saving here.
