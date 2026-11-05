@@ -25,7 +25,9 @@ replacing the list with a bounded-lifetime index.
 
 Delete evaluates references without reading getters, preserves optional-chain
 short circuit and uses the existing strictness-aware property/identifier
-helpers. Exponentiation and its compound assignment use the existing runtime
+helpers. Named deletes guard ordinary objects and read compact-map flags
+directly, avoiding transient static/dynamic key strings and compact Property
+descriptors. Proxies, string wrappers and other references use the general path. Exponentiation and its compound assignment use the existing runtime
 numeric helper. Ordinary new.target reads constructor metadata; native islands
 that observe it initialize their borrowed context lazily. Arrows requiring
 lexical constructor context retain the existing conservative fallback; import.meta
@@ -58,3 +60,15 @@ The probe uses process-wide acknowledged perf windows, so Wasmtime workers and
 hot-batch compilation are counted. Source compilation, native compilation,
 instantiation and load execution are measured separately; overlapping compiler
 subphases must be subtracted rather than added to their enclosing total.
+
+The first real load exposed a policy cost absent while the outer IIFE was
+native: a back-edge synchronously compiled the entire IIFE during its only
+invocation. The untimed development dump records 8,784,820 Wasm code bytes /
+22,265 machine bodies for that batch and a 56,845,592-byte serialized native
+artifact. The active invocation cannot use that body because there is no OSR.
+Back-edges now saturate the heat counter; the next entry compiles before
+executing, exactly as entry heat does. One-shot code never pays for unused
+native promotion. A dedicated regression verifies 20,000 loop iterations,
+exact output, one interpreter entry and zero host compilations at threshold 2.
+This is a tier policy correction, not OSR or a default-policy change. Positive
+cache identity is v19.

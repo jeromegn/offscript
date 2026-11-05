@@ -2369,6 +2369,21 @@ mod tests {
     }
 
     #[test]
+    fn one_shot_backedges_wait_for_another_entry_without_osr() {
+        let source = include_str!("../tests/js/tier0-once-loop.js");
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            let policy = LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-once-loop.stdout"));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(1));
+            assert_eq!(store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
+                "a single invocation cannot use its compiled body without OSR");
+        }
+    }
+
+    #[test]
     fn tier_boundaries_execute_and_tier_up() {
         // Test the JS regression sources through real units, asserting guest
         // entry counts and actual host compilation rather than fallback output.

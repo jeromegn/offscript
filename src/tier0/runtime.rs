@@ -165,6 +165,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $count local.get $record i32.load offset=12 i32.lt_u
          end",
     );
+    // There is no OSR. A back-edge records heat for the next entry; compiling
+    // synchronously here cannot accelerate this invocation and can compile an
+    // entire one-shot bootstrap that is never entered again.
     crate::ecmascript::raw(
         module,
         "fs_tier0_backedge",
@@ -177,8 +180,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            if
              local.get $count i32.const 1 i32.add local.set $count
              local.get $record local.get $count i32.store offset=8
-             local.get $count local.get $threshold i32.eq
-             if local.get $identity call $fs_lazy_compile end
            end
          end",
     );
