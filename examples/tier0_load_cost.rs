@@ -1,4 +1,6 @@
 //! Isolated cold-load phase windows. See bench/tier0/load-cost.py.
+#[path = "../src/bin/shared/allocator.rs"]
+mod native_allocator;
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
 #[path = "tier0/support.rs"]

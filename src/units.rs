@@ -1221,13 +1221,13 @@ fn finish_unit(
             crate::layout::record_strings(names.clone(), raw);
         }
         let table = if options.optimize_lookups {
-            crate::lookups::ordered_names(names.clone())?
+            crate::timings::time("ordered names", || crate::lookups::ordered_names(names.clone()))?
         } else { jawsm::generate_data_string(names.clone()) };
         let deferred_index = lazy.is_some() && options.optimize_lookups
             && name_count >= crate::lookups::LAZY_INDEX_MIN_NAMES;
         let index = if !options.optimize_lookups { None }
-            else if deferred_index { Some(crate::lookups::lazy_string_index(names)?) }
-            else { Some(crate::lookups::string_index(names)?) };
+            else if deferred_index { Some(crate::timings::time("name index", || crate::lookups::lazy_string_index(names))?) }
+            else { Some(crate::timings::time("name index", || crate::lookups::string_index(names))?) };
         (table, index, name_count, deferred_index)
     };
     let (names_offset, _) = module.add_data(table);
@@ -1247,13 +1247,13 @@ fn finish_unit(
         crate::layout::record_descriptors(&placed);
         false
     } else if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
-        jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?
+        crate::timings::time("source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
         false
     };
     if shared_stubs {
-        crate::lazy::share_stubs(&mut module, &stubs)?;
+        crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?;
     }
     if deferred_index {
         // Keep spare capacity after source descriptors, so that it does not
@@ -1278,7 +1278,7 @@ fn finish_unit(
         crate::layout::record_sites(&blocks);
         (end, blocks)
     } else {
-        (crate::lookups::place_read_sites(&mut module, &site_functions, data_end)?, Vec::new())
+        (crate::timings::time("read site cells", || crate::lookups::place_read_sites(&mut module, &site_functions, data_end))?, Vec::new())
     };
     if let Some((_, _, patches)) = &tier0 {
         if !patches.is_empty() {
@@ -3502,8 +3502,8 @@ fn compile_dynamic_unit(
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
         std::mem::take(&mut module.shared_data_offsets), module.data.len()));
     if shared {
-        ensure!(jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
-        crate::lazy::share_stubs(&mut module, &stubs)?;
+        ensure!(crate::timings::time("source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
+        crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?;
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     }
@@ -4268,7 +4268,7 @@ pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, key: &str, wasm: &
     }
     let phase = match key {
         "regex" => "engine regex compile",
-        "intl" => "engine intl compile",
+        "Intl" => "engine intl compile",
         "normalizer" => "engine normalizer compile",
         _ => "engine other compile",
     };

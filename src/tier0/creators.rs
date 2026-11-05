@@ -76,7 +76,8 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
         for leaf in group {
             let at = (module.data_offset + 3) & !3;
             ensure!(at.checked_add(4 + varying.len() * 4).is_some_and(|end| end < 0x8000_0000), "tier0 creator record exceeds address space");
-            let mut data = vec![0; 4];
+            let mut data = Vec::with_capacity(4 + varying.len() * 4);
+            data.extend([0; 4]);
             for &index in &varying { data.extend(leaf.constants[index].to_le_bytes()); }
             record_bytes += data.len();
             module.data_offset = at;

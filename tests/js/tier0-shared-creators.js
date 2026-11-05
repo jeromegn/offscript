@@ -11,6 +11,16 @@ function factory(seed) {
 function receiverFactory(value) {
     return [() => this.value + value, () => arguments[0]];
 }
+function namedFactory() {
+    return [function alpha() { return alpha; }, function beta() { return beta; }];
+}
+function strictFactory() {
+    'use strict';
+    return function strictReceiver() { return this; };
+}
+function sloppyFactory() {
+    return function sloppyReceiver() { return this; };
+}
 function regexFactory() {
     return [/a+/g, /b+/i, /a+/g];
 }
@@ -37,6 +47,10 @@ for (var n = 0; n < 5; n++) {
     check(receiver[0]() === 100 + n && receiver[1]() === n, 'lexical this and arguments');
 }
 for (var n = 0; n < 5; n++) {
+    var names = namedFactory();
+    check(names[0]() === names[0] && names[1]() === names[1], 'private function name scopes');
+    check(strictFactory().call(undefined) === undefined, 'strict flag');
+    check(sloppyFactory().call(undefined) === globalThis, 'sloppy flag');
     var fresh = factory(n);
     check(fresh[0](1) === n + 1 && fresh[2]() === n + 1, 'tier capture');
     var regex = regexFactory(), next = regexFactory();
@@ -44,6 +58,7 @@ for (var n = 0; n < 5; n++) {
     check(regex[0].test('aa') && regex[0].lastIndex === 2 && regex[2].lastIndex === 0, 'regexp state');
     check(regex[1].test('BBB'), 'regexp flags');
 }
+check(first[0](1) === 10 && first[2]() === 10 && other[2]() === 30, 'old closures heal with their own scope');
 var t1 = templateFactory(1), t2 = templateFactory(2), site = t1(tag)[0];
 for (var n = 0; n < 5; n++) {
     check(t1(tag)[0] === site && t2(tag)[0] === site, 'template identity across closures and tiers');

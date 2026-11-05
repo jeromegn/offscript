@@ -37,7 +37,6 @@ for phase in a.phases or ['total','runtime','engine regex compile','engine intl 
             cache = Path(tmp) / 'cache' / 'runtimes'
             cache.mkdir(parents=True, mode=0o700)
             for path in seed.glob('runtime-*'):
-                if path.name.startswith('runtime-engine-'): continue
                 shutil.copyfile(path, cache / path.name)
                 (cache / path.name).chmod(0o600)
             ctl, ack, output = [Path(tmp)/name for name in ('ctl','ack','perf')]
@@ -45,10 +44,11 @@ for phase in a.phases or ['total','runtime','engine regex compile','engine intl 
             run = subprocess.run(['perf','stat','-D','-1','--control',f'fifo:{ctl},{ack}',
                 '-x,','-o',str(output),'-e','instructions:u','--','taskset','-c',a.cpu,*command,phase],
                 env=dict(env,FERROSCRIPT_CACHE_DIR=str(cache.parent.resolve()),PROBE_PERF_CTL=str(ctl.resolve()),PROBE_PERF_ACK=str(ack.resolve())),capture_output=True,text=True,check=True)
-            counts.append(int(next(line for line in output.read_text().splitlines() if 'instructions:u' in line).split(',')[0]))
+            count = next(line for line in output.read_text().splitlines() if 'instructions:u' in line).split(',')[0]
+            counts.append(0 if count == '<not counted>' else int(count))
             runs.append(json.loads(run.stdout.splitlines()[-1]))
             (a.work / f'{phase.replace("/", "-")}-{index}.stderr').write_text(run.stderr)
-    row = {'instructions':counts, 'seconds':[sum(r['seconds']) for r in runs], 'runs':runs}
+    row = {'entered':any(r['seconds'] for r in runs), 'instructions':counts, 'seconds':[sum(r['seconds']) for r in runs], 'runs':runs}
     receipt['rows'][phase] = row
     (a.work / 'results.json').write_text(json.dumps(receipt,indent=2)+'\n')
     print(phase, statistics.median(counts), statistics.median(row['seconds']), flush=True)
