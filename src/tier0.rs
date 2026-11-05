@@ -2705,7 +2705,7 @@ pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], 
                         patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("i32.const {address} local.get {base} i32.const {index} i32.add i32.store local.get {base} i32.const {index} i32.add"))));
                     }
                     patch.add_instructions(vec![W::ref_func(format!("${helper}")), W::struct_new("$fs_tier0_creator")]);
-                    patch.add_instruction(W::Identifier("table.set $fs_tier0_creators".into()));
+                    patch.add_instruction(W::Identifier(crate::allocator::flat_body("table.set $fs_tier0_creators")));
                 }
             }
             module.add_function(patch);
