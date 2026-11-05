@@ -1180,7 +1180,7 @@ fn finish_unit(
     let options = runtime.options;
     let stubs = std::mem::take(&mut translator.lazy_stubs);
     let tier0_owners = crate::timings::time("tier0 owners", || lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies)));
-    let tier0 = if let Some(lazy) = &mut lazy {
+    let mut tier0 = if let Some(lazy) = &mut lazy {
         if let Some(threshold) = lazy.options.tier_threshold {
             crate::timings::time("tier0 placement", || crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold))?
         } else { None }
@@ -1267,6 +1267,9 @@ fn finish_unit(
         let (offset, _) = module._add_data_raw(module.data_offset, bytes);
         index = Some((offset, size));
     }
+    if let Some((_, _, patches)) = &mut tier0 {
+        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators))?;
+    }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -1301,6 +1304,9 @@ fn finish_unit(
         .get("$fs_js_code_table")
         .map_or(0, |table| table.functions.len());
     lower_tables(&mut module, runtime, runtime_length)?;
+    if options.optimize_function_tables {
+        crate::timings::time("tier0 creator code cells", || crate::tier0::place_creator_codes(&mut module))?;
+    }
     drop(tables);
     // After every pass that reads `i32.const name; call $fs_global_get`.
     if crate::global_records::offered(
@@ -1433,7 +1439,7 @@ fn finish_unit(
         .map(|(name, table)| (name.clone(), table.functions.len()))
         .collect();
     link.push_str(&table_link(&module, &bases)?);
-    if tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
+    if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
     module
         .get_function_mut("fs_unit_run")
         .unwrap()
@@ -1510,7 +1516,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-classes-templates-v20\0");
+        digest.update(b" tier0-shared-creators-v21\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {

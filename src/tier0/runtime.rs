@@ -400,7 +400,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let save_scope = "local.get $base local.get $record i32.load i32.add i32.const 1 i32.sub local.get $scope table.set $fs_tier0_registers";
     let creator_call = if function_tables { "call_indirect $fs_js_code_table (type $JSFunc)" }
         else { "table.get $fs_tier0_creators ref.cast (ref $fs_tier0_creator) struct.get $fs_tier0_creator $code call_ref $JSFunc" };
-    handlers.push(format!("local.get $scope local.get $this local.get $original_arguments local.get $meta local.get $pc i32.load offset=1 {creator_call} local.set $acc"));
+    // A negative operand names immutable site data, not a code index. Only
+    // helpers that never read constructor metadata share this fourth argument.
+    handlers.push(format!("local.get $pc i32.load offset=1 local.tee $creator i32.const 0 i32.lt_s
+        if (result anyref)
+          local.get $creator i32.const 2147483647 i32.and local.set $creator
+          local.get $scope local.get $this local.get $original_arguments local.get $creator ref.i31
+          local.get $creator i32.load {creator_call}
+        else
+          local.get $scope local.get $this local.get $original_arguments local.get $meta local.get $creator {creator_call}
+        end local.set $acc"));
     handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $new_static_string call $fs_set_function_name local.set $acc".into());
     handlers.push(format!("local.get $acc ref.cast (ref $Function) {} i32.const 0 call $fs_literal_function_name", get(1)));
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 call $fs_tier0_enter_scope local.set $scope {save_scope}"));
@@ -537,6 +546,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$args", T::ref_null("$JSArgs")),
             ("$count", T::I32),
             ("$index", T::I32),
+            ("$creator", T::I32),
             ("$initialized", T::I32),
             ("$super_constructor", T::ref_null("$Function")),
             ("$super_receiver", T::Anyref),

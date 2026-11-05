@@ -1,0 +1,143 @@
+//! Share native leaf creation sequences; their immediates belong to the site.
+//!
+//! This runs after scope/source resolution, before code-table lowering. The
+//! helpers have no JavaScript identity, and borrowing exactly the same Scope
+//! and frame arguments preserves the identity of every Function they allocate.
+use anyhow::{Context, Result, ensure};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
+use tarnik_ast::{WatInstruction as W, WatModule};
+
+/// Bit 31 distinguishes a site record from an ordinary code-table index. A
+/// record holds the shared helper's code index followed by varying i32 values.
+/// Only expression/creation helpers that never read the fourth frame argument
+/// can borrow it for the record address. Metadata-aware arrows and declaration
+/// islands keep the original, fully general ABI.
+pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
+    let allowed: HashSet<_> = creators.iter().filter(|creator| creator.declaration.is_none()
+        && !matches!(creator.island, Some((11 | 12, _)))).map(|creator| creator.helper.as_str()).collect();
+    struct Leaf { name: String, constants: Vec<i32> }
+    let mut groups = HashMap::<String, Vec<Leaf>>::new();
+    let mut visited = HashSet::new();
+    for (_, name) in patches.iter() {
+        if !allowed.contains(name.as_str()) || !visited.insert(name.as_str()) { continue; }
+        let function = module.get_function(name).context("tier0 helper")?;
+        let body = function.body.borrow();
+        if body.len() > 64 || body.iter().any(|instruction| instruction.is_block_type()
+            || matches!(instruction, W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == "$meta")
+            || matches!(instruction, W::Identifier(text) if text != "local.get $parentScope local.set $scope")) {
+            continue;
+        }
+        let mut constants = Vec::new();
+        // The key contains all operations, types and local names; only i32
+        // immediates are site data. Avoid cloning the instruction tree just to
+        // hash its shape. Locals have a stable insertion order.
+        let mut key = format!("{:?}{:?}{:?}", function.params, function.results, function.locals);
+        for instruction in body.iter() {
+            if let W::I32Const(value) = instruction {
+                constants.push(*value);
+                key.push_str("i32;");
+            } else { write!(key, "{instruction:?};").unwrap(); }
+        }
+        if constants.is_empty() || constants.len() > 16 { continue; }
+        groups.entry(key).or_default().push(Leaf { name: name.clone(), constants });
+    }
+    let mut replacements = HashMap::new();
+    let mut removed = HashSet::new();
+    let mut records = 0;
+    let mut record_bytes = 0;
+    // Hash-map iteration must never affect emitted data or function ordering.
+    let mut groups: Vec<_> = groups.into_values().filter(|group| group.len() > 1).collect();
+    groups.sort_unstable_by(|a, b| a[0].name.cmp(&b[0].name));
+    for group in groups {
+        let shared = &group[0];
+        let shared_name = shared.name.clone();
+        let varying: Vec<_> = (0..shared.constants.len()).filter(|&index|
+            group.iter().any(|leaf| leaf.constants[index] != shared.constants[index])).collect();
+        // Every original helper is referenced only by bytecode patch cells.
+        // No Function, export or table may observe its native code identity.
+        for leaf in &group {
+            ensure!(!module.function_tables.values().any(|table| table.functions.iter()
+                .any(|name| name.trim_start_matches('$') == leaf.name)), "tier0 helper already tabled");
+        }
+        let function = module.get_function_mut(&shared.name).context("shared tier0 helper")?;
+        let mut constant = 0;
+        let body = function.body.borrow().iter().flat_map(|instruction| {
+            if matches!(instruction, W::I32Const(_)) {
+                let index = constant;
+                constant += 1;
+                if let Some(slot) = varying.iter().position(|&value| value == index) {
+                    return vec![W::Identifier(format!("local.get $meta ref.cast (ref i31) i31.get_u i32.load offset={}", 4 + slot * 4))];
+                }
+            }
+            vec![instruction.clone()]
+        }).collect();
+        function.set_body(body);
+        for leaf in group {
+            let at = (module.data_offset + 3) & !3;
+            ensure!(at.checked_add(4 + varying.len() * 4).is_some_and(|end| end < 0x8000_0000), "tier0 creator record exceeds address space");
+            let mut data = vec![0; 4];
+            for &index in &varying { data.extend(leaf.constants[index].to_le_bytes()); }
+            record_bytes += data.len();
+            module.data_offset = at;
+            module.add_raw_data(data);
+            replacements.insert(leaf.name.clone(), (at as u32, shared_name.clone()));
+            if leaf.name != shared_name { removed.insert(leaf.name); }
+            records += 1;
+        }
+    }
+    let mut bytecode = Vec::new();
+    for (address, helper) in patches.iter_mut() {
+        if let Some((record, shared)) = replacements.get(helper) {
+            bytecode.push((*address, *record | 0x8000_0000));
+            // Existing code-table patching initializes word zero of the record.
+            *address = *record;
+            *helper = shared.clone();
+        }
+    }
+    // A single ordered walk avoids searching all data segments for every site.
+    write_cells(module, &mut bytecode)?;
+    module.retain_defined_functions(|function| !removed.contains(function.name.as_str()));
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        eprintln!("ferroscript-tier0-shared-creators: {} leaf helpers removed, {records} site records, {record_bytes} data bytes", removed.len());
+    }
+    Ok(())
+}
+
+/// Once table lowering has assigned code indices, serialize patch cells into
+/// the existing bytecode/records. Initial units have a fixed runtime table base
+/// (checked by their linker), so thousands of runtime stores need no native code.
+/// The unoptimized funcref ABI still needs its runtime holder initialization.
+pub(super) fn place_codes(module: &mut WatModule) -> Result<()> {
+    let Some(function) = module.get_function("fs_tier0_patch_creators") else { return Ok(()) };
+    ensure!(module.unit_table_base.is_none(), "initial tier0 unit has a relocatable table");
+    let body = function.body.borrow();
+    ensure!(body.len() % 3 == 0, "tier0 code patches changed");
+    let mut patches = Vec::with_capacity(body.len() / 3);
+    for patch in body.chunks_exact(3) {
+        let [W::I32Const(address), W::I32Const(code), W::I32Store(None)] = patch else {
+            anyhow::bail!("tier0 code patch did not lower to constants");
+        };
+        ensure!(*address >= 0 && *code >= 0, "invalid tier0 code patch");
+        patches.push((*address as u32, *code as u32));
+    }
+    drop(body);
+    write_cells(module, &mut patches)?;
+    module.retain_defined_functions(|function| function.name != "fs_tier0_patch_creators");
+    Ok(())
+}
+
+fn write_cells(module: &mut WatModule, cells: &mut [(u32, u32)]) -> Result<()> {
+    cells.sort_unstable_by_key(|&(address, _)| address);
+    let mut next = 0;
+    for (offset, data) in &mut module.data {
+        while let Some(&(address, value)) = cells.get(next) {
+            let address = address as usize;
+            if address < *offset || address + 4 > *offset + data.len() { break; }
+            data[address - *offset..address - *offset + 4].copy_from_slice(&value.to_le_bytes());
+            next += 1;
+        }
+    }
+    ensure!(next == cells.len(), "tier0 creator lost data operand");
+    Ok(())
+}

@@ -7,6 +7,7 @@ use tarnik_ast::WatModule;
 
 mod catalog;
 mod census;
+mod creators;
 mod islands;
 mod runtime;
 pub(crate) use catalog::{Catalog, Coverage};
@@ -2392,6 +2393,14 @@ pub(crate) fn place(
         eprintln!("ferroscript-tier0-patterns: {} native declaration helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_some()).count());
     }
     Ok(Some((at, stubs.len(), patches)))
+}
+
+pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
+    creators::share(module, patches, creators)
+}
+
+pub(crate) fn place_creator_codes(module: &mut WatModule) -> Result<()> {
+    creators::place_codes(module)
 }
 
 pub(crate) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
