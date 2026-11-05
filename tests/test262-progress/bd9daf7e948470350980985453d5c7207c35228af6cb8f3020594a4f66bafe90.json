@@ -1,0 +1,31 @@
+{
+  "id": "bd9daf7e948470350980985453d5c7207c35228af6cb8f3020594a4f66bafe90",
+  "label": "tier0 native-frontier shipping off control",
+  "reference_only": false,
+  "source_revision": "3cf778da038d174f7cadbd3ddcd56b59223a41f1",
+  "recorded_utc": "2026-11-05T22:05:19.434633+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "a1bdc14851ca73ac2515054decbf4c0f38dd43e3bec909e0f448a2c89ef879df",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T210151.571290980Z",
+  "binary_sha256": "fe595372b80d7a319fcf219170ebed9f9eadb6eeff8cb823310df880c1a98a0e",
+  "result_integrity": "sha256",
+  "files": 14819,
+  "variants": 28604,
+  "statuses": {
+    "pass": 28576,
+    "unsupported-compiler": 4,
+    "runtime-failure": 24
+  },
+  "positive": {
+    "pass": 24263,
+    "runtime-failure": 24,
+    "unsupported-compiler": 4
+  },
+  "files_all_variants_pass": 14805
+}
