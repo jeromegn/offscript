@@ -235,3 +235,12 @@ functions, with zero syntax fallback categories and one subsequent hot tier-up.
 This is a development result, not the final release receipt. Validation and exact
 release instruction/native-byte costs will be recorded after the integration
 merge and frozen-binary checkpoint.
+
+Development conformance exposed private callables with no private body access:
+their `#name` still needs normalization when the promotion parser uses an object
+method shell. Ordinary method arrows borrowing super also need a syntactic shell
+even when they bind a plain receiver, rather than a derived-this cell. Both cases
+are covered by repeated-call fixtures. Promotion emits nested lexical shells in
+one output allocation, and descriptor context JSON streams directly into the
+existing output buffer. These avoid repeated function-text copies and a second
+serialized context buffer. The positive cache family advances to v33.

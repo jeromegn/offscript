@@ -18,6 +18,11 @@ class Derived extends Base {
     saved.push(self);
   }
 }
+class MethodArrow extends Base {
+  #constant() { return 12; }
+  create() { return () => super.read(); }
+  privateMethod() { return () => this.#constant(); }
+}
 class Fields extends Base {
   #x = 10;
   #method(v) { return this.#x + v; }
@@ -58,6 +63,8 @@ class IslandSuper extends Base {
 var old;
 for (var i = 0; i < 4; i++) {
   var island = new IslandSuper(i); check(island.n, i); check(island.target, IslandSuper);
+  var ma = new MethodArrow(i); var ms = ma.create(); var mp = ma.privateMethod();
+  for (var repeat = 0; repeat < 4; repeat++) { check(ms(), i); check(mp(), 12); }
   var d = new Derived(i);
   check(d.self(), d); check(d.nested(), d); check(d.item.call(), d); check(d.readSuper(), i);
   throws(d.callSuper, ReferenceError);

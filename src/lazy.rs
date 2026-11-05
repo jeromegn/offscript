@@ -1011,6 +1011,9 @@ impl EncodedTables {
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct BodyContexts(Option<Arc<BTreeMap<u32, Arc<jawsm::lazy::BodyContext>>>>);
 impl BodyContexts {
+    fn new(map: BTreeMap<u32, Arc<jawsm::lazy::BodyContext>>) -> Self {
+        Self((!map.is_empty()).then(|| Arc::new(map)))
+    }
     pub fn get(&self, id: &u32) -> Option<&Arc<jawsm::lazy::BodyContext>> { self.0.as_ref()?.get(id) }
     fn iter(&self) -> impl Iterator<Item = (&u32, &Arc<jawsm::lazy::BodyContext>)> {
         self.0.iter().flat_map(|map| map.iter())
@@ -1019,7 +1022,7 @@ impl BodyContexts {
 impl FromIterator<(u32, Arc<jawsm::lazy::BodyContext>)> for BodyContexts {
     fn from_iter<T: IntoIterator<Item = (u32, Arc<jawsm::lazy::BodyContext>)>>(iter: T) -> Self {
         let map: BTreeMap<_, _> = iter.into_iter().collect();
-        Self((!map.is_empty()).then(|| Arc::new(map)))
+        Self::new(map)
     }
 }
 
@@ -1488,9 +1491,11 @@ pub(crate) fn encode(program: &Program) -> Vec<u8> {
         }
         let mut groups: Vec<_> = shared.into_values().collect();
         groups.sort_by_key(|(ids, _)| ids[0]);
-        let bytes = serde_json::to_vec(&groups).expect("body contexts");
-        u32s(&mut out, &[bytes.len() as u32]);
-        out.extend(bytes);
+        let at = out.len();
+        u32s(&mut out, &[0]);
+        serde_json::to_writer(&mut out, &groups).expect("body contexts");
+        let length = (out.len() - at - 4) as u32;
+        out[at..at+4].copy_from_slice(&length.to_le_bytes());
     }
     out
 }
@@ -1506,7 +1511,7 @@ fn decode_contexts(bytes: &[u8], count: usize) -> Option<BodyContexts> {
             if id as usize >= count || contexts.insert(id, context.clone()).is_some() { return None; }
         }
     }
-    Some(contexts.into_iter().collect())
+    Some(BodyContexts::new(contexts))
 }
 
 /// `encode`'s inverse, with each script's text from the script registry;

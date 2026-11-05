@@ -1517,7 +1517,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-classes-complete-v32\0");
+        digest.update(b" tier0-classes-complete-v33\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3769,7 +3769,6 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             .get(function.candidate.start as usize..function.candidate.end as usize)
             .context("lazy function text")?;
         let (mut wrapped, mut prefix) = crate::lazy::wrapped(function.candidate.kind, text);
-        if let Some(context) = program.contexts.get(&id) {
             // Private method names need no private definition in the object
             // wrapper: only their parameters/body are translated. Preserve all
             // source columns by replacing the sigil with one space.
@@ -3779,13 +3778,24 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 let end = wrapped[2..].find('(').map_or(end, |at| at + 2);
                 if let Some(at) = wrapped[..end].find('#') { wrapped.replace_range(at..at+1, " "); }
             }
-            for names in context.private_names.iter().rev().map(Some).chain(context.private_names.is_empty().then_some(None)) {
-                let mut head = String::from("(class extends Object {");
-                if let Some(names) = names { for name in names { head.push('#'); head.push_str(name); head.push(';'); } }
-                head.push_str("constructor(){return ");
-                prefix += head.encode_utf16().count() as u32;
-                wrapped = format!("{head}{};}}}});", wrapped.trim_end_matches(';'));
+        if let Some(context) = program.contexts.get(&id) {
+            // Emit all lexical shells into one allocation: deeply nested
+            // private classes must not repeatedly copy the function text.
+            let layers = context.private_names.len().max(1);
+            let names = context.private_names.iter().flat_map(|names| names.iter());
+            let capacity = wrapped.len() + layers * 48 + names.map(|name| name.len() + 2).sum::<usize>();
+            let mut contextual = String::with_capacity(capacity);
+            for names in context.private_names.iter().map(Some).chain(context.private_names.is_empty().then_some(None)) {
+                let start = contextual.len();
+                contextual.push_str("(class extends Object {");
+                if let Some(names) = names { for name in names { contextual.push('#'); contextual.push_str(name); contextual.push(';'); } }
+                contextual.push_str("constructor(){return ");
+                prefix += contextual[start..].encode_utf16().count() as u32;
             }
+            contextual.push_str(wrapped.trim_end_matches(';'));
+            for _ in 0..layers { contextual.push_str(";}})"); }
+            contextual.push(';');
+            wrapped = contextual;
         }
         let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
         if function.enclosing_strict {

@@ -212,7 +212,10 @@ impl WasmTranslator {
         let lexical_cell = candidate.tier0 && std::mem::take(&mut self.pending_derived_arrow_context);
         let private = candidate.tier0 && (!boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
             || !boa_ast::operations::all_private_identifiers_valid(body, Vec::new()));
-        let context = if lexical_cell || private {
+        let super_arrow = candidate.tier0 && candidate.kind == LazyKind::Arrow
+            && (boa_ast::operations::contains(params, boa_ast::operations::ContainsSymbol::Super)
+                || boa_ast::operations::contains(body, boa_ast::operations::ContainsSymbol::Super));
+        let context = if lexical_cell || private || super_arrow {
             let context = BodyContext {
                 private_names: if private { self.private_name_environments.iter().filter(|e| !e.is_empty()).map(|e|
                     e.iter().map(|(name, _, _, _)| self.interner.resolve_expect(*name).to_string()).collect()).collect() } else { Vec::new() },
