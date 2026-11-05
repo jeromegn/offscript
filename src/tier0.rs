@@ -106,6 +106,8 @@ pub(crate) struct Body {
     names: Vec<String>,
     fixups: Vec<(usize, u32)>,
     scope_keys: Vec<u32>,
+    release: Vec<bool>,
+    release_arguments: bool,
     own_scope: bool,
     arguments: bool,
     arrow: bool,
@@ -157,6 +159,7 @@ struct Branch {
 struct Emitter<'a, 's> {
     body: Body,
     bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
+    scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
     scopes: &'s oxc_semantic::Scoping,
     branches: Vec<Branch>,
     declarations: std::collections::HashSet<u32>,
@@ -225,6 +228,7 @@ impl<'a> Emitter<'a, '_> {
         if self.body.own_scope {
             let key = self.name_index(name);
             self.body.scope_keys.push(key);
+            self.scope_bindings.push(symbol);
         }
         Some(register)
     }
@@ -970,15 +974,35 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
     // Closures and observed arguments need shared Scope storage. Leaf
     // functions retain registers unless their binding count exceeds 512.
     use oxc_ast_visit::Visit;
-    struct Arguments(bool);
-    impl<'a> Visit<'a> for Arguments {
+    struct Arguments<'s> {
+        scopes: &'s oxc_semantic::Scoping,
+        root: Option<oxc_syntax::scope::ScopeId>,
+        arrows: usize,
+        observed: bool,
+        captured: bool,
+    }
+    impl<'a> Visit<'a> for Arguments<'_> {
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) { oxc_ast_visit::walk::walk_arrow_function_expression(self, f); }
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            self.arrows += 1;
+            oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+            self.arrows -= 1;
+        }
         fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            self.0 |= id.name == "arguments";
+            if id.name != "arguments" { return; }
+            // An arrow's explicit arguments parameter/local shadows the
+            // enclosing implicit arguments binding, without capturing it.
+            if let (Some(root), Some(reference)) = (self.root, id.reference_id.get()) {
+                if let Some(symbol) = self.scopes.get_reference(reference).symbol_id() {
+                    let scope = self.scopes.symbol_scope_id(symbol);
+                    if scope != root && self.scopes.scope_ancestors(scope).any(|id| id == root) { return; }
+                }
+            }
+            self.observed = true;
+            self.captured |= self.arrows != 0;
         }
     }
-    let mut arguments = Arguments(false);
+    let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
     if let Some(body) = body { arguments.visit_function_body(body); }
     if let Some(expression) = expression { arguments.visit_expression(expression); }
     struct Creations(bool);
@@ -1000,8 +1024,10 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
             names: Vec::new(),
             fixups: Vec::new(),
             scope_keys: Vec::new(),
-            own_scope: creations.0 || (!arrow && arguments.0) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
-            arguments: !arrow && arguments.0,
+            release: Vec::new(),
+            release_arguments: !arrow && arguments.observed && !arguments.captured,
+            own_scope: creations.0 || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            arguments: !arrow && arguments.observed,
             arrow,
             strings: Vec::new(),
             string_fixups: Vec::new(),
@@ -1010,6 +1036,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
             parameters: 0,
         },
         bindings: HashMap::new(),
+        scope_bindings: Vec::new(),
         scopes,
         branches: Vec::new(),
         declarations: std::collections::HashSet::new(),
@@ -1102,6 +1129,18 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
     }
     emitter.op(Op::Undefined);
     emitter.op(Op::Return);
+    if emitter.body.own_scope && (creations.0 || emitter.body.arguments) {
+        emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
+            // Mapped arguments can escape even without an explicit closure.
+            // Their parameter aliases keep the same cells after this return.
+            if emitter.body.arguments && slot < emitter.body.parameters as usize { return false; }
+            let Some(root) = scope_id else { return false; };
+            !scopes.get_resolved_references(symbol).any(|reference| {
+                scopes.scope_ancestors(reference.scope_id()).take_while(|&id| id != root)
+                    .any(|id| scopes.scope_flags(id).is_function())
+            })
+        }).collect();
+    }
     Some(emitter.body)
 }
 
@@ -1195,7 +1234,8 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        let scope_flags = u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2);
+        let scope_flags = u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+            | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         bytes += body.code.len() + body.scope_keys.len() * 4;
@@ -1215,8 +1255,13 @@ pub(crate) fn place(
         }
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
-        for index in body.scope_keys {
-            body.code.extend(keys[index as usize].to_le_bytes());
+        for (slot, index) in body.scope_keys.into_iter().enumerate() {
+            // Binding keys are positive word addresses. Reserve bit 31 in
+            // this private initialization table for end-of-frame cleanup.
+            let key = keys[index as usize] as u32;
+            ensure!(key < 0x8000_0000, "tier0 binding key exceeds address space");
+            let release = u32::from(body.release.get(slot).copied().unwrap_or(false)) << 31;
+            body.code.extend((key | release).to_le_bytes());
         }
         for jump in body.jumps {
             let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
@@ -1256,6 +1301,26 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn returned_closures_release_uncaptured_scope_values() {
+        let live = |size, threshold| {
+            let source = include_str!("../tests/js/tier0-factory-scope-lifetime.js").replace("var allocationSize = 1;", &format!("var allocationSize = {size};"));
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, Default::default())?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-scope-lifetime.stdout"));
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        for threshold in [u32::MAX, 2] {
+            let small = live(1, threshold);
+            let large = live(65_536, threshold);
+            eprintln!("tier0 factory retained heap: threshold={threshold} small={small} large={large}");
+            assert!(large <= small + 4096, "uncaptured buffers retained: {small} -> {large}");
+        }
+    }
 
     #[test]
     fn interpreted_factory_can_keep_its_child_native() {

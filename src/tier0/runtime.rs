@@ -324,7 +324,31 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ],
         &format!("block $bad loop $dispatch {dispatch} end end unreachable"),
     );
-    let cleanup = "local.get $base local.get $size call $fs_tier0_pop";
+    crate::ecmascript::raw(module, "fs_tier0_release",
+        &[("$scope", T::r#ref("$Scope")), ("$record", T::I32)], None,
+        &[("$slot", T::I32), ("$count", T::I32), ("$keys", T::I32)],
+        "local.get $record i32.load offset=28 local.set $count
+         local.get $record i32.load offset=24 local.set $keys
+         local.get $record i32.load offset=20 i32.const 16 i32.and
+         if
+           block $done loop $clear
+             local.get $slot local.get $count i32.ge_u br_if $done
+             local.get $keys local.get $slot i32.const 2 i32.shl i32.add i32.load i32.const 0 i32.lt_s
+             if
+               local.get $scope struct.get $Scope $entries
+               local.get $slot i32.const 1 i32.shl i32.const 1 i32.add
+               ref.null any array.set $EntriesArray
+             end
+             local.get $slot i32.const 1 i32.add local.set $slot br $clear
+           end end
+         end
+         local.get $record i32.load offset=20 i32.const 8 i32.and
+         if
+           local.get $scope struct.get $Scope $entries
+           local.get $count i32.const 1 i32.shl i32.const 1 i32.add
+           ref.null any array.set $EntriesArray
+         end");
+    let cleanup = "local.get $record i32.load offset=20 i32.const 24 i32.and if local.get $scope local.get $record call $fs_tier0_release end local.get $base local.get $size call $fs_tier0_pop";
     crate::ecmascript::raw(module, "fs_tier0_run",
         &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32), ("$meta", T::Anyref)], Some(T::Anyref),
         &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref)],
@@ -340,7 +364,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            block $bindings_done loop $bindings
              local.get $index local.get $record i32.load offset=28 i32.ge_u br_if $bindings_done
              local.get $scope
-             local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load
+             local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load i32.const 2147483647 i32.and
              local.get $index local.get $record i32.load offset=4 i32.lt_u
              if (result anyref)
                local.get $index local.get $count i32.lt_u
@@ -360,7 +384,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              block $mapping_done loop $mapping
                local.get $index local.get $record i32.load offset=4 i32.ge_u br_if $mapping_done
                local.get $scope local.get $index
-               local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load
+               local.get $record i32.load offset=24 local.get $index i32.const 2 i32.shl i32.add i32.load i32.const 2147483647 i32.and
                call $fs_map_argument
                local.get $index i32.const 1 i32.add local.set $index br $mapping
              end end

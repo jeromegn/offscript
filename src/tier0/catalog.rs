@@ -65,34 +65,16 @@ impl Catalog {
         result.coverage.symbols = scopes.symbols_len();
         result.coverage.references = scopes.references_len();
         result.coverage.diagnostics = semantic.diagnostics.len();
-        // Native tagged-template globals belong to a parse, and an eager
-        // child must not acquire a second cache when its factory tiers up.
-        // Index once for the whole script, including sites in native children.
-        struct Sites(Vec<u32>);
-        impl<'a> Visit<'a> for Sites {
-            fn visit_tagged_template_expression(&mut self, node: &TaggedTemplateExpression<'a>) {
-                self.0.push(node.span.start);
-                oxc_ast_visit::walk::walk_tagged_template_expression(self, node);
-            }
-        }
-        let mut sites = Sites(Vec::new());
-        sites.visit_program(&parsed.program);
-        sites.0.sort_unstable();
         struct Collect<'s> {
             catalog: &'s mut Catalog,
             scopes: &'s oxc_semantic::Scoping,
             census: bool,
-            native_sites: &'s [u32],
-        }
-        impl Collect<'_> {
-            fn has_native_site(&self, span: oxc_span::Span) -> bool {
-                self.native_sites.get(self.native_sites.partition_point(|&at| at < span.start))
-                    .is_some_and(|&at| at < span.end)
-            }
+            native_sites: Vec<u32>,
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
+                    AstKind::TaggedTemplateExpression(template) => self.native_sites.push(template.span.start),
                     AstKind::Class(class) if self.census => {
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
@@ -107,9 +89,6 @@ impl Catalog {
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
-                        let (body, reason) = if body.is_some() && self.has_native_site(function.span) {
-                            (None, "native template-site identity")
-                        } else { (body, reason) };
                         let index = self.catalog.rows.len();
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
@@ -125,9 +104,6 @@ impl Catalog {
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
-                        let (body, reason) = if body.is_some() && self.has_native_site(function.span) {
-                            (None, "native template-site identity")
-                        } else { (body, reason) };
                         let index = self.catalog.rows.len();
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
@@ -142,13 +118,22 @@ impl Catalog {
                 }
             }
         }
-        Collect {
+        let mut collect = Collect {
             catalog: &mut result,
             scopes,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
-            native_sites: &sites.0,
+            native_sites: Vec::new(),
+        };
+        collect.visit_program(&parsed.program);
+        let mut native_sites = std::mem::take(&mut collect.native_sites);
+        drop(collect);
+        native_sites.sort_unstable();
+        for row in &mut result.rows {
+            if row.body.is_some() && native_sites.get(native_sites.partition_point(|&at| at < row.start)).is_some_and(|&at| at < row.end) {
+                row.body = None;
+                row.reason = "native template-site identity";
+            }
         }
-        .visit_program(&parsed.program);
         result.coverage.functions = result.rows.len();
         // Semantic diagnostics never replace Boa's existing early errors.
         // If the parsers disagree, retain the eager general fallback.
