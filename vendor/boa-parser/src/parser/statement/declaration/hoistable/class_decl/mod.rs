@@ -598,7 +598,7 @@ where
                 cursor.set_strict(strict);
 
                 return Ok((
-                    Some(FunctionExpression::new(self.name, parameters, body, false)),
+                    Some(FunctionExpression::new(self.name, parameters, body.with_source_span(cursor.span_since(method_start)), false)),
                     None,
                 ));
             }

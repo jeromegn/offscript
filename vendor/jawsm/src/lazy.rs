@@ -53,11 +53,16 @@ pub enum LazyKind {
     Arrow,
     /// An object literal or class method, getter or setter.
     Method,
+    /// Explicit field-free class constructors. Their creation still uses the
+    /// class evaluator; only the body is deferred.
+    BaseConstructor,
+    DerivedConstructor,
 }
 
 /// A function the host chose to defer.
 #[derive(Clone, Debug)]
 pub struct LazyCandidate {
+    pub kind: LazyKind,
     /// The host's index of the candidate.
     pub candidate: u32,
     /// The names its body (with its nested functions) may resolve beyond
@@ -126,10 +131,11 @@ impl WasmTranslator {
         }
         let key = std::ptr::from_ref(body) as usize;
         let candidate = self.lazy_candidates.get(&key)?;
+        let constructor = candidate.tier0 && matches!(candidate.kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor);
         let blocked = [
-            (self.pending_derived_constructor || self.pending_derived_super_cell, "derived constructor"),
+            ((self.pending_derived_constructor || self.pending_derived_super_cell) && !constructor, "derived constructor"),
             (self.pending_derived_arrow_context, "derived arrow context"),
-            (self.source_override.is_some(), "class constructor"),
+            (self.source_override.is_some() && !constructor, "class constructor"),
             (self.with_depth > 0, "with"),
             (self.in_field_initializer, "field initializer"),
             (self.in_static_initialization, "static initialization"),
@@ -169,7 +175,12 @@ impl WasmTranslator {
         // The pending scope belonged to this function; its body is not
         // translated here.
         self.pending_body_scope = None;
-        let source_span = body.source_span()?;
+        let source_span = self.source_override.take().or(body.source_span())?;
+        let constructor = matches!(candidate.kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor);
+        if constructor {
+            self.pending_derived_constructor = false;
+            self.pending_derived_super_cell = false;
+        }
         let enclosing_strict = self.strict;
         let strict = enclosing_strict || body.strict();
         let function_name =
@@ -181,6 +192,11 @@ impl WasmTranslator {
         stub.add_param("$arguments".to_string(), &WasmType::Ref("$JSArgs".into(), Nullable::False));
         stub.add_param("$meta".to_string(), &WasmType::Anyref);
         stub.set_results(vec![WasmType::Anyref]);
+        if constructor {
+            // The class evaluator inserts its construct-only check before
+            // this marker. Constructor candidates have no instance fields.
+            stub.add_instruction(W::call("$arguments_declared"));
+        }
         // Reading $current_function makes the stub observe the call
         // protocol, so its closures are never marked plain: the protocol sets
         // the global to the closure being called, which the runtime then
@@ -269,12 +285,16 @@ impl WasmTranslator {
         self.set_pending_body_scope(params, scopes);
         let first = self.translated_functions.len();
         let (ordinary, own_arguments, named_expression) = match kind {
-            LazyKind::Declaration | LazyKind::Method => (true, true, false),
+            LazyKind::Declaration | LazyKind::Method | LazyKind::BaseConstructor | LazyKind::DerivedConstructor => (true, true, false),
             LazyKind::Expression => (true, true, true),
             LazyKind::Arrow => (false, false, false),
         };
         // The creation sequence stays the stub's.
+        self.pending_derived_constructor = kind == LazyKind::DerivedConstructor;
         let _ = self.translate_function_body(name, params, body, ordinary, own_arguments, false, false, named_expression);
+        if matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) {
+            self.insert_class_constructor_check(&self.translated_functions[first].clone());
+        }
         self.function_sources = None;
         self.nested_names = None;
         self.undefined_reads = None;

@@ -1,0 +1,58 @@
+# Tier 0 class/context lane
+
+This lane starts from `f48a8487` and owns class and super execution. It does
+not change Scope storage or native-island granularity. Tiering stays opt-in.
+
+The first checkpoint interprets super property reads, calls, writes, compound
+assignments and updates in ordinary methods, plus explicit field-free base and
+derived constructors. Class definitions still use the existing native creation
+islands. Their heritage, computed names, accessors, static blocks, private names,
+brands and field initialization retain native evaluation order. Constructors
+with instance fields, private elements or creation helpers stay native; arrows
+borrowing derived-this/new.target state also retain their prior fallback.
+
+A method uses its existing Function home object, which the call protocol saves
+and restores on reentry. The bytecode calls the existing receiver-aware super
+helpers. Computed references save GetSuperBase before key conversion/RHS effects;
+compound references convert a key once before reading. Calls preserve `this`,
+including optional and parenthesized calls. Promotion parses method text in an
+object wrapper and keeps the original closure/home object.
+
+Constructor bytecode keeps an initialized-this flag in a Wasm local, validates
+`this` before computed-key evaluation, saves the superclass before evaluating
+arguments, calls the existing metadata/receiver helpers, and checks a second
+BindThisValue only after superclass construction. A distinct return opcode
+validates derived completion after finally cleanup. Super calls with spread use
+the ordinary iterator path. No constructor call becomes a proper tail call.
+Base and derived batches use separate kind tags in previously unused descriptor
+bits; legacy descriptors retain their bytes. Derived bodies parse inside a
+synthetic class and use the existing native derived-return lowering on promotion.
+The parser now records explicit constructor method spans; Function.toString still
+uses the complete original class source. Positive tier cache identity is v18.
+
+## Cost and lifetime
+
+Bytecode and method/constructor context classification happen once per source
+function. Constructor-kind lookup is a temporary script-owned map, discarded
+with the oxc arena. Super named reads carry a canonical name offset and reuse
+native runtime helpers; they do not materialize keys or descriptors per read.
+Saved bases/keys/arguments use the bounded register table. No new cache, host
+crossing, Function wrapper, Scope or heap context cell is allocated per method
+or constructor entry. Super construction retains the same argument-array,
+receiver and constructor-metadata work as native construction. Spread and
+property-key coercion retain their semantic allocations. The extra interpreter
+locals and handlers are fixed shared-runtime/code cost; measurement must count
+that separately from the reduction in program native bodies.
+
+Constructor closures and field hooks are deliberately a later checkpoint.
+Sharing the native derived-this cell and outlining per-class initializer hooks
+would be required to remove that fallback while retaining brand setup and
+per-super-call field timing. This checkpoint does not claim full class coverage.
+
+## Validation
+
+Pending checkpoint gates: targeted class/super/computed-name Test262 passing sets
+at off versus threshold 2, shipping rerun, both-variant class JS boundary/corpus
+checks, integration ancestry, default-off output identity, cold-load/native census
+and Zoo instruction measurements. Scratch and logs are under
+`target/tier0-classes/` in this worktree.
