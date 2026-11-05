@@ -72,3 +72,12 @@ not a corpus gate. It additionally exposed a threshold-2 native class-field
 per-iteration capture failure in `tier0-statement-islands.js`; baseline attribution
 and final corpus results are recorded below. This lane does not change Scope
 storage or native field-capture lowering.
+
+A late lifetime audit found that the native async-generator driver completed an
+unstarted coroutine on return/throw while retaining its private callback. For
+an interpreted frame that callback retains parameter registers. The driver now
+abandons that private callback's receiver, Scope and home-object references on
+those two paths. It neither clears escaped Scope cells nor allocates a replacement
+Function; the callback cannot run after this state transition. The exact-output
+async fixture covers both paths, and a separate small/large retention control
+checks their completed roots. This is also a native-driver retention correction.

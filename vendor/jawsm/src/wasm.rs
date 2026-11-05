@@ -15194,6 +15194,7 @@ pub fn generate_module() -> WatModule {
             if kind == 1 {
                 fs_ag_enqueue(generator, 1, value, promise);
                 if state == 0 || state == 4 {
+                    if state == 0 { fs_generator_abandon(generator.generator); }
                     generator.state = 3;
                     fs_ag_await_return(generator);
                 } else if state == 1 {
@@ -15202,6 +15203,7 @@ pub fn generate_module() -> WatModule {
                 return promise;
             }
             if state == 0 {
+                fs_generator_abandon(generator.generator);
                 generator.state = 4;
                 state = 4;
             }
@@ -21571,6 +21573,17 @@ pub fn generate_module() -> WatModule {
             }
 
             return new_promise;
+        }
+
+        // An unstarted async generator completed by return/throw will never
+        // call its private continuation. Drop its captured frame/environment
+        // without allocating a replacement Function or mutating escaped cells.
+        fn fs_generator_abandon(generator: Generator) {
+            let callback: Function = generator.next_callback;
+            callback.scope = global_scope as Scope;
+            callback.this = null;
+            callback.home_object = null;
+            generator.completed = 1;
         }
 
         fn Generator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

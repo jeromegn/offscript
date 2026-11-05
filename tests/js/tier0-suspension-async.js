@@ -46,3 +46,8 @@ async function synchronousAwaitErrors() {
   check(count, '1100');
 }
 synchronousAwaitErrors().then(function () { print('await constructor'); });
+async function* neverStarted(bytes) { throw new Error('body ran'); yield bytes[0]; }
+var notStartedReturn = neverStarted(new Uint8Array(65536));
+notStartedReturn.return(13).then(function (r) { check(r, '{"value":13,"done":true}'); });
+var notStartedThrow = neverStarted(new Uint8Array(65536));
+notStartedThrow.throw(14).catch(function (e) { check(e, '14'); });
