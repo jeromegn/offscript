@@ -19,10 +19,14 @@ def main():
     parser.add_argument('--census', type=Path, required=True)
     parser.add_argument('--native', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--counts', type=Path, help='optional PROBE_HELPER_COUNTS initial-unit execution report')
     args = parser.parse_args()
     census = json.loads(args.census.read_text())
     native = {row['name']: row for row in json.loads(args.native.read_text())['rows']}
     helpers = census['helpers']
+    counts = None if args.counts is None else {row['name']: row['entries'] for row in json.loads(args.counts.read_text())['rows']}
+    if counts is not None and not counts.keys() <= native.keys():
+        raise ValueError('counter names do not belong to the native artifact')
     origins = {row[0]: row[1:] for row in census['origins']}
     groups = defaultdict(lambda: dict(sites=0, bodies=0, native_bytes=0, wasm_bytes=0))
     rows = []
@@ -43,7 +47,12 @@ def main():
         group['bodies'] += 1
         group['native_bytes'] += body['native_bytes']
         group['wasm_bytes'] += body.get('wasm_bytes', 0)
+        if counts is not None and name in counts:
+            group['entries'] = group.get('entries', 0) + counts[name]
+            group['executed_bodies'] = group.get('executed_bodies', 0) + int(counts[name] != 0)
+            group['unexecuted_native_bytes'] = group.get('unexecuted_native_bytes', 0) + (body['native_bytes'] if counts[name] == 0 else 0)
         rows.append(dict(name=name, kind=kind, owner=helper['owner'],
+                         entries=None if counts is None else counts.get(name),
                          origin=origins.get(name), native_bytes=body['native_bytes'],
                          wasm_bytes=body.get('wasm_bytes')))
     result = dict(groups=dict(sorted(groups.items())),

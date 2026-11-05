@@ -5,6 +5,8 @@ mod native_allocator;
 mod counters;
 #[path = "tier0/support.rs"]
 mod support;
+#[path = "tier0/helper_counts.rs"]
+mod helper_counts;
 use anyhow::{Context, Result, ensure};
 use ferroscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
 use std::sync::{Arc, Mutex};
@@ -70,13 +72,15 @@ fn run() -> Result<()> {
     let artifact = artifact?;
     // Match the CLI's default lazy bootstrap: Full is independent of
     // FERROSCRIPT_QUICK_UNITS, which applies to ordinary program units.
+    let counted = std::env::var_os("PROBE_HELPER_COUNTS").map(|_| helper_counts::instrument(&artifact.wasm)).transpose()?;
+    let wasm = counted.as_ref().map_or(artifact.wasm.as_slice(), |counted| counted.wasm.as_slice());
     let module = timings::time("native", || {
-        if bowser { units::quick_module(&engine, &artifact.wasm) }
-        else { Module::new(&engine, &artifact.wasm).map_err(error) }
+        if bowser { units::quick_module(&engine, wasm) }
+        else { Module::new(&engine, wasm).map_err(error) }
     })?;
     if let Some(path) = std::env::var_os("PROBE_ARTIFACT") {
         let path = std::path::PathBuf::from(path);
-        std::fs::write(path.with_extension("wasm"), &artifact.wasm)?;
+        std::fs::write(path.with_extension("wasm"), wasm)?;
         std::fs::write(path.with_extension("cwasm"), module.serialize().map_err(error)?)?;
     }
     let (mut store, instance, unit) = timings::time("instantiate", || -> Result<_> {
@@ -92,6 +96,9 @@ fn run() -> Result<()> {
     let entry = unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?;
     let status = timings::time("execute", || entry.call(&mut store, ()).map_err(error))?;
     ensure!(status == 0, "load status {status}");
+    if let (Some(counted), Some(path)) = (&counted, std::env::var_os("PROBE_HELPER_COUNTS")) {
+        std::fs::write(path, serde_json::to_vec_pretty(&counted.report(&mut store, &unit)?)?)?;
+    }
     drop(total);
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);
