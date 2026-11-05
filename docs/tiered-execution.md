@@ -2030,11 +2030,11 @@ and original arguments without a Function wrapper or another JS call entry.
 A var initializer in an island must assign even `undefined`; a var declaration
 without an initializer must preserve the existing cell. A small **unit-local**
 binding helper now distinguishes those operations and also fixes that distinction
-for declaration-pattern islands. The shared runtime is unchanged. Returns,
+for declaration-pattern islands. The shared runtime is unchanged. Strict returned spread calls, returns,
 branches leaving a statement island, catch/var shadowing, constructor metadata,
 with, for-await and block function declarations retain whole-function fallback.
 Tagged-template identity keeps its prior conservative guard. Positive-tier cache
-identity is v12; tiering off and zero retain the existing compiler path.
+identity is v13; tiering off and zero retain the existing compiler path.
 
 The cost audit keeps Scope layouts shared, indexes creation-site lookup rather
 than rescanning a large parent's creations, and leaves regexp-only leaf bindings

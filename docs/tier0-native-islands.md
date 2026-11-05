@@ -13,7 +13,7 @@ A unit-local binding helper assigns explicit undefined-valued var initializers
 and skips declarations without an initializer; it is shared by declaration
 patterns and the new islands. Class static blocks retain native var hoisting
 within their own scope.
-Positive-tier cache identity advances to v12; tiering off and threshold zero
+Positive-tier cache identity advances to v13; tiering off and threshold zero
 retain their compiler path and bytecode remains opt-in.
 
 The frontend selects maximal islands by construct kind and direct-body ordinal.
@@ -48,3 +48,10 @@ has become bytecode.
 
 Validation and measured coverage are recorded in docs/tiered-execution.md when
 this checkpoint is gated.
+
+Returned native spread calls use ordinary return emission in non-strict code.
+Strict returned spread calls retain the native enclosing function because a
+helper cannot tail-transfer its interpreted caller. The regression compares strict spread recursion through native fallback and
+verifies the method receiver on non-strict returned spread calls. Native spread
+tail recursion still has its existing call-depth limit; this checkpoint does
+not claim to add that missing native optimization.

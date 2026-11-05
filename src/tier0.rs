@@ -191,6 +191,7 @@ struct Emitter<'a, 's> {
     island_sites: HashMap<u32, (u8, u32)>,
     name_indices: HashMap<&'a str, u32>,
     next: u16,
+    strict: bool,
     // Named expressions have a private self-binding that the enclosing Scope
     // does not contain. Reject references rather than resolving the outer name.
     private_name: Option<&'a str>,
@@ -825,6 +826,13 @@ impl<'a> Emitter<'a, '_> {
                 self.patch(short, self.body.code.len());
                 self.op(Op::Return);
             }
+            Expression::CallExpression(_) if islands::expression_kind(expression).is_some() => {
+                // A native expression helper cannot tail-transfer its caller.
+                // Strict proper tail calls keep the complete native function.
+                if self.strict { return self.unsupported("native island tail call"); }
+                self.expr(expression)?;
+                self.op(Op::Return);
+            }
             Expression::CallExpression(_) => {
                 self.expr(expression)?;
                 let call = self.body.code.len().checked_sub(8)?;
@@ -1237,6 +1245,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         island_sites: island_plan.sites,
         name_indices: HashMap::new(),
         next: 0,
+        strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
         private_name,
     };

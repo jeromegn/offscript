@@ -52,4 +52,14 @@ for (var j = 0; j < 3; ++j) {
   print(iterationValues(null, undefined, 4));
   print(patternUndefined());
 }
+function spreadReturn(object) { return object.call(...[2, 4]); }
+function strictSpread(n, total) {
+  'use strict';
+  if (n === 0) return total;
+  return strictSpread(...[n - 1, total + 1]);
+}
+for (var k = 0; k < 3; ++k) {
+  print(spreadReturn({ base: 8, call: function(a, b) { return this.base + a + b; } }));
+  print(strictSpread(20, 0));
+}
 print("tier0 statement islands ok");
