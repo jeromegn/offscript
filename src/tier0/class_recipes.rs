@@ -7,7 +7,7 @@ use std::{collections::{HashMap, HashSet}, fmt::Write};
 use tarnik_ast::{Global, WatFunction, WatInstruction as W, WatModule, WasmType as T};
 
 pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
-    struct Site { name: String, constants: Vec<i32> }
+    struct Site { name: String, constants: Vec<(i32, bool)> }
     let mut groups = HashMap::<String, Vec<Site>>::new();
     let mut seen = HashSet::new();
     for creator in creators {
@@ -58,15 +58,20 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
             let address = (module.data_offset + 3) & !3;
             ensure!(address.checked_add(varying.len()*4).is_some_and(|end| end < i32::MAX as usize), "class recipe data overflow");
             let mut data = Vec::with_capacity(varying.len()*4);
-            for &at in &varying { data.extend(site.constants[at].to_le_bytes()); }
+            for (slot, &at) in varying.iter().enumerate() {
+                let (value, relocated) = site.constants[at];
+                if relocated { module.unit_data_relocations.push((address + slot * 4, 0)); }
+                data.extend(value.to_le_bytes());
+            }
             bytes += data.len();
             module.data_offset = address;
             // Even equal shapes without varying words use a valid address;
             // the recipe does not read it in that case.
             if !data.is_empty() { module.add_raw_data(data); }
+            let address = module.data_address(address as i32);
             let function = module.get_function_mut(&site.name).context("class recipe thunk")?;
             let mut body: Vec<_> = params.iter().cloned().map(W::LocalGet).collect();
-            body.push(W::i32_const(address as i32));
+            body.push(address);
             body.push(W::global_get(&entry));
             body.push(W::Identifier(format!("return_call_ref {signature}")));
             function.set_body(body);
@@ -84,10 +89,13 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
 // If nodes carry no named labels in this IR. Keep branches/loops/EH and raw
 // instruction text on the general path. Named-property caches placed later
 // require a literal key: never turn such a key into a varying record operand.
-fn shape(body: &[W], key: &mut String, constants: &mut Vec<i32>) -> bool {
+fn shape(body: &[W], key: &mut String, constants: &mut Vec<(i32, bool)>) -> bool {
     for instruction in body {
         match instruction {
-            W::I32Const(value) => { constants.push(*value); key.push_str("i32;"); }
+            constant if super::creators::relocation_constant(constant).is_some() => {
+                let value = super::creators::relocation_constant(constant).unwrap();
+                constants.push(value); key.push_str(if value.1 { "address;" } else { "i32;" });
+            }
             // Debug does not distinguish NaN payloads. They cannot be used
             // as evidence of equal code, even if JS ordinarily canonicalizes.
             W::F32Const(value) if value.is_nan() => return false,
@@ -121,7 +129,7 @@ fn shape(body: &[W], key: &mut String, constants: &mut Vec<i32>) -> bool {
 fn rewrite(body: &[W], varying: &[usize], constant: &mut usize) -> Vec<W> {
     use std::{cell::RefCell, rc::Rc};
     body.iter().map(|instruction| match instruction {
-        W::I32Const(_) => {
+        constant_instruction if super::creators::relocation_constant(constant_instruction).is_some() => {
             let index = *constant;
             *constant += 1;
             if let Some(slot) = varying.iter().position(|&at| at == index) {

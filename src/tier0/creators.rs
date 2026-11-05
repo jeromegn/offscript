@@ -118,7 +118,7 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
     Ok(())
 }
 
-fn relocation_constant(instruction: &W) -> Option<(i32, bool)> {
+pub(super) fn relocation_constant(instruction: &W) -> Option<(i32, bool)> {
     match instruction {
         W::I32Const(value) => Some((*value, false)),
         W::GlobalGet(name) => ["$fs_unit_data_", "$fs_unit_source_"].iter().find_map(|prefix|

@@ -42,6 +42,16 @@ impl Data {
         Ok(found)
     }
 
+    pub(crate) fn validate(&self, data: &[u8], functions: usize) -> Result<()> {
+        ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
+        ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
+        for &(at, mask) in &self.relocations {
+            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation kind");
+            ensure!((at as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
+        }
+        Ok(())
+    }
+
     pub(crate) fn relocate(&self, data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
         for &(at, mask) in &self.relocations {
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation tag");
@@ -54,7 +64,9 @@ impl Data {
             }
             let pointer = value & !mask;
             if pointer >= start {
-                word.copy_from_slice(&(address(pointer)? | (value & mask)).to_le_bytes());
+                let physical = address(pointer)?;
+                ensure!(physical < 0x8000_0000, "tier0 data relocation exceeds address space");
+                word.copy_from_slice(&(physical | (value & mask)).to_le_bytes());
             }
         }
         Ok(())

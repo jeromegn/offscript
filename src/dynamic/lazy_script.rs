@@ -133,6 +133,7 @@ impl LazyScriptUnit {
         let unit = ScriptUnit::restore(wasm, &unit)?;
         validate_sites(&unit, &program, &sites)?;
         let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
+        if let Some(data) = &tier0 { data.validate(&unit.data, program.functions())?; }
         ensure!(!program.tiered || program.functions() == 0 || tier0.is_some(), "tiered script cache lacks bytecode placement; recompile the source");
         Ok(Self { unit, program: Arc::new(program), sites, tier0, script_index, runtime_id, variant, options })
     }
@@ -150,6 +151,7 @@ pub fn link_lazy_script_unit<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, unit: &LazyScriptUnit, module: &wasmtime::Module,
 ) -> Result<wasmtime::Func> {
     validate_sites(&unit.unit, &unit.program, &unit.sites)?;
+    if let Some(data) = &unit.tier0 { data.validate(&unit.unit.data, unit.program.functions())?; }
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     ensure!(state.variant == unit.variant && crate::units::option_bits(state.options) == crate::units::option_bits(unit.options), "lazy script compiler configuration mismatch");
     ensure!(crate::units::runtime_id(module).as_deref() == Some(unit.runtime_id.as_str()), "lazy script runtime mismatch");
