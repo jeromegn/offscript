@@ -267,8 +267,8 @@ pub(crate) struct Selection {
 
 /// Byte and UTF-16 offsets of the parser's positions (line, column in code
 /// points; lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029).
-pub(crate) struct SourceIndex<'a> {
-    source: &'a str,
+pub(crate) struct SourceIndex {
+    source_bytes: usize,
     // Byte, UTF-16 and scalar offsets at each line start.
     lines: Vec<(usize, usize, usize)>,
     // Prefix corrections after each non-ASCII scalar. Each table is sparse,
@@ -277,8 +277,8 @@ pub(crate) struct SourceIndex<'a> {
     wide: Vec<(usize, usize, usize)>,
 }
 
-impl<'a> SourceIndex<'a> {
-    pub(crate) fn new(source: &'a str) -> Self {
+impl SourceIndex {
+    pub(crate) fn new(source: &str) -> Self {
         let mut lines = vec![(0, 0, 0)];
         let mut wide = Vec::new();
         let (mut units, mut scalars) = (0, 0);
@@ -299,7 +299,7 @@ impl<'a> SourceIndex<'a> {
                 _ => {}
             }
         }
-        Self { source, lines, wide }
+        Self { source_bytes: source.len(), lines, wide }
     }
 
     /// (byte, UTF-16 unit) of a scalar-column position.
@@ -314,7 +314,7 @@ impl<'a> SourceIndex<'a> {
     }
 
     pub(crate) fn position(&self, byte: usize) -> boa_ast::Position {
-        debug_assert!(self.source.is_char_boundary(byte));
+        debug_assert!(byte <= self.source_bytes);
         let line = self.lines.partition_point(|&(start, _, _)| start <= byte).saturating_sub(1);
         let index = self.wide.partition_point(|&(after, _, _)| after <= byte);
         let extra = index.checked_sub(1).map_or(0, |index| { let (after, _, scalar) = self.wide[index]; after - scalar });
@@ -366,12 +366,27 @@ pub(crate) fn script_static_names(node:&boa_ast::Script,interner:&Interner)->Vec
 }
 
 fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>) {
+    collect_names_planned(node, identifiers, canonical, None);
+}
+
+fn collect_names_planned<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonical: &mut HashSet<Sym>, catalog: Option<(&crate::tier0::Catalog, u32)>) {
     struct Collect<'a> {
+        catalog: Option<(&'a crate::tier0::Catalog, u32)>,
         identifiers: &'a mut HashSet<Sym>,
         canonical: &'a mut HashSet<Sym>,
     }
     impl<'ast> Visitor<'ast> for Collect<'_> {
         type BreakTy = ();
+        fn visit_function_body(&mut self, body: &'ast FunctionBody) -> ControlFlow<()> {
+            if let Some((catalog, script)) = self.catalog {
+                if let Some(plan) = body.source_span().and_then(|span| catalog.plan(jawsm::lazy::BodyKey { script, span })) {
+                    self.identifiers.extend(plan.identifiers.iter().copied());
+                    self.canonical.extend(plan.identifiers.iter().copied());
+                    return ControlFlow::Continue(());
+                }
+            }
+            body.visit_with(self)
+        }
         fn visit_identifier(&mut self, identifier: &'ast Identifier) -> ControlFlow<()> {
             self.identifiers.insert(identifier.sym());
             self.canonical.insert(identifier.sym());
@@ -407,12 +422,12 @@ fn collect_names<N: VisitWith>(node: &N, identifiers: &mut HashSet<Sym>, canonic
             binary.visit_with(self)
         }
     }
-    let _ = node.visit_with(&mut Collect { identifiers, canonical });
+    let _ = node.visit_with(&mut Collect { identifiers, canonical, catalog });
 }
 
 struct Select<'a> {
     script: u32,
-    index: SourceIndex<'a>,
+    index: SourceIndex,
     options: &'a LazyOptions,
     eager_ranges: Option<&'a BTreeMap<u32, u32>>,
     /// The names some declaration of the script binds below its top level
@@ -466,7 +481,11 @@ impl Select<'_> {
         let tiered = self.options.tier_threshold.is_some_and(|n| n != 0);
         // Positive tiering records the lexical class/arrow context and reuses
         // it for promotion. Ordinary lazy batches retain their standalone guard.
-        let supported = !needs_eager_bindings(params) && !needs_eager_bindings(body)
+        // Complete summary trees contain only simple headers, binding/name
+        // witnesses, lexical context and already planned children. Their oxc
+        // plan proves the absence of dynamic bindings and computed fields.
+        let planned = tiered && self.tier0.as_ref().is_some_and(|catalog| catalog.plan(key).is_some());
+        let supported = planned || !needs_eager_bindings(params) && !needs_eager_bindings(body)
             && (tiered || (
                 !contains(params, ContainsSymbol::Super) && !contains(body, ContainsSymbol::Super)
                 && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
@@ -482,7 +501,7 @@ impl Select<'_> {
             let (end, _) = self.index.offsets(span.end());
             (start, unit, end)
         });
-        if end_byte <= start_byte || end_byte > self.index.source.len() {
+        if end_byte <= start_byte || end_byte > self.index.source_bytes {
             self.selection.stats.unsupported += 1;
             return false;
         }
@@ -502,33 +521,47 @@ impl Select<'_> {
         // see the scope outside the body's) its own declarations, which
         // shadow outer bindings everywhere inside. A non-arrow function's
         // `arguments` is its own; an arrow's is its enclosing function's.
-        let mut free_names = HashSet::new();
-        collect_names(params, &mut free_names, &mut self.selection.names);
-        collect_names(body, &mut free_names, &mut self.selection.names);
-        if let Some(name) = name {
-            self.selection.names.insert(name);
-        }
-        let parameters: HashSet<Sym> = boa_ast::operations::bound_names(params).into_iter().map(|name| name.sym()).collect();
-        let declared: HashSet<Sym> = boa_ast::operations::var_declared_names(body)
-            .into_iter()
-            .map(|name| name.sym())
-            .chain(boa_ast::operations::lexically_declared_names(body).into_iter().map(|name| name.sym()))
-            .collect();
-        free_names.retain(|name| !parameters.contains(name) && (params.has_expressions() || !declared.contains(name)));
-        let global_name = kind == LazyKind::Declaration
-            && name.is_some_and(|name| {
+        let plan = self.tier0.as_mut().and_then(|catalog| catalog.take_plan(key));
+        let (free, global_name) = if let Some(mut plan) = plan {
+            // Interned sets are already sorted/unique. Reuse their allocation
+            // for the final captures rather than allocate three hash tables
+            // and sort a second vector for every interpreted function.
+            self.selection.names.extend(plan.identifiers.iter().chain(&plan.parameters).copied());
+            let global_name = kind == LazyKind::Declaration && name.is_some_and(|name| {
                 self.nested.as_ref().is_some_and(|nested| !nested.contains(&name))
-                    && !parameters.contains(&name)
-                    && !declared.contains(&name)
+                    && plan.parameters.binary_search(&name).is_err() && plan.declared.binary_search(&name).is_err()
             });
-        if kind != LazyKind::Arrow || !boa_ast::operations::contains_arguments(body) && !boa_ast::operations::contains_arguments(params) {
-            free_names.remove(&Sym::ARGUMENTS);
-        }
-        if let Some(nested) = &self.nested {
-            free_names.retain(|name| nested.contains(name) || *name == Sym::ARGUMENTS);
-        }
-        let mut free: Vec<Sym> = free_names.into_iter().collect();
-        free.sort_unstable();
+            let arguments = kind == LazyKind::Arrow && (plan.arguments || plan.parameters.contains(&Sym::ARGUMENTS));
+            plan.identifiers.retain(|name| plan.parameters.binary_search(name).is_err() && plan.declared.binary_search(name).is_err()
+                && (*name != Sym::ARGUMENTS || arguments)
+                && self.nested.as_ref().is_none_or(|nested| nested.contains(name) || *name == Sym::ARGUMENTS));
+            // A broad factory can discard almost all identifier evidence.
+            // Do not retain its source-sized scratch capacity as captures.
+            if plan.identifiers.capacity() > plan.identifiers.len().saturating_mul(4).max(64) {
+                plan.identifiers.shrink_to_fit();
+            }
+            (plan.identifiers, global_name)
+        } else {
+            let mut free_names = HashSet::new();
+            let catalog = self.tier0.as_deref().map(|catalog| (catalog, self.script));
+            collect_names_planned(params, &mut free_names, &mut self.selection.names, catalog);
+            collect_names_planned(body, &mut free_names, &mut self.selection.names, catalog);
+            let parameters: HashSet<Sym> = boa_ast::operations::bound_names(params).into_iter().map(|name| name.sym()).collect();
+            let declared: HashSet<Sym> = boa_ast::operations::var_declared_names(body).into_iter().map(|name| name.sym())
+                .chain(boa_ast::operations::lexically_declared_names(body).into_iter().map(|name| name.sym())).collect();
+            free_names.retain(|name| !parameters.contains(name) && (params.has_expressions() || !declared.contains(name)));
+            let global_name = kind == LazyKind::Declaration && name.is_some_and(|name| {
+                self.nested.as_ref().is_some_and(|nested| !nested.contains(&name)) && !parameters.contains(&name) && !declared.contains(&name)
+            });
+            if kind != LazyKind::Arrow || !boa_ast::operations::contains_arguments(body) && !boa_ast::operations::contains_arguments(params) {
+                free_names.remove(&Sym::ARGUMENTS);
+            }
+            if let Some(nested) = &self.nested { free_names.retain(|name| nested.contains(name) || *name == Sym::ARGUMENTS); }
+            let mut free: Vec<Sym> = free_names.into_iter().collect();
+            free.sort_unstable();
+            (free, global_name)
+        };
+        if let Some(name) = name { self.selection.names.insert(name); }
         let candidate = u32::try_from(self.selection.found.len()).unwrap_or(u32::MAX);
         let islands = tier0_body.as_ref().map_or_else(Vec::new, |body| body.island_requests());
         if let Some(body) = tier0_body { self.selection.tier0_bodies.insert(candidate, body); }
@@ -821,7 +854,7 @@ fn select_catalogs_mode(scripts: &[Script], sources: &[&str], interner: &Interne
         let mut visitor = SelectVisitor {
             select: Select {
                 script: index as u32,
-                index: SourceIndex::new(source),
+                index: catalog.as_mut().and_then(|catalog| catalog.source_index.take()).unwrap_or_else(|| SourceIndex::new(source)),
                 options,
                 eager_ranges: options.eager_profile.as_ref().and_then(|profile| profile.ranges(index, source)),
                 nested,

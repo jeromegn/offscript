@@ -11,6 +11,10 @@ pub(crate) struct Catalog {
     pub coverage: Coverage,
     summaries: Vec<super::prepare::Summary>,
     pub predeclared: Vec<boa_interner::Sym>,
+    #[cfg(test)]
+    pub retain_witnesses: bool,
+    pub source_index: Option<crate::lazy::SourceIndex>,
+    plans: HashMap<jawsm::lazy::BodyKey, super::prepare::SelectionPlan>,
 }
 struct Row {
     start: u32,
@@ -29,6 +33,7 @@ pub(crate) struct Coverage {
     pub boa_elided_functions: usize,
     pub boa_elided_source_bytes: usize,
     pub boa_summary_bytes: usize,
+    pub boa_selection_plans: usize,
     pub interpreted: usize,
     pub eager: usize,
     pub reasons: BTreeMap<&'static str, usize>,
@@ -66,6 +71,10 @@ impl Catalog {
             coverage: Coverage::default(),
             summaries: Vec::new(),
             predeclared: Vec::new(),
+            plans: HashMap::new(),
+            source_index: None,
+            #[cfg(test)]
+            retain_witnesses: false,
         };
         if !parsed.diagnostics.is_empty() {
             result.coverage.diagnostics = parsed.diagnostics.len();
@@ -79,7 +88,8 @@ impl Catalog {
         result.coverage.references = scopes.references_len();
         result.coverage.diagnostics = semantic.diagnostics.len();
         let field_captures = super::islands::field_captures(&parsed.program, scopes);
-        struct Collect<'s> {
+        enum Pending<'a> { Function(&'a Function<'a>, Option<u32>), Arrow(&'a ArrowFunctionExpression<'a>) }
+        struct Collect<'s, 'a> {
             catalog: &'s mut Catalog,
             scopes: &'s oxc_semantic::Scoping,
             field_captures: &'s super::islands::Captures,
@@ -88,8 +98,9 @@ impl Catalog {
             methods: HashMap<u32, u32>,
             blocked: usize,
             summarize: bool,
+            pending: Vec<(usize, Pending<'a>)>,
         }
-        impl<'a> Visit<'a> for Collect<'_> {
+        impl<'a> Visit<'a> for Collect<'_, 'a> {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
                     AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_) => { self.blocked += 1; }
@@ -115,8 +126,8 @@ impl Catalog {
                                 Err(reason) => (None, reason),
                             };
                         let index = self.catalog.rows.len();
-                        if let Some(summary) = body.as_ref().filter(|_| self.summarize && self.blocked == 0).and_then(|body| super::prepare::Summary::function(function, body, self.scopes, self.methods.get(&function.span.end).copied())) {
-                            self.catalog.summaries.push(summary);
+                        if self.summarize && self.blocked == 0 && body.as_ref().is_some_and(|body| super::prepare::Summary::function_possible(function, body)) {
+                            self.pending.push((index, Pending::Function(function, self.methods.get(&function.span.end).copied())));
                         }
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
@@ -133,8 +144,8 @@ impl Catalog {
                             Err(reason) => (None, reason),
                         };
                         let index = self.catalog.rows.len();
-                        if let Some(summary) = body.as_ref().filter(|_| self.summarize && self.blocked == 0).and_then(|body| super::prepare::Summary::arrow(function, body, self.scopes)) {
-                            self.catalog.summaries.push(summary);
+                        if self.summarize && self.blocked == 0 && body.as_ref().is_some_and(|body| super::prepare::Summary::arrow_possible(function, body)) {
+                            self.pending.push((index, Pending::Arrow(function)));
                         }
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
@@ -161,9 +172,32 @@ impl Catalog {
             methods: HashMap::new(),
             blocked: 0,
             summarize,
+            pending: Vec::new(),
         };
         crate::timings::time("oxc bytecode", || collect.visit_program(&parsed.program));
+        let pending = std::mem::take(&mut collect.pending);
         drop(collect);
+        // Function ranges are source ordered. Their union is an upper bound
+        // on omitted interiors, so reject sparse callbacks before facts walks,
+        // strings or synthetic binding trees can be allocated.
+        let (mut covered, mut end) = (0usize, 0u32);
+        for &(index, _) in &pending {
+            let row = &result.rows[index];
+            covered += row.end.saturating_sub(row.start.max(end)) as usize;
+            end = end.max(row.end);
+        }
+        if covered >= source.len() / 8 {
+            crate::timings::time("oxc preparation facts", || {
+                for (index, node) in pending {
+                    let body = result.rows[index].body.as_ref().expect("emitted body");
+                    let summary = match node {
+                        Pending::Function(function, method) => super::prepare::Summary::function(function, body, scopes, method),
+                        Pending::Arrow(function) => super::prepare::Summary::arrow(function, body, scopes),
+                    };
+                    if let Some(summary) = summary { result.summaries.push(summary); }
+                }
+            });
+        }
         result.coverage.functions = result.rows.len();
         // Semantic diagnostics never replace Boa's existing early errors.
         // If the parsers disagree, retain the eager general fallback.
@@ -213,18 +247,34 @@ impl Catalog {
     pub fn discard_summaries(&mut self) {
         self.summaries = Vec::new();
         self.predeclared.clear();
+        self.plans.clear();
+        self.source_index = None;
+        self.coverage.boa_selection_plans = 0;
         self.coverage.boa_elided_source_bytes = 0;
         self.coverage.boa_elided_functions = 0;
     }
-    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, index: Option<&crate::lazy::SourceIndex<'_>>, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
+    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, index: Option<crate::lazy::SourceIndex>, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
         if self.summaries.is_empty() { return HashSet::new(); }
         let summaries: Vec<_> = self.summaries.iter().collect();
-        let (bodies, names) = super::prepare::restore(script, index.expect("prepared source index"), &summaries, interner, script_index);
+        let compact = true;
+        #[cfg(test)] let compact = !self.retain_witnesses;
+        let (bodies, names, plans) = super::prepare::restore(script, index.as_ref().expect("prepared source index"), &summaries, interner, script_index, compact);
         self.coverage.boa_elided_functions = bodies.len();
         self.predeclared = names;
+        self.coverage.boa_selection_plans = plans.len();
+        self.plans = plans;
+        self.source_index = index;
         // All name strings and summary vectors are preparation-only metadata.
         self.summaries = Vec::new();
         bodies
+    }
+    #[cfg(test)]
+    pub fn discard_plans(&mut self) { self.plans.clear(); }
+    pub fn plan(&self, key: jawsm::lazy::BodyKey) -> Option<&super::prepare::SelectionPlan> {
+        self.plans.get(&key)
+    }
+    pub fn take_plan(&mut self, key: jawsm::lazy::BodyKey) -> Option<super::prepare::SelectionPlan> {
+        self.plans.remove(&key)
     }
     pub fn take(&mut self, start: u32, end: u32) -> Option<Body> {
         let index = self.by_end.get(&end)?.iter().copied()

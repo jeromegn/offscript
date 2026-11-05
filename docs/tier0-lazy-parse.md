@@ -579,3 +579,34 @@ and [compressed passing set](benchmarks/tier0-lazy-frontiers-2026-11-05-passing.
 retain all phase/script counters and times, code footprints, layouts, passing-set
 hashes, byte-identity checks, Zoo samples and exact binary provenance. No Bowser
 or other worktree is changed and nothing is pushed.
+
+## Direct-catalog continuation (2026-11-05, working receipt)
+
+This continuation starts at checkpoint `15305fea`. The no-native lane's branch
+was inspected through `b687df3f`, including its early setup encoder and deferred
+source/data placement. This lane leaves that placement and all recipe/native
+removal work alone. The catalog's oxc Body remains the sole owner of interpreter
+Scope layouts, with unchanged native-island and promotion bridges.
+
+Complete reconstructed summary trees now retain an interned selection plan:
+simple parameters, own declarations, conservative free-reference evidence,
+canonical names and source child identities. Selection uses sorted symbol sets
+and reuses the identifier vector for the final captures, avoiding repeated
+synthetic AST eligibility/name/declaration walks and per-function hash tables.
+Methods and lexical/private/constructor witnesses keep their existing native
+context lowering. Native boundaries keep their existing ordinal IDs; a tree
+with native fragments or an unsupported header retains AST selection. The
+whole-unit diagnostic fallback and mandatory selection/stub proof remain.
+A test compares planned candidates, canonical symbols and free names against
+the old selector over the identical reconstructed AST, including native parents.
+
+A source-coverage upper bound now runs before building preparation facts.
+Cheap header and literal-density checks must precede that bound: otherwise a
+large literal IIFE spuriously covers the script and forces facts for callbacks
+that cannot repay the shell. Sparse scripts keep the existing parser and
+bytecode selection without allocating discarded facts. All pending AST borrows,
+summary strings, plan vectors and symbol/source maps are preparation-local.
+No runtime wrapper, Scope/Function/frame field, queue, cache or root is added.
+
+Final measurements, gates, layouts and remaining costs will replace this
+working receipt before the checkpoint. Scratch stays in `target/lazy-parse3/`.

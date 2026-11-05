@@ -22,6 +22,7 @@ pub(super) struct Summary {
     context: Context,
     private: Vec<String>,
     header: Option<Header>,
+    parameters: Vec<String>,
     children: Vec<(u32, u32)>,
     fragments: Vec<Fragment>,
     direct: bool,
@@ -35,7 +36,18 @@ pub(super) struct Summary {
 #[derive(Clone, Copy)]
 struct Fragment { start: u32, end: u32, expression: bool }
 
-struct Header { kind: u8, name: Option<String>, params: Vec<String> }
+struct Header { kind: u8, name: Option<String> }
+
+/// Interned oxc facts for a complete reconstructed creation tree. Native
+/// boundaries and unsupported headers retain the general AST selection path.
+/// This packet dies at selection; the Body remains the sole Scope-layout owner.
+pub(crate) struct SelectionPlan {
+    pub identifiers: Vec<Sym>,
+    pub parameters: Vec<Sym>,
+    pub declared: Vec<Sym>,
+    pub arguments: bool,
+}
+
 
 #[derive(Default)]
 struct Context { this: bool, new_target: bool, super_property: bool, super_call: bool }
@@ -45,16 +57,37 @@ impl Summary {
     pub fn buffers(&self) -> usize {
         let names = |names: &Vec<String>| names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>();
         [&self.root, &self.nested, &self.references, &self.canonical, &self.private].into_iter().map(names).sum::<usize>()
+            + names(&self.parameters)
             + self.children.capacity() * std::mem::size_of::<(u32, u32)>()
             + self.fragments.capacity() * std::mem::size_of::<Fragment>()
-            + self.header.as_ref().map_or(0, |header| names(&header.params) + header.name.as_ref().map_or(0, String::capacity))
+            + self.header.as_ref().map_or(0, |header| header.name.as_ref().map_or(0, String::capacity))
+    }
+    // A source-range upper bound is useful only after the cheap header and
+    // density guards: a single giant literal IIFE otherwise masks sparse
+    // callbacks and triggers facts work that the coverage guard discards.
+    pub fn function_possible(function: &Function<'_>, body: &Body) -> bool {
+        function.body.as_ref().is_some_and(|block| Self::possible(&function.params, body, (block.span.end - block.span.start).saturating_sub(2) as usize))
+    }
+    pub fn arrow_possible(function: &ArrowFunctionExpression<'_>, body: &Body) -> bool {
+        let length = match &function.body {
+            ArrowFunctionBody::FunctionBody(block) => (block.span.end - block.span.start).saturating_sub(2) as usize,
+            expression => { let span = expression.span(); (span.end - span.start) as usize },
+        };
+        Self::possible(&function.params, body, length)
+    }
+    fn possible(params: &FormalParameters<'_>, body: &Body, length: usize) -> bool {
+        if length < 32 || params.rest.is_some()
+            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
+            || !body.patterns.is_empty() { return false; }
+        let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
+        !body.islands.is_empty() || body.code.len() >= length.saturating_sub(children) / 8
     }
     pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
         let source_body = function.body.as_ref()?;
         let mut summary = Self::build(function.span, Some(source_body), None, &function.params, function.scope_id.get()?, body, scopes, method_start)?;
         if !function.r#async && !function.generator && method_start.is_none() {
             summary.header = Some(Header { kind: if function.r#type == FunctionType::FunctionDeclaration { 0 } else { 1 },
-                name: function.id.as_ref().map(|id| id.name.to_string()), params: parameter_names(&function.params) });
+                name: function.id.as_ref().map(|id| id.name.to_string()) });
         }
         Some(summary)
     }
@@ -64,26 +97,16 @@ impl Summary {
             body => (None, body.as_expression()),
         };
         let mut summary = Self::build(function.span, block, expression, &function.params, function.scope_id.get()?, body, scopes, None)?;
-        if !function.r#async { summary.header = Some(Header { kind: 2, name: None, params: parameter_names(&function.params) }); }
+        if !function.r#async { summary.header = Some(Header { kind: 2, name: None }); }
         Some(summary)
     }
     fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
         // Native lowering retains the smallest creation/island source ranges.
         // oxc supplies the binding and lexical facts for the rest of the body.
-        if params.rest.is_some()
-            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
-            || !body.patterns.is_empty()
-        { return None; }
         let concise = expression.is_some();
         let interior = if let Some(e) = expression { e.span().start as usize..e.span().end as usize }
             else { let source_body = source_body?; source_body.span.start as usize + 1..source_body.span.end as usize - 1 };
-        if interior.len() < 32 { return None; }
-        // Without native islands, creation spans are the only retained ranges.
-        // Reject cheap literal payloads before walking their property/name AST.
-        if body.islands.is_empty() {
-            let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
-            if body.code.len() < interior.len().saturating_sub(children) / 8 { return None; }
-        }
+        if !Self::possible(params, body, interior.len()) { return None; }
         // Bulk literal payloads parse cheaply. Use emitted-code density after
         // excluding native ranges to avoid building facts for those payloads.
         // The existing bytecode supplies this test without another source scan.
@@ -182,7 +205,7 @@ impl Summary {
         Some(Self {
             fragments: facts.fragments, direct: body.islands.is_empty(),
             start: span.start, end: span.end, interior,
-            header: None, children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
+            header: None, parameters: parameter_names(params), children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
             method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().map(str::to_owned).collect(),
             strict: scopes.scope_flags(root).is_strict_mode(),
             root: locals.into_iter().collect(), nested: facts.nested.into_iter().map(str::to_owned).collect(),
@@ -195,11 +218,12 @@ impl Summary {
         self.direct &= complete && self.fragments.len() == self.children.len();
     }
     pub fn synthesizable(&self) -> bool { self.header.is_some() && self.direct }
-    fn body(&self, interner: &mut Interner, index: &crate::lazy::SourceIndex<'_>, summaries: &std::collections::HashMap<(u32, u32), &Summary>, parsed: Vec<StatementListItem>) -> FunctionBody {
+    fn body(&self, interner: &mut Interner, index: &crate::lazy::SourceIndex, summaries: &std::collections::HashMap<(u32, u32), &Summary>, parsed: Vec<StatementListItem>, compact: bool) -> FunctionBody {
         let variables = |names: &[String], interner: &mut Interner| -> Option<VariableList> {
             VariableList::new(names.iter().map(|name| Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None)).collect())
         };
-        let capacity = self.references.len() + usize::from(!self.root.is_empty()) + usize::from(!self.nested.is_empty())
+        let references = if compact && self.direct { usize::from(self.references.iter().any(|name| name == "arguments")) } else { self.references.len() };
+        let capacity = references + usize::from(!self.root.is_empty()) + usize::from(!self.nested.is_empty())
             + usize::from(self.context.this) + usize::from(self.context.new_target)
             + usize::from(self.context.super_property) + usize::from(self.context.super_call)
             + self.private.len() + if self.direct { self.children.len() } else { parsed.len() };
@@ -212,6 +236,9 @@ impl Summary {
             statements.push(Statement::Block(vec![declaration].into()).into());
         }
         for name in &self.references {
+            // Selection reads these from the interned catalog plan. Only the
+            // lexical arguments witness is needed by native arrow creation.
+            if compact && self.direct && name != "arguments" { continue; }
             statements.push(Statement::Expression(E::Identifier(Identifier::new(interner.get_or_intern(name.as_str())))).into());
         }
         // These are non-executable metadata witnesses. Native creation and
@@ -231,7 +258,7 @@ impl Summary {
         for child in &self.children {
             let summary = summaries[child];
             let header = summary.header.as_ref().expect("validated source child");
-            let params = boa_ast::function::FormalParameterList::from_parameters(header.params.iter().map(|name|
+            let params = boa_ast::function::FormalParameterList::from_parameters(summary.parameters.iter().map(|name|
                 boa_ast::function::FormalParameter::new(Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None), false)).collect());
             let name = header.name.as_ref().map(|name| Identifier::new(interner.get_or_intern(name.as_str())));
             let span = boa_ast::Span::new(index.position(child.0 as usize), index.position(child.1 as usize));
@@ -320,10 +347,10 @@ pub(super) fn shell(source: &str, summaries: &[&Summary]) -> Shell {
 }
 
 impl Shell {
-    pub fn restore_positions<'s>(&self, script: &mut boa_ast::Script, source: &'s str) -> crate::lazy::SourceIndex<'s> {
+    pub fn restore_positions(&self, script: &mut boa_ast::Script, source: &str) -> crate::lazy::SourceIndex {
         struct Positions<'a> {
-            original: &'a crate::lazy::SourceIndex<'a>,
-            compact: crate::lazy::SourceIndex<'a>,
+            original: &'a crate::lazy::SourceIndex,
+            compact: crate::lazy::SourceIndex,
             anchors: &'a [(usize, usize)],
         }
         impl Positions<'_> {
@@ -363,17 +390,22 @@ impl Shell {
     }
 }
 
-pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceIndex<'_>, summaries: &[&Summary], interner: &mut Interner, script_index: u32) -> (HashSet<jawsm::lazy::BodyKey>, Vec<Sym>) {
+pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceIndex, summaries: &[&Summary], interner: &mut Interner, script_index: u32, compact: bool) -> (HashSet<jawsm::lazy::BodyKey>, Vec<Sym>, std::collections::HashMap<jawsm::lazy::BodyKey, SelectionPlan>) {
+    let mut names = Vec::with_capacity(summaries.iter().map(|summary| summary.canonical.len() + summary.private.len()).sum());
+    for summary in summaries { names.extend(summary.canonical.iter().chain(&summary.private).map(|name| interner.get_or_intern(name.as_str()))); }
     let methods = summaries.iter().copied().filter(|summary| summary.method_start < summary.start)
         .map(|summary| (summary.end, summary)).collect();
     let by_span = summaries.iter().map(|&summary| ((summary.start, summary.end), summary)).collect();
     struct Restore<'a> {
-        index: &'a crate::lazy::SourceIndex<'a>,
+        index: &'a crate::lazy::SourceIndex,
         methods: std::collections::HashMap<u32, &'a Summary>,
         by_span: std::collections::HashMap<(u32, u32), &'a Summary>,
         interner: &'a mut Interner,
         bodies: HashSet<jawsm::lazy::BodyKey>,
         script: u32,
+        compact: bool,
+        plans: std::collections::HashMap<jawsm::lazy::BodyKey, SelectionPlan>,
+        keys: std::collections::HashMap<(u32, u32), jawsm::lazy::BodyKey>,
     }
     impl<'ast> VisitorMut<'ast> for Restore<'_> {
         type BreakTy = ();
@@ -386,25 +418,59 @@ pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceI
                         (summary.method_start..=summary.start).contains(&(start as u32))));
                 if let Some(summary) = summary {
                     let parsed = if summary.direct { Vec::new() } else { body.take_statements() };
-                    *body = summary.body(self.interner, self.index, &self.by_span, parsed).with_source_span(span);
-                    self.bodies.insert(jawsm::lazy::BodyKey { script: self.script, span });
-                    return body.visit_with_mut(self);
+                    *body = summary.body(self.interner, self.index, &self.by_span, parsed, self.compact).with_source_span(span);
+                    let key = jawsm::lazy::BodyKey { script: self.script, span };
+                    self.bodies.insert(key);
+                    let result = body.visit_with_mut(self);
+                    if summary.direct {
+                        // Children have already been resolved, once each. Match
+                        // the old conservative identifier set, including child
+                        // locals, without walking their synthetic AST again.
+                        let intern = |name: &String| self.interner.get(name.as_str()).expect("restored name");
+                        let own_names = summary.root.len() + summary.nested.len() + summary.references.len();
+                        let child_names = summary.children.iter().map(|child| {
+                            let plan = &self.plans[&self.keys[child]];
+                            plan.identifiers.len() + plan.parameters.len() + 1
+                        }).sum::<usize>();
+                        let mut identifiers = Vec::with_capacity(own_names + child_names);
+                        identifiers.extend(summary.root.iter().chain(&summary.nested).chain(&summary.references).map(intern));
+                        let mut parameters: Vec<_> = summary.parameters.iter().map(intern).collect();
+                        parameters.sort_unstable(); parameters.dedup();
+                        let mut declared: Vec<_> = summary.root.iter().map(intern).collect();
+                        let mut arguments = identifiers.contains(&Sym::ARGUMENTS);
+                        for child in &summary.children {
+                            let child_summary = self.by_span[child];
+                            let header = child_summary.header.as_ref().expect("direct child header");
+                            let child_plan = &self.plans[&self.keys[child]];
+                            identifiers.extend(child_plan.identifiers.iter().chain(&child_plan.parameters).copied());
+                            if let Some(name) = &header.name {
+                                let name = intern(name);
+                                identifiers.push(name);
+                                if header.kind == 0 { declared.push(name); }
+                            }
+                            if header.kind == 2 { arguments |= child_plan.arguments || child_plan.parameters.contains(&Sym::ARGUMENTS); }
+                        }
+                        identifiers.sort_unstable(); identifiers.dedup();
+                        declared.sort_unstable(); declared.dedup();
+                        self.keys.insert((summary.start, summary.end), key);
+                        self.plans.insert(key, SelectionPlan { identifiers, parameters, declared, arguments });
+                    }
+                    return result;
                 }
             }
             body.visit_with_mut(self)
         }
     }
-    let mut restore = Restore { index, methods, by_span, interner, bodies: HashSet::new(), script: script_index };
+    let mut restore = Restore { index, methods, by_span, interner, bodies: HashSet::new(), script: script_index, compact, plans: std::collections::HashMap::new(), keys: std::collections::HashMap::new() };
     let _ = script.visit_with_mut(&mut restore);
     assert_eq!(restore.bodies.len(), summaries.len(), "tier0 shell lost a source body");
-    let bodies = restore.bodies;
-    let mut names = Vec::with_capacity(summaries.iter().map(|summary| summary.canonical.len()).sum());
-    for summary in summaries { names.extend(summary.canonical.iter().map(|name| interner.get_or_intern(name.as_str()))); }
-    (bodies, names)
+    let Restore { bodies, plans, .. } = restore;
+    (bodies, names, plans)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn source_positions_roundtrip_sparse_unicode_and_line_terminators() {
         let source = "aé😀b\r\nc\u{2028}dé\u{2029}last\n";
@@ -446,19 +512,48 @@ mod tests {
     }
 
     #[test]
+    fn direct_catalog_plans_match_general_selection() {
+        for source in [
+            include_str!("../../tests/js/tier0-lazy-parse.js"),
+            include_str!("../../tests/js/tier0-lazy-context.js"),
+            include_str!("../../tests/js/tier0-catalog-plan.js"),
+        ] {
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+            let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
+            let (scripts, interner, _) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &policy).unwrap();
+            let mut reference_catalogs = vec![crate::tier0::Catalog::prepare(source)];
+            reference_catalogs[0].retain_witnesses = true;
+            let (reference_scripts, reference_interner, _) = crate::script_frontend::parse_tiered_scripts(&[source], &mut reference_catalogs, &policy).unwrap();
+            reference_catalogs[0].discard_plans();
+            let reference = crate::lazy::select_catalogs(&reference_scripts, &[source], &reference_interner, &policy, reference_catalogs);
+            let planned = crate::lazy::select_catalogs(&scripts, &[source], &interner, &policy, catalogs);
+            assert!(planned.tier0_coverage[0].boa_selection_plans > 0);
+            assert_eq!(planned.found, reference.found);
+            let names = |values: &HashSet<Sym>, interner: &Interner| values.iter().map(|sym| interner.resolve_expect(*sym).to_string()).collect::<BTreeSet<_>>();
+            assert_eq!(names(&planned.names, &interner), names(&reference.names, &reference_interner), "canonical IDs");
+            for (key, candidate) in &planned.candidates {
+                assert_eq!(names(&candidate.free.iter().copied().collect(), &interner), names(&reference.candidates[key].free.iter().copied().collect(), &reference_interner), "free names at {key:?}");
+            }
+        }
+    }
+
+    #[test]
     fn literal_payloads_and_sparse_callbacks_keep_the_original_parse() {
         let payload = "x".repeat(64 * 1024);
         let sources = [
-            format!("(function() {{ return '{payload}'; }})();"),
-            format!("var data = '{payload}'; function callback(value) {{ return value + data.length + 1; }}"),
+            (format!("(function() {{ return '{payload}'; }})();"), 1),
+            (format!("var data = '{payload}'; function callback(value) {{ return value + data.length + 1; }}"), 1),
+            (format!("(function() {{ return '{payload}'; }})(); function callback(value) {{ return value + 1 + 2 + 3; }}"), 2),
         ];
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
-        for source in &sources {
-            let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
+        for (source, functions) in &sources {
+            let (catalog, phases) = crate::timings::capture(|| crate::tier0::Catalog::prepare(source));
+            assert!(!phases.iter().any(|phase| phase.name == "oxc preparation facts"), "coverage must reject before building facts");
+            let mut catalogs = vec![catalog];
             let (scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
             assert!(elided.is_empty(), "do not replace a cheap literal parse with source-sized whitespace");
             let selection = crate::lazy::select_catalogs(&scripts, &[source], &interner, &options, catalogs);
-            assert_eq!(selection.found.len(), 1, "the original parse still selects bytecode");
+            assert_eq!(selection.found.len(), *functions, "the original parse still selects bytecode");
         }
     }
 
@@ -492,7 +587,7 @@ mod tests {
         eprintln!("preparation layouts: summary={} catalog={} body={} program={} key={} index={} translator={}",
             std::mem::size_of::<super::Summary>(), std::mem::size_of::<crate::tier0::Catalog>(),
             std::mem::size_of::<crate::tier0::Body>(), std::mem::size_of::<crate::lazy::Program>(),
-            std::mem::size_of::<jawsm::lazy::BodyKey>(), std::mem::size_of::<crate::lazy::SourceIndex<'static>>(),
+            std::mem::size_of::<jawsm::lazy::BodyKey>(), std::mem::size_of::<crate::lazy::SourceIndex>(),
             std::mem::size_of::<jawsm::WasmTranslator>());
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
