@@ -150,3 +150,13 @@ precompiled fixed engine assets with the runtime could avoid repeat first-use
 compilation, but their one-time work and memory must remain accounted for.
 The full expanded Test262 matrix/samples remain deferred under the checkpoint
 rule. The receipt and complete breakdown are linked from `tiered-execution.md`.
+
+## Integration handoff boundary
+
+The final reference check found that `agent/tier0-phase1` advanced to `363b49c2`
+(class-context integration) after these gates. This checkpoint deliberately
+records the tested `409f0490` integration snapshot; its numbers do not describe
+the newer class-context merge. The next checkpoint must merge `363b49c2` (or the
+then-current integration head) and repeat the relevant combined gates. This
+preserves a reviewable checkpoint under the user's short-session rule rather
+than attaching unmeasured code to the report.

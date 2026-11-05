@@ -2550,5 +2550,10 @@
       "text_bytes": 888832,
       "serialized_bytes": 1141296
     }
+  },
+  "integration_handoff": {
+    "tested_merged_snapshot": "409f0490",
+    "head_observed_after_gates": "363b49c2",
+    "next_checkpoint": "merge current integration and regate; newer class-context changes are not part of this receipt"
   }
 }

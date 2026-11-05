@@ -3392,3 +3392,8 @@ phase samples, same-binary lookup controls, cold repeats, default/unit byte
 identity, native footprints, passing-set hashes and Zoo counters. Scratch and
 logs are under `target/load-costs/`. Reproduce with the documented agent-wrapper
 release overrides, `load-cost.py`, `e2e.py`, `steady.py` and `native-census.py`.
+
+Handoff boundary: `agent/tier0-phase1` advanced to class-context head `363b49c2`
+after this checkpoint's gates. This branch includes the tested `409f0490`
+snapshot; the newer class merge is next-checkpoint work and is not covered by
+the load/correctness numbers above.
