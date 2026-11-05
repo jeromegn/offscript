@@ -54,6 +54,9 @@ impl TaggedTemplate {
         self
     }
 
+    /// Updates the source site after parsing a compact native fragment.
+    pub fn set_position(&mut self, position: crate::Position) { self.position = Some(position); }
+
     #[must_use]
     pub const fn position(&self) -> Option<crate::Position> { self.position }
 

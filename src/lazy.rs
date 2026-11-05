@@ -248,11 +248,10 @@ pub(crate) struct SelectionStats {
     pub unsupported: usize,
 }
 
-/// The functions selection chose, keyed by the address of their parsed
-/// body as the translator looks them up.
+/// Selection identities survive cloned/rebuilt native fragments.
 #[derive(Default)]
 pub(crate) struct Selection {
-    pub candidates: HashMap<usize, LazyCandidate>,
+    pub candidates: HashMap<jawsm::lazy::BodyKey, LazyCandidate>,
     pub tier0_bodies: HashMap<u32, crate::tier0::Body>,
     pub tier0_coverage: Vec<crate::tier0::Coverage>,
     pub found: Vec<Candidate>,
@@ -270,50 +269,56 @@ pub(crate) struct Selection {
 /// points; lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029).
 pub(crate) struct SourceIndex<'a> {
     source: &'a str,
-    /// Each line's start: byte offset and UTF-16 offset.
-    lines: Vec<(usize, usize)>,
-    ascii: bool,
+    // Byte, UTF-16 and scalar offsets at each line start.
+    lines: Vec<(usize, usize, usize)>,
+    // Prefix corrections after each non-ASCII scalar. Each table is sparse,
+    // including on a minified line: repeated position conversion never decodes
+    // that line's entire prefix for every function.
+    wide: Vec<(usize, usize, usize)>,
 }
 
 impl<'a> SourceIndex<'a> {
     pub(crate) fn new(source: &'a str) -> Self {
-        let ascii = source.is_ascii();
-        let mut lines = vec![(0, 0)];
-        let mut units = 0;
+        let mut lines = vec![(0, 0, 0)];
+        let mut wide = Vec::new();
+        let (mut units, mut scalars) = (0, 0);
         let mut chars = source.char_indices().peekable();
         while let Some((at, c)) = chars.next() {
             units += c.len_utf16();
+            scalars += 1;
+            if !c.is_ascii() { wide.push((at + c.len_utf8(), units, scalars)); }
             match c {
                 '\r' => {
                     if let Some(&(_, '\n')) = chars.peek() {
-                        chars.next();
-                        units += 1;
+                        chars.next(); units += 1; scalars += 1;
                     }
                     let next = chars.peek().map_or(source.len(), |&(at, _)| at);
-                    lines.push((next, units));
+                    lines.push((next, units, scalars));
                 }
-                '\n' | '\u{2028}' | '\u{2029}' => lines.push((at + c.len_utf8(), units)),
+                '\n' | '\u{2028}' | '\u{2029}' => lines.push((at + c.len_utf8(), units, scalars)),
                 _ => {}
             }
         }
-        Self { source, lines, ascii }
+        Self { source, lines, wide }
     }
 
-    /// (byte, UTF-16 unit) of a position.
+    /// (byte, UTF-16 unit) of a scalar-column position.
     pub(crate) fn offsets(&self, position: boa_ast::Position) -> (usize, usize) {
         let line = (position.line_number() as usize).saturating_sub(1).min(self.lines.len() - 1);
-        let (byte, unit) = self.lines[line];
-        let column = position.column_number().saturating_sub(1) as usize;
-        if self.ascii {
-            return (byte + column, unit + column);
-        }
-        let mut at = byte;
-        let mut units = unit;
-        for c in self.source[byte..].chars().take(column) {
-            at += c.len_utf8();
-            units += c.len_utf16();
-        }
-        (at, units)
+        let scalar = self.lines[line].2 + position.column_number().saturating_sub(1) as usize;
+        let index = self.wide.partition_point(|&(_, _, after)| after <= scalar);
+        let (byte_extra, unit_extra) = index.checked_sub(1).map_or((0, 0), |index| {
+            let (byte, unit, after) = self.wide[index]; (byte - after, unit - after)
+        });
+        (scalar + byte_extra, scalar + unit_extra)
+    }
+
+    pub(crate) fn position(&self, byte: usize) -> boa_ast::Position {
+        debug_assert!(self.source.is_char_boundary(byte));
+        let line = self.lines.partition_point(|&(start, _, _)| start <= byte).saturating_sub(1);
+        let index = self.wide.partition_point(|&(after, _, _)| after <= byte);
+        let extra = index.checked_sub(1).map_or(0, |index| { let (after, _, scalar) = self.wide[index]; after - scalar });
+        boa_ast::Position::new(line as u32 + 1, (byte - extra - self.lines[line].2) as u32 + 1)
     }
 }
 
@@ -415,7 +420,7 @@ struct Select<'a> {
     nested: Option<HashSet<Sym>>,
     /// Bodies of functions called where they are created (an immediately
     /// invoked function expression runs at once).
-    invoked: HashSet<usize>,
+    invoked: HashSet<boa_ast::Span>,
     /// Inside a `with` body, a class field initializer or a static block.
     blocked: usize,
     constructor_initializers: bool,
@@ -432,8 +437,8 @@ impl Select<'_> {
             self.selection.stats.unsupported += 1;
             return false;
         }
-        let key = std::ptr::from_ref(body) as usize;
-        if self.options.tier_threshold.is_none() && self.invoked.contains(&key) {
+        let key = jawsm::lazy::BodyKey { script: self.script, span };
+        if self.options.tier_threshold.is_none() && self.invoked.contains(&span) {
             self.selection.stats.invoked += 1;
             return false;
         }
@@ -558,14 +563,14 @@ fn computed_name_stands_alone(name: &Expression) -> bool {
 /// The body of a function expression or arrow called where it is created
 /// (`(function () {})()`, `!function () {}()`, `(() => {})()`, and
 /// `(function () {}).call(...)` or `.apply(...)`).
-fn invoked_body(callee: &Expression, interner: &Interner) -> Option<usize> {
+fn invoked_body(callee: &Expression, interner: &Interner) -> Option<boa_ast::Span> {
     let mut callee = callee;
     while let Expression::Parenthesized(inner) = callee {
         callee = inner.expression();
     }
     match callee {
-        Expression::FunctionExpression(function) => Some(std::ptr::from_ref(function.body()) as usize),
-        Expression::ArrowFunction(function) => Some(std::ptr::from_ref(function.body()) as usize),
+        Expression::FunctionExpression(function) => function.body().source_span(),
+        Expression::ArrowFunction(function) => function.body().source_span(),
         Expression::PropertyAccess(boa_ast::expression::access::PropertyAccess::Simple(access)) => {
             let boa_ast::expression::access::PropertyAccessField::Const(field) = access.field() else { return None };
             let field = interner.resolve_expect(*field).utf8()?;
@@ -577,7 +582,7 @@ fn invoked_body(callee: &Expression, interner: &Interner) -> Option<usize> {
                 target = inner.expression();
             }
             match target {
-                Expression::FunctionExpression(function) => Some(std::ptr::from_ref(function.body()) as usize),
+                Expression::FunctionExpression(function) => function.body().source_span(),
                 _ => None,
             }
         }
@@ -629,10 +634,10 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
                 }
                 match argument {
                     Expression::FunctionExpression(function) => {
-                        self.select.invoked.insert(std::ptr::from_ref(function.body()) as usize);
+                        if let Some(span) = function.body().source_span() { self.select.invoked.insert(span); }
                     }
                     Expression::ArrowFunction(function) => {
-                        self.select.invoked.insert(std::ptr::from_ref(function.body()) as usize);
+                        if let Some(span) = function.body().source_span() { self.select.invoked.insert(span); }
                     }
                     _ => {}
                 }
@@ -3017,7 +3022,7 @@ mod tests {
             let selection = super::select(&scripts, &[source, source], &interner, &super::LazyOptions::default());
             let mut translator = jawsm::WasmTranslator::new(interner, tarnik_ast::WatModule::new());
             translator.lazy_candidates = selection.candidates;
-            for script in &scripts { translator.translate_script_with_source(script, source).unwrap(); }
+            for (index, script) in scripts.iter().enumerate() { translator.lazy_script = index as u32; translator.translate_script_with_source(script, source).unwrap(); }
             translator.exit_function();
             assert_eq!(translator.lazy_stubs.len(), 2);
             translator

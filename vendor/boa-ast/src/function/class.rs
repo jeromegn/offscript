@@ -66,6 +66,11 @@ impl ClassDeclaration {
         self
     }
 
+    /// Updates compiler-owned source metadata after parsing a compact fragment.
+    pub fn set_source_span(&mut self, span: Span) {
+        self.source = SourceSpan::new(span);
+    }
+
     /// The class's source range, if parsed.
     #[inline]
     #[must_use]
@@ -237,6 +242,11 @@ impl ClassExpression {
     pub fn with_source_span(mut self, span: Span) -> Self {
         self.source = SourceSpan::new(span);
         self
+    }
+
+    /// Updates compiler-owned source metadata after parsing a compact fragment.
+    pub fn set_source_span(&mut self, span: Span) {
+        self.source = SourceSpan::new(span);
     }
 
     /// The class's source range, if parsed.

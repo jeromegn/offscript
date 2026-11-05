@@ -3,7 +3,7 @@
 //! that compiles the batch holding the real body on first call.
 //!
 //! The host chooses the functions to defer before translation
-//! (`lazy_candidates`, keyed by the address of the parsed body) and records
+//! (`lazy_candidates`, keyed by script and source range) and records
 //! what each needs to be compiled later. The translator emits the stub and
 //! the creation sequence the function would have had, and records the stub
 //! (`lazy_stubs`). Later, a batch compile translates the real bodies from
@@ -60,6 +60,14 @@ pub enum LazyKind {
     /// class evaluator; only the body is deferred.
     BaseConstructor,
     DerivedConstructor,
+}
+
+/// Stable within a compilation, including after a native fragment is rebuilt.
+/// Identical source in separate script slots still has separate candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BodyKey {
+    pub script: u32,
+    pub span: boa_ast::Span,
 }
 
 /// A function the host chose to defer.
@@ -151,7 +159,7 @@ impl WasmTranslator {
         if self.lazy_candidates.is_empty() {
             return None;
         }
-        let key = std::ptr::from_ref(body) as usize;
+        let key = BodyKey { script: self.lazy_script, span: body.source_span()? };
         let candidate = self.lazy_candidates.get(&key)?;
         let constructor = candidate.tier0 && matches!(candidate.kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor);
         let blocked = [
@@ -164,7 +172,7 @@ impl WasmTranslator {
             ((self.eval_code && !candidate.tier0) || self.eval_environment.is_some(), "eval code"),
             (self.module_code || self.module_wrapper, "module"),
             (self.function_sources.is_none(), "no source"),
-            (self.function_hints.contains_key(&key), "type hints"),
+            (self.function_hints.contains_key(&(std::ptr::from_ref(body) as usize)), "type hints"),
             (body.source_span().is_none(), "no span"),
         ]
         .into_iter()
