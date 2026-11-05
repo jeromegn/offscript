@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import statistics
+import shutil
 import subprocess
 
 
@@ -19,6 +20,8 @@ def main():
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--cpu', default='10')
     parser.add_argument('--threshold', default='10000')
+    parser.add_argument('--base-threshold', default='1000')
+    parser.add_argument('--cases', nargs='+', choices=['micro', 'base-load', 'burst'], default=['micro', 'base-load', 'burst'])
     parser.add_argument('--repetitions', type=int, default=3)
     args = parser.parse_args()
     root = args.work.resolve()
@@ -38,14 +41,17 @@ def main():
                      + '\nfor(var j=0;j<10001;j++){' + ''.join(f'bgBurst{i}(j);' for i in range(60))
                      + '}\nprint(bgBurst59(1));\n')
     receipt = {'cpu': args.cpu, 'threshold': args.threshold,
-               'cache': 'shared runtime and fixed engines warmed, source/program units cold', 'rows': {}}
+               'base_threshold': args.base_threshold, 'cache': 'shared runtime and fixed engines warmed, source/program units cold', 'rows': {}}
     for case, source in [('micro', micro), ('base-load', args.source.resolve()), ('burst', burst)]:
+        if case not in args.cases:
+            continue
+        threshold = args.base_threshold if case == 'base-load' else args.threshold
         samples = {mode: [] for mode in ['sync', 'background']}
         for repeat in range(args.repetitions):
             for mode in samples:
                 rss = root / f'{case}-{mode}-{repeat}.rss'
-                run = subprocess.run(['/usr/bin/time', '-f', '%M', '-o', str(rss), 'taskset', '-c', args.cpu,
-                                      str(probe), str(source), mode, args.threshold],
+                run = subprocess.run([shutil.which('time'), '-f', '%M', '-o', str(rss), 'taskset', '-c', args.cpu,
+                                      str(probe), str(source), mode, threshold],
                                      env=env, check=True, capture_output=True, text=True)
                 sample = json.loads(run.stdout.splitlines()[-1])
                 sample['peak_rss_kib'] = int(rss.read_text())
