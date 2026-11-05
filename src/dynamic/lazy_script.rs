@@ -186,6 +186,7 @@ pub(super) fn patch_sites<T: crate::embedding::Host>(
 pub(super) fn pin<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, program: Arc<crate::lazy::Program>, base: u32, script_index: usize,
 ) {
+    store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tiered |= program.tiered;
     if program.functions() == 0 { return; }
     let mut context = store.as_context_mut();
     let host = context.data_mut().ferroscript_mut();

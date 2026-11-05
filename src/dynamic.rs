@@ -1291,6 +1291,10 @@ pub(crate) struct State {
     pub(crate) lazy_scripts: Vec<lazy_script::Linked>,
     /// Capacity of the host-grown interpreter directory; zero borrows the initial unit.
     tier0_capacity: u32,
+    /// Positive-tier realms may load guarded eval expressions as data. The
+    /// cache is allocated only after the first supported expression.
+    tiered: bool,
+    expressions: Option<Box<ExpressionCache>>,
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
@@ -1338,6 +1342,8 @@ impl State {
             lazy: None,
             lazy_scripts: Vec::new(),
             tier0_capacity: 0,
+            tiered: false,
+            expressions: None,
             releasable: Vec::new(),
             release_pending: 0,
             release_kept: 0,
@@ -1483,6 +1489,62 @@ struct Linked {
     entry: wasmtime::Func,
 }
 
+const EXPRESSION_ENTRIES: usize = 128;
+const EXPRESSION_BYTES: usize = 1 << 20;
+const EXPRESSION_SOURCE_BYTES: usize = 4096;
+
+/// No eviction: an expression may reenter eval while its bytecode and site
+/// cells are live. Bound the complete retained set and use the native path
+/// after either bound, instead of recycling an executing program's memory.
+#[derive(Default)]
+struct ExpressionCache {
+    entries: std::collections::HashMap<[u8; 32], u32>,
+    bytes: usize,
+}
+
+fn expression_entry<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, record: u32,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    set_global_i32(caller, runtime, "fs_tier0_eval_record", record)?;
+    runtime.get_func(&mut *caller, "func/fs_tier0_eval").context("interpreted eval entry").map_err(Failure::Trap)
+}
+
+fn compile_expression<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
+    variant: Variant, options: crate::JavascriptOptions, source: &str, key: [u8; 32],
+) -> std::result::Result<Option<wasmtime::Func>, Failure> {
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if !state.tiered || source.len() > EXPRESSION_SOURCE_BYTES
+        || state.expressions.as_ref().is_some_and(|cache| cache.entries.len() >= EXPRESSION_ENTRIES || cache.bytes >= EXPRESSION_BYTES)
+    { return Ok(None); }
+    let Some(body) = crate::units::on_compiler_thread(|| Ok(crate::tier0::expressions::emit(source)))? else { return Ok(None); };
+    let bound = crate::tier0::expressions::storage_bound(&body);
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if bound > EXPRESSION_BYTES - state.expressions.as_ref().map_or(0, |cache| cache.bytes) { return Ok(None); }
+    let names = link_names(caller, runtime, memory)?;
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let names_key = (state.id, state.names_generation);
+    let start = unit_arena(caller, memory, bound)?;
+    let unit = crate::units::on_compiler_thread(|| {
+        crate::units::runtime(variant, options)?.place_eval_expression(body, start, names_key, &names)
+    })?;
+    if unit.data.len() > bound { return Err(anyhow::anyhow!("eval data exceeds storage bound").into()); }
+    let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
+    if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_err() {
+        return Ok(None);
+    }
+    // Only successful guarded preparation mutates the canonical-name table.
+    let (_, end) = arena_bounds(caller, runtime)?;
+    memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    set_arena(caller, runtime, start + unit.data.len() as u32, end)?;
+    drop(names);
+    register_names(caller, runtime, memory, borrowed_names(&unit.names))?;
+    let cache = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().expressions.get_or_insert_with(Default::default);
+    cache.bytes += unit.data.len();
+    cache.entries.insert(key, unit.record);
+    expression_entry(caller, runtime, unit.record).map(Some)
+}
+
 /// The reuse map's key for a source: SHA-256 over its kind and flags, the
 /// length of its parameters, its parameters and its body.
 fn source_digest(kind_and_flags: i32, parameters: &str, body: &str) -> [u8; 32] {
@@ -1569,6 +1631,7 @@ pub fn enable<T: crate::embedding::Host>(
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let lazy = crate::lazy::pinned(store, &runtime).map_err(convert)?;
     let mut state = State::new(runtime, variant, options);
+    state.tiered = lazy.as_ref().is_some_and(|program| program.tiered);
     state.lazy = lazy;
     store.data_mut().ferroscript_mut().dynamic = Some(Box::new(state));
     let compiler = wasmtime::Func::wrap(
@@ -1710,7 +1773,12 @@ fn compile<T: crate::embedding::Host>(
         let data = memory.data(&*caller);
         let parameters = data.get(at..at + parameters * 2).context("source out of bounds")?;
         let body = data.get(at + parameters.len()..at + parameters.len() + body * 2).context("source out of bounds")?;
-        if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+        // A regexp literal must begin with '/'. Probe in place before
+        // materializing UTF-16: ordinary eval otherwise copied its complete
+        // source into a temporary vector that was immediately discarded.
+        if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval)
+            && body.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .find(|unit| !is_white_space(*unit)) == Some(u16::from(b'/')) {
             let units = read_units(body, 0, body.len() / 2)?;
             if let Some((pattern, flags)) = regexp_literal(&units) {
                 let literal = Literal::RegExp(pattern.to_vec(), flags.to_vec());
@@ -1778,11 +1846,21 @@ fn compile<T: crate::embedding::Host>(
         if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)) {
             return Ok(linked.entry);
         }
+        if kind == DynamicKind::Eval && state.tiered {
+            if let Some(record) = key.as_ref().and_then(|key| state.expressions.as_ref()?.entries.get(key)).copied() {
+                return expression_entry(caller, runtime, record);
+            }
+        }
         key
     };
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
             return literal_entry(caller, runtime, literal);
+        }
+    }
+    if kind == DynamicKind::Eval {
+        if let Some(entry) = compile_expression(caller, runtime, memory, variant, options, &body, key.unwrap())? {
+            return Ok(entry);
         }
     }
     release_units(caller, runtime)?;
@@ -3481,6 +3559,51 @@ fn compiler(
 #[cfg(test)]
 mod tests {
     use crate::embedding::Host as _;
+
+    #[test]
+    fn eval_expressions_load_only_data() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for threshold in [u32::MAX, 2, 0] {
+                let source = include_str!("../tests/js/tier0-eval-data-only.js");
+                let artifact = crate::units::on_compiler_thread(|| {
+                    crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                        &[source, "__fsDrain();"], &crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() })
+                }).unwrap();
+                let (mut store, runtime, result) = testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-eval-data-only.stdout"));
+                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                if threshold == 0 { assert!(state.expressions.is_none()); }
+                else {
+                    assert_eq!(state.expressions.as_ref().unwrap().entries.len(), 5);
+                    assert!(state.linked.is_empty(), "no native dynamic module was loaded");
+                    assert_eq!(state.lazy_translation_attempts, 0);
+                }
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn eval_expression_cache_bounds_preserve_active_and_cached_programs() {
+        use crate::units::{Variant, testing};
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            let artifact = crate::units::on_compiler_thread(|| {
+                crate::units::runtime(Variant::Script, options)?.compile_lazy_program(
+                    &[include_str!("../tests/js/tier0-eval-cache-bound.js"), "__fsDrain();"],
+                    &crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() })
+            }).unwrap();
+            let (store, _, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-eval-cache-bound.stdout"));
+            let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+            let cache = state.expressions.as_ref().unwrap();
+            assert_eq!(cache.entries.len(), super::EXPRESSION_ENTRIES);
+            assert!(cache.bytes <= super::EXPRESSION_BYTES);
+            assert!(!state.linked.is_empty(), "overflow uses the native fallback");
+        }
+    }
 
     thread_local! {
         /// `release_min_weight` for stores created on this thread.

@@ -531,6 +531,17 @@ struct Lookups {
 }
 
 impl Runtime {
+    pub(crate) fn place_eval_expression(&self, body: crate::tier0::Body,
+        start: u32, names_key: (u64, u64), names: &[(u32, Vec<u8>)],
+    ) -> Result<crate::tier0::expressions::Unit> {
+        // Expressions need only canonical names and data, not a cloned view
+        // of the runtime's functions, types, globals or compiler state.
+        let mut module = WatModule::new();
+        module.shared_data_offsets.push(store_names(names_key, names));
+        module.data_offset = start as usize;
+        crate::tier0::expressions::place(body, &mut module, start,
+            |bytes| self.baseline.module.data_offset_of(bytes))
+    }
     fn arities(&self) -> &crate::numeric_locals::RuntimeArities {
         self.lookups.arities.get_or_init(|| crate::numeric_locals::RuntimeArities::new(&self.baseline.module))
     }
