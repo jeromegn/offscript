@@ -42,7 +42,7 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_variable_declaration(self, node);
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {
-        if super::islands::expression_kind(node).is_some() {
+        if super::islands::expression_kind(node).is_some_and(|kind| kind != 14) {
             if !super::islands::safe(node) { self.block("native island context"); }
             return;
         }
