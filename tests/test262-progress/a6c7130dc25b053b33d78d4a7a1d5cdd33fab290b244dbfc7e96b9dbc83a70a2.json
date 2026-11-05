@@ -1,0 +1,27 @@
+{
+  "id": "a6c7130dc25b053b33d78d4a7a1d5cdd33fab290b244dbfc7e96b9dbc83a70a2",
+  "label": "native-hoisting-optimized-language",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-05T01:58:35.075193+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "a06f29231380efe466580e3a5c9fad80d44f12cd8d180dc1a57e201dd3adb9af",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T015656.168193388Z",
+  "binary_sha256": "e958b86d5a754ec6f20fcdf756e00c21aeae588e62b639b755d3a27872e02533",
+  "result_integrity": "sha256",
+  "files": 1047,
+  "variants": 1730,
+  "statuses": {
+    "pass": 1730
+  },
+  "positive": {
+    "pass": 1505
+  },
+  "files_all_variants_pass": 1047
+}
