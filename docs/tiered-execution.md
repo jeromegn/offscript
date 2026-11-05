@@ -1,12 +1,11 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: tier 0 remains opt-in. Suspension, templates and class/context lanes are
-merged through `ed5b51ca`. The final suspension checkpoint passes targeted off/2
-Test262, the JS corpus at infinity/2, Zoo instructions and the repeated release
-perf gate. Default full-bootstrap cold load is **42.61G instructions / 4.28 s**;
-explicit quick bootstrap is **37.94G / 3.90 s**. Both miss the two-second target.
-The final suspension integration section records the latest census and exact
-validation scope; the full expanded threshold matrix remains integration work.
+Status: tier 0 remains opt-in. The load-cost checkpoint merges suspension integration
+`409f0490`. Cold CLI load is **34.996 G instructions / 3.564 s**;
+the Bowser quick configuration is **29.868 G / 2.988 s**.
+The two-second gate remains unmet. The latest census and aligned cost breakdown
+are in the shared-creators checkpoint at the end of this document.
+
 The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
@@ -3205,3 +3204,191 @@ all Zoo/retention samples, passing hashes and exact native footprints. Scratch,
 logs and caches stay under this worktree's target directory. No runner, adapter,
 gate or protected aggregate ledger changes. Remaining checkpoint work is the
 full expanded threshold matrix, the cold two-second goal and the costs above.
+
+## Phase 2: shared creators and cold-load costs — 2026-11-05
+
+This lane starts at `ed5b51ca`. Helper-only source `9a9062f6` was measured before
+merging `agent/tier0-phase1` at `409f0490` in `c3be8b65`. Final source is
+`6a473a2c`; the positive-tier cache identity is
+`tier0-suspension-templates-classes-creators-v22`. Incoming suspension gains are
+kept separate from this lane's measured changes. Tiering remains opt-in.
+Implementation and ownership notes are in [tier0-load-costs.md](tier0-load-costs.md).
+
+Creation sequences now share code after binding/source resolution, with differing
+i32 values in immutable site records. Each evaluation still creates a distinct
+Function with its original Scope, name, length, source and prototype. Constructor
+metadata readers, named-property cache operations and unmatched shapes retain
+native fallback. Cache cells assume a fixed key and must not be merged across
+varying record keys. Optimized initial units also serialize resolved helper code
+indices into their existing data instead of compiling thousands of patch stores.
+
+### Before/after instruction accounting
+
+The old phase probe used the system allocator while the CLI used jemalloc. It
+also warmed engine modules by executing the full input as its seed. The corrected
+probe installs the CLI allocator, seeds only the shared runtime, and gives every
+sample a fresh cache. System-allocator frontend/native windows were
+21.800 / 40.614 G; the aligned repeats are 20.627 / 39.561 G. Cold RegExp and Intl
+compilation are 2.421 / 3.852 G, leaving 0.229 G for actual load execution. Their
+6.272 G cost, offset by about 2.23 G of allocator mismatch, explains the old
+4.068 G residual. This is a measurement correction, not a runtime speedup.
+
+CPU 10, one compiler thread, three processes per phase. Nested windows overlap;
+the following helper comparison does not sum them. Source and runtime settings
+match within this pre-integration comparison.
+
+| Before suspension merge | Before helpers | Shared helpers/code cells |
+| --- | ---: | ---: |
+| Whole embedding load, instructions | 66.739 G | 61.849 G |
+| Rust frontend, instructions | 20.627 G | 19.767 G |
+| Initial Full Wasmtime compile, instructions | 39.561 G | 35.548 G |
+| Whole-window median seconds | 6.577 | 6.020 |
+| Native creation helper bodies | 6,628 | 2 |
+| Creation-helper native bytes | 589,760 | 296 |
+
+This bundle saves **7.33%** of load instructions and **10.14%** of initial
+Wasmtime compilation. It combines sharing and code-cell serialization; individual
+instruction savings for those two parts were not isolated.
+
+Cache-cell placement had another recurring cost: a stale list still named
+roughly 14,500 deleted stubs, and every failed lookup scanned all functions for
+compatibility with in-place renames. A local set rejects known-absent names;
+present names retain the existing lookup, alias and ordering rules. Same merged
+binary and JS input, with `FERROSCRIPT_PROFILE_LINEAR_READ_SITES=1` selecting the
+old lookup work:
+
+| Merged lookup comparison | Linear missing-name scans | Presence filter |
+| --- | ---: | ---: |
+| Cache-cell placement instructions | 2.108 G | 0.077 G |
+| Cache-cell placement seconds | 0.221 | 0.010 |
+| Whole frontend instructions | 13.309 G | 11.277 G |
+
+The frontend saving is **2.032 G**
+(**15.27%**).
+The emitted Wasm is unchanged by this diagnostic opt-out.
+
+### Integrated load gate and remaining costs
+
+The final guard revision repeats the cold CLI load and principal phase windows.
+Page and all six Zoo unit Wasm outputs are byte-identical to the prior measured
+revision, so its detailed census and Zoo measurements remain applicable.
+End-to-end CLI loads use three fresh program/native caches and only a seeded
+shared runtime. Seconds are indicative on the shared host; instructions are the
+primary measure.
+
+| Cold configuration | Median instructions | Median seconds | Peak process RSS |
+| --- | ---: | ---: | ---: |
+| Same-build eager CLI | 157,625,929,823 | 14.575 | 743.1–746.5 MiB |
+| Full tiered CLI | **34,995,556,398** | **3.564** | 336.9–354.4 MiB |
+| Bowser quick configuration, embedding total window | **29,868,113,522** | **2.988** | not sampled |
+
+The **two-second gate remains unmet**. The integration receipt before this lane
+was 42.610 G / 4.279 s, with a 4-MiB heap; this CLI repeat uses its default 8 MiB.
+The 66.79 G starting checkpoint also predates suspension support, so its entire
+reduction must not be credited to this lane.
+
+Bowser configuration follows `native_probe`: opt-level none, backtracking,
+no inlining, epochs and no fuel, with 1-MiB initial heap and its stack settings.
+It is a host-configuration probe, not a Bowser application measurement. Hot
+promotions retain Full optimization. The CLI's existing default bootstrap policy
+is unchanged.
+
+| Disjoint Full load component | Instructions |
+| --- | ---: |
+| Boa parse plus scopes | 3.458 G |
+| Oxc parse/scopes/bytecode catalog | 0.928 G |
+| Other Rust frontend | 6.894 G |
+| Initial Full Wasmtime compile | 17.147 G |
+| RegExp engine compile | 2.392 G |
+| Intl engine compile | 3.844 G |
+| Load execution after subtracting engines | 0.229 G |
+| Cached runtime/engine creation plus instantiation | 0.062 G |
+
+Principal windows were repeated on the final guard revision; other component
+windows are from byte-identical `0d6be6fe`. Independent medians need not sum
+exactly. Within the remaining frontend, body passes are 3.280 G, native lowering
+0.699 G, encoding 0.490 G and cache-cell placement 0.077 G; the rest is selection,
+placement, metadata, tables, cleanup and encoding setup. Boa is still eager:
+selection, early errors, native bootstrap/islands and creation/source metadata
+still consume its AST. Deferral needs an Oxc-produced replacement for those
+contracts and equivalent validation; emptying unparsed bodies would be incorrect.
+
+### Native census and memory
+
+Base.js has 15,451 explicit source functions: **14,686 start interpreted**, **765
+start native**, and one 46-byte function tiers up. Thus **766 source functions**
+compile through load. There are **2,796 initial machine bodies**, plus 8 in the
+hot unit; these counts include helpers and implicit constructors. The outer IIFE
+still has 6,547 bindings / 6,203 captured, zero native outer-body bytes and no
+outer promotion. Its attributed 1,371,818 native bytes are helper bodies.
+
+| Actual body bytes through load | Full CLI | Bowser quick host |
+| --- | ---: | ---: |
+| Initial combined unit | 4,106,734 | 4,612,043 |
+| Full hot unit | 3,792 | 3,950 |
+| Total compiled body bytes | **4,110,526** | **4,615,993** |
+
+All **6,701 creation sites** use two native bodies / **296 native bytes**, with
+**80,412 site-record data bytes**. There are still **1,667 native expression
+islands / 1,656,614 Full native bytes**. The initial unit is 10,797,084 Wasm bytes,
+including 1,115,358 code bytes and 9,457,340 data bytes; header/bytecode remains
+7,507,172 bytes, directory 59,348. Initial Full ELF text is 4,415,488 bytes and
+serialized size 16,606,536; the hot artifact adds 8,192 / 21,656. These are
+representations that overlap, not additive resident memory.
+
+Fixed shared runtime is separately 1,485,078 Wasm / 8,368,128 native-text /
+11,997,576 serialized bytes. Fixed RegExp and Intl artifacts are respectively
+593,920 / 888,832 text and 833,928 / 1,141,296 serialized bytes. Cold engine
+compilation remains in the load gate; precompiling those fixed assets would have
+to account for their work at provisioning/startup instead. Compile/load RSS
+ranges overlap the preceding integration receipt: reduced native code and
+metadata do **not** establish an isolated RSS improvement. Site records add no
+GC roots or per-call allocations. Shape maps, patch vectors and the name filter
+are compilation-local; the filter holds one shared Name handle per defined
+function. Temporary helpers are still lowered and processed before sharing.
+
+| Remaining blocker, inclusive Full native bytes | Functions | Bytes |
+| --- | ---: | ---: |
+| Constructor creation context | 259 | 1,895,883 |
+| Super call, overlapping constructor context | 198 | 1,725,165 |
+| Selection context / derived arrows | 506 | 388,677 |
+
+Do not add the overlapping constructor/super rows. Remaining native island state,
+constructor/selection contexts, eager Boa and temporary-helper passes are the
+next costs. Scope storage, fallback granularity and class/suspension constructs
+were not implemented by this lane.
+
+### Checkpoint correctness
+
+| Check | Result |
+| --- | --- |
+| Library on final guard revision | 308 passed, 0 failed, 16 ignored |
+| Ordinary JS, default + unoptimized | 672/672; off emitter unchanged by later sharing guard |
+| Expanded helper fixture, both whole-module variants | 2/2, rerun after adding cache-key coverage |
+| Full linked JS at infinity, both variants | 672/672; 4,803,804 interpreted entries, zero compilations |
+| Full linked JS at 2, both variants | 672/672; 6,347 interpreted entries, 2,994 compilations |
+| Targeted shipping Test262 off / 0 / infinity / 2 | Each 2,536/2,536, across 1,470 files |
+| Targeted unoptimized infinity | Same 2,536/2,536 and passing set |
+
+Selection is `bench/tier0/load-costs-test262-paths.txt`: the existing syntax,
+labels, template, parameter and function-code paths plus Function.prototype
+`toString`. Passing-set SHA-256 is
+`12d77e11031aec0b3d3253a14d2d3f4e635f401ebc659d360a03f8c5573076c1`.
+Shipping runs were recorded with `scripts/test262-progress.py record`; the
+unoptimized run is diagnostic and is not recorded as shipping configuration.
+The local wrapper's initial argument-order error was corrected before the
+linked-corpus runs; it was not a product test failure.
+
+All six warmed Zoo instruction comparisons remain within 5%; the largest is
+Richards **+4.4085%**. Each measured window has zero compilations and interpreter
+entries. Minimal and all six default Zoo outputs match the merged integration
+receipt exactly; the inherited 110-byte suspension change is already gated
+there. This lane uses the user's byte-identity waiver and does not claim another
+release perf run. The expanded whole Test262 matrix and samples remain deferred
+under the lighter checkpoint rule.
+
+The [receipt](benchmarks/tier0-load-costs-2026-11-05.json) retains before/after
+phase samples, same-binary lookup controls, cold repeats, default/unit byte
+identity, native footprints, passing-set hashes and Zoo counters. Scratch and
+logs are under `target/load-costs/`. Reproduce with the documented agent-wrapper
+release overrides, `load-cost.py`, `e2e.py`, `steady.py` and `native-census.py`.
