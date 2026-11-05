@@ -374,9 +374,9 @@ pub(super) fn lower(
     module: &mut WatModule,
     patches: &mut Vec<(u32, String)>,
     creators: &[jawsm::lazy::Tier0Creator],
-) -> Result<()> {
+) -> Result<HashSet<String>> {
     if patches.is_empty() || creators.is_empty() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
     let signatures = signatures(module);
     if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
@@ -547,7 +547,7 @@ pub(super) fn lower(
         records.insert(creator.helper.clone(), at as u32);
     }
     if records.is_empty() {
-        return Ok(());
+        return Ok(HashSet::new());
     }
     // Verify every use has the private opcode ABI before removing any helper.
     for (address, helper) in patches.iter() {
@@ -644,7 +644,7 @@ pub(super) fn lower(
             removed.len()
         );
     }
-    Ok(())
+    Ok(removed)
 }
 
 pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {

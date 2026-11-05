@@ -2670,10 +2670,13 @@ pub(crate) fn place(
 
 pub(crate) fn share_creators(module: &mut WatModule, patches: &mut Vec<(u32, String)>, creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
     class_methods::share_implicit(module, implicit_constructors)?;
-    recipes::lower(module, patches, creators)?;
-    class_methods::outline(module, creators)?;
-    class_recipes::outline(module, creators)?;
-    creators::share(module, patches, creators)
+    let removed = recipes::lower(module, patches, creators)?;
+    // Removed names make WatModule's rename-compatible lookup scan every
+    // remaining function. Reuse the removal set across the native passes.
+    let native = || creators.iter().filter(|creator| !removed.contains(&creator.helper));
+    class_methods::outline(module, native())?;
+    class_recipes::outline(module, native())?;
+    creators::share(module, patches, native())
 }
 
 pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], function_tables: bool) {
