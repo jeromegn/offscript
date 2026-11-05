@@ -3738,6 +3738,16 @@ mod tests {
                 if releasing {
                     assert!(state.released > 80, "dynamic units must be reclaimed: {}", state.released);
                     assert!(state.lazy_scripts.len() < 12, "namespace pins must leave with units: {}", state.lazy_scripts.len());
+                    let high_water = state.next_lazy_base();
+                    let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                    let linked = super::compile_lazy_script_unit(&mut store,
+                        "function evalReleaseLinked(x) { return x + evalReleaseKept(1); } if (evalReleaseLinked(2) !== 14 || evalReleaseLinked(2) !== 15) throw Error('namespace after eval release');",
+                        99, &policy).unwrap();
+                    let module = crate::units::quick_module(testing::engine(), &linked.unit.wasm).unwrap();
+                    let entry = super::link_lazy_script_unit(&mut store, &linked, &module).unwrap();
+                    assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base, high_water,
+                        "a new classic script must not reuse retired eval IDs");
+                    entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 }
                 assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
             }

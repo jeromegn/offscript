@@ -16,6 +16,7 @@ if (typeof evalRelease === 'function') {
     if (saved[0](10)(1) !== saved[2] + 16) throw new Error('promoted parent child');
     if (saved[0].toString().indexOf('function make' + saved[2]) !== 0) throw new Error('surviving source');
   }
+  var evalReleaseKept = evalReleaseClosures[0][1];
   evalReleaseClosures = null; f = null; c = null; saved = null;
   for (var i = 90; i < 100; i++) evalRelease('var releaseTick = ' + i + '; releaseTick;');
 }
