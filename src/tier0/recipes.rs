@@ -172,7 +172,7 @@ fn signatures(module: &WatModule) -> Vec<Option<(Vec<T>, Vec<T>)>> {
     CALLS
         .iter()
         .map(|name| {
-            module.get_function(name).and_then(|function| {
+            module.get_function_exact(name).and_then(|function| {
                 (function.results.len() <= 1
                     && function.params.iter().all(|(_, ty)| supported(ty))
                     && function.results.iter().all(supported))
@@ -584,8 +584,8 @@ pub(super) fn lower(
     let mut scripts = HashMap::new();
     let fields: HashSet<_> = creators.iter().filter(|creator| creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).map(|creator| creator.helper.as_str()).collect();
     for (helper, script) in entries {
-        // Field hooks and ordinary Functions have an externally visible code
-        // ABI. This checkpoint handles only private borrowed-frame helpers.
+        // Helpers retain their four borrowed frame arguments. Script roots
+        // use a generated entry; field hooks use their tagged header cell.
         if !eligible.contains(helper) || records.contains_key(helper)
         {
             continue;

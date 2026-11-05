@@ -43,7 +43,7 @@ def main():
     p.add_argument('--repetitions', type=int, default=3)
     p.add_argument('--phases', nargs='+', default=['total', 'frontend', 'native', 'link'])
     p.add_argument('--details', nargs='*', default=['base.js'], help='basenames with additional Boa/oxc phase windows')
-    p.add_argument('--detail-phases', nargs='+', default=['parse source', 'parse syntax', 'parse scopes', 'tier0 whole-script parse/scopes/emission', 'tier0 native shell', 'tier0 binding summaries', 'tier0 Boa fallback', 'lower', 'passes', 'tier0 early setup', 'tier0 shared creators'])
+    p.add_argument('--detail-phases', nargs='+', default=['parse source', 'parse syntax', 'parse scopes', 'tier0 whole-script parse/scopes/emission', 'tier0 native shell', 'tier0 binding summaries', 'tier0 Boa fallback', 'lower', 'lexical locals and bindings', 'numeric locals', 'function local pipeline', 'tier0 early setup', 'tier0 shared creators'])
     p.add_argument('sources', type=Path, nargs='+')
     a = p.parse_args()
     work = a.work.resolve()
