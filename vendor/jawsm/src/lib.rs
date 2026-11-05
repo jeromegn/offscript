@@ -198,6 +198,34 @@ fn expand_derived_field_markers(instructions: &mut InstructionsList, initializat
     }
 }
 
+// Field initializers resolve names in their own class-side environment, never
+// in the constructor's parameters/vars. Rebind only this instruction tree;
+// nested function definitions already take the scope their creation captures.
+fn rebind_field_scope(instructions: &mut InstructionsList, scope: &str) -> bool {
+    let mut used = false;
+    for instruction in instructions {
+        match instruction {
+            W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == "$scope" => {
+                *name = scope.into(); used = true;
+            }
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                used |= rebind_field_scope(&mut instructions.borrow_mut(), scope);
+            }
+            W::If { then, r#else } => {
+                used |= rebind_field_scope(&mut then.borrow_mut(), scope);
+                if let Some(otherwise) = r#else { used |= rebind_field_scope(&mut otherwise.borrow_mut(), scope); }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                used |= rebind_field_scope(&mut try_block.borrow_mut(), scope);
+                for (_, block) in catches { used |= rebind_field_scope(&mut block.borrow_mut(), scope); }
+                if let Some(block) = catch_all { used |= rebind_field_scope(&mut block.borrow_mut(), scope); }
+            }
+            _ => {}
+        }
+    }
+    used
+}
+
 /// Read the this binding back from the constructor's cell, where an arrow
 /// function's super() call stores it.
 fn derived_cell_refresh() -> InstructionsList {
@@ -723,9 +751,11 @@ impl<'ast> Visitor<'ast> for ArrowSuperCallDetector {
 }
 
 fn constructor_calls_super_from_arrow(constructor: &FunctionExpression) -> bool {
+    constructor_calls_super_from_arrow_parts(constructor.parameters(), constructor.body())
+}
+fn constructor_calls_super_from_arrow_parts(params: &FormalParameterList, body: &FunctionBody) -> bool {
     let mut detector = ArrowSuperCallDetector { arrow_depth: 0 };
-    constructor.parameters().visit_with(&mut detector).is_break()
-        || constructor.body().visit_with(&mut detector).is_break()
+    params.visit_with(&mut detector).is_break() || body.visit_with(&mut detector).is_break()
 }
 
 fn has_unsupported_resource_declaration(script: &boa_ast::Script) -> bool {
@@ -1601,6 +1631,7 @@ pub struct WasmTranslator {
     /// Present only while translating the body of an explicit derived
     /// constructor. Nested ordinary functions get their own empty frame.
     pending_derived_constructor: bool,
+    tier0_constructor_hooks: bool,
     derived_constructor_frames: Vec<bool>,
     /// Derived constructors whose this binding lives in a shared cell
     /// because an arrow function inside them calls super().
@@ -1727,6 +1758,7 @@ impl WasmTranslator {
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
             pending_derived_constructor: false,
+            tier0_constructor_hooks: false,
             derived_constructor_frames: Vec::new(),
             derived_super_cell_frames: Vec::new(),
             pending_derived_super_cell: false,
@@ -4465,6 +4497,7 @@ impl WasmTranslator {
             W::i32_const(2),
             W::global_get("$global_this"),
             W::array_set("$JSArgs"),
+            ..if self.tier0_constructor_hooks { vec![W::local_get(&receiver), ..slot(5), W::call("$fs_tier0_initialize_fields")] } else { Vec::new() },
             W::local_get(&receiver),
             W::ref_null_any(),
             W::local_set(&receiver),
@@ -6201,6 +6234,7 @@ impl WasmTranslator {
         });
         let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
         let constructor_first = self.translated_functions.len();
+        let constructor_stub_first = self.lazy_stubs.len();
         let (mut constructor_instructions, constructor_function_name) =
             if let Some(constructor) = constructor {
                 self.pending_derived_constructor = super_ref.is_some();
@@ -6224,6 +6258,12 @@ impl WasmTranslator {
             // the closure-creation instructions below do not execute it.
             let function_name = self.translated_functions[constructor_first].clone();
             self.insert_class_constructor_check(&function_name);
+            if super_ref.is_none() {
+                let function = self.module.get_function_mut(&function_name).unwrap();
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| matches!(w, W::If { .. })).expect("constructor check") + 1;
+                body.insert(at, W::call("$fs_base_field_init_marker"));
+            }
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -6238,6 +6278,12 @@ impl WasmTranslator {
             );
                 let function_name = self.translated_functions[constructor_first].clone();
                 self.insert_class_constructor_check(&function_name);
+            if super_ref.is_none() {
+                let function = self.module.get_function_mut(&function_name).unwrap();
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| matches!(w, W::If { .. })).expect("constructor check") + 1;
+                body.insert(at, W::call("$fs_base_field_init_marker"));
+            }
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -6253,6 +6299,27 @@ impl WasmTranslator {
             setup.append(&mut constructor_instructions);
             constructor_instructions = setup;
         }
+
+        // Initializers are class code, outside the constructor's parameter and
+        // var environment. Keep one borrowed-frame helper per source constructor,
+        // and share its code through the immutable bytecode descriptor on tier-up.
+        let deferred_constructor = self.lazy_stubs.get(constructor_stub_first).filter(|stub| stub.function == constructor_function_name).filter(|_| constructor.and_then(|c| self.lazy_candidates.get(&(std::ptr::from_ref(c.body()) as usize))).is_some_and(|c| c.initializers)).map(|stub| stub.candidate);
+        let field_function_name = if deferred_constructor.is_some() {
+            let helper = self.gen_function_name(Some("tier0_fields".into()));
+            let mut function = WatFunction::new(helper.clone());
+            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.add_local_exact("$scope", WasmType::r#ref("$Scope"));
+            function.add_result(WasmType::Anyref);
+            // Borrowed-frame ABI: never build a scalar adapter that consults
+            // current_function, which still names the running constructor.
+            function.add_instruction(W::Identifier("local.get $arguments drop".into()));
+            function.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
+            self.module.add_function(function);
+            helper
+        } else { constructor_function_name.clone() };
 
         use boa_ast::function::ClassElement;
 
@@ -6592,7 +6659,7 @@ impl WasmTranslator {
                 ClassElement::FieldDefinition(class_field_definition) => {
                     let assign = if let Some(expr) = class_field_definition.field() {
                         let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
-                        let assign = self.translate_expression_in_function(&constructor_function_name, expr);
+                        let assign = self.translate_expression_in_function(&field_function_name, expr);
                         self.in_field_initializer = enclosing;
                         assign
                     } else {
@@ -6656,7 +6723,7 @@ impl WasmTranslator {
                 ClassElement::PrivateFieldDefinition(private_field_definition) => {
                     let assign = if let Some(expr) = private_field_definition.field() {
                         let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
-                        let assign = self.translate_expression_in_function(&constructor_function_name, expr);
+                        let assign = self.translate_expression_in_function(&field_function_name, expr);
                         self.in_field_initializer = enclosing;
                         assign
                     } else {
@@ -6872,6 +6939,26 @@ impl WasmTranslator {
             }
         }
 
+        if let Some(owner) = deferred_constructor {
+            assert!(!additional_constructor_instructions.is_empty());
+            {
+                let function = self.module.get_function_mut(&field_function_name).unwrap();
+                function.add_instructions(std::mem::take(&mut additional_constructor_instructions));
+                function.add_instruction(W::ref_null_any());
+                self.translated_functions.push(field_function_name.clone());
+                self.source_table.record_derived_function(&constructor_function_name, &field_function_name);
+                self.tier0_creators.push(lazy::Tier0Creator { owner, start: 0, end: 0, helper: field_function_name, child: String::new(), private_name: None, declaration: None, island: Some((lazy::TIER0_FIELD_INITIALIZER, 0)), derived_context: false });
+            }
+        }
+
+        if deferred_constructor.is_none() && !additional_constructor_instructions.is_empty() {
+            let function = self.module.get_function_mut(&constructor_function_name).unwrap();
+            let scope = function.add_local("$field_scope", WasmType::r#ref("$Scope"));
+            if rebind_field_scope(&mut additional_constructor_instructions, &scope) {
+                additional_constructor_instructions.splice(0..0, [W::local_get("$parentScope"), W::call("$new_scope"), W::local_set(&scope)]);
+            }
+        }
+
         if constructor.is_some() && super_ref.is_some() {
             let constructor_function = self
                 .module
@@ -6899,13 +6986,13 @@ impl WasmTranslator {
             // default derived constructors first forward through super(), then
             // initialize their own fields before returning.
             let mut body = constructor_function.body.borrow_mut();
-            let prologue_end = body
-                .iter()
-                .position(|instruction| {
-                    matches!(instruction, W::Call(name) if name == "$arguments_declared")
-                })
-                .expect("constructor function prologue marker")
-                + 1;
+            let prologue_end = if super_ref.is_none() {
+                let at = body.iter().position(|w| *w == W::call("$fs_base_field_init_marker")).expect("base field marker");
+                body.remove(at);
+                at
+            } else {
+                body.iter().position(|w| *w == W::call("$arguments_declared")).expect("constructor function prologue marker") + 1
+            };
             body.splice(
                 prologue_end..prologue_end,
                 additional_constructor_instructions,

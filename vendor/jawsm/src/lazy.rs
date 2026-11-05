@@ -40,6 +40,9 @@ pub const LAZY_ENTER: &str = "$fs_lazy_enter";
 /// The code index a stub passes before the host knows it; the host patches
 /// it once code indices are final (`-1`: the closure is not healed).
 pub const LAZY_CODE_PLACEHOLDER: i32 = -1;
+/// Class-side initialization uses the creator patch table, outside expression
+/// island ordinals (which the two parsers count independently).
+pub const TIER0_FIELD_INITIALIZER: u8 = u8::MAX;
 
 /// How a deferred function's body is translated, as its creation does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +56,7 @@ pub enum LazyKind {
     Arrow,
     /// An object literal or class method, getter or setter.
     Method,
-    /// Explicit field-free class constructors. Their creation still uses the
+    /// Explicit class constructors. Their creation still uses the
     /// class evaluator; only the body is deferred.
     BaseConstructor,
     DerivedConstructor,
@@ -71,6 +74,7 @@ pub struct LazyCandidate {
     /// This body is emitted by the host bytecode compiler.
     pub tier0: bool,
     pub islands: Vec<(u8, u32)>,
+    pub initializers: bool,
 }
 
 /// A small native creation sequence called directly by an interpreted frame.
@@ -85,6 +89,7 @@ pub struct Tier0Creator {
     pub private_name: Option<Sym>,
     pub declaration: Option<u32>,
     pub island: Option<(u8, u32)>,
+    pub derived_context: bool,
 }
 
 /// A stub the translator emitted for a deferred function.
@@ -194,7 +199,7 @@ impl WasmTranslator {
         stub.set_results(vec![WasmType::Anyref]);
         if constructor {
             // The class evaluator inserts its construct-only check before
-            // this marker. Constructor candidates have no instance fields.
+            // this marker. Instance initialization lives in its class-side hook.
             stub.add_instruction(W::call("$arguments_declared"));
         }
         // Reading $current_function makes the stub observe the call
@@ -224,9 +229,11 @@ impl WasmTranslator {
             expected_arguments,
         });
         if candidate.tier0 {
-            self.outline_tier0_creations(candidate.candidate, params, body, strict, &candidate.islands);
+            self.outline_tier0_creations(candidate.candidate, params, body, strict, &candidate.islands, candidate.kind, candidate.initializers);
         }
-        let strict = i32::from(strict);
+        // Bit 6 is private tier-0 initializer metadata; bits 8+ are realm tags.
+        // It survives healing, while ordinary source descriptors never acquire it.
+        let strict = i32::from(strict) | if candidate.initializers { 64 } else { 0 };
         let site = self
             .function_sources
             .as_mut()
@@ -271,6 +278,7 @@ impl WasmTranslator {
         body: &FunctionBody,
         scopes: &FunctionScopes,
         strict: bool,
+        initializers: bool,
         nested: Option<HashSet<Sym>>,
         undefined_constant: bool,
         source: LazySource<'_>,
@@ -291,9 +299,22 @@ impl WasmTranslator {
         };
         // The creation sequence stays the stub's.
         self.pending_derived_constructor = kind == LazyKind::DerivedConstructor;
+        self.pending_derived_super_cell = kind == LazyKind::DerivedConstructor && crate::constructor_calls_super_from_arrow_parts(params, body);
+        let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, initializers);
         let _ = self.translate_function_body(name, params, body, ordinary, own_arguments, false, false, named_expression);
         if matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) {
             self.insert_class_constructor_check(&self.translated_functions[first].clone());
+        }
+        self.tier0_constructor_hooks = previous_hooks;
+        if initializers {
+            let hook = vec![W::local_get("$this"), W::local_get("$meta"), W::call("$fs_tier0_initialize_fields")];
+            let function = self.module.get_function_mut(&self.translated_functions[first]).unwrap();
+            if kind == LazyKind::DerivedConstructor {
+                crate::expand_derived_field_markers(&mut function.body.borrow_mut(), &hook);
+            } else {
+                // Base fields precede parameter initialization.
+                function.body.borrow_mut().splice(0..0, hook);
+            }
         }
         self.function_sources = None;
         self.nested_names = None;
@@ -303,7 +324,7 @@ impl WasmTranslator {
 }
 
 impl WasmTranslator {
-    fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool, requests: &[(u8, u32)]) {
+    fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool, requests: &[(u8, u32)], kind: LazyKind, initializers: bool) {
         use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
         use std::ops::ControlFlow;
         #[derive(Clone, Copy)]
@@ -390,6 +411,10 @@ impl WasmTranslator {
             self.module.add_function(initialize);
         }
         for creation in collect.creations {
+            let derived_context = kind == LazyKind::DerivedConstructor && match creation {
+                Creation::Arrow(f) => Self::arrow_contains_lexical_context(f.parameters()) || Self::arrow_contains_lexical_context(f.body()),
+                _ => false,
+            };
             let (span, private_name) = match creation {
                 Creation::Function(f) => (f.body().source_span(), f.name().map(|id| id.sym())),
                 Creation::Arrow(f) => (f.body().source_span(), None),
@@ -425,7 +450,8 @@ impl WasmTranslator {
             self.enter_function(function);
             self.enter_lexical_function(false);
             self.derived_constructor_frames.push(false);
-            self.derived_lexical_context_frames.push(false);
+            self.derived_lexical_context_frames.push(derived_context);
+            let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, initializers);
             let previous_strict = self.strict;
             self.strict = strict;
             let pending = self.pending_body_scope.take();
@@ -439,11 +465,12 @@ impl WasmTranslator {
             self.current_function().add_instructions(code);
             self.pending_body_scope = pending;
             self.strict = previous_strict;
+            self.tier0_constructor_hooks = previous_hooks;
             self.derived_constructor_frames.pop();
             self.derived_lexical_context_frames.pop();
             self.exit_lexical_function();
             self.exit_function();
-            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None, island: None });
+            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None, island: None, derived_context });
         }
         let requests: HashSet<_> = requests.iter().copied().collect();
             fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
@@ -510,7 +537,7 @@ impl WasmTranslator {
                 let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
                 initialize(&mut cursor);
             }
-            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site) });
+            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site), derived_context: false });
         }
     }
 }

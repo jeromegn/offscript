@@ -111,3 +111,46 @@ result temporaries on caught JS exceptions, alongside the existing temporary
 argument-array clear. Initialized-this state and the actual receiver remain live;
 abandoned superclass-call temporaries no longer remain roots until the frame
 returns. This is a code-level lifetime correction, not a measured RSS claim.
+
+## Constructor closures and initializer hooks (continuation)
+
+The continuation removes the blanket constructor-creation guard. Ordinary
+closures use the existing creator ABI and lexical layouts. A derived constructor
+allocates the existing six-slot native context cell only when it first creates
+an arrow that borrows lexical this/super/new.target. Such arrows keep native
+bodies for now; their creation borrows the cell, including its uninitialized-this
+state. Interpreter this/super/return operations refresh from it, and direct
+super calls publish the binding before initializing fields. No cell is allocated
+for field-free constructors without contextual arrows.
+
+Explicit constructors with instance elements keep one native initializer helper
+per source constructor. It uses the class-side scope, preserves computed keys,
+private environments, method brands and field order, and is shared by interpreted
+and promoted bodies. The immutable creator index occupies a new four-byte
+header word (36 bytes total). Creator metadata reserves kind 255 for these hooks,
+separate from expression-island ordinals. A constructor-only descriptor flag
+reuses packed bit 2, otherwise used only by globally named declarations; Function
+strict bit 6 marks closures with extended initializer descriptors. Both survive
+promotion without enlarging Function or introducing another Function wrapper.
+The empty JSArgs singleton is reused. Native inline fields create a class-side Scope only when their code accesses
+that environment. Borrowed initializer helpers establish their own scope (the
+optimized binding pass can remove an unused one); immutable empty binding
+metadata is shared. No persistent AST or new unbounded cache is introduced.
+
+The boundary fixture covers constructor closures retained across promotion,
+lexical-this TDZ and post-super reads, nested arrows, lexical new.target and
+super methods, arrow super calls without instance elements, escaped arrow super,
+public/computed/private fields, private methods/brands, static private fields
+and static blocks. It also exposed native base-field ordering and field-name
+shadowing bugs: base fields now precede parameter defaults; field initializer
+scope accesses resolve against a class-side environment rather than constructor
+parameters/vars. Literal field initialization retains the shape-installation fast
+path. These fixes apply with tiering off as well.
+
+Private-name **accesses in function bodies** still use native fallback, as do
+contextual native islands inside derived constructors. This continuation does
+not add private-property opcodes, interpret field initializer expressions or
+static blocks, change Scope storage, or expand general island granularity.
+Arrow-super classes with instance elements retain the existing syntax-support
+restriction in every mode. The positive-tier cache identity is v21. Final gate
+and measurement receipts are recorded in tiered-execution.md at checkpoint.

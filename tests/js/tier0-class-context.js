@@ -1,0 +1,87 @@
+function check(actual, expected) {
+  if (actual !== expected) throw new Error(actual + ' !== ' + expected);
+}
+var events = [];
+class Root {
+  constructor(n) { this.n = n; events.push('root'); }
+  read() { return this.n; }
+}
+class Captured extends Root {
+  constructor(n) {
+    var value = n;
+    function saved() { return ++value; }
+    var self = () => this;
+    var nested = () => () => this;
+    try { self(); throw 0; } catch (e) { check(e instanceof ReferenceError, true); }
+    super(n);
+    this.saved = saved;
+    this.self = self;
+    this.nested = nested();
+    this.method = () => super.read();
+    this.target = () => new.target;
+  }
+}
+class Fields extends Root {
+  #value = (events.push('private'), this.n + 1);
+  field = (events.push('field'), this.#method());
+  arrow = () => this.#value;
+  ['computed'] = this.n + 2;
+  #method() { return this.#value; }
+  static #staticValue = 10;
+  static publicValue = this.#staticValue;
+  static { this.publicValue++; }
+  constructor(n) { super(n); events.push('body'); this.read = function() { return n; }; }
+}
+class BaseFields {
+  x = (events.push('base-field'), 3);
+  #x = 4;
+  get privateValue() { return this.#x; }
+  constructor(n = (events.push('default'), 8)) { events.push('base-body'); this.read = () => n; }
+}
+class ArrowSuper extends Root {
+  constructor(n) {
+    var invoke = () => super(n);
+    var self = () => this;
+    invoke();
+    check(self(), this);
+    this.again = invoke;
+  }
+}
+var escaped;
+class Escaped extends Root {
+  constructor(n) { escaped = () => super(n); return {other: true}; }
+}
+var shadow = 'outer';
+class ShadowedBase {
+  field = shadow;
+  arrow = () => shadow;
+  constructor(shadow = 'parameter') { this.parameter = shadow; }
+}
+class ShadowedDerived extends Root {
+  field = shadow;
+  arrow = () => shadow;
+  constructor(shadow = 'parameter') { super(1); this.parameter = shadow; }
+}
+var retained = [];
+for (var i = 0; i < 4; i++) {
+  var sb = new ShadowedBase(); var sd = new ShadowedDerived();
+  check(sb.field, 'outer'); check(sb.arrow(), 'outer'); check(sb.parameter, 'parameter');
+  check(sd.field, 'outer'); check(sd.arrow(), 'outer'); check(sd.parameter, 'parameter');
+  var c = new Captured(i);
+  check(c.saved(), i + 1); check(c.saved(), i + 2);
+  check(c.self(), c); check(c.nested(), c); check(c.method(), i); check(c.target(), Captured);
+  retained.push(c);
+  events = []; var f = new Fields(i);
+  check(events.join(','), 'root,private,field,body');
+  check(f.field, i + 1); check(f.arrow(), i + 1); check(f.computed, i + 2); check(f.read(), i); check(Fields.publicValue, 11);
+  events = []; var b = new BaseFields();
+  check(events.join(','), 'base-field,default,base-body'); check(b.read(), 8); check(b.privateValue, 4);
+  events = []; var a = new ArrowSuper(i);
+  check(events.join(','), 'root');
+  events = []; try { a.again(); throw 0; } catch (e) { check(e instanceof ReferenceError, true); }
+  check(events.join(','), 'root');
+  check(new Escaped(i).other, true);
+  var e = escaped(); check(e.n, i);
+}
+for (var j = 0; j < retained.length; j++) { check(retained[j].self(), retained[j]); check(retained[j].saved(), j + 3); }
+print('tier0 class context ok');
