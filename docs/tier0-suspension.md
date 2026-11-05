@@ -81,3 +81,12 @@ those two paths. It neither clears escaped Scope cells nor allocates a replaceme
 Function; the callback cannot run after this state transition. The exact-output
 async fixture covers both paths, and a separate small/large retention control
 checks their completed roots. This is also a native-driver retention correction.
+
+The suspended mixed probe's heap statistics identify **192 frame objects of
+72 bytes each (13,824 bytes)** on this Wasmtime build, in addition to callback
+Functions, saved register arrays, scopes and ordinary protocol objects. Each
+frame stores seven i32 fields and eight GC references; saved arrays use four-byte
+reference elements plus their allocation header/alignment. The interpreter's
+store-wide table still starts empty, has a 65,536-root high-water bound and cannot
+shrink. Pending invocations/requests are live semantic state, rather than a new
+cache; no new unbounded registry or host request queue was introduced.
