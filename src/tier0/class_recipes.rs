@@ -39,6 +39,7 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
         recipe.add_param("$fs_class_record", &T::I32);
         recipe.results = original.results.clone();
         recipe.locals = original.locals.clone();
+        recipe.locals_counters = original.locals_counters.clone();
         let mut constant = 0;
         recipe.set_body(rewrite(&original.body.borrow(), &varying, &mut constant));
         let params: Vec<_> = original.params.iter().map(|(name,_)| name.clone().expect("named island parameter")).collect();
@@ -91,6 +92,10 @@ fn shape(body: &[W], key: &mut String, constants: &mut Vec<i32>) -> bool {
             // as evidence of equal code, even if JS ordinarily canonicalizes.
             W::F32Const(value) if value.is_nan() => return false,
             W::F64Const(value) if value.is_nan() => return false,
+            // The extra parameter shifts local slots. This pass normally
+            // runs before slot resolution; keep any already-resolved body
+            // native rather than reinterpreting its numerical operands.
+            W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => return false,
             W::If { then, r#else } => {
                 key.push_str("if{");
                 if !shape(&then.borrow(), key, constants) { return false; }
