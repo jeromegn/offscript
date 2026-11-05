@@ -1381,6 +1381,10 @@ impl<'a> Emitter<'a, '_> {
     }
     fn statement_with_labels(&mut self, statement: &'a Statement<'a>, labels: &[&'a str]) -> Option<()> {
         if self.body.code.len() > 8 * 1024 * 1024 { return self.unsupported("bytecode size limit"); }
+        if islands::statement_kind(statement).is_some() {
+            if !islands::safe_statement(statement) { return self.unsupported("native island completion/context"); }
+            return self.island(oxc_span::GetSpan::span(statement).start);
+        }
         match statement {
             Statement::LabeledStatement(s) => {
                 let mut labels = vec![s.label.name.as_str()];
