@@ -86,7 +86,7 @@ fn visit(cursor: &mut InstructionsCursor<'_>, active: bool, in_body: bool, state
             site(cursor, in_body, state);
         }
         if instruction.is_block_type() {
-            let body = matches!(&instruction, W::Block { label, .. } if label.starts_with(BODY_LABEL));
+            let body = matches!(&instruction, W::Block { label, .. } if label.starts_with(BODY_LABEL) || label == "$fs_field_initializer_boundary");
             let mut arms = cursor.enter_block().expect("block");
             while arms.next(cursor) {
                 visit(cursor, active || body, in_body || body, state);
@@ -192,9 +192,12 @@ fn site(cursor: &mut InstructionsCursor<'_>, in_body: bool, state: &mut Rewrite)
         cursor.replace_current(vec![W::call(target)]);
         return;
     }
-    if arguments.first().map(Vec::as_slice) != Some(&[W::local_get("$scope")]) {
-        return;
-    }
+    // Field initializers use their class-side environment, independent of
+    // constructor parameters/vars. Their explicit boundary also makes own
+    // constructor names irrelevant to reference operations inside the field.
+    let Some([W::LocalGet(scope)]) = arguments.first().map(Vec::as_slice) else { return };
+    if scope != "$scope" && !scope.starts_with("$field_scope-") { return; }
+    let scope = scope.clone();
     let simple = match name.as_str() {
         "$get_variable" => Some("$fs_with_get_variable"),
         "$get_variable_for_typeof" => Some("$fs_with_typeof_variable"),
@@ -223,7 +226,7 @@ fn site(cursor: &mut InstructionsCursor<'_>, in_body: bool, state: &mut Rewrite)
         after.extend(rest.iter().cloned());
         // Hoisting still declares the binding in the variable environment.
         code.extend([
-            W::local_get("$scope"),
+            W::local_get(&scope),
             arguments[1][0].clone(),
             W::ref_null_any(),
             W::i32_const(VAR_WITHOUT_INITIALIZER),
@@ -233,7 +236,7 @@ fn site(cursor: &mut InstructionsCursor<'_>, in_body: bool, state: &mut Rewrite)
     let local = reference(state.references);
     state.references += 1;
     code.extend([
-        W::local_get("$scope"),
+        W::local_get(&scope),
         arguments[1][0].clone(),
         W::call("$fs_with_resolve_binding"),
         W::local_set(&local),

@@ -6919,10 +6919,16 @@ impl WasmTranslator {
                     // its declarations keep their environment and shadow
                     // renamed outer bindings.
                     self.enter_lexical_function(false);
+                    self.derived_constructor_frames.push(false);
+                    self.derived_lexical_context_frames.push(false);
+                    self.derived_super_cell_frames.push(false);
                     let mut statements = vec![];
                     for stmt in static_block_body.statements().statements() {
                         statements.append(&mut self.translate_statement_list_item(stmt));
                     }
+                    self.derived_super_cell_frames.pop();
+                    self.derived_lexical_context_frames.pop();
+                    self.derived_constructor_frames.pop();
                     self.exit_lexical_function();
                     self.in_static_initialization = previous_static_initialization;
                     self.static_initialization_frame = previous_static_frame;
@@ -6962,13 +6968,19 @@ impl WasmTranslator {
                 if rebind_field_scope(&mut additional_constructor_instructions, "$scope") {
                     function.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
                 } else {
-                    function.locals.remove(tarnik_ast::NameText::new("$scope"));
+                    function.locals.shift_remove(tarnik_ast::NameText::new("$scope"));
                 }
                 // Keep the existing leading-literal shape installation pass
                 // on this shared native hook, including after promotion.
                 function.add_instruction(W::call("$arguments_declared"));
                 function.add_instructions(std::mem::take(&mut additional_constructor_instructions));
                 function.add_instruction(W::ref_null_any());
+                // A compiler-only capture edge: the existing binding fixed
+                // point must keep the helper's outer references (including
+                // its children's free names) in the class-side environment.
+                // Shared stubs disappear after analysis; generic stubs keep
+                // only a ref.func/drop that native compilation eliminates.
+                self.module.get_function_mut(&constructor_function_name).unwrap().body.borrow_mut().splice(0..0, [W::ref_func(format!("${field_function_name}")), W::Drop]);
                 self.translated_functions.push(field_function_name.clone());
                 self.source_table.record_derived_function(&constructor_function_name, &field_function_name);
                 self.tier0_creators.push(lazy::Tier0Creator { owner, start: 0, end: 0, helper: field_function_name, child: String::new(), private_name: None, declaration: None, island: Some((lazy::TIER0_FIELD_INITIALIZER, 0)), derived_context: false });
@@ -6981,6 +6993,10 @@ impl WasmTranslator {
             if rebind_field_scope(&mut additional_constructor_instructions, &scope) {
                 additional_constructor_instructions.splice(0..0, [W::local_get("$parentScope"), W::call("$new_scope"), W::local_set(&scope)]);
             }
+        }
+
+        if self.with_depth > 0 && !additional_constructor_instructions.is_empty() {
+            additional_constructor_instructions = vec![W::block("$fs_field_initializer_boundary", Signature::default(), additional_constructor_instructions)];
         }
 
         if constructor.is_some() && super_ref.is_some() {
@@ -9084,7 +9100,13 @@ impl WasmTranslator {
         self.in_static_initialization = true;
         self.static_initialization_frame = self.function_stack.len();
         let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
+        self.derived_constructor_frames.push(false);
+        self.derived_lexical_context_frames.push(false);
+        self.derived_super_cell_frames.push(false);
         let result = self.translate_expression(expression, true);
+        self.derived_super_cell_frames.pop();
+        self.derived_lexical_context_frames.pop();
+        self.derived_constructor_frames.pop();
         self.in_field_initializer = enclosing;
         self.in_static_initialization = previous;
         self.static_initialization_frame = previous_frame;

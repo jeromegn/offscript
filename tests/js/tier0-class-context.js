@@ -71,6 +71,11 @@ class NestedFields extends Root {
       self = () => this;
       target = () => new.target;
       #value = n + 1;
+      static self = this;
+      static arrow = () => this;
+      static #s = n + 2;
+      static v = this.#s;
+      static { this.block = this; }
       read() { return this.#value; }
       constructor() {}
     }
@@ -87,6 +92,10 @@ for (var i = 0; i < 4; i++) {
   var nestedFields = new NestedFields(i).inner;
   check(nestedFields.value, i); check(nestedFields.self(), nestedFields);
   check(nestedFields.target(), undefined); check(nestedFields.read(), i + 1);
+  check(nestedFields.constructor.self, nestedFields.constructor);
+  check(nestedFields.constructor.arrow(), nestedFields.constructor);
+  check(nestedFields.constructor.block, nestedFields.constructor);
+  check(nestedFields.constructor.v, i + 2);
   var c = new Captured(i);
   check(c.saved(), i + 1); check(c.saved(), i + 2);
   check(c.self(), c); check(c.nested(), c); check(c.method(), i); check(c.target(), Captured);
@@ -117,4 +126,11 @@ function nativeOwner(take) {
 }
 var make = nativeOwner(true);
 for (var k = 0; k < 4; k++) { var K = make('k' + k, k); var item = new K(); check(item['k' + k], k); check(item.get(), k); }
+var WithClass;
+var withValues = { v: 8 };
+with (withValues) {
+  WithClass = class { field = (v += 1); read = () => v; constructor(v) {} };
+}
+var withInstance = new WithClass(100);
+check(withInstance.field, 9); check(withInstance.read(), 9); check(withValues.v, 9);
 print('tier0 class context ok');

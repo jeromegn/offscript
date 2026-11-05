@@ -156,7 +156,7 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v28. Final gate
+restriction in every mode. The positive-tier cache identity is v30. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.
 
 A duplicate lowering of an initializer-bearing parsed constructor keeps its
@@ -170,3 +170,17 @@ class-definition caller. A nested class instantiated before its enclosing
 derived constructor calls super() has its own initialized field receiver;
 field arrows must capture that receiver and lexical undefined new.target.
 The boundary fixture covers this case with public/private fields.
+
+The linked corpus found a field-environment integration regression in
+with-statement.js. Inline fields now mark their class-side environment boundary
+for the existing object-environment rewriter, which preserves that actual scope
+operand and ignores constructor-only parameter shadows inside the boundary.
+Static fields/blocks also shield the enclosing constructor's lexical-this frame.
+These changes preserve the ordinary no-with fast path.
+
+Initializer helpers expose a compiler-only ref.func/drop edge from their
+constructor stub. This reuses the existing capture fixed point, including
+children's precise free names, so delayed field references retain outer cells
+without treating constructor parameters as field bindings or copying a lexical
+layout. Shared stubs discard the edge after analysis; generic native code
+eliminates its no-op pair.
