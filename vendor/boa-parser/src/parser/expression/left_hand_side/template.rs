@@ -60,6 +60,7 @@ where
         let mut exprs = Vec::new();
 
         let mut token = cursor.next(interner).or_abrupt()?;
+        let site_position = token.span().start();
 
         loop {
             match token.kind() {
@@ -85,7 +86,7 @@ where
                         cookeds.into_boxed_slice(),
                         exprs.into_boxed_slice(),
                         cursor.tagged_template_identifier(),
-                    ));
+                    ).with_position(site_position));
                 }
                 _ => {
                     return Err(Error::general(

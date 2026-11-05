@@ -2,6 +2,67 @@ use anyhow::Result;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    // Materialized only for evaluated sites that can be recreated by a hot
+    // batch. Native local globals cache successful lookups: this list is never
+    // scanned on the repeated-site path. Entries and frozen arrays live with
+    // their Store, just like the existing native site globals.
+    module.add_type("$fs_tier0_template_site", T::Struct(vec![
+        tarnik_ast::StructField { name: Some("$base".into()), ty: T::I32, mutable: false },
+        tarnik_ast::StructField { name: Some("$site".into()), ty: T::I64, mutable: false },
+        tarnik_ast::StructField { name: Some("$value".into()), ty: T::Anyref, mutable: false },
+        tarnik_ast::StructField { name: Some("$next".into()), ty: T::ref_null("$fs_tier0_template_site"), mutable: false },
+    ]));
+    module.globals.insert("$fs_tier0_templates".into(), Global {
+        name: "$fs_tier0_templates".into(), ty: T::ref_null("$fs_tier0_template_site"), mutable: true,
+        init: vec![W::ref_null(T::ref_null("$fs_tier0_template_site"))],
+    });
+    crate::ecmascript::raw(module, "fs_tier0_template_get",
+        &[("$base", T::I32), ("$site", T::I64)], Some(T::Anyref),
+        &[("$entry", T::ref_null("$fs_tier0_template_site"))],
+        "global.get $fs_tier0_templates local.set $entry
+         block $missing loop $find
+           local.get $entry ref.is_null br_if $missing
+           local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $base local.get $base i32.eq
+           if
+             local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $site local.get $site i64.eq
+             if local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $value return end
+           end
+           local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $next local.set $entry br $find
+         end end ref.null any");
+    crate::ecmascript::raw(module, "fs_tier0_template_put",
+        &[("$base", T::I32), ("$site", T::I64), ("$value", T::Anyref)], None, &[],
+        "local.get $base local.get $site local.get $value global.get $fs_tier0_templates
+         struct.new $fs_tier0_template_site global.set $fs_tier0_templates");
+    // Named deletes of ordinary objects need no temporary key string or
+    // descriptor for compact maps. Exotic references keep the general helper.
+    crate::ecmascript::raw(module, "fs_tier0_delete_named",
+        &[("$target", T::Anyref), ("$key", T::I32), ("$length", T::I32)], Some(T::Anyref),
+        &[("$value", T::Anyref), ("$map", T::ref_null("$PropertyMap")), ("$slot", T::I32), ("$flags", T::I32), ("$property", T::ref_null("$Property"))],
+        "block $general
+           local.get $target ref.test (ref $Object) i32.eqz br_if $general
+           local.get $target ref.cast (ref $Object) struct.get $Object $value local.set $value
+           local.get $value ref.test (ref $ProxyRecord) br_if $general
+           local.get $value ref.test (ref $String) br_if $general
+           local.get $value ref.test (ref $StaticString) br_if $general
+           global.get $fs_property_delete_epoch i32.const 1 i32.add global.set $fs_property_delete_epoch
+           local.get $target call $get_propertymap local.tee $map ref.is_null
+           if i32.const 1 ref.i31 return end
+           local.get $map ref.as_non_null struct.get $PropertyMap $shape ref.is_null
+           if
+             local.get $map ref.as_non_null local.get $key call $propertymap_peek local.tee $property ref.is_null
+             if i32.const 1 ref.i31 return end
+             local.get $property ref.as_non_null struct.get $Property $flags local.set $flags
+           else
+             local.get $map ref.as_non_null local.get $key call $fs_compact_slot local.tee $slot i32.const 0 i32.lt_s
+             if i32.const 1 ref.i31 return end
+             local.get $map ref.as_non_null struct.get $PropertyMap $shape ref.as_non_null local.get $slot call $fs_shape_flags local.set $flags
+           end
+           local.get $flags global.get $PROPERTY_CONFIGURABLE i32.and i32.eqz
+           if i32.const 0 call $fs_delete_result return end
+           local.get $target local.get $key call $delete_property
+           i32.const 1 ref.i31 return
+         end
+         local.get $target local.get $key local.get $length call $new_static_string call $fs_delete_property_value");
     if !function_tables {
         // The unoptimized Function ABI retains funcrefs. Share one compact
         // holder per creation site instead of allocating a Function wrapper.
@@ -104,6 +165,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $count local.get $record i32.load offset=12 i32.lt_u
          end",
     );
+    // There is no OSR. A back-edge records heat for the next entry; compiling
+    // synchronously here cannot accelerate this invocation and can compile an
+    // entire one-shot bootstrap that is never entered again.
     crate::ecmascript::raw(
         module,
         "fs_tier0_backedge",
@@ -116,8 +180,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            if
              local.get $count i32.const 1 i32.add local.set $count
              local.get $record local.get $count i32.store offset=8
-             local.get $count local.get $threshold i32.eq
-             if local.get $identity call $fs_lazy_compile end
            end
          end",
     );
@@ -292,6 +354,27 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $entry i32.load offset=4 call $fs_predeclare_lexical
            local.get $i i32.const 1 i32.add local.set $i br $init
          end end local.get $scope");
+    crate::ecmascript::raw(module, "fs_tier0_parameter_body_scope",
+        &[("$parent", T::r#ref("$Scope")), ("$layout", T::I32)], Some(T::r#ref("$Scope")),
+        &[("$scope", T::r#ref("$Scope")), ("$i", T::I32), ("$entry", T::I32), ("$key", T::I32), ("$flags", T::I32)],
+        "local.get $parent call $new_scope local.set $scope
+         local.get $scope i32.const 0 local.get $layout ref.i31 i32.const 4 call $declare_variable
+         block $done loop $init
+           local.get $i local.get $layout i32.load i32.ge_u br_if $done
+           local.get $layout i32.const 4 i32.add local.get $i i32.const 3 i32.shl i32.add local.set $entry
+           local.get $entry i32.load i32.const 2147483647 i32.and local.set $key
+           local.get $entry i32.load offset=4 local.set $flags
+           local.get $flags i32.const 3 i32.and
+           if
+             local.get $scope local.get $key local.get $flags call $fs_predeclare_lexical
+           else
+             local.get $scope local.get $key
+             local.get $flags i32.const 256 i32.and
+             if (result anyref) local.get $parent local.get $key call $fs_get_binding_reference else ref.null any end
+             i32.const 4 call $declare_variable
+           end
+           local.get $i i32.const 1 i32.add local.set $i br $init
+         end end local.get $scope");
     crate::ecmascript::raw(module, "fs_tier0_leave_scope",
         &[("$scope", T::r#ref("$Scope"))], Some(T::r#ref("$Scope")),
         &[("$layout", T::I32), ("$i", T::I32)],
@@ -380,6 +463,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           if ref.null any local.set $acc
           else {} i32.const 0 ref.i31 table.set $fs_tier0_registers end
         end", get(5), rd(5), get(1), get(3), rd(5)));
+    handlers.push(format!("{} local.get $acc call $exp local.set $acc", get(1)));
+    handlers.push(format!("{} local.get $acc call $fs_delete_property_value local.set $acc", get(1)));
+    handlers.push("local.get $scope local.get $pc i32.load offset=1 call $fs_delete_identifier local.set $acc".into());
+    handlers.push("local.get $meta ref.test (ref $FunctionMetadata) if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end local.set $acc".into());
+    handlers.push("local.get $acc call $is_null_or_undefined if (result anyref) ref.null any else local.get $acc call $ToObject end call $fs_for_in_iterator_new local.set $acc".into());
+    handlers.push(format!("{} call $fs_for_in_iterator_next local.set $acc", get(1)));
+    handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 call $fs_tier0_parameter_body_scope local.tee $scope local.set $function_scope {save_scope}"));
+    handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $pc i32.load offset=7 call $fs_tier0_delete_named local.set $acc", get(5)));
     handlers.push("call $get_super local.set $acc".into());
     handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $this call $fs_get_named_property_with_receiver local.set $acc", get(5)));
     handlers.push(format!("{} local.get $acc local.get $this call $fs_get_property_with_receiver local.set $acc", get(1)));
@@ -409,7 +500,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $this local.set $acc", get(1));
     handlers.push(format!("{copy_args} {super_call}"));
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {super_call}", get(5)));
-    handlers.push("local.get $meta ref.is_null if ref.null any local.set $acc else local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.set $acc end".into());
     crate::ecmascript::raw(module, "fs_tier0_initialize_fields",
         &[("$this", T::Anyref), ("$meta", T::Anyref)], None,
         &[("$constructor", T::r#ref("$Function")), ("$code", T::I32)],
@@ -439,8 +529,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5, 5, 5, 1,
         7, 3, 1, 1, 5, 1, 3, 3, 3, 3, 3, 3, 8, 8, 3,
         5, 1, 5, 7, 5, 7, 5, 5, 7,
+        3, 3, 5, 1, 1, 3, 5, 11,
         1, 7, 3, 7, 5,
-        1, 1, 1, 1, 8, 8, 1, 5,
+        1, 1, 1, 1, 8, 8, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(

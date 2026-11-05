@@ -68,7 +68,9 @@ fn run() -> Result<()> {
     let command_module = Module::new(&engine, &command.wasm).map_err(error)?;
     let entry = embedding::link_script_unit(&mut store, &command, &command_module)?;
     let mut results = [Val::AnyRef(None)];
-    for _ in 0..2 {
+    let warmups: usize = std::env::var("TIER0_STEADY_WARMUPS").ok().map(|s| s.parse()).transpose()?.unwrap_or(2);
+    ensure!((2..=8).contains(&warmups), "warmups must be 2..=8");
+    for _ in 0..warmups {
         entry.call(&mut store, &[], &mut results).map_err(error)?;
     }
     let warm_compiles = store.data_mut().state.take_lazy_profiles().len();
@@ -99,7 +101,7 @@ fn run() -> Result<()> {
     ensure!(top == 0, "register window leaked");
     println!(
         "{}",
-        serde_json::json!({"seconds":elapsed, "repetitions":repetitions, "warm_compiles":warm_compiles,
+        serde_json::json!({"seconds":elapsed, "repetitions":repetitions, "warmups":warmups, "warm_compiles":warm_compiles,
         "warm_interpreter_entries":before, "steady_interpreter_entries":cold_entries, "steady_compiles":cold_compiles,
         "output":String::from_utf8(store.data().output.clone())?})
     );
