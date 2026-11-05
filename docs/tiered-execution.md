@@ -7,10 +7,13 @@ for Full CLI and **13.574 G / 1.620 s** for the Bowser quick-configuration probe
 All 15,451 base.js source functions start interpreted; one tiers up. Combined
 native bodies through load occupy **1,289,445 bytes**. Guarded class recipes save
 69,288 native bytes; Boa still parses/analyzes eagerly (3.457 G instructions).
-The lighter checkpoint passes 688 JS cases at infinity/2, identical 19,337 passing
-Test262 variants at shipping off/2, byte-identical default-off outputs and all
-six Zoo instruction comparisons (worst +4.4084%). The full threshold matrix and
-lazy Boa parsing remain open; the final section records the measurements.
+The full phase-1 matrix now preserves identical **91,595/91,698** passing
+Test262 variants at shipping off/0/infinity/2, including a fresh threshold-2
+repeat. Both compiler configurations pass 688 linked JS cases at infinity/2;
+all seven default-off Wasm artifacts remain byte-identical and the six Zoo
+instruction comparisons pass (worst **+4.4083%**). The unoptimized comparison
+retains 17 failures also reproduced with tiering off unoptimized. Lazy Boa
+parsing remains open; the final dated section records the matrix and gates.
 
 The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
@@ -4365,3 +4368,118 @@ explicitly unfinished for the next session.
 Post-gate Full CLI peak RSS ranges are **349.2–362.3 MiB candidate** and
 **349.3–365.2 MiB alternating baseline**. The overlapping mixed compile/load
 peaks do not establish an incremental resident-memory improvement.
+
+
+## Phase 1 full threshold-matrix validation (2026-11-05 UTC)
+
+This lane tests production source `df7abc8aa55b3384300956fdae6a6dcf0622b202`
+on `agent/tier0-matrix`. It changes only documentation and measurement data:
+there are **no compiler/runtime changes and no tiering-specific fixes**. Commits
+`278f5089` and `fda51b3b` preserve the initial shipping passing sets; the final
+receipt adds the unoptimized selection, fresh threshold-2 repeat and gates.
+Tiering remains opt-in.
+
+Every full run selects **47,792 core/Annex B files / 91,698 variants** from the
+pinned inventory. Shipping runs use `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` through
+`scripts/agent-test262.sh`. This is the expanded full selection, beyond the
+previous 9,964-file checkpoint. Off is the shipping baseline. “Before → after”
+records the unchanged result because no implementation fix was needed; shipping
+2 additionally has an independent final full repeat with **zero reused results**.
+
+| Threshold / compiler configuration | Passing before → after | Lost from shipping off, before → after | Gained over shipping off, before → after |
+| --- | ---: | ---: | ---: |
+| Off / shipping | 91,595 → 91,595 | 0 → 0 | 0 → 0 |
+| 0 / shipping | 91,595 → 91,595 | 0 → 0 | 0 → 0 |
+| Infinity / shipping | 91,595 → 91,595 | 0 → 0 | 0 → 0 |
+| 2 / shipping | 91,595 → 91,595 | 0 → 0 | 0 → 0 |
+| 2 / unoptimized | 91,578 → 91,578 | 17 → 17 | 0 → 0 |
+
+All shipping passing sets, including the fresh repeat, have SHA-256
+`eefe16eeeb7729a38c0542a79b5f6b1908a2d995e7d6eebda897fdacd3f7cced`.
+The shipping passing-set gate therefore has **zero losses and zero gains** at
+all thresholds. Their 103 shared non-passing variants comprise 87 runtime
+failures, four runtime crashes, eight unsupported compiler variants and four
+timeouts. Complete members, error messages and ranked signatures are archived;
+these failures also reproduce in a 57-file / 103-variant tiering-off selection.
+
+**Unoptimized differences, most variants first.** Comparing shipping off with
+unoptimized 2 changes both tier policy and compiler configuration. A separate
+unoptimized, tiering-off run of all 13 affected files / 26 variants reproduces
+all **17** additional failures with identical status, phase, error type, message
+and stdout (the nine other variants pass):
+
+- **13 variants:** borrowed Array methods operating on `arguments`, across
+  `every`, `filter`, `map`, `reduce`, `reduceRight` and `some`. Assertions include
+  a callback count or result length of two instead of three, an absent third
+  result, and false reduction results.
+- **Four variants:** string-content assertions, two each in legacy
+  `String.prototype.anchor` and JSON ASCII escaping. The recorded messages show
+  corrupted UTF-16 `name` contents, including `\u0006\u0000` in place of `me`.
+
+These remain native unoptimized compiler-configuration failures at this source;
+they are **not failures introduced by threshold 2**. No cause specific to tiering
+needed a fix, so no new `tests/js` fixture or implementation commit was added.
+The [reproduction instructions](benchmarks/tier0-matrix-2026-11-05/README.md),
+[additional-failure paths](benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt)
+and [native comparison proof](benchmarks/tier0-matrix-2026-11-05/unoptimized-off-delta-proof.json)
+retain exact reproductions and all matching outcomes.
+
+**Execution and provenance.** Shipping 2 resumes 46,900 authenticated variants
+from eight to 24 workers after the other modes finish. Unoptimized 2 resumes
+13,150 variants from eight to 16 workers. The wrapper's supported
+`--reuse-results` path verifies the frozen executable, runner, adapter, bootstrap,
+pin, harness, selected sources and checkpoint prefix. Compiler options and the
+90-second timeout are unchanged. Interrupted partial reports are not counted as
+separate full selections. The final shipping-2 run starts afresh on 16 workers,
+executes all 91,698 variants without result reuse and matches off again.
+
+Each full passing set is saved as a compressed, sorted JSON array of
+`[path, mode, engine]` triples under
+[the artifact directory](benchmarks/tier0-matrix-2026-11-05/README.md).
+Per-run metadata records report, results, selection and passing-set hashes.
+Shipping measurements are recorded with `scripts/test262-progress.py record`;
+unoptimized results are kept in the receipt rather than recorded as shipping
+measurements. Scratch, reports, frozen binaries and caches stay under this
+worktree's `target/tier0-matrix/` and `target/test262-agent/`, apart from the
+wrapper-managed shared infrastructure. Completed Rust incremental files were
+removed from this worktree to release roughly 3 GiB of shared disk space;
+measured artifacts are retained.
+
+**Linked JS corpus:** `scripts/agent-cargo.sh test --lib -- tier0_js_corpus
+--ignored --nocapture`, with the threshold set per run, passes both compiler
+configurations. Infinity passes **688/688** cases, with **4,806,648 interpreter
+entries / zero compilations**; threshold 2 passes **688/688**, with **6,743 entries /
+3,181 compilations**. Every script leaves an empty register window. These are
+linked-unit executions that exercise the interpreter, not ordinary whole-module
+regressions with an ineffective threshold environment variable.
+
+**Default-off bytes:** fresh compiles of the minimal program and all six Zoo
+programs match both the integration receipt and this lane's initial artifacts,
+**seven out of seven byte-identical**. The minimal program remains **969,127
+bytes**. No ordinary off-mode emitted-code or output-size change is introduced.
+
+**Tiering-on Zoo instruction gate:** the release-settings `tier0_steady` probe
+runs on reserved CPU 2 with three warmups, three samples and setup subtraction.
+Every timed sample has **zero interpreter entries and zero compilations**.
+
+| Workload | Threshold-2 instruction change versus eager |
+| --- | ---: |
+| RayTrace | -0.1481% |
+| Richards | **+4.4083%** |
+| Navier-Stokes | +0.0352% |
+| DeltaBlue | +2.4713% |
+| Splay | +1.0204% |
+| Crypto | +0.0300% |
+
+The worst change remains within the **5%** instruction budget. This lane adds no
+runtime allocations, copies, conversions, caches or roots. No RSS, guest-heap or
+compile-CPU improvement is claimed. Existing eager Boa parsing, native islands
+and tier-up compilation costs remain as described above.
+
+The [consolidated receipt](benchmarks/tier0-matrix-2026-11-05.json) contains the
+matrix, native failure groups, complete Zoo samples, corpus counters, byte hashes
+and reproduction commands. `scripts/agents.py check --path .` and whitespace
+checks pass. No protected runner, adapter, gate, agent script or aggregate
+campaign/progress file changes are made. This closes the deferred full shipping
+threshold matrix; it does not implement lazy Boa parsing or change the opt-in
+policy.

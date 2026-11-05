@@ -30,3 +30,30 @@ corresponding command. Unicode comment exhaustive-eval cases remain subject to
 the wrapper's 90-second timeout; batch size can affect the time spent before
 that limit. Use the full run's default 32-case batches to reproduce the matrix
 configuration exactly.
+
+The full threshold-2 unoptimized selection passes **91,578/91,698**: 17 fewer
+than shipping off, with no gains. All 17 also fail with tiering off unoptimized,
+with identical status, phase, error type, message and stdout. They comprise 13
+borrowed Array-method tests using `arguments`, and four string-content assertions
+(two variants each of legacy `anchor()` and JSON ASCII escaping). The exact
+variants and outcomes are in `2-unoptimized-nonpassing.json` and
+`unoptimized-off-delta-proof.json`; these are compiler-configuration differences.
+
+Reproduce the unoptimized matrix, or its additional failures in either mode:
+
+```sh
+env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh
+env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt
+env -u FERROSCRIPT_TIER_THRESHOLD -u FERROSCRIPT_AGENT_TEST_OPTIMIZED scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt
+```
+
+Reproduce all 103 shared shipping baseline failures (57 files):
+
+```sh
+env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt
+```
+
+The final shipping threshold-2 repeat executes all 91,698 variants with **zero
+result reuse** and again passes 91,595 with the same passing-set hash. Its
+`2-optimized-final-*` artifacts preserve that independent repeat. No source fixes
+were necessary; the 17 unoptimized configuration differences remain unchanged.

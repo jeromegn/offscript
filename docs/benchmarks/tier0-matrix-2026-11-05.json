@@ -1,0 +1,2292 @@
+{
+  "recorded_utc": "2026-11-05T17:21:49.015943+00:00",
+  "tested_source_revision": "df7abc8aa55b3384300956fdae6a6dcf0622b202",
+  "branch": "agent/tier0-matrix",
+  "implementation_changes": false,
+  "fixed_causes": [],
+  "selection": {
+    "files": 47792,
+    "variants": 91698,
+    "scopes": [
+      "core",
+      "annexB"
+    ],
+    "selection_sha256": "981e71acd534e8739087f96e8b827f2ca72cf1ffe72159008b4b38cb93c77db8"
+  },
+  "matrix": [
+    {
+      "threshold": "off",
+      "configuration": "shipping optimized",
+      "total_variants": 91698,
+      "before": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/off-optimized-metadata.json"
+      },
+      "after": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/off-optimized-metadata.json"
+      },
+      "after_is_independent_fresh_repeat": false
+    },
+    {
+      "threshold": "0",
+      "configuration": "shipping optimized",
+      "total_variants": 91698,
+      "before": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/0-optimized-metadata.json"
+      },
+      "after": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/0-optimized-metadata.json"
+      },
+      "after_is_independent_fresh_repeat": false
+    },
+    {
+      "threshold": "inf",
+      "configuration": "shipping optimized",
+      "total_variants": 91698,
+      "before": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/inf-optimized-metadata.json"
+      },
+      "after": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/inf-optimized-metadata.json"
+      },
+      "after_is_independent_fresh_repeat": false
+    },
+    {
+      "threshold": "2",
+      "configuration": "shipping optimized",
+      "total_variants": 91698,
+      "before": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/2-optimized-metadata.json"
+      },
+      "after": {
+        "passing": 91595,
+        "lost_from_off": 0,
+        "gained_over_off": 0,
+        "symmetric_difference": 0,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/2-optimized-final-metadata.json"
+      },
+      "after_is_independent_fresh_repeat": true
+    },
+    {
+      "threshold": "2",
+      "configuration": "unoptimized",
+      "total_variants": 91698,
+      "before": {
+        "passing": 91578,
+        "lost_from_off": 17,
+        "gained_over_off": 0,
+        "symmetric_difference": 17,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-metadata.json"
+      },
+      "after": {
+        "passing": 91578,
+        "lost_from_off": 17,
+        "gained_over_off": 0,
+        "symmetric_difference": 17,
+        "metadata": "docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-metadata.json"
+      },
+      "after_is_independent_fresh_repeat": false
+    }
+  ],
+  "shipping_passing_set_sha256": "eefe16eeeb7729a38c0542a79b5f6b1908a2d995e7d6eebda897fdacd3f7cced",
+  "shipping_passing_archive_sha256": "785ef17b4678c61b7fc80ad79c3524467e20bd756297aa62a325433f01d1af50",
+  "shipping_tiering_regressions": [],
+  "shipping_tiering_improvements": [],
+  "unoptimized_configuration_comparison": {
+    "lost_from_shipping_off": 17,
+    "gained_over_shipping_off": 0,
+    "losses_also_failing_with_tiering_off_unoptimized": 17,
+    "tiering_specific_losses": [],
+    "ranked_constructs": [
+      {
+        "construct": "Arguments length through borrowed Array methods",
+        "variants": 13,
+        "signatures": {
+          "runtime-failure: Test262Error: Expected SameValue(\u00ab\u00bb, \u00ab\u00bb) to be true": 3,
+          "runtime-failure: Test262Error: testResult !== true": 9,
+          "runtime-failure: Test262Error: thirdResult !== true": 1
+        },
+        "members": [
+          [
+            "built-ins/Array/prototype/every/15.4.4.16-7-c-i-27.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/filter/15.4.4.20-9-c-i-27.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/map/15.4.4.19-8-c-i-27.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduce/15.4.4.21-9-c-i-27.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-25.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-26.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-25.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-26.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/Array/prototype/some/15.4.4.17-7-c-i-27.js",
+            "sloppy",
+            "ferro"
+          ]
+        ]
+      },
+      {
+        "construct": "UTF-16 name-content corruption assertions in anchor and JSON.stringify",
+        "variants": 4,
+        "signatures": {
+          "runtime-failure: Test262Error: Expected SameValue(\u00ab\u00bb, \u00ab\u00bb) to be true": 2,
+          "runtime-failure: Test262Error: JSON.stringify(objectUsingControlCharacters) Expected SameValue(\u00ab\u00bb, \u00ab\"{\\\"na\\u0006\\u0000\\\\\\\"\\\\\\\\\\\\u0000\\\\u0001\\\\u0002\\\\u0003\\\\u0004\\\\u0005\\\\u0006\\\\u0007\\\\b": 2
+        },
+        "members": [
+          [
+            "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
+            "strict",
+            "ferro"
+          ],
+          [
+            "built-ins/JSON/stringify/value-string-escape-ascii.js",
+            "sloppy",
+            "ferro"
+          ],
+          [
+            "built-ins/JSON/stringify/value-string-escape-ascii.js",
+            "strict",
+            "ferro"
+          ]
+        ]
+      }
+    ],
+    "normalized_clusters": [
+      {
+        "signature": "runtime-failure: Test262Error: testResult !== true",
+        "status": "runtime-failure",
+        "variants": 9,
+        "files": 7,
+        "work_groups": {
+          "04-iteration": 9
+        },
+        "directories": {
+          "built-ins/Array/prototype": 7
+        },
+        "features": {},
+        "examples": [
+          "built-ins/Array/prototype/reduce/15.4.4.21-9-c-i-27.js",
+          "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-25.js",
+          "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-26.js",
+          "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
+          "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-25.js"
+        ],
+        "messages": [
+          "testResult !== true"
+        ],
+        "members": [
+          [
+            "built-ins/Array/prototype/reduce/15.4.4.21-9-c-i-27.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-25.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-26.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-25.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-26.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: Expected SameValue(\u00ab\u00bb, \u00ab\u00bb) to be true",
+        "status": "runtime-failure",
+        "variants": 5,
+        "files": 4,
+        "work_groups": {
+          "04-iteration": 3,
+          "12-annex-b": 2
+        },
+        "directories": {
+          "built-ins/Array/prototype": 3,
+          "annexB/built-ins/String": 1
+        },
+        "features": {},
+        "examples": [
+          "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
+          "built-ins/Array/prototype/every/15.4.4.16-7-c-i-27.js",
+          "built-ins/Array/prototype/filter/15.4.4.20-9-c-i-27.js",
+          "built-ins/Array/prototype/map/15.4.4.19-8-c-i-27.js"
+        ],
+        "messages": [
+          "Expected SameValue(\u00ab\"<a na\\u0006\\u0000=\\\"b\\\">_</a>\"\u00bb, \u00ab\"<a name=\\\"b\\\">_</a>\"\u00bb) to be true",
+          "called Expected SameValue(\u00ab2\u00bb, \u00ab3\u00bb) to be true",
+          "newArr.length Expected SameValue(\u00ab2\u00bb, \u00ab3\u00bb) to be true"
+        ],
+        "members": [
+          [
+            "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
+            "sloppy"
+          ],
+          [
+            "annexB/built-ins/String/prototype/anchor/B.2.3.2.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/every/15.4.4.16-7-c-i-27.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/filter/15.4.4.20-9-c-i-27.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/map/15.4.4.19-8-c-i-27.js",
+            "sloppy"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: JSON.stringify(objectUsingControlCharacters) Expected SameValue(\u00ab\u00bb, \u00ab\"{\\\"na\\u0006\\u0000\\\\\\\"\\\\\\\\\\\\u0000\\\\u0001\\\\u0002\\\\u0003\\\\u0004\\\\u0005\\\\u0006\\\\u0007\\\\b",
+        "status": "runtime-failure",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "03-scalars": 2
+        },
+        "directories": {
+          "built-ins/JSON/stringify": 1
+        },
+        "features": {},
+        "examples": [
+          "built-ins/JSON/stringify/value-string-escape-ascii.js"
+        ],
+        "messages": [
+          "JSON.stringify(objectUsingControlCharacters) Expected SameValue(\u00ab\"{\\\"name\\\\\\\"\\\\\\\\\\\\u0000\\\\u0001\\\\u0002\\\\u0003\\\\u0004\\\\u0005\\\\u0006\\\\u0007\\\\b\\\\t\\\\n\\\\u000b\\\\f\\\\r\\\\u000e\\\\u000f\\\\u0010\\\\u0011\\\\u0012\\\\u0013\\\\u0014\\\\u0015\\\\u0016\\\\u0017\\\\u0018\\\\u0019\\\\u001a\\\\u001b\\\\u001c\\\\u001d\\\\u001e\\\\u001f\\\\u001f\\\\u001e\\\\u001d\\\\u001c\\\\u001b\\\\u001a\\\\u0019\\\\u0018\\\\u0017\\\\u0016\\\\u0015\\\\u0014\\\\u0013\\\\u0012\\\\u0011\\\\u0010\\\\u000f\\\\u000e\\\\r\\\\f\\\\u000b\\\\n\\\\t\\\\b\\\\u0007\\\\u0006\\\\u0005\\\\u0004\\\\u0003\\\\u0002\\\\u0001\\\\u0000\\\\\\\\\\\\\\\"\\\":\\\"\\\\u001f\\\\u001e\\\\u001d\\\\u001c\\\\u001b\\\\u001a\\\\u0019\\\\u0018\\\\u0017\\\\u0016\\\\u0015\\\\u0014\\\\u0013\\\\u0012\\\\u0011\\\\u0010\\\\u000f\\\\u000e\\\\r\\\\f\\\\u000b\\\\n\\\\t\\\\b\\\\u0007\\\\u0006\\\\u0005\\\\u0004\\\\u0003\\\\u0002\\\\u0001\\\\u0000\\\\\\\\\\\\\\\"\\\\\\\"\\\\\\\\\\\\u0000\\\\u0001\\\\u0002\\\\u0003\\\\u0004\\\\u0005\\\\u0006\\\\u0007\\\\b\\\\t\\\\n\\\\u000b\\\\f\\\\r\\\\u000e\\\\u000f\\\\u0010\\\\u0011\\\\u0012\\\\u0013\\\\u0014\\\\u0015\\\\u0016\\\\u0017\\\\u0018\\\\u0019\\\\u001a\\\\u001b\\\\u001c\\\\u001d\\\\u001e\\\\u001fvalue\\\"}\"\u00bb, \u00ab\"{\\\"na\\u0006\\u0000\\\\\\\"\\\\\\\\\\\\u0000\\\\u0001\\\\u0002\\\\u0003\\\\u0004\\\\u0005\\\\u0006\\\\u0007\\\\b"
+        ],
+        "members": [
+          [
+            "built-ins/JSON/stringify/value-string-escape-ascii.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/JSON/stringify/value-string-escape-ascii.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: thirdResult !== true",
+        "status": "runtime-failure",
+        "variants": 1,
+        "files": 1,
+        "work_groups": {
+          "04-iteration": 1
+        },
+        "directories": {
+          "built-ins/Array/prototype": 1
+        },
+        "features": {},
+        "examples": [
+          "built-ins/Array/prototype/some/15.4.4.17-7-c-i-27.js"
+        ],
+        "messages": [
+          "thirdResult !== true"
+        ],
+        "members": [
+          [
+            "built-ins/Array/prototype/some/15.4.4.17-7-c-i-27.js",
+            "sloppy"
+          ]
+        ]
+      }
+    ],
+    "proof_file": "docs/benchmarks/tier0-matrix-2026-11-05/unoptimized-off-delta-proof.json",
+    "improvements": [],
+    "interpretation": "Shipping off versus unoptimized 2 changes two variables. Every loss is independently reproduced with tiering off and optimization passes disabled, with identical status, phase, error type, message and stdout. These are compiler-configuration differences, not threshold-dependent regressions."
+  },
+  "baseline_nonpassing": {
+    "variants": 103,
+    "statuses": {
+      "runtime-failure": 87,
+      "runtime-crash": 4,
+      "unsupported-compiler": 8,
+      "timeout": 4
+    },
+    "ranked_clusters": [
+      {
+        "signature": "runtime-failure: TypeError: Dynamic compilation of this source is not supported",
+        "status": "runtime-failure",
+        "variants": 31,
+        "files": 19,
+        "work_groups": {
+          "02-language": 24,
+          "06-async": 6,
+          "04-iteration": 1
+        },
+        "directories": {
+          "language/statements/class": 12,
+          "language/statements/await-using": 6,
+          "language/statements/for-of": 1
+        },
+        "features": {
+          "class": 12,
+          "explicit-resource-management": 7,
+          "class-methods-private": 6,
+          "top-level-await": 4,
+          "class-fields-public": 4,
+          "class-static-methods-private": 3,
+          "class-fields-private": 2,
+          "class-static-fields-private": 1
+        },
+        "examples": [
+          "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js",
+          "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-module.js",
+          "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module.js",
+          "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-module.js",
+          "language/statements/await-using/syntax/await-using-allowed-at-top-level-of-module.js"
+        ],
+        "messages": [
+          "Dynamic compilation of this source is not supported"
+        ],
+        "members": [
+          [
+            "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module.js",
+            "module"
+          ],
+          [
+            "language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-module.js",
+            "module"
+          ],
+          [
+            "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module.js",
+            "module"
+          ],
+          [
+            "language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-module.js",
+            "module"
+          ],
+          [
+            "language/statements/await-using/syntax/await-using-allowed-at-top-level-of-module.js",
+            "module"
+          ],
+          [
+            "language/statements/await-using/syntax/await-using.js",
+            "module"
+          ],
+          [
+            "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-field-visible-to-direct-eval-on-initializer.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-field-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-field-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-getter-visible-to-direct-eval-on-initializer.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-getter-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-method-visible-to-direct-eval-on-initializer.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-method-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-method-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-setter-visible-to-direct-eval-on-initializer.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-setter-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-static-field-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-static-getter-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-static-method-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/private-static-setter-visible-to-direct-eval.js",
+            "strict"
+          ],
+          [
+            "language/statements/for-of/head-await-using-fresh-binding-per-iteration.js",
+            "module"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: Expected SameValue(\u00ab\u00bb, \u00ab\u00bb) to be true",
+        "status": "runtime-failure",
+        "variants": 22,
+        "files": 11,
+        "work_groups": {
+          "04-iteration": 12,
+          "01-environment": 4,
+          "08-dynamic": 4,
+          "02-language": 2
+        },
+        "directories": {
+          "built-ins/Array/prototype": 4,
+          "language/eval-code/direct": 2,
+          "language/statements/try": 1,
+          "built-ins/Object/defineProperties": 1,
+          "built-ins/Object/defineProperty": 1,
+          "built-ins/Array/length": 1,
+          "built-ins/Array/S15.4.5.2_A1_T1.js": 1
+        },
+        "features": {
+          "arrow-function": 2,
+          "new.target": 1,
+          "super": 1
+        },
+        "examples": [
+          "built-ins/Array/S15.4.5.2_A1_T1.js",
+          "built-ins/Array/length/S15.4.5.2_A3_T4.js",
+          "built-ins/Array/prototype/indexOf/15.4.4.14-9-9.js",
+          "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-12.js",
+          "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-16.js"
+        ],
+        "messages": [
+          "The value of x.length is expected to be 2147483649 Expected SameValue(\u00ab2\u00bb, \u00ab2147483649\u00bb) to be true",
+          "The value of x[4294967294] is expected to equal undefined Expected SameValue(\u00ab4294967294\u00bb, \u00abundefined\u00bb) to be true",
+          "a.indexOf(2,4294967290 ) Expected SameValue(\u00ab-1\u00bb, \u00ab4294967294\u00bb) to be true"
+        ],
+        "members": [
+          [
+            "built-ins/Array/S15.4.5.2_A1_T1.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/S15.4.5.2_A1_T1.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/length/S15.4.5.2_A3_T4.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/length/S15.4.5.2_A3_T4.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/indexOf/15.4.4.14-9-9.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/indexOf/15.4.4.14-9-9.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-12.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-12.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-16.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/lastIndexOf/15.4.4.15-5-16.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/lastIndexOf/15.4.4.15-8-9.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/lastIndexOf/15.4.4.15-8-9.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperties/15.2.3.7-6-a-179.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperties/15.2.3.7-6-a-179.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-183.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-183.js",
+            "strict"
+          ],
+          [
+            "language/eval-code/direct/new.target-arrow.js",
+            "sloppy"
+          ],
+          [
+            "language/eval-code/direct/new.target-arrow.js",
+            "strict"
+          ],
+          [
+            "language/eval-code/direct/super-call-arrow.js",
+            "sloppy"
+          ],
+          [
+            "language/eval-code/direct/super-call-arrow.js",
+            "strict"
+          ],
+          [
+            "language/statements/try/completion-values.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/try/completion-values.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: RangeError: Invalid array length",
+        "status": "runtime-failure",
+        "variants": 14,
+        "files": 7,
+        "work_groups": {
+          "01-environment": 8,
+          "04-iteration": 6
+        },
+        "directories": {
+          "built-ins/Object/defineProperty": 2,
+          "built-ins/Object/defineProperties": 2,
+          "built-ins/Array/S15.4.5.2_A3_T3.js": 1,
+          "built-ins/Array/prototype": 1,
+          "built-ins/Array/length": 1
+        },
+        "features": {},
+        "examples": [
+          "built-ins/Array/S15.4.5.2_A3_T3.js",
+          "built-ins/Array/length/15.4.5.1-3.d-3.js",
+          "built-ins/Array/prototype/push/S15.4.4.7_A3.js",
+          "built-ins/Object/defineProperties/15.2.3.7-6-a-150.js",
+          "built-ins/Object/defineProperties/15.2.3.7-6-a-151.js"
+        ],
+        "messages": [
+          "Invalid array length"
+        ],
+        "members": [
+          [
+            "built-ins/Array/S15.4.5.2_A3_T3.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/S15.4.5.2_A3_T3.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/length/15.4.5.1-3.d-3.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/length/15.4.5.1-3.d-3.js",
+            "strict"
+          ],
+          [
+            "built-ins/Array/prototype/push/S15.4.4.7_A3.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/prototype/push/S15.4.4.7_A3.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperties/15.2.3.7-6-a-150.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperties/15.2.3.7-6-a-150.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperties/15.2.3.7-6-a-151.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperties/15.2.3.7-6-a-151.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-154.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-154.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-155.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-155.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: Expected TypeError, got RangeError: Invalid array length",
+        "status": "runtime-failure",
+        "variants": 8,
+        "files": 4,
+        "work_groups": {
+          "04-iteration": 6,
+          "01-environment": 2
+        },
+        "directories": {
+          "built-ins/Iterator/zip": 3,
+          "built-ins/Object/defineProperty": 1
+        },
+        "features": {
+          "joint-iteration": 3
+        },
+        "examples": [
+          "built-ins/Iterator/zip/basic-longest.js",
+          "built-ins/Iterator/zip/basic-shortest.js",
+          "built-ins/Iterator/zip/basic-strict.js",
+          "built-ins/Object/defineProperty/15.2.3.6-4-116.js"
+        ],
+        "messages": [
+          "Expected TypeError, got RangeError: Invalid array length"
+        ],
+        "members": [
+          [
+            "built-ins/Iterator/zip/basic-longest.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Iterator/zip/basic-longest.js",
+            "strict"
+          ],
+          [
+            "built-ins/Iterator/zip/basic-shortest.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Iterator/zip/basic-shortest.js",
+            "strict"
+          ],
+          [
+            "built-ins/Iterator/zip/basic-strict.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Iterator/zip/basic-strict.js",
+            "strict"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-116.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Object/defineProperty/15.2.3.6-4-116.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: RangeError: Maximum call stack size exceeded",
+        "status": "runtime-failure",
+        "variants": 4,
+        "files": 4,
+        "work_groups": {
+          "02-language": 4
+        },
+        "directories": {
+          "language/expressions/call": 4
+        },
+        "features": {
+          "tail-call-optimization": 4
+        },
+        "examples": [
+          "language/expressions/call/tco-non-eval-function-dynamic.js",
+          "language/expressions/call/tco-non-eval-function.js",
+          "language/expressions/call/tco-non-eval-global.js",
+          "language/expressions/call/tco-non-eval-with.js"
+        ],
+        "messages": [
+          "Maximum call stack size exceeded"
+        ],
+        "members": [
+          [
+            "language/expressions/call/tco-non-eval-function-dynamic.js",
+            "sloppy"
+          ],
+          [
+            "language/expressions/call/tco-non-eval-function.js",
+            "sloppy"
+          ],
+          [
+            "language/expressions/call/tco-non-eval-global.js",
+            "sloppy"
+          ],
+          [
+            "language/expressions/call/tco-non-eval-with.js",
+            "sloppy"
+          ]
+        ]
+      },
+      {
+        "signature": "timeout",
+        "status": "timeout",
+        "variants": 4,
+        "files": 2,
+        "work_groups": {
+          "02-language": 4
+        },
+        "directories": {
+          "language/comments/S7.4_A6.js": 1,
+          "language/comments/S7.4_A5.js": 1
+        },
+        "features": {},
+        "examples": [
+          "language/comments/S7.4_A5.js",
+          "language/comments/S7.4_A6.js"
+        ],
+        "messages": [],
+        "members": [
+          [
+            "language/comments/S7.4_A5.js",
+            "sloppy"
+          ],
+          [
+            "language/comments/S7.4_A5.js",
+            "strict"
+          ],
+          [
+            "language/comments/S7.4_A6.js",
+            "sloppy"
+          ],
+          [
+            "language/comments/S7.4_A6.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "unsupported-compiler: JAWSM lowering: explicit resource declarations in this scope are not supported by lowering",
+        "status": "unsupported-compiler",
+        "variants": 4,
+        "files": 2,
+        "work_groups": {
+          "06-async": 4
+        },
+        "directories": {
+          "language/statements/await-using": 2
+        },
+        "features": {
+          "explicit-resource-management": 2
+        },
+        "examples": [
+          "language/statements/await-using/initializer-Symbol.asyncDispose-called-at-end-of-asyncgeneratorbody.js",
+          "language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-asyncgeneratorbody.js"
+        ],
+        "messages": [],
+        "members": [
+          [
+            "language/statements/await-using/initializer-Symbol.asyncDispose-called-at-end-of-asyncgeneratorbody.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/await-using/initializer-Symbol.asyncDispose-called-at-end-of-asyncgeneratorbody.js",
+            "strict"
+          ],
+          [
+            "language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-asyncgeneratorbody.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/await-using/initializer-Symbol.dispose-called-at-end-of-asyncgeneratorbody.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "unsupported-compiler: unsupported JavaScript lowering: super constructor calls outside supported derived constructors",
+        "status": "unsupported-compiler",
+        "variants": 4,
+        "files": 2,
+        "work_groups": {
+          "02-language": 4
+        },
+        "directories": {
+          "language/statements/class": 1,
+          "language/expressions/class": 1
+        },
+        "features": {
+          "class": 1,
+          "class-fields-private": 1,
+          "class-fields-public": 1
+        },
+        "examples": [
+          "language/expressions/class/elements/fields-run-once-on-double-super.js",
+          "language/statements/class/elements/privatefieldset-evaluation-order-1.js"
+        ],
+        "messages": [],
+        "members": [
+          [
+            "language/expressions/class/elements/fields-run-once-on-double-super.js",
+            "sloppy"
+          ],
+          [
+            "language/expressions/class/elements/fields-run-once-on-double-super.js",
+            "strict"
+          ],
+          [
+            "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
+            "sloppy"
+          ],
+          [
+            "language/statements/class/elements/privatefieldset-evaluation-order-1.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-crash: trap in Array_constructor",
+        "status": "runtime-crash",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "04-iteration": 2
+        },
+        "directories": {
+          "built-ins/Array/length": 1
+        },
+        "features": {},
+        "examples": [
+          "built-ins/Array/length/S15.4.2.2_A2.1_T1.js"
+        ],
+        "messages": [],
+        "members": [
+          [
+            "built-ins/Array/length/S15.4.2.2_A2.1_T1.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/length/S15.4.2.2_A2.1_T1.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-crash: trap in fs_numbers_set_length",
+        "status": "runtime-crash",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "04-iteration": 2
+        },
+        "directories": {
+          "built-ins/Array/S15.4_A1.1_T10.js": 1
+        },
+        "features": {},
+        "examples": [
+          "built-ins/Array/S15.4_A1.1_T10.js"
+        ],
+        "messages": [],
+        "members": [
+          [
+            "built-ins/Array/S15.4_A1.1_T10.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Array/S15.4_A1.1_T10.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: Expected SameValue(\u00ab\u00bb, \u00ab\u00bb) to be false",
+        "status": "runtime-failure",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "02-language": 2
+        },
+        "directories": {
+          "language/expressions/tagged-template": 1
+        },
+        "features": {},
+        "examples": [
+          "language/expressions/tagged-template/cache-eval-inner-function.js"
+        ],
+        "messages": [
+          "Expected SameValue(\u00ab,,\u00bb, \u00ab,,\u00bb) to be false"
+        ],
+        "members": [
+          [
+            "language/expressions/tagged-template/cache-eval-inner-function.js",
+            "sloppy"
+          ],
+          [
+            "language/expressions/tagged-template/cache-eval-inner-function.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: Expected a ReferenceError but got a different",
+        "status": "runtime-failure",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "02-language": 2
+        },
+        "directories": {
+          "built-ins/Function/internals": 1
+        },
+        "features": {
+          "cross-realm": 1,
+          "class": 1
+        },
+        "examples": [
+          "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js"
+        ],
+        "messages": [
+          "Expected a ReferenceError but got a different error constructor with the same name"
+        ],
+        "members": [
+          [
+            "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: Expected a TypeError but got a different",
+        "status": "runtime-failure",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "02-language": 2
+        },
+        "directories": {
+          "built-ins/Function/internals": 1
+        },
+        "features": {
+          "cross-realm": 1,
+          "class": 1
+        },
+        "examples": [
+          "built-ins/Function/internals/Construct/derived-return-val-realm.js"
+        ],
+        "messages": [
+          "Expected a TypeError but got a different error constructor with the same name"
+        ],
+        "members": [
+          [
+            "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+            "sloppy"
+          ],
+          [
+            "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+            "strict"
+          ]
+        ]
+      },
+      {
+        "signature": "runtime-failure: Test262Error: name descriptor value should be ; name value should be",
+        "status": "runtime-failure",
+        "variants": 2,
+        "files": 1,
+        "work_groups": {
+          "02-language": 2
+        },
+        "directories": {
+          "language/expressions/assignment": 1
+        },
+        "features": {},
+        "examples": [
+          "language/expressions/assignment/fn-name-lhs-cover.js"
+        ],
+        "messages": [
+          "name descriptor value should be ; name value should be "
+        ],
+        "members": [
+          [
+            "language/expressions/assignment/fn-name-lhs-cover.js",
+            "sloppy"
+          ],
+          [
+            "language/expressions/assignment/fn-name-lhs-cover.js",
+            "strict"
+          ]
+        ]
+      }
+    ],
+    "members_file": "docs/benchmarks/tier0-matrix-2026-11-05/off-optimized-nonpassing.json",
+    "paths_file": "docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt"
+  },
+  "corpus": {
+    "inf": {
+      "threshold": 4294967295,
+      "cases": 688,
+      "interpreter_entries": 4806648,
+      "compilations": 0,
+      "failures": 0
+    },
+    "2": {
+      "threshold": 2,
+      "cases": 688,
+      "interpreter_entries": 6743,
+      "compilations": 3181,
+      "failures": 0
+    }
+  },
+  "default_off_identity": {
+    "before": {
+      "minimal": {
+        "sha256": "a4cb0fc6e70a3604bfb4fa19e1a8b4ae7c28c85d533ff51dd51a0e6516b51422",
+        "bytes": 969127,
+        "matches_integration": true
+      },
+      "raytrace": {
+        "sha256": "fe9a9d7c95fe4af48bfdb2c346828921420cf721b72e4b7725d11e669468c52c",
+        "bytes": 1512723,
+        "matches_integration": true
+      },
+      "richards": {
+        "sha256": "34a02b007cd377263bead4e4c4b27f5477cfc5b211f27f203d2ff42d5923ec0b",
+        "bytes": 1484110,
+        "matches_integration": true
+      },
+      "navier-stokes": {
+        "sha256": "a0f7ca0c612339644ef7add2b7e08c1e0774a8c7cd26c8a1c3d7902547eba741",
+        "bytes": 1488923,
+        "matches_integration": true
+      },
+      "deltablue": {
+        "sha256": "0d152165c5ef7d51e0f8b11275bd7377c241b2aa0b520ab19706a18c22fe820f",
+        "bytes": 1502135,
+        "matches_integration": true
+      },
+      "splay": {
+        "sha256": "fe4083fd906bdde00aa7380726e610ebf6e2023c68dae102a12854d24132894c",
+        "bytes": 1008193,
+        "matches_integration": true
+      },
+      "crypto": {
+        "sha256": "e9cf1409561505e3de46925d3296da2e30795e942fd529ee0b453c1d7472c243",
+        "bytes": 1596205,
+        "matches_integration": true
+      }
+    },
+    "after": {
+      "minimal": {
+        "sha256": "a4cb0fc6e70a3604bfb4fa19e1a8b4ae7c28c85d533ff51dd51a0e6516b51422",
+        "bytes": 969127,
+        "matches_integration": true
+      },
+      "raytrace": {
+        "sha256": "fe9a9d7c95fe4af48bfdb2c346828921420cf721b72e4b7725d11e669468c52c",
+        "bytes": 1512723,
+        "matches_integration": true
+      },
+      "richards": {
+        "sha256": "34a02b007cd377263bead4e4c4b27f5477cfc5b211f27f203d2ff42d5923ec0b",
+        "bytes": 1484110,
+        "matches_integration": true
+      },
+      "navier-stokes": {
+        "sha256": "a0f7ca0c612339644ef7add2b7e08c1e0774a8c7cd26c8a1c3d7902547eba741",
+        "bytes": 1488923,
+        "matches_integration": true
+      },
+      "deltablue": {
+        "sha256": "0d152165c5ef7d51e0f8b11275bd7377c241b2aa0b520ab19706a18c22fe820f",
+        "bytes": 1502135,
+        "matches_integration": true
+      },
+      "splay": {
+        "sha256": "fe4083fd906bdde00aa7380726e610ebf6e2023c68dae102a12854d24132894c",
+        "bytes": 1008193,
+        "matches_integration": true
+      },
+      "crypto": {
+        "sha256": "e9cf1409561505e3de46925d3296da2e30795e942fd529ee0b453c1d7472c243",
+        "bytes": 1596205,
+        "matches_integration": true
+      }
+    },
+    "matches_integration_receipt": "docs/benchmarks/tier0-load-costs-code-roots-2026-11-05.json"
+  },
+  "zoo_instruction_gate": {
+    "budget_percent": 5,
+    "worst_percent": 4.408296313339011,
+    "protocol": "Release-settings tier0_steady probe, CPU 2, three warmups and three samples, fixed Zoo drivers with setup subtraction. Zero timed interpreter entries and compilations.",
+    "measurements": {
+      "cpu": "2",
+      "rows": {
+        "raytrace": {
+          "eager": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.121145684,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1528055381
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.133466312,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1528054905
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.120206031,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1528048659
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.274e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6020
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 3.276e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6378
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 4.578e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6378
+                }
+              ]
+            },
+            "run_instructions": 1528054905,
+            "setup_instructions": 6378,
+            "instructions": 1528048527,
+            "seconds": 0.12114240800000001
+          },
+          "2": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.137761925,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 48,
+                  "warm_interpreter_entries": 52,
+                  "warmups": 3,
+                  "instructions": 1525792458
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.123573143,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 48,
+                  "warm_interpreter_entries": 52,
+                  "warmups": 3,
+                  "instructions": 1525791502
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.144636582,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 48,
+                  "warm_interpreter_entries": 52,
+                  "warmups": 3,
+                  "instructions": 1525792100
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.224e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 7,
+                  "warm_interpreter_entries": 11,
+                  "warmups": 3,
+                  "instructions": 6415
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.976e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 7,
+                  "warm_interpreter_entries": 11,
+                  "warmups": 3,
+                  "instructions": 6415
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 1.092e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 7,
+                  "warm_interpreter_entries": 11,
+                  "warmups": 3,
+                  "instructions": 6415
+                }
+              ]
+            },
+            "run_instructions": 1525792100,
+            "setup_instructions": 6415,
+            "instructions": 1525785685,
+            "seconds": 0.137759701
+          },
+          "change_percent": -0.14808705090293417,
+          "wall_speed_change_percent": -12.062521099693734
+        },
+        "richards": {
+          "eager": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.08545752,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1249050780
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.086465721,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1249051322
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.086467405,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1249051340
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.334e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6378
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 4.619e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6020
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 6.432e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6020
+                }
+              ]
+            },
+            "run_instructions": 1249051322,
+            "setup_instructions": 6020,
+            "instructions": 1249045302,
+            "seconds": 0.086461102
+          },
+          "2": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.080423337,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 36,
+                  "warm_interpreter_entries": 40,
+                  "warmups": 3,
+                  "instructions": 1304113762
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.093568573,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 36,
+                  "warm_interpreter_entries": 40,
+                  "warmups": 3,
+                  "instructions": 1304112980
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.104946221,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 36,
+                  "warm_interpreter_entries": 40,
+                  "warmups": 3,
+                  "instructions": 1304113335
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.124e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 4,
+                  "warm_interpreter_entries": 8,
+                  "warmups": 3,
+                  "instructions": 6415
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.525e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 4,
+                  "warm_interpreter_entries": 8,
+                  "warmups": 3,
+                  "instructions": 6415
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 7.484e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 4,
+                  "warm_interpreter_entries": 8,
+                  "warmups": 3,
+                  "instructions": 6415
+                }
+              ]
+            },
+            "run_instructions": 1304113335,
+            "setup_instructions": 6415,
+            "instructions": 1304106920,
+            "seconds": 0.093566048
+          },
+          "change_percent": 4.408296313339011,
+          "wall_speed_change_percent": -7.593508705208962
+        },
+        "navier-stokes": {
+          "eager": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.14002063,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 2165594534
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.140393095,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 2165594027
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.138953269,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 2165594388
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.003613302,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 53002221
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.003373995,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 53002377
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.003319493,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 53002565
+                }
+              ]
+            },
+            "run_instructions": 2165594388,
+            "setup_instructions": 53002377,
+            "instructions": 2112592011,
+            "seconds": 0.13664663500000002
+          },
+          "2": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.118287802,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 26,
+                  "warm_interpreter_entries": 33,
+                  "warmups": 3,
+                  "instructions": 2167027333
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.108633681,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 26,
+                  "warm_interpreter_entries": 33,
+                  "warmups": 3,
+                  "instructions": 2167027082
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.10616805,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 26,
+                  "warm_interpreter_entries": 33,
+                  "warmups": 3,
+                  "instructions": 2167027087
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.002050475,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 7,
+                  "warm_interpreter_entries": 14,
+                  "warmups": 3,
+                  "instructions": 53691875
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.003454375,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 7,
+                  "warm_interpreter_entries": 14,
+                  "warmups": 3,
+                  "instructions": 53691234
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.002076825,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 7,
+                  "warm_interpreter_entries": 14,
+                  "warmups": 3,
+                  "instructions": 53691422
+                }
+              ]
+            },
+            "run_instructions": 2167027087,
+            "setup_instructions": 53691422,
+            "instructions": 2113335665,
+            "seconds": 0.10655685599999999
+          },
+          "change_percent": 0.035201023014752586,
+          "wall_speed_change_percent": 28.23823837294901
+        },
+        "deltablue": {
+          "eager": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.069067031,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1442944301
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.071821961,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1442944307
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.06980639,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1442944308
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.264e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6378
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 1.633e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6378
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 8.495e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 6378
+                }
+              ]
+            },
+            "run_instructions": 1442944307,
+            "setup_instructions": 6378,
+            "instructions": 1442937929,
+            "seconds": 0.069804126
+          },
+          "2": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.079865557,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 74,
+                  "warm_interpreter_entries": 79,
+                  "warmups": 3,
+                  "instructions": 1478604009
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.104402486,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 74,
+                  "warm_interpreter_entries": 79,
+                  "warmups": 3,
+                  "instructions": 1478603916
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.082420835,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 74,
+                  "warm_interpreter_entries": 79,
+                  "warmups": 3,
+                  "instructions": 1478603523
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 3.717e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 6,
+                  "warm_interpreter_entries": 11,
+                  "warmups": 3,
+                  "instructions": 6415
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 4.378e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 6,
+                  "warm_interpreter_entries": 11,
+                  "warmups": 3,
+                  "instructions": 6415
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 3.997e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 6,
+                  "warm_interpreter_entries": 11,
+                  "warmups": 3,
+                  "instructions": 6415
+                }
+              ]
+            },
+            "run_instructions": 1478603916,
+            "setup_instructions": 6415,
+            "instructions": 1478597501,
+            "seconds": 0.08241683799999999
+          },
+          "change_percent": 2.471317115124494,
+          "wall_speed_change_percent": -15.303562119187342
+        },
+        "splay": {
+          "eager": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.276576778,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 3717364730
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.318254457,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 3717364756
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.385182326,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 3717364886
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.232858021,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1704437803
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.155445129,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1704437523
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.157566978,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1704437351
+                }
+              ]
+            },
+            "run_instructions": 3717364756,
+            "setup_instructions": 1704437523,
+            "instructions": 2012927233,
+            "seconds": 0.160687479
+          },
+          "2": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.397808184,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 22,
+                  "warm_interpreter_entries": 26,
+                  "warmups": 3,
+                  "instructions": 3756102441
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.378221611,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 22,
+                  "warm_interpreter_entries": 26,
+                  "warmups": 3,
+                  "instructions": 3756104793
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.352104944,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 22,
+                  "warm_interpreter_entries": 26,
+                  "warmups": 3,
+                  "instructions": 3756103686
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.11085186,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 18,
+                  "warm_interpreter_entries": 22,
+                  "warmups": 3,
+                  "instructions": 1722636726
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.105949123,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 18,
+                  "warm_interpreter_entries": 22,
+                  "warmups": 3,
+                  "instructions": 1722636963
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.131748608,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 18,
+                  "warm_interpreter_entries": 22,
+                  "warmups": 3,
+                  "instructions": 1722636761
+                }
+              ]
+            },
+            "run_instructions": 3756103686,
+            "setup_instructions": 1722636761,
+            "instructions": 2033466925,
+            "seconds": 0.26736975100000004
+          },
+          "change_percent": 1.020389195559157,
+          "wall_speed_change_percent": -39.900651289457215
+        },
+        "crypto": {
+          "eager": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.063275085,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1210692662
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.069377079,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1210641556
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.091475419,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 1210726644
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 7.604e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 7162
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.735e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 7162
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.645e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 0,
+                  "warm_interpreter_entries": 0,
+                  "warmups": 3,
+                  "instructions": 7162
+                }
+              ]
+            },
+            "run_instructions": 1210692662,
+            "setup_instructions": 7162,
+            "instructions": 1210685500,
+            "seconds": 0.06937434399999999
+          },
+          "2": {
+            "samples": {
+              "run": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.091314459,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 63,
+                  "warm_interpreter_entries": 70,
+                  "warmups": 3,
+                  "instructions": 1211099637
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.072465621,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 63,
+                  "warm_interpreter_entries": 70,
+                  "warmups": 3,
+                  "instructions": 1211055802
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 0.084792721,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 63,
+                  "warm_interpreter_entries": 70,
+                  "warmups": 3,
+                  "instructions": 1211025548
+                }
+              ],
+              "setup": [
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 6.832e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 9,
+                  "warm_interpreter_entries": 15,
+                  "warmups": 3,
+                  "instructions": 7199
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 5.3e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 9,
+                  "warm_interpreter_entries": 15,
+                  "warmups": 3,
+                  "instructions": 7199
+                },
+                {
+                  "output": "",
+                  "repetitions": 1,
+                  "seconds": 2.465e-06,
+                  "steady_compiles": 0,
+                  "steady_interpreter_entries": 0,
+                  "warm_compiles": 9,
+                  "warm_interpreter_entries": 15,
+                  "warmups": 3,
+                  "instructions": 12924
+                }
+              ]
+            },
+            "run_instructions": 1211055802,
+            "setup_instructions": 7199,
+            "instructions": 1211048603,
+            "seconds": 0.084787421
+          },
+          "change_percent": 0.029991521332339843,
+          "wall_speed_change_percent": -18.17849489725606
+        }
+      }
+    }
+  },
+  "build_protocol": {
+    "wrapper": "scripts/agent-cargo.sh",
+    "test262_wrapper": "scripts/agent-test262.sh",
+    "shipping_configuration": "FERROSCRIPT_AGENT_TEST_OPTIMIZED=1",
+    "probe_profile_overrides": {
+      "inherits": "release",
+      "opt-level": 3,
+      "lto": "thin",
+      "debug-assertions": false,
+      "overflow-checks": false,
+      "all-packages-opt-level": 3,
+      "jawsm-opt-level": 3
+    }
+  },
+  "execution_notes": [
+    "All four shipping selections are complete; optimized 2 also has a fresh 91,698-variant repeat with zero reused results.",
+    "Optimized 2 resumes 46,900 authenticated variants from eight to 24 workers; unoptimized 2 resumes 13,150 variants from eight to 16. Compiler options, executable bytes, suite, harness, adapter and timeout are unchanged. Interrupted partial reports are not counted as separate full runs.",
+    "Before and after are identical because no implementation fixes were needed; only shipping 2 has an independent final full repeat.",
+    "No new tests/js fixture was necessary because no tiering-specific cause was found.",
+    "No runtime/compiler changes introduce allocations, copies, conversions, caches or roots. Default-off output bytes are unchanged. No RSS, heap-size or compile-CPU improvement is claimed; existing eager parsing and tiering costs remain."
+  ],
+  "binary_sha256": "155ed2a1668892b5042993e72369bbbe9ea28281257e288c0695b4a389330841",
+  "checks": {
+    "agents_check": 0,
+    "source_code_diff_empty": true,
+    "git_diff_check": 0,
+    "git_diff_cached_check": 0,
+    "passing_archives_verified": 6
+  },
+  "reproductions": {
+    "shipping_off": "env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "shipping_zero": "FERROSCRIPT_TIER_THRESHOLD=0 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "shipping_infinity": "FERROSCRIPT_TIER_THRESHOLD=inf FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "shipping_two": "FERROSCRIPT_TIER_THRESHOLD=2 FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh",
+    "unoptimized_two": "env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh",
+    "baseline_failures": "env -u FERROSCRIPT_TIER_THRESHOLD FERROSCRIPT_AGENT_TEST_OPTIMIZED=1 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/baseline-nonpassing-paths.txt",
+    "unoptimized_losses_with_tiering_off": "env -u FERROSCRIPT_TIER_THRESHOLD -u FERROSCRIPT_AGENT_TEST_OPTIMIZED scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt",
+    "unoptimized_losses_with_tiering_two": "env -u FERROSCRIPT_AGENT_TEST_OPTIMIZED FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-test262.sh --paths-from docs/benchmarks/tier0-matrix-2026-11-05/2-unoptimized-loss-paths.txt",
+    "corpus_infinity": "FERROSCRIPT_TIER_THRESHOLD=inf scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture",
+    "corpus_two": "FERROSCRIPT_TIER_THRESHOLD=2 scripts/agent-cargo.sh test --lib -- tier0_js_corpus --ignored --nocapture",
+    "zoo_gate": "TIER0_STEADY_WARMUPS=3 FERROSCRIPT_COMPILER_THREADS=1 RAYON_NUM_THREADS=1 python3 bench/tier0/steady.py --probe target/test262/examples/tier0_steady --cpu 2 --repetitions 3 --output target/tier0-matrix/steady.json"
+  }
+}
