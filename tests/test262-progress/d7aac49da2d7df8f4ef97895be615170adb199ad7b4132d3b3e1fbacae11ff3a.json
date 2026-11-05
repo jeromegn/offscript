@@ -1,0 +1,31 @@
+{
+  "id": "d7aac49da2d7df8f4ef97895be615170adb199ad7b4132d3b3e1fbacae11ff3a",
+  "label": "tier0 setup data programs / shipping 2",
+  "reference_only": false,
+  "source_revision": "1d7f7fe6e72cd56a0a524ff84a8d6b517077c35b",
+  "recorded_utc": "2026-11-05T19:12:01.267228+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "18fbef51b5ace8e0eb335a82d49651847148d97c95360efada5705ab02eb1aef",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T185419.047645072Z",
+  "binary_sha256": "cbe27a0404675ce2d7f5e058e1f47e7cba5d7f2a1f4e8aec907ad87925944b3b",
+  "result_integrity": "sha256",
+  "files": 9868,
+  "variants": 19413,
+  "statuses": {
+    "pass": 19385,
+    "unsupported-compiler": 4,
+    "runtime-failure": 24
+  },
+  "positive": {
+    "pass": 16313,
+    "runtime-failure": 24,
+    "unsupported-compiler": 4
+  },
+  "files_all_variants_pass": 9854
+}
