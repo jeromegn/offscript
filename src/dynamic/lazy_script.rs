@@ -15,6 +15,7 @@ pub struct LazyScriptUnit {
     pub unit: ScriptUnit,
     pub program: Arc<crate::lazy::Program>,
     sites: Vec<u32>,
+    pub(super) tier0: Option<crate::tier0::linked::Data>,
     pub(super) script_index: usize,
     runtime_id: String,
     variant: Variant,
@@ -40,7 +41,8 @@ impl LazyScriptSnapshot {
     pub fn cache_key_material(&self) -> Result<Vec<u8>> {
         let snapshot = &self.snapshot;
         let identity = crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy);
-        Ok(postcard::to_allocvec(&(b"lazy-script-v1".as_slice(), identity.bytes(), self.script_index,
+        let version = if self.lazy.tier_threshold.is_some_and(|n| n != 0) { b"tier0-script-v2".as_slice() } else { b"lazy-script-v1".as_slice() };
+        Ok(postcard::to_allocvec(&(version, identity.bytes(), self.script_index,
             snapshot.position_independent, if snapshot.position_independent { [0;32] } else { snapshot.names_digest },
             if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?)
     }
@@ -101,13 +103,14 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
             DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
         })?;
     let unit = compiled.unit;
+    let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
     Ok(LazyScriptUnit {
         unit: ScriptUnit { position_independent: snapshot.snapshot.position_independent,
             wasm: unit.wasm, data: unit.data, names: unit.names, data_start: request.data_start,
             table_length: request.table_length as u32, names_digest: snapshot.snapshot.names_digest,
             dependencies: compiled.dependencies },
         program: compiled.lazy_program.context("lazy script descriptors missing")?,
-        sites: compiled.lazy_sites,
+        sites: compiled.lazy_sites, tier0,
         script_index: index,
         runtime_id: runtime.manifest.id.clone(), variant: snapshot.snapshot.variant, options: snapshot.snapshot.options,
     })
@@ -129,7 +132,9 @@ impl LazyScriptUnit {
         ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
         let unit = ScriptUnit::restore(wasm, &unit)?;
         validate_sites(&unit, &program, &sites)?;
-        Ok(Self { unit, program: Arc::new(program), sites, script_index, runtime_id, variant, options })
+        let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
+        ensure!(!program.tiered || program.functions() == 0 || tier0.is_some(), "tiered script cache lacks bytecode placement; recompile the source");
+        Ok(Self { unit, program: Arc::new(program), sites, tier0, script_index, runtime_id, variant, options })
     }
 }
 
@@ -177,4 +182,41 @@ pub(super) fn pin<T: crate::embedding::Host>(
     let host = context.data_mut().ferroscript_mut();
     let promotion = host.lazy_promotion_enabled().then(Vec::new);
     host.dynamic.as_mut().unwrap().lazy_scripts.push(Linked { program, base, script_index, promotion });
+}
+
+/// Grow geometrically, preserving initial and linked IDs. Old linear-memory
+/// regions cannot be freed; their total is bounded by the current capacity.
+pub(super) fn register_tier0<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data=T>, runtime: wasmtime::Instance,
+    memory: wasmtime::Memory, data_start: u32, unit: &LazyScriptUnit, base: u32,
+) -> Result<()> {
+    let Some(tier0) = &unit.tier0 else { return Ok(()) };
+    let count = base.checked_add(tier0.count).context("tier0 directory overflow")?;
+    let old_count = global_i32(store, runtime, "fs_tier0_count")? as u32;
+    let mut directory = global_i32(store, runtime, "fs_tier0_directory")? as u32;
+    let capacity = store.as_context().data().ferroscript().dynamic.as_ref().unwrap().tier0_capacity;
+    if count > capacity {
+        let capacity = count.checked_next_power_of_two().context("tier0 directory capacity overflow")?.max(16384);
+        let pages = (u64::from(capacity) * 4).div_ceil(65536);
+        let start = u32::try_from(memory.data_size(&*store))?;
+        let end = start.checked_add(u32::try_from(pages * 65536)?).context("tier0 directory memory overflow")?;
+        memory.grow(&mut *store, pages).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        if old_count != 0 {
+            memory.data_mut(&mut *store).copy_within(directory as usize..directory as usize + old_count as usize * 4, start as usize);
+        }
+        directory = start;
+        set_arena(store, runtime, start + capacity * 4, end)?;
+        runtime.get_global(&mut *store, "global/fs_tier0_directory").context("tier0 directory")?
+            .set(&mut *store, wasmtime::Val::I32(directory as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tier0_capacity = capacity;
+    }
+    ensure!(base >= old_count, "overlapping tier0 namespace");
+    let data = memory.data_mut(&mut *store);
+    data[directory as usize + old_count as usize * 4..directory as usize + base as usize * 4].fill(0);
+    let source = data_start as usize + tier0.directory as usize;
+    let destination = directory as usize + base as usize * 4;
+    data.copy_within(source..source + tier0.count as usize * 4, destination);
+    runtime.get_global(&mut *store, "global/fs_tier0_count").context("tier0 count")?
+        .set(&mut *store, wasmtime::Val::I32(count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    Ok(())
 }

@@ -1419,6 +1419,10 @@ pub struct WatModule {
     pub unit_data_base: Option<usize>,
     pub unit_table_base: Option<usize>,
     pub unit_initializers: Vec<WatInstruction>,
+    /// Address words in raw unit data, with tag bits preserved during relocation.
+    pub unit_data_relocations: Vec<(usize, u32)>,
+    /// Extended source descriptor ID words, before namespace binding.
+    pub unit_lazy_sites: Option<Vec<usize>>,
 }
 
 /// The key of `bytes` in `WatModule::data_hints`: a hash and the length.
@@ -1454,7 +1458,7 @@ impl WatModule {
             data_hints: None,
             raw_hints: None,
             data_hints_taken: Default::default(),
-            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(),
+            unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: Vec::new(), unit_lazy_sites: None,
             function_keys: Default::default(),
             function_names: HashMap::default(),
             frozen: 0,

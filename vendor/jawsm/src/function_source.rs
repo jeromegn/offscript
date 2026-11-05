@@ -353,6 +353,7 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
     }
     // One header per script, then the descriptors of its sites.
     let mut blob = Vec::new();
+    let mut initializer_relocations = Vec::new();
     let mut offsets = vec![0_usize; table.sites.len()];
     // Ordinary sites are already deduplicated. Only fallback lazy sites
     // need their old identity restored, ignoring the extra lazy id.
@@ -382,6 +383,7 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
             if let Some(id) = site.lazy.filter(|_| shared) {
                 blob.extend_from_slice(&(id.get() - 1).to_le_bytes());
                 if let Some(record) = table.tier0_initializers.get(&(id.get() - 1)) {
+                    initializer_relocations.push(blob.len());
                     blob.extend_from_slice(&record.to_le_bytes());
                 }
             }
@@ -407,9 +409,17 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
         drop(addresses);
         return resolve_kind(module, table, false);
     }
+    if shared {
+        if let Some(sites) = &mut module.unit_lazy_sites {
+            sites.extend(table.sites.iter().zip(&addresses).filter_map(|(site, &address)| site.lazy.map(|_| address as usize + 16)));
+        }
+    }
     drop(offsets);
     if existing.is_none() { module._add_data_raw(base, blob); } else { drop(blob); }
     let keys = module.function_keys();
+    if module.unit_data_base.is_some() {
+        module.unit_data_relocations.extend(initializer_relocations.into_iter().map(|at| (base + at, 0)));
+    }
     let relocation_base=module.unit_data_base;
     let relocatable=relocation_base.is_some();
     if relocatable {for address in &addresses {let _=module.source_address(*address);}}

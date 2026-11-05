@@ -1,3 +1,4 @@
+use crate::embedding::Host as _;
 use crate::units::{testing, Variant};
 
 fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOptions, prelink: bool) -> String {
@@ -5,9 +6,16 @@ fn run_parts(parts: &[String], independent: bool, options: crate::JavascriptOpti
 }
 
 fn run_parts_lazy(parts: &[String], independent: bool, options: crate::JavascriptOptions, prelink: bool, lazy: Option<&crate::lazy::LazyOptions>) -> String {
-    let initial = testing::units(Variant::Script, options, &[""]).remove(0);
+    run_parts_initial(parts, independent, options, prelink, lazy, None)
+}
+
+fn run_parts_initial(parts: &[String], independent: bool, options: crate::JavascriptOptions, prelink: bool, lazy: Option<&crate::lazy::LazyOptions>, initial: Option<&str>) -> String {
+    let initial = if let Some(source) = initial {
+        crate::units::on_compiler_thread(|| crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], lazy.unwrap())).unwrap().wasm
+    } else { testing::units(Variant::Script, options, &[""]).remove(0) };
     let (mut store, runtime, result) = testing::start(options, &initial, true);
     assert_eq!(result.unwrap(), 0);
+    store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
     let mut entries = Vec::new();
     let call = |store: &mut wasmtime::Store<crate::host::Host>, index, entry: wasmtime::Func| {
         if let Err(error) = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]) {
@@ -29,6 +37,7 @@ fn run_parts_lazy(parts: &[String], independent: bool, options: crate::Javascrip
                 else { super::snapshot_lazy_script_unit(&mut store, source, index, options) }?;
             super::compile_lazy_script_snapshot(&snapshot)
         }).transpose().unwrap();
+        let lazy_unit = lazy_unit.map(|unit| super::LazyScriptUnit::restore(unit.unit.wasm.clone(), &unit.link_metadata().unwrap(), source).unwrap());
         let eager = if lazy_unit.is_none() { Some(if independent {
             super::compile_script_snapshot(&super::snapshot_independent_script_unit(&mut store, source).unwrap())
         } else { super::compile_script_unit(&mut store, source) }.unwrap()) } else { None };
@@ -39,6 +48,14 @@ fn run_parts_lazy(parts: &[String], independent: bool, options: crate::Javascrip
         if prelink { entries.push((index, entry)); } else { call(&mut store, index, entry); }
     }
     for (index, entry) in entries { call(&mut store, index, entry); }
+    if let Some(threshold) = lazy.and_then(|lazy| lazy.tier_threshold) {
+        let compilations = store.data_mut().ferroscript_mut().take_lazy_profiles().len();
+        let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
+        assert!(interpreted > 0, "linked scripts must execute bytecode");
+        if threshold != 2 { assert_eq!(compilations, 0, "first calls must not compile below the threshold"); }
+        else { assert!(compilations > 0, "linked functions must tier up"); }
+        assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+    }
     String::from_utf8(store.data().stdout.clone()).unwrap()
 }
 
@@ -206,5 +223,23 @@ fn lazy_linked_native_reuse_and_stale_state() {
         link_lazy_script_unit(&mut store, &unit, &module).unwrap().call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
         assert!(link_lazy_script_unit(&mut store, &stale, &stale_native).unwrap_err().to_string().contains("link state"));
         assert_eq!(String::from_utf8_lossy(&store.data().stdout), "linked lazy passed\n");
+    }
+}
+
+#[test]
+fn tier0_linked_units() {
+    let source = include_str!("../../tests/js/tier0-linked-units.js");
+    let parts: Vec<String> = source.split("// LINKED SCRIPT\n").map(String::from).collect();
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for threshold in [u32::MAX, 2, 1000] {
+            let lazy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            for independent in [false, true] {
+                for prelink in [false, true] {
+                    for initial in [false, true] {
+                        assert_eq!(run_parts_initial(if initial { &parts[1..] } else { &parts }, independent, options, prelink, Some(&lazy), initial.then_some(parts[0].as_str())), include_str!("../../tests/js/tier0-linked-units.stdout"));
+                    }
+                }
+            }
+        }
     }
 }

@@ -1286,6 +1286,8 @@ pub(crate) struct State {
     /// and pinned at instantiation, before its first lazy call.
     pub(crate) lazy: Option<std::sync::Arc<crate::lazy::Program>>,
     pub(crate) lazy_scripts: Vec<lazy_script::Linked>,
+    /// Capacity of the host-grown interpreter directory; zero borrows the initial unit.
+    tier0_capacity: u32,
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
@@ -1331,6 +1333,7 @@ impl State {
             modules: Default::default(),
             lazy: None,
             lazy_scripts: Vec::new(),
+            tier0_capacity: 0,
             releasable: Vec::new(),
             release_pending: 0,
             release_kept: 0,
@@ -2591,6 +2594,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     let entry = instance.get_func(&mut *store, "ferroscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
         let (lazy, base) = lazy.unwrap();
+        lazy_script::register_tier0(store, runtime, memory, data_start, lazy, base)?;
         lazy_script::pin(store, program, base, lazy.script_index);
     }
     Ok(entry)
@@ -2690,7 +2694,12 @@ fn link_independent_script<T:crate::embedding::Host>(
         let table=memory.data_mut(&mut *store).get_mut(data_end as usize..table_end as usize).context("unit key table out of bounds")?;
         for (word,key) in table.chunks_exact_mut(4).zip(&keys) {word.copy_from_slice(&key.to_le_bytes());}
     }
-    if let Some((lazy, base)) = lazy { lazy_script::patch_sites(store, memory, data_start, lazy, base)?; }
+    if let Some((lazy, base)) = lazy {
+        lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
+        if let Some(tier0) = &lazy.tier0 {
+            tier0.relocate(&mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, address)?;
+        }
+    }
     set_arena(store,runtime,table_end,end)?;
     register_names(store,runtime,memory,added.iter().copied())?;
     drop(data_phase);
@@ -2702,6 +2711,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     let entry = instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
         let (lazy, base) = lazy.unwrap();
+        lazy_script::register_tier0(store, runtime, memory, data_start, lazy, base)?;
         lazy_script::pin(store, program, base, lazy.script_index);
     }
     Ok(entry)

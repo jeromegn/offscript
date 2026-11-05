@@ -1,0 +1,62 @@
+//! Compiler-recorded raw-data addresses. Cached bytes stay immutable; linking
+//! patches only the new Store's copy, without decoding the bytecode stream.
+use anyhow::{Context, Result, ensure};
+use tarnik_ast::WatModule;
+const SECTION: &str = "ferroscript.tier0.link.v1";
+
+pub(crate) struct Data {
+    pub directory: u32,
+    pub count: u32,
+    relocations: Vec<(u32, u32)>,
+}
+
+pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, directory: Option<(usize, usize)>) -> Result<()> {
+    let Some((directory, count)) = directory else { return Ok(()) };
+    use wasm_encoder::Encode;
+    let mut bytes = Vec::with_capacity(8 + module.unit_data_relocations.len() * 8);
+    bytes.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
+    bytes.extend(u32::try_from(count)?.to_le_bytes());
+    for &(at, mask) in &module.unit_data_relocations {
+        bytes.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
+        bytes.extend(mask.to_le_bytes());
+    }
+    wasm.push(0);
+    wasm_encoder::CustomSection { name: SECTION.into(), data: bytes.into() }.encode(wasm);
+    Ok(())
+}
+
+impl Data {
+    pub(crate) fn read(wasm: &[u8]) -> Result<Option<Self>> {
+        let mut found = None;
+        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+            if let wasmparser::Payload::CustomSection(section) = payload? {
+                if section.name() != SECTION { continue; }
+                ensure!(found.is_none(), "duplicate tier0 link section");
+                let bytes = section.data();
+                ensure!(bytes.len() >= 8 && bytes.len() % 8 == 0, "invalid tier0 link section");
+                let word = |at| u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
+                let relocations = (8..bytes.len()).step_by(8).map(|at| (word(at), word(at+4))).collect();
+                found = Some(Self { directory: word(0), count: word(4), relocations });
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn relocate(&self, data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+        for &(at, mask) in &self.relocations {
+            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation tag");
+            let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
+            let value = u32::from_le_bytes((&*word).try_into()?);
+            if mask == 1 {
+                let index = value.checked_sub(code_base).and_then(|index| physical_code_base.checked_add(index)).context("tier0 code relocation overflow")?;
+                word.copy_from_slice(&index.to_le_bytes());
+                continue;
+            }
+            let pointer = value & !mask;
+            if pointer >= start {
+                word.copy_from_slice(&(address(pointer)? | (value & mask)).to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+}
