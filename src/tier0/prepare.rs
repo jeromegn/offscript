@@ -1,7 +1,7 @@
 //! Compact facts for a body whose executable representation is already bytecode.
 //!
 //! The native shell still needs binding/escape facts, but does not need the
-//! expressions of an interpreted leaf. Never lower the summary as native code:
+//! expressions of an interpreted body. Never lower the summary as native code:
 //! callers must verify selection and stub emission, or retry the original source.
 use super::Body;
 use boa_ast::{Statement, StatementListItem, declaration::{LexicalDeclaration, VarDeclaration, Variable, VariableList}, expression::{Expression as E, Identifier}, function::FunctionBody, visitor::{VisitWith, VisitorMut}};
@@ -23,12 +23,17 @@ pub(super) struct Summary {
     private: Vec<String>,
     header: Option<Header>,
     children: Vec<(u32, u32)>,
+    fragments: Vec<Fragment>,
+    direct: bool,
     strict: bool,
     root: Vec<String>,
     nested: Vec<String>,
     references: Vec<String>,
     canonical: Vec<String>,
 }
+
+#[derive(Clone, Copy)]
+struct Fragment { start: u32, end: u32, expression: bool }
 
 struct Header { kind: u8, name: Option<String>, params: Vec<String> }
 
@@ -38,8 +43,11 @@ struct Context { this: bool, new_target: bool, super_property: bool, super_call:
 impl Summary {
     pub fn bytes(&self) -> usize { self.interior.len() }
     pub fn buffers(&self) -> usize {
-        [&self.root, &self.nested, &self.references, &self.canonical, &self.private].into_iter()
-            .map(|names| names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>()).sum()
+        let names = |names: &Vec<String>| names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>();
+        [&self.root, &self.nested, &self.references, &self.canonical, &self.private].into_iter().map(names).sum::<usize>()
+            + self.children.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.fragments.capacity() * std::mem::size_of::<Fragment>()
+            + self.header.as_ref().map_or(0, |header| names(&header.params) + header.name.as_ref().map_or(0, String::capacity))
     }
     pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
         let source_body = function.body.as_ref()?;
@@ -60,11 +68,11 @@ impl Summary {
         Some(summary)
     }
     fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
-        // Creation and island ASTs still belong to native lowering. Leaf
-        // metadata is independent of ordinary/method/arrow creation syntax.
+        // Native lowering retains the smallest creation/island source ranges.
+        // oxc supplies the binding and lexical facts for the rest of the body.
         if params.rest.is_some()
             || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
-            || !body.islands.is_empty() || !body.patterns.is_empty()
+            || !body.patterns.is_empty()
         { return None; }
         let concise = expression.is_some();
         let interior = if let Some(e) = expression { e.span().start as usize..e.span().end as usize }
@@ -74,23 +82,45 @@ impl Summary {
         // if replaced by one space per source character. Reuse emitted code
         // density as a conservative proxy for syntax work, without scanning
         // those literal payloads again just to make an elision decision.
-        if body.code.len() < interior.len() / 8 { return None; }
-        struct Facts<'s> {
+        struct Facts<'a, 's> {
             scopes: &'s Scoping,
             root: ScopeId,
-            locals: BTreeSet<String>,
-            nested: BTreeSet<String>,
-            references: BTreeSet<String>,
-            canonical: BTreeSet<String>,
+            locals: BTreeSet<&'a str>,
+            nested: BTreeSet<&'a str>,
+            references: BTreeSet<&'a str>,
+            canonical: BTreeSet<&'a str>,
             utf16_key: bool,
             context: Context,
-            private: BTreeSet<String>,
+            private: BTreeSet<&'a str>,
+            fragments: Vec<Fragment>,
         }
-        impl<'a> Visit<'a> for Facts<'_> {
+        impl<'a> Visit<'a> for Facts<'a, '_> {
             // Child summaries retain their own bindings, references and lexical
             // witnesses. Visit each body once, rather than once per ancestor.
-            fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+            fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+                self.fragments.push(Fragment { start: function.span.start, end: function.span.end, expression: function.r#type != FunctionType::FunctionDeclaration });
+            }
+            fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
+                self.fragments.push(Fragment { start: function.span.start, end: function.span.end, expression: true });
+            }
+            fn visit_class(&mut self, class: &Class<'a>) {
+                self.fragments.push(Fragment { start: class.span.start, end: class.span.end, expression: class.r#type != ClassType::ClassDeclaration });
+            }
+            fn visit_statement(&mut self, statement: &oxc_ast::ast::Statement<'a>) {
+                if super::islands::statement_kind(statement).is_some() {
+                    let span = statement.span(); self.fragments.push(Fragment { start: span.start, end: span.end, expression: false });
+                } else { walk::walk_statement(self, statement); }
+            }
+            fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+                if super::islands::variable_island(declaration) {
+                    let span = declaration.span; self.fragments.push(Fragment { start: span.start, end: span.end, expression: false });
+                } else { walk::walk_variable_declaration(self, declaration); }
+            }
+            fn visit_expression(&mut self, expression: &Expression<'a>) {
+                if super::islands::expression_kind(expression).is_some() {
+                    let span = expression.span(); self.fragments.push(Fragment { start: span.start, end: span.end, expression: true });
+                } else { walk::walk_expression(self, expression); }
+            }
 
             fn visit_this_expression(&mut self, _: &ThisExpression) { self.context.this = true; }
             fn visit_new_target(&mut self, _: &NewTarget) { self.context.new_target = true; }
@@ -99,51 +129,68 @@ impl Summary {
                 if matches!(call.callee, Expression::Super(_)) { self.context.super_call = true; }
                 walk::walk_call_expression(self, call);
             }
-            fn visit_private_identifier(&mut self, id: &PrivateIdentifier<'a>) { self.private.insert(id.name.to_string()); }
+            fn visit_private_identifier(&mut self, id: &PrivateIdentifier<'a>) { self.private.insert(id.name.as_str()); }
 
             fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
                 let Some(symbol) = id.symbol_id.get() else { return; };
                 let names = if self.scopes.symbol_scope_id(symbol) == self.root { &mut self.locals } else { &mut self.nested };
-                names.insert(id.name.to_string());
-                self.canonical.insert(id.name.to_string());
+                names.insert(id.name.as_str());
+                self.canonical.insert(id.name.as_str());
             }
             fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-                self.canonical.insert(id.name.to_string());
+                self.canonical.insert(id.name.as_str());
                 let local = id.reference_id.get().and_then(|id| self.scopes.get_reference(id).symbol_id())
                     .is_some_and(|symbol| self.scopes.scope_ancestors(self.scopes.symbol_scope_id(symbol)).any(|scope| scope == self.root));
-                if !local { self.references.insert(id.name.to_string()); }
+                if !local { self.references.insert(id.name.as_str()); }
             }
             fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
-                self.canonical.insert(id.name.to_string());
+                self.canonical.insert(id.name.as_str());
             }
             fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
                 if e.operator == oxc_syntax::operator::BinaryOperator::In {
                     if let Expression::StringLiteral(key) = &e.left {
-                        if let Some(key) = key.value.as_str() { self.canonical.insert(key.to_string()); }
+                        if let Some(key) = key.value.as_str() { self.canonical.insert(key); }
                         else { self.utf16_key = true; }
                     }
                 }
                 walk::walk_binary_expression(self, e);
             }
         }
-        let mut facts = Facts { scopes, root, locals: BTreeSet::new(), nested: BTreeSet::new(), references: BTreeSet::new(), canonical: BTreeSet::new(), utf16_key: false, context: Context::default(), private: BTreeSet::new() };
+        let mut facts = Facts { scopes, root, locals: BTreeSet::new(), nested: BTreeSet::new(), references: BTreeSet::new(), canonical: BTreeSet::new(), utf16_key: false, context: Context::default(), private: BTreeSet::new(), fragments: Vec::new() };
         if let Some(block) = source_body { facts.visit_function_body(block); }
         if let Some(expression) = expression { facts.visit_expression(expression); }
         if facts.utf16_key { return None; }
-        facts.canonical.extend(body.names.iter().cloned());
+        let retained = facts.fragments.iter().map(|fragment| (fragment.end - fragment.start) as usize).sum::<usize>();
+        if body.code.len() < interior.len().saturating_sub(retained) / 8 { return None; }
+        let mut canonical: BTreeSet<String> = facts.canonical.iter().map(|name| (*name).to_owned()).collect();
+        canonical.extend(body.names.iter().cloned());
+        let mut locals: BTreeSet<String> = facts.locals.into_iter().map(str::to_owned).collect();
+        // Declarations inside retained native ranges still bind the owner (or
+        // a lexical child). Own declarations must shadow external free names
+        // even though their frontier copies are isolated in metadata blocks.
+        for name in scopes.get_bindings(root).keys() {
+            let name = name.as_str();
+            if !locals.contains(name) { locals.insert(name.to_owned()); }
+            if !canonical.contains(name) { canonical.insert(name.to_owned()); }
+        }
+        facts.fragments.sort_unstable_by_key(|fragment| fragment.start);
         Some(Self {
+            fragments: facts.fragments, direct: body.islands.is_empty(),
             start: span.start, end: span.end, interior,
             header: None, children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
-            method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().collect(),
+            method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().map(str::to_owned).collect(),
             strict: scopes.scope_flags(root).is_strict_mode(),
-            root: facts.locals.into_iter().collect(), nested: facts.nested.into_iter().collect(),
-            references: facts.references.into_iter().collect(), canonical: facts.canonical.into_iter().collect(),
+            root: locals.into_iter().collect(), nested: facts.nested.into_iter().map(str::to_owned).collect(),
+            references: facts.references.into_iter().map(str::to_owned).collect(), canonical: canonical.into_iter().collect(),
         })
     }
 
     pub fn children(&self) -> &[(u32, u32)] { &self.children }
-    pub fn synthesizable(&self) -> bool { self.header.is_some() }
-    fn body(&self, interner: &mut Interner, index: &crate::lazy::SourceIndex<'_>, summaries: &std::collections::HashMap<(u32, u32), &Summary>) -> FunctionBody {
+    pub fn resolve_children(&mut self, complete: bool) {
+        self.direct &= complete && self.fragments.len() == self.children.len();
+    }
+    pub fn synthesizable(&self) -> bool { self.header.is_some() && self.direct }
+    fn body(&self, interner: &mut Interner, index: &crate::lazy::SourceIndex<'_>, summaries: &std::collections::HashMap<(u32, u32), &Summary>, parsed: Vec<StatementListItem>) -> FunctionBody {
         let variables = |names: &[String], interner: &mut Interner| -> Option<VariableList> {
             VariableList::new(names.iter().map(|name| Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None)).collect())
         };
@@ -171,6 +218,7 @@ impl Summary {
             let name = boa_ast::function::PrivateName::new(interner.get_or_intern(name.as_str()));
             statements.push(Statement::Expression(E::PropertyAccess(boa_ast::expression::access::PrivatePropertyAccess::new(E::This, name).into())).into());
         }
+        if self.direct {
         for child in &self.children {
             let summary = summaries[child];
             let header = summary.header.as_ref().expect("validated source child");
@@ -187,6 +235,10 @@ impl Summary {
             };
             statements.push(node);
         }
+        }
+        // Native fragments retain their own lexical/class AST; their captures
+        // are bridged against the owner's immutable oxc Scope layout.
+        statements.extend(parsed);
         FunctionBody::new(statements, self.strict)
     }
 }
@@ -214,25 +266,50 @@ pub(super) fn outer<'a>(summaries: &[&'a Summary]) -> Vec<&'a Summary> {
 /// of the omitted byte count. The map dies after restoring source metadata.
 pub(crate) struct Shell {
     pub text: String,
+    pub omitted_bytes: usize,
     anchors: Vec<(usize, usize)>,
 }
 pub(super) fn shell(source: &str, summaries: &[&Summary]) -> Shell {
-    let summaries = outer(summaries);
-    let removed = summaries.iter().map(|summary| summary.interior.len()).sum::<usize>();
-    let mut text = String::with_capacity(source.len() - removed + summaries.len() * 3);
-    let mut anchors = Vec::with_capacity(summaries.len() * 2 + 1);
-    anchors.push((0, 0));
-    let mut at = 0;
-    for summary in summaries {
-        text.push_str(&source[at..summary.interior.start]);
-        anchors.push((text.len(), summary.interior.start));
-        text.push_str(if summary.concise { "{ }" } else { " " });
-        anchors.push((text.len(), summary.interior.end));
-        at = summary.interior.end;
+    struct Render<'a> { source: &'a str, summaries: &'a [&'a Summary], shell: Shell }
+    impl Render<'_> {
+        fn insert(&mut self, text: &str, start: usize, end: usize) {
+            self.shell.anchors.push((self.shell.text.len(), start));
+            self.shell.text.push_str(text);
+            self.shell.anchors.push((self.shell.text.len(), end));
+        }
+        fn copy(&mut self, start: usize, end: usize) {
+            self.shell.anchors.push((self.shell.text.len(), start));
+            self.shell.text.push_str(&self.source[start..end]);
+            self.shell.omitted_bytes -= end - start;
+            self.shell.anchors.push((self.shell.text.len(), end));
+        }
+        fn range(&mut self, mut at: usize, end: usize, first: usize) {
+            let mut index = first.max(self.summaries.partition_point(|summary| summary.interior.start < at));
+            while let Some(summary) = self.summaries.get(index).copied() {
+                if summary.interior.end > end { break; }
+                if summary.interior.start < at { index += 1; continue; }
+                self.copy(at, summary.interior.start);
+                self.insert(if summary.concise { "{ " } else { " " }, summary.interior.start, summary.interior.start);
+                if !summary.direct {
+                    for fragment in &summary.fragments {
+                        let (start, end) = (fragment.start as usize, fragment.end as usize);
+                        self.insert(if fragment.expression { "{(" } else { "{ " }, start, start);
+                        self.range(start, end, index + 1);
+                        self.insert(if fragment.expression { ");}" } else { ";}" }, end, end);
+                    }
+                }
+                self.insert(if summary.concise { " }" } else { " " }, summary.interior.end, summary.interior.end);
+                at = summary.interior.end;
+                index += 1;
+            }
+            self.copy(at, end);
+        }
     }
-    text.push_str(&source[at..]);
-    Shell { text, anchors }
+    let mut render = Render { source, summaries, shell: Shell { text: String::new(), omitted_bytes: source.len(), anchors: Vec::new() } };
+    render.range(0, source.len(), 0);
+    render.shell
 }
+
 impl Shell {
     pub fn restore_positions(&self, script: &mut boa_ast::Script, source: &str) {
         struct Positions<'a> {
@@ -299,7 +376,8 @@ pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&
                     // they return. Descend through those enclosing bodies;
                     // only the complete ordinary-function range is opaque.
                     if (summary.method_start..=summary.start).contains(&(start as u32)) {
-                        *body = summary.body(self.interner, &self.index, &self.by_span).with_source_span(span);
+                        let parsed = if summary.direct { Vec::new() } else { body.take_statements() };
+                        *body = summary.body(self.interner, &self.index, &self.by_span, parsed).with_source_span(span);
                         self.bodies.insert(jawsm::lazy::BodyKey { script: self.script, span });
                         return body.visit_with_mut(self);
                     }
@@ -319,6 +397,19 @@ pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn source_positions_roundtrip_sparse_unicode_and_line_terminators() {
+        let source = "aé😀b\r\nc\u{2028}dé\u{2029}last\n";
+        let index = crate::lazy::SourceIndex::new(source);
+        for (at, ch) in source.char_indices() {
+            if ch == '\n' && at != 0 && source.as_bytes()[at - 1] == b'\r' { continue; }
+            let position = index.position(at);
+            let (byte, unit) = index.offsets(position);
+            assert_eq!(byte, at);
+            assert_eq!(unit, source[..at].encode_utf16().count());
+        }
+    }
+
     #[test]
     fn literal_payloads_and_sparse_callbacks_keep_the_original_parse() {
         let payload = "x".repeat(64 * 1024);

@@ -108,6 +108,11 @@ impl FunctionBody {
         self.source.get()
     }
 
+    /// Moves native frontier nodes into a compiler-owned summary body.
+    pub fn take_statements(&mut self) -> Vec<StatementListItem> {
+        std::mem::take(&mut self.statements.statements).into_vec()
+    }
+
     /// Gets the list of statements.
     #[inline]
     #[must_use]

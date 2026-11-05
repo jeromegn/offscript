@@ -43,3 +43,21 @@ for (var k = 0; k < 4; k++) print(child.method(k) + " " + ContextChild.privateVa
 print(child.extra + " " + child.value + " " + (oldArrow.toString().indexOf('super.method') >= 0));
 var unicode = {['é😀'](x) { var temporary = x + 1; return temporary * 2; }};
 print(unicode['é😀'](4) + " " + (unicode['é😀'].toString().indexOf("['é😀']") >= 0));
+var prefix = 'é😀'; function afterUnicode(value) { var temporary = value + prefix.length; return temporary * 2; }
+print(afterUnicode(4));
+function contextTag(parts) { return parts; }
+function contextTemplate(value) { var temporary = value + 1; return contextTag`first${temporary}last`; }
+var firstTemplate = contextTemplate(1);
+for (var templateIndex = 0; templateIndex < 4; templateIndex++) print(firstTemplate === contextTemplate(templateIndex));
+function nativeBlocks(seed) {
+    var result;
+    if (seed) {
+        let SameName = class { value() { var temporary = seed + 1; return temporary * 2; } };
+        result = new SameName();
+    } else {
+        let SameName = class { value() { var temporary = seed + 2; return temporary * 3; } };
+        result = new SameName();
+    }
+    return result;
+}
+for (var blockIndex = 0; blockIndex < 4; blockIndex++) print(nativeBlocks(blockIndex & 1).value());

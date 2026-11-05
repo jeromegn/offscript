@@ -420,7 +420,7 @@ struct Select<'a> {
     nested: Option<HashSet<Sym>>,
     /// Bodies of functions called where they are created (an immediately
     /// invoked function expression runs at once).
-    invoked: HashSet<usize>,
+    invoked: HashSet<boa_ast::Span>,
     /// Inside a `with` body, a class field initializer or a static block.
     blocked: usize,
     constructor_initializers: bool,
@@ -438,7 +438,7 @@ impl Select<'_> {
             return false;
         }
         let key = jawsm::lazy::BodyKey { script: self.script, span };
-        if self.options.tier_threshold.is_none() && self.invoked.contains(&(std::ptr::from_ref(body) as usize)) {
+        if self.options.tier_threshold.is_none() && self.invoked.contains(&span) {
             self.selection.stats.invoked += 1;
             return false;
         }
@@ -563,14 +563,14 @@ fn computed_name_stands_alone(name: &Expression) -> bool {
 /// The body of a function expression or arrow called where it is created
 /// (`(function () {})()`, `!function () {}()`, `(() => {})()`, and
 /// `(function () {}).call(...)` or `.apply(...)`).
-fn invoked_body(callee: &Expression, interner: &Interner) -> Option<usize> {
+fn invoked_body(callee: &Expression, interner: &Interner) -> Option<boa_ast::Span> {
     let mut callee = callee;
     while let Expression::Parenthesized(inner) = callee {
         callee = inner.expression();
     }
     match callee {
-        Expression::FunctionExpression(function) => Some(std::ptr::from_ref(function.body()) as usize),
-        Expression::ArrowFunction(function) => Some(std::ptr::from_ref(function.body()) as usize),
+        Expression::FunctionExpression(function) => function.body().source_span(),
+        Expression::ArrowFunction(function) => function.body().source_span(),
         Expression::PropertyAccess(boa_ast::expression::access::PropertyAccess::Simple(access)) => {
             let boa_ast::expression::access::PropertyAccessField::Const(field) = access.field() else { return None };
             let field = interner.resolve_expect(*field).utf8()?;
@@ -582,7 +582,7 @@ fn invoked_body(callee: &Expression, interner: &Interner) -> Option<usize> {
                 target = inner.expression();
             }
             match target {
-                Expression::FunctionExpression(function) => Some(std::ptr::from_ref(function.body()) as usize),
+                Expression::FunctionExpression(function) => function.body().source_span(),
                 _ => None,
             }
         }
@@ -634,10 +634,10 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
                 }
                 match argument {
                     Expression::FunctionExpression(function) => {
-                        self.select.invoked.insert(std::ptr::from_ref(function.body()) as usize);
+                        if let Some(span) = function.body().source_span() { self.select.invoked.insert(span); }
                     }
                     Expression::ArrowFunction(function) => {
-                        self.select.invoked.insert(std::ptr::from_ref(function.body()) as usize);
+                        if let Some(span) = function.body().source_span() { self.select.invoked.insert(span); }
                     }
                     _ => {}
                 }

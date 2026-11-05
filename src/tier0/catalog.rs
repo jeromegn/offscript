@@ -93,8 +93,8 @@ impl Catalog {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
                     AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_) => { self.blocked += 1; }
-                    AstKind::MethodDefinition(method) => { self.methods.insert(method.value.span.end, method.span.start); }
-                    AstKind::ObjectProperty(property) if property.method || property.kind != PropertyKind::Init => {
+                    AstKind::MethodDefinition(method) if self.summarize => { self.methods.insert(method.value.span.end, method.span.start); }
+                    AstKind::ObjectProperty(property) if self.summarize && (property.method || property.kind != PropertyKind::Init) => {
                         if let Expression::FunctionExpression(function) = &property.value { self.methods.insert(function.span.end, property.span.start); }
                     }
                     AstKind::Class(class) => {
@@ -187,11 +187,11 @@ impl Catalog {
         // their enclosing source range until the native-island plan owns it.
         self.summaries.sort_unstable_by_key(|summary| summary.end - summary.start);
         let mut valid = HashSet::new();
-        self.summaries.retain(|summary| {
+        for summary in &mut self.summaries {
             let complete = summary.children().iter().all(|range| valid.contains(range));
-            if complete && summary.synthesizable() { valid.insert((summary.start, summary.end)); }
-            complete
-        });
+            summary.resolve_children(complete);
+            if summary.synthesizable() { valid.insert((summary.start, summary.end)); }
+        }
         if self.summaries.is_empty() { return None; }
         // Building a shell and its position index scans the complete source.
         // A large JSON payload with a few tiny callbacks cannot repay that
@@ -204,19 +204,23 @@ impl Catalog {
             self.summaries = Vec::new();
             return None;
         }
-        self.summaries.sort_unstable_by_key(|summary| summary.start);
         self.coverage.boa_summary_bytes = self.summaries.capacity() * std::mem::size_of::<super::prepare::Summary>()
             + self.summaries.iter().map(super::prepare::Summary::buffers).sum::<usize>();
-        let summaries: Vec<_> = self.summaries.iter().collect();
-        Some(super::prepare::shell(source, &summaries))
+        let shell = super::prepare::shell(source, &summaries);
+        self.coverage.boa_elided_source_bytes = shell.omitted_bytes;
+        Some(shell)
     }
-    pub fn discard_summaries(&mut self) { self.summaries = Vec::new(); }
+    pub fn discard_summaries(&mut self) {
+        self.summaries = Vec::new();
+        self.predeclared.clear();
+        self.coverage.boa_elided_source_bytes = 0;
+        self.coverage.boa_elided_functions = 0;
+    }
     pub fn restore_shell(&mut self, script: &mut boa_ast::Script, source: &str, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
         if self.summaries.is_empty() { return HashSet::new(); }
         let summaries: Vec<_> = self.summaries.iter().collect();
         let (bodies, names) = super::prepare::restore(script, source, &summaries, interner, script_index);
         self.coverage.boa_elided_functions = bodies.len();
-        self.coverage.boa_elided_source_bytes = super::prepare::outer(&summaries).iter().map(|summary| summary.bytes()).sum();
         self.predeclared = names;
         // All name strings and summary vectors are preparation-only metadata.
         self.summaries = Vec::new();

@@ -57,13 +57,22 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
                 Err(_) => {
                     // Preserve original diagnostics, including their positions.
                     catalog.discard_summaries();
-                    parse_syntax(source, &mut interner)?
+                    crate::timings::time("tier0 Boa fallback", || parse_syntax(source, &mut interner))?
                 }
             }
         } else { parse_syntax(source, &mut interner)? };
         drop(shell);
-        elided.extend(crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source, &mut interner, index as u32)));
-        crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner))?;
+        let omitted = crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source, &mut interner, index as u32));
+        match crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner)) {
+            Ok(()) => elided.extend(omitted),
+            Err(_) if !omitted.is_empty() => {
+                // The original scope diagnostic is authoritative. A conservative
+                // frontier may also expose a lexical interaction it cannot model.
+                catalog.discard_summaries();
+                script = crate::timings::time("tier0 Boa fallback", || parse(source, &mut interner))?;
+            }
+            Err(error) => return Err(error),
+        }
         scripts.push(script);
     }
     Ok((scripts, interner, elided))
