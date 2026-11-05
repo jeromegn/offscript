@@ -156,7 +156,7 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v27. Final gate
+restriction in every mode. The positive-tier cache identity is v28. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.
 
 A duplicate lowering of an initializer-bearing parsed constructor keeps its
@@ -164,3 +164,9 @@ second body native: computed-field hidden keys include the native constructor
 name, so sharing the first initializer record would be incorrect. Its selection
 entry is consumed on first use; ordinary duplicate bodies still share bytecode.
 This guard adds no map, cache or recurring per-entry check.
+
+Field compilation also shields constructor/derived-arrow frames from the
+class-definition caller. A nested class instantiated before its enclosing
+derived constructor calls super() has its own initialized field receiver;
+field arrows must capture that receiver and lexical undefined new.target.
+The boundary fixture covers this case with public/private fields.

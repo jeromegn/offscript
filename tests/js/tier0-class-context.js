@@ -64,11 +64,29 @@ class ShadowedDerived extends Root {
   arrow = () => shadow;
   constructor(shadow = 'parameter') { super(1); this.parameter = shadow; }
 }
+class NestedFields extends Root {
+  constructor(n) {
+    class Inner {
+      value = n;
+      self = () => this;
+      target = () => new.target;
+      #value = n + 1;
+      read() { return this.#value; }
+      constructor() {}
+    }
+    var inner = new Inner();
+    super(n);
+    this.inner = inner;
+  }
+}
 var retained = [];
 for (var i = 0; i < 4; i++) {
   var sb = new ShadowedBase(); var sd = new ShadowedDerived();
   check(sb.field, 'outer'); check(sb.arrow(), 'outer'); check(sb.parameter, 'parameter');
   check(sd.field, 'outer'); check(sd.arrow(), 'outer'); check(sd.parameter, 'parameter');
+  var nestedFields = new NestedFields(i).inner;
+  check(nestedFields.value, i); check(nestedFields.self(), nestedFields);
+  check(nestedFields.target(), undefined); check(nestedFields.read(), i + 1);
   var c = new Captured(i);
   check(c.saved(), i + 1); check(c.saved(), i + 2);
   check(c.self(), c); check(c.nested(), c); check(c.method(), i); check(c.target(), Captured);

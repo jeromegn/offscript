@@ -2513,7 +2513,21 @@ impl WasmTranslator {
             .expect("target function exists while translating its body")
             .clone();
         self.enter_function(function);
+        // A field initializer has its own initialized receiver. A class
+        // defined inside a derived constructor must not borrow that outer
+        // constructor's uninitialized-this flag or lexical arrow cell.
+        let field = self.in_field_initializer;
+        if field {
+            self.derived_constructor_frames.push(false);
+            self.derived_lexical_context_frames.push(false);
+            self.derived_super_cell_frames.push(false);
+        }
         let instructions = self.translate_expression(expression, true);
+        if field {
+            self.derived_super_cell_frames.pop();
+            self.derived_lexical_context_frames.pop();
+            self.derived_constructor_frames.pop();
+        }
         let function = self.function_stack.pop().unwrap();
         self.module
             .get_function_mut(function_name)
