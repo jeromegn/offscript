@@ -16,7 +16,7 @@ fn main() -> Result<()> {
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let source = std::fs::read_to_string(args.get(1).context("source.js eager|2 repetitions")?)?;
+    let source = std::fs::read_to_string(args.get(1).context("source.js eager|inf|N")?)?;
     let policy = match args.get(2).map(String::as_str) {
         Some("eager") => None,
         Some(value) => Some(LazyOptions {
