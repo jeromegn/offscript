@@ -28,7 +28,7 @@ Base and derived batches use separate kind tags in previously unused descriptor
 bits; legacy descriptors retain their bytes. Derived bodies parse inside a
 synthetic class and use the existing native derived-return lowering on promotion.
 The parser now records explicit constructor method spans; Function.toString still
-uses the complete original class source. Positive tier cache identity is v18.
+uses the complete original class source. Positive tier cache identity is v19.
 
 ## Cost and lifetime
 
@@ -85,3 +85,12 @@ whose hashes match the historical lexical reference (63 bytes smaller), so it is
 not a matched f48a8487 reference compiler. This checkpoint uses the preserved
 integration output hashes for the explicit byte-identity/perf-waiver rule and
 uses its own release-configured CLI for both eager and tiered timing controls.
+
+The shipping paired class selection found anonymous-class name regressions in
+method destructuring defaults. `apply_target` bypassed `named_expr`, so syntax-b
+could construct a class with an empty name in those contexts. Default targets
+with an inferred binding name now use the existing `named_expr` guard and native
+fallback. This preserves naming before static initialization without introducing
+a new island or changing Scope storage. The cache identity advances to v19.
+The full frozen-binary selection is retained and its nonpassing files will be
+rerun against this correction; the final receipt must identify that composition.

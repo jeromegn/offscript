@@ -655,15 +655,14 @@ impl<'a> Emitter<'a, '_> {
         let Prepared { target, default, reference } = prepared;
         if let Some(default) = default {
             let defined = self.jump(Op::JumpDefined);
-            self.expr(default)?;
-            if Self::anonymous(default) {
-                match target {
-                    Target::Binding(BindingPattern::BindingIdentifier(id), _) => self.function_name(id.name.as_str()),
-                    Target::Assignment(AssignmentTarget::AssignmentTargetIdentifier(id)) => self.function_name(id.name.as_str()),
-                    Target::Identifier(id, _) => self.function_name(id.name.as_str()),
-                    _ => {},
-                }
-            }
+            let name = match target {
+                Target::Binding(BindingPattern::BindingIdentifier(id), _) => Some(id.name.as_str()),
+                Target::Assignment(AssignmentTarget::AssignmentTargetIdentifier(id)) => Some(id.name.as_str()),
+                Target::Identifier(id, _) => Some(id.name.as_str()),
+                _ => None,
+            };
+            if let Some(name) = name { self.named_expr(default, name)?; }
+            else { self.expr(default)?; }
             self.patch(defined, self.body.code.len());
         }
         if let Some(reference) = reference { self.write_reference(&reference); return Some(()); }
