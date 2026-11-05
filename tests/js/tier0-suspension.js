@@ -56,3 +56,17 @@ check(delegate.return(7), '{"value":8,"done":true}');
 async function* asyncDelegating() { return yield* [8, 9]; }
 var ad = asyncDelegating();
 ad.next().then(function (r) { check(r, '{"value":8,"done":false}'); return ad.return(10); }).then(function (r) { check(r, '{"value":10,"done":true}'); print('async delegate'); });
+// A suspended method keeps the original home object after its entry tiers up.
+class SuspensionBase { value() { return this.seed + 1; } }
+class SuspensionChild extends SuspensionBase {
+  *values() { yield super.value(); yield super.value() + 1; }
+}
+var suspendedReceiver = new SuspensionChild(); suspendedReceiver.seed = 30;
+var superOld = suspendedReceiver.values();
+check(superOld.next(), '{"value":31,"done":false}');
+for (var si = 0; si < 3; si++) {
+  var superNew = suspendedReceiver.values();
+  check(superNew.next(), '{"value":31,"done":false}');
+  check(superNew.next(), '{"value":32,"done":false}');
+}
+check(superOld.next(), '{"value":32,"done":false}');

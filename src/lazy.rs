@@ -458,8 +458,11 @@ impl Select<'_> {
         }
         let supported = !needs_eager_bindings(params)
             && !needs_eager_bindings(body)
-            && !contains(params, ContainsSymbol::Super)
-            && !contains(body, ContainsSymbol::Super)
+            // A method's existing closure retains its home object across
+            // promotion. Other contexts (especially derived arrows) still
+            // need constructor/lexical metadata unavailable to a plain batch.
+            && ((matches!(kind, LazyKind::Method | LazyKind::DerivedConstructor) && self.options.tier_threshold.is_some_and(|n| n != 0))
+                || (!contains(params, ContainsSymbol::Super) && !contains(body, ContainsSymbol::Super)))
             && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
             && boa_ast::operations::all_private_identifiers_valid(body, Vec::new())
             && !(kind == LazyKind::Arrow
@@ -484,6 +487,8 @@ impl Select<'_> {
         let tier0_body = if let Some(threshold) = self.options.tier_threshold {
             if threshold == 0 { return false; }
             let Some(emitted) = self.tier0.as_mut().and_then(|catalog| catalog.take(start_byte as u32, end_byte as u32)) else { return false };
+            let constructor = match kind { LazyKind::BaseConstructor => 1, LazyKind::DerivedConstructor => 2, _ => 0 };
+            if emitted.constructor() != constructor { return false; }
             Some(emitted)
         } else { None };
         // The names the body may resolve beyond itself: every identifier in
@@ -529,7 +534,7 @@ impl Select<'_> {
             kind,
             global_name,
         });
-        self.selection.candidates.insert(key, LazyCandidate { candidate, free, tier0: self.options.tier_threshold.is_some(), islands });
+        self.selection.candidates.insert(key, LazyCandidate { kind, candidate, free, tier0: self.options.tier_threshold.is_some(), islands });
         self.selection.stats.deferred += 1;
         self.selection.stats.deferred_bytes += end_byte - start_byte;
         true
@@ -583,6 +588,28 @@ struct SelectVisitor<'a, 'b> {
     interner: &'b Interner,
 }
 
+impl SelectVisitor<'_, '_> {
+    fn class_parts(&mut self, heritage: Option<&Expression>, constructor: Option<&FunctionExpression>, elements: &[ClassElement]) -> ControlFlow<()> {
+        if let Some(heritage) = heritage { let _ = self.visit_expression(heritage); }
+        if let Some(constructor) = constructor {
+            // Instance initialization and private environments remain attached
+            // to native constructors until tier 0 can carry those hooks.
+            let fields = elements.iter().any(|e| match e {
+                ClassElement::MethodDefinition(method) => matches!(method.name(), ClassElementName::PrivateName(_)),
+                ClassElement::StaticBlock(_) | ClassElement::StaticFieldDefinition(_) => false,
+                _ => true,
+            });
+            if self.select.options.tier_threshold.is_some_and(|n| n != 0) && !fields {
+                let kind = if heritage.is_some() { LazyKind::DerivedConstructor } else { LazyKind::BaseConstructor };
+                self.select.consider(kind, None, constructor.parameters(), constructor.body());
+                let _ = constructor.visit_with(self);
+            } else { let _ = self.visit_function_expression(constructor); }
+        }
+        for element in elements { let _ = self.visit_class_element(element); }
+        ControlFlow::Continue(())
+    }
+}
+
 impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
     type BreakTy = ();
 
@@ -624,6 +651,14 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
             if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
         }
         function.visit_with(self)
+    }
+
+    fn visit_class_declaration(&mut self, class: &'ast boa_ast::function::ClassDeclaration) -> ControlFlow<()> {
+        self.class_parts(class.super_ref(), class.constructor(), class.elements())
+    }
+
+    fn visit_class_expression(&mut self, class: &'ast boa_ast::function::ClassExpression) -> ControlFlow<()> {
+        self.class_parts(class.super_ref(), class.constructor(), class.elements())
     }
 
     fn visit_function_expression(&mut self, function: &'ast FunctionExpression) -> ControlFlow<()> {
@@ -932,6 +967,17 @@ impl FreeEntries<'_> {
     }
 }
 
+fn decode_kind(flags: u8, tiered: bool) -> LazyKind {
+    match if tiered { flags & 99 } else { flags & 3 } {
+        35 => LazyKind::BaseConstructor,
+        67 => LazyKind::DerivedConstructor,
+        _ => match flags & 3 {
+            0 => LazyKind::Declaration, 1 => LazyKind::Expression,
+            2 => LazyKind::Arrow, _ => LazyKind::Method,
+        },
+    }
+}
+
 fn word_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
@@ -945,10 +991,7 @@ impl EncodedTables {
         let at = self.function_offset(id)?;
         let bytes = self.bytes.get(at..at.checked_add(33)?)?;
         let flags = bytes[16];
-        let kind = match flags & 3 {
-            0 => LazyKind::Declaration, 1 => LazyKind::Expression,
-            2 => LazyKind::Arrow, _ => LazyKind::Method,
-        };
+        let kind = decode_kind(flags, self.bytes.get(..8) == Some(TIERED_MAGIC));
         Some(Function {
             candidate: Candidate { script: word_at(bytes, 0)?, start: word_at(bytes, 4)?,
                 end: word_at(bytes, 8)?, start_unit: word_at(bytes, 12)?, kind, global_name: flags & 4 != 0 },
@@ -1395,6 +1438,8 @@ pub(crate) fn encode(program: &Program) -> Vec<u8> {
             LazyKind::Expression => 1,
             LazyKind::Arrow => 2,
             LazyKind::Method => 3,
+            LazyKind::BaseConstructor => 35,
+            LazyKind::DerivedConstructor => 67,
         };
         u32s(&mut out, &[candidate.script, candidate.start, candidate.end, candidate.start_unit]);
         out.push(kind | (u8::from(candidate.global_name) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4));
@@ -1458,12 +1503,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
     for _ in 0..count {
         let (script, start, end, start_unit) = (reader.u32()?, reader.u32()?, reader.u32()?, reader.u32()?);
         let flags = reader.u8()?;
-        let kind = match flags & 3 {
-            0 => LazyKind::Declaration,
-            1 => LazyKind::Expression,
-            2 => LazyKind::Arrow,
-            _ => LazyKind::Method,
-        };
+        let kind = decode_kind(flags, tiered);
         let expected_arguments = reader.u32()? as i32;
         let free = (reader.u32()?, reader.u32()?);
         let batch = reader.u32()?;
@@ -1633,7 +1673,8 @@ pub(crate) fn decode_identified(bytes: &[u8], identity: crate::units::LazyIdenti
 /// wrapper before the function's own text.
 pub(crate) fn wrapped(kind: LazyKind, text: &str) -> (String, u32) {
     match kind {
-        LazyKind::Method => (format!("({{{text}\n}});"), 2),
+        LazyKind::Method | LazyKind::BaseConstructor => (format!("({{{text}\n}});"), 2),
+        LazyKind::DerivedConstructor => (format!("(class extends Object {{{text}\n}});"), 23),
         _ => (format!("({text}\n);"), 1),
     }
 }

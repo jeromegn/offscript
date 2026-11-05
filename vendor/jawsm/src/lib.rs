@@ -6200,6 +6200,7 @@ impl WasmTranslator {
             )
         });
         let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
+        let constructor_first = self.translated_functions.len();
         let (mut constructor_instructions, constructor_function_name) =
             if let Some(constructor) = constructor {
                 self.pending_derived_constructor = super_ref.is_some();
@@ -6215,15 +6216,13 @@ impl WasmTranslator {
                     false,
                 );
 
-            // At the moment `translate_function_generic` doesn't allow to easily get the last
-            // function. Here we rely on an implementation detail, ie. that the last function is
-            // inserted to the end of the functions vector.
-            // TODO: fix it, cause it will break when how functions are persisted changes
-            //
+            // Deferred constructors may emit native creation helpers after
+            // their stub. The first translated function is the constructor;
+            // the last function inserted into the module can be a helper.
             // A class constructor is construct-only. Insert the check into the
             // generated body before scope setup and parameter initialization;
             // the closure-creation instructions below do not execute it.
-            let function_name = self.module.functions().last().unwrap().name.clone();
+            let function_name = self.translated_functions[constructor_first].clone();
             self.insert_class_constructor_check(&function_name);
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
@@ -6237,7 +6236,7 @@ impl WasmTranslator {
                 &FunctionBody::default(),
                 false,
             );
-                let function_name = self.module.functions().iter().last().unwrap().name.clone();
+                let function_name = self.translated_functions[constructor_first].clone();
                 self.insert_class_constructor_check(&function_name);
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);

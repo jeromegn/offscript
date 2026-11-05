@@ -51,3 +51,15 @@ var notStartedReturn = neverStarted(new Uint8Array(65536));
 notStartedReturn.return(13).then(function (r) { check(r, '{"value":13,"done":true}'); });
 var notStartedThrow = neverStarted(new Uint8Array(65536));
 notStartedThrow.throw(14).catch(function (e) { check(e, '14'); });
+class AsyncSuspensionBase { value() { return this.seed + 1; } }
+class AsyncSuspensionChild extends AsyncSuspensionBase {
+  async valueLater() { await 0; return super.value(); }
+  async *valuesLater() { yield super.value(); await 0; yield super.value() + 1; }
+}
+var asyncReceiver = new AsyncSuspensionChild(); asyncReceiver.seed = 40;
+for (var ai = 0; ai < 4; ai++) {
+  asyncReceiver.valueLater().then(function (v) { check(v, '41'); });
+  var asyncSuperGenerator = asyncReceiver.valuesLater();
+  asyncSuperGenerator.next().then(function (r) { check(r, '{"value":41,"done":false}'); });
+  asyncSuperGenerator.next().then(function (r) { check(r, '{"value":42,"done":false}'); });
+}

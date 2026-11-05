@@ -1,0 +1,31 @@
+{
+  "id": "82ae15eae9c59b88dbb06c21500f623c6ee4980b0d3a4ecbb28e58206d9973f0",
+  "label": "Tier0 classes corrected failure selection 2",
+  "reference_only": false,
+  "source_revision": "ac1a3959b1ef04509fb9d631bff5f1f7aff1b433",
+  "recorded_utc": "2026-11-05T05:29:03.019196+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "a345cbc44e978252364b8a7cc41d625affc3267a286e511c2c238fa0df8d2a99",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T052241.433033445Z",
+  "binary_sha256": "42476620f5220674efe66d61934c39d5b36a1171da13e5f74e3099790d210703",
+  "result_integrity": "sha256",
+  "files": 30,
+  "variants": 60,
+  "statuses": {
+    "unsupported-compiler": 4,
+    "pass": 32,
+    "runtime-failure": 24
+  },
+  "positive": {
+    "pass": 32,
+    "runtime-failure": 24,
+    "unsupported-compiler": 4
+  },
+  "files_all_variants_pass": 16
+}
