@@ -2932,7 +2932,7 @@ impl WasmTranslator {
             W::r#if(vec![
                 W::i32_const(1), W::local_set(done),
                 W::local_get(iterator), W::local_get(next),
-                W::call("$fs_iterator_step"), W::local_set(step),
+                W::call(if read_value { "$fs_iterator_step" } else { "$fs_iterator_elision_step" }), W::local_set(step),
                 W::local_get(step), W::call("$fs_iterator_step_done"), W::I32Eqz,
                 W::r#if(available, None),
                 W::ref_null_any(), W::local_set(step),

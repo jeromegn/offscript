@@ -155,7 +155,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                    local.get $index i32.const 1 i32.add local.set $index br $copy_args
                  end end", rd(5));
     let array_call = format!(
-        "{copy_args} {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc",
+        "{copy_args} {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc ref.null $JSArgs local.set $args",
         get(1),
         get(3)
     );
@@ -334,10 +334,58 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("local.get $acc call $is_null_or_undefined if {branch} end"));
     handlers.push(format!("local.get $acc call $is_null_or_undefined i32.eqz if {branch} end"));
     handlers.push("local.get $acc call $ToString local.set $acc".into());
+    handlers.push(format!("{} local.get $handler ref.i31 table.set $fs_tier0_registers
+        {} i32.const 1 i32.add local.get $handler_slot ref.i31 table.set $fs_tier0_registers
+        {} i32.const 2 i32.add local.get $scope table.set $fs_tier0_registers
+        {} local.set $handler_slot local.get $pc i32.load offset=3 local.set $handler", rd(1), rd(1), rd(1), rd(1)));
+    handlers.push(format!("{} ref.cast (ref i31) i31.get_u local.set $handler
+        {} i32.const 1 i32.add table.get $fs_tier0_registers ref.cast (ref i31) i31.get_u local.set $handler_slot
+        {} ref.null any i32.const 3 table.fill $fs_tier0_registers", get(1), rd(1), rd(1)));
+    handlers.push("local.get $acc call $get_iterator local.set $acc".into());
+    handlers.push("local.get $acc call $get_iterator_next_method local.set $acc".into());
+    handlers.push(format!("{} {} call $fs_iterator_step local.set $acc", get(1), get(3)));
+    handlers.push("local.get $acc call $fs_iterator_step_done ref.i31 local.set $acc".into());
+    for throwing in [0, 1] {
+        handlers.push(format!("{} {} ref.null any table.set $fs_tier0_registers i32.const {throwing} call $fs_iterator_close", get(1), rd(1)));
+    }
+    handlers.push(format!("{} ref.cast (ref $Array) local.get $acc call $fs_spread_append", get(1)));
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_append_hole", get(1)));
+    handlers.push(format!("{} ref.cast (ref $Array) local.get $acc call $fs_spread_into_array", get(1)));
+    handlers.push(format!("{} ref.cast (ref $Object) local.get $acc call $fs_copy_literal_spread", get(1)));
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc ref.null $JSArgs local.set $args", get(5), get(1), get(3)));
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(5), get(1)));
+    handlers.push(format!("{} ref.null any table.set $fs_tier0_registers", rd(1)));
+    handlers.push(format!("local.get $acc ref.is_null i32.eqz if {branch} end"));
+    handlers.push("local.get $acc call $fs_object_pattern_require".into());
+    handlers.push("ref.null any local.get $pc i32.load offset=1 array.new $AnyrefArray local.set $acc".into());
+    handlers.push(format!("{} ref.cast (ref $AnyrefArray) local.get $pc i32.load offset=3 local.get $acc array.set $AnyrefArray", get(1)));
+    handlers.push(format!("{} {} ref.cast (ref $AnyrefArray) call $fs_copy_object_rest local.set $acc", get(1), get(3)));
+    handlers.push(format!("{} call $ToBoolean i31.get_s
+        if ref.null any local.set $acc
+        else
+          {} i32.const 1 ref.i31 table.set $fs_tier0_registers
+          {} {} call $fs_iterator_step local.set $acc
+          local.get $acc call $fs_iterator_step_done
+          if ref.null any local.set $acc
+          else {} i32.const 0 ref.i31 table.set $fs_tier0_registers end
+        end", get(5), rd(5), get(1), get(3), rd(5)));
+    handlers.push("local.get $pc i32.load offset=1 local.tee $index local.get $original_arguments array.len i32.lt_u if (result anyref) local.get $original_arguments local.get $index array.get $JSArgs else ref.null any end local.set $acc".into());
+    handlers.push("local.get $original_arguments local.get $pc i32.load offset=1 call $get_arguments_rest local.set $acc".into());
+    handlers.push(format!("{} call $ToBoolean i31.get_s
+        if ref.null any local.set $acc
+        else
+          {} i32.const 1 ref.i31 table.set $fs_tier0_registers
+          {} {} call $fs_iterator_elision_step local.set $acc
+          local.get $acc call $fs_iterator_step_done
+          if ref.null any local.set $acc
+          else {} i32.const 0 ref.i31 table.set $fs_tier0_registers end
+        end", get(5), rd(5), get(1), get(3), rd(5)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
         3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5, 5, 5, 1,
+        7, 3, 1, 1, 5, 1, 3, 3, 3, 3, 3, 3, 8, 8, 3,
+        5, 1, 5, 7, 5, 7, 5, 5, 7,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
@@ -374,9 +422,30 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$args", T::ref_null("$JSArgs")),
             ("$count", T::I32),
             ("$index", T::I32),
+            ("$handler", T::I32),
+            ("$handler_slot", T::I32),
+            ("$restore_scope", T::ref_null("$Scope")),
         ],
-        &format!("block $bad loop $dispatch {dispatch} end end unreachable"),
+        "",
     );
+    let caught = crate::allocator::flat_body(&format!(
+        "local.set $acc local.get $handler i32.eqz if local.get $acc throw $JSException end
+         local.get $handler_slot i32.const 2 i32.add table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $restore_scope
+         block $unwound loop $unwind
+           local.get $scope local.get $restore_scope ref.eq br_if $unwound
+           local.get $scope call $fs_tier0_leave_scope local.set $scope br $unwind
+         end end ref.null $Scope local.set $restore_scope ref.null $JSArgs local.set $args
+         local.get $handler_slot i32.const 3 i32.add ref.null any
+         local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
+         local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
+         local.get $handler local.set $pc br $dispatch"));
+    module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
+        W::r#loop("$dispatch", vec![W::r#try(
+            vec![W::Identifier(crate::allocator::flat_body(&dispatch))],
+            vec![("$JSException".into(), vec![W::Identifier(caught)])], None)]),
+    ]));
+    module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier("unreachable\n".into()));
+
     crate::ecmascript::raw(module, "fs_tier0_release",
         &[("$scope", T::r#ref("$Scope")), ("$record", T::I32)], None,
         &[("$slot", T::I32), ("$count", T::I32), ("$keys", T::I32)],
@@ -422,6 +491,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              if
                local.get $scope local.get $binding i32.load i32.const 2147483647 i32.and local.get $flags call $fs_predeclare_lexical
              else
+               local.get $flags i32.const 8 i32.and i32.eqz i32.eqz local.get $record i32.load offset=20 i32.const 64 i32.and i32.eqz i32.eqz i32.and
+               if
+                 local.get $scope local.get $binding i32.load i32.const 2147483647 i32.and call $fs_predeclare_parameter
+               else
                local.get $scope local.get $binding i32.load i32.const 2147483647 i32.and
                local.get $index local.get $record i32.load offset=4 i32.lt_u
                if (result anyref)
@@ -429,13 +502,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                  if (result anyref) local.get $arguments local.get $index array.get $JSArgs else ref.null any end
                else ref.null any end
                local.get $flags call $declare_variable
+               end
              end
              local.get $index i32.const 1 i32.add local.set $index br $bindings
            end end
            local.get $record i32.load offset=20 i32.const 2 i32.and
            if
-           local.get $scope local.get $arguments global.get $global_strict_mode call $declare_arguments
-           global.get $global_strict_mode i32.eqz
+           local.get $scope local.get $arguments global.get $global_strict_mode local.get $record i32.load offset=20 i32.const 64 i32.and i32.or call $declare_arguments
+           global.get $global_strict_mode local.get $record i32.load offset=20 i32.const 64 i32.and i32.or i32.eqz
            if
              local.get $scope local.get $record i32.load offset=4 call $fs_init_mapped_arguments
              i32.const 0 local.set $index

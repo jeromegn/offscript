@@ -28045,6 +28045,15 @@ pub fn generate_module() -> WatModule {
             return get_iterator_result_value(step);
         }
 
+        // An elision calls next and reads done, but never reads the result's
+        // value property. Intrinsic iterator next methods still compute their
+        // own values as part of next; only user result getters are skipped.
+        fn fs_iterator_elision_step(iterator: anyref, next_method: anyref) -> anyref {
+            let step: anyref = get_iterator_next(iterator, next_method);
+            if is_iterator_done(step) { return fs_iterator_done_marker; }
+            return null;
+        }
+
         // No JavaScript value is an iterator record.
         fn fs_iterator_step_done(value: anyref) -> i32 {
             return ref_test!(value, CollectionIteratorRecord);

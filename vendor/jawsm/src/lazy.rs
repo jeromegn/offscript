@@ -206,7 +206,7 @@ impl WasmTranslator {
             expected_arguments,
         });
         if candidate.tier0 {
-            self.outline_tier0_creations(candidate.candidate, body, strict);
+            self.outline_tier0_creations(candidate.candidate, params, body, strict);
         }
         let strict = i32::from(strict);
         let site = self
@@ -281,33 +281,20 @@ impl WasmTranslator {
 }
 
 impl WasmTranslator {
-    fn outline_tier0_creations(&mut self, owner: u32, body: &FunctionBody, strict: bool) {
+    fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool) {
         use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
         use std::ops::ControlFlow;
         #[derive(Clone, Copy)]
         enum Creation<'a> { Function(&'a FunctionExpression), Arrow(&'a ArrowFunction), Declaration(&'a FunctionDeclaration) }
-        #[derive(Clone, Copy)]
-        enum Pattern<'a> { Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
-        struct Collect<'a> { creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
+        struct Collect<'a> { creations: Vec<Creation<'a>> }
         impl<'a> Visitor<'a> for Collect<'a> {
             type BreakTy = ();
-            fn visit_var_declaration(&mut self, declaration: &'a boa_ast::declaration::VarDeclaration) -> ControlFlow<()> {
-                let ordinal = self.ordinal; self.ordinal += 1;
-                if declaration.0.as_ref().iter().any(|v| matches!(v.binding(), boa_ast::declaration::Binding::Pattern(_))) {
-                    self.patterns.push((ordinal, Pattern::Var(declaration))); ControlFlow::Continue(())
-                } else { declaration.visit_with(self) }
-            }
-            fn visit_lexical_declaration(&mut self, declaration: &'a boa_ast::declaration::LexicalDeclaration) -> ControlFlow<()> {
-                let ordinal = self.ordinal; self.ordinal += 1;
-                if declaration.variable_list().as_ref().iter().any(|v| matches!(v.binding(), boa_ast::declaration::Binding::Pattern(_))) {
-                    self.patterns.push((ordinal, Pattern::Lexical(declaration))); ControlFlow::Continue(())
-                } else { declaration.visit_with(self) }
-            }
             fn visit_function_expression(&mut self, f: &'a FunctionExpression) -> ControlFlow<()> { self.creations.push(Creation::Function(f)); ControlFlow::Continue(()) }
             fn visit_arrow_function(&mut self, f: &'a ArrowFunction) -> ControlFlow<()> { self.creations.push(Creation::Arrow(f)); ControlFlow::Continue(()) }
             fn visit_function_declaration(&mut self, f: &'a FunctionDeclaration) -> ControlFlow<()> { self.creations.push(Creation::Declaration(f)); ControlFlow::Continue(()) }
         }
-        let mut collect = Collect { creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
+        let mut collect = Collect { creations: Vec::new() };
+        let _ = params.visit_with(&mut collect);
         let _ = body.visit_with(&mut collect);
         for creation in collect.creations {
             let (span, private_name) = match creation {
@@ -364,48 +351,6 @@ impl WasmTranslator {
             self.exit_lexical_function();
             self.exit_function();
             self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None });
-        }
-        for (ordinal, pattern) in collect.patterns {
-            let helper = self.gen_function_name(Some("tier0_pattern".into()));
-            self.translated_functions.push(helper.clone());
-            let mut function = WatFunction::new(helper.clone());
-            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
-            function.add_param("$this", &WasmType::Anyref);
-            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
-            function.add_param("$meta", &WasmType::Anyref);
-            function.set_results(vec![WasmType::Anyref]);
-            function.locals.insert("$scope".into(), WasmType::r#ref("$Scope"));
-            function.add_instruction(W::Identifier("local.get $parentScope local.set $scope".into()));
-            self.enter_function(function);
-            self.enter_lexical_function(false);
-            self.derived_constructor_frames.push(false);
-            self.derived_lexical_context_frames.push(false);
-            let previous = self.strict; self.strict = strict;
-            let code = match pattern { Pattern::Var(v) => self.translate_var(v), Pattern::Lexical(v) => self.translate_lexical(v) };
-            self.current_function().add_instructions(code);
-            self.current_function().add_instruction(W::ref_null_any());
-            self.strict = previous;
-            self.derived_constructor_frames.pop();
-            self.derived_lexical_context_frames.pop();
-            self.exit_lexical_function(); self.exit_function();
-            // Bindings already exist in the interpreter. Hide initialization
-            // from var hoisting and explicitly retain the function var target
-            // while defaults/computed keys read the current lexical environment.
-            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
-                while let Some(instruction) = cursor.next() {
-                    if instruction == W::call("$declare_variable") {
-                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_pattern_binding")]);
-                    }
-                    if instruction.is_block_type() {
-                        let mut arms = cursor.enter_block().unwrap();
-                        while arms.next(cursor) { initialize(cursor); }
-                        cursor.exit_block();
-                    }
-                }
-            }
-            let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
-            initialize(&mut cursor);
-            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: Some(ordinal) });
         }
     }
 }
