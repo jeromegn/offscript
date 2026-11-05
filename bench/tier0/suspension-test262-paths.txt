@@ -9,3 +9,4 @@ language/expressions/async-generator
 language/expressions/async-arrow-function
 built-ins/GeneratorPrototype
 built-ins/AsyncGeneratorPrototype
+language/statements/for-await-of
