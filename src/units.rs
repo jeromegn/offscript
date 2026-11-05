@@ -1179,10 +1179,10 @@ fn finish_unit(
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let stubs = std::mem::take(&mut translator.lazy_stubs);
-    let tier0_owners = lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies));
+    let tier0_owners = crate::timings::time("tier0 owners", || lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies)));
     let tier0 = if let Some(lazy) = &mut lazy {
         if let Some(threshold) = lazy.options.tier_threshold {
-            crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold)?
+            crate::timings::time("tier0 placement", || crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold))?
         } else { None }
     } else { None };
     let lazy_bindings = crate::bindings::Lazy {
@@ -4260,7 +4260,14 @@ pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, key: &str, wasm: &
             return Ok(module);
         }
     }
-    let module = wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let phase = match key {
+        "regex" => "engine regex compile",
+        "intl" => "engine intl compile",
+        "normalizer" => "engine normalizer compile",
+        _ => "engine other compile",
+    };
+    let module = crate::timings::time(phase, || wasmtime::Module::new(engine, wasm))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Ok(bytes) = module.serialize() {
             let _ = store.write(name, &bytes);
@@ -4572,7 +4579,7 @@ pub fn compile_program_lazy(
     if let Some(program) = &artifact.lazy_program {
         if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(program.key as i64, None))
     {
-            let descriptors = crate::lazy::encode(program);
+            let descriptors = crate::timings::time("lazy descriptor encode", || crate::lazy::encode(program));
             program.seed_native_digest(&descriptors);
             if descriptors.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
                 let _ = store.write(&name, &descriptors);
