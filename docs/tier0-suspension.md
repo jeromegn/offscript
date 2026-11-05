@@ -90,3 +90,28 @@ reference elements plus their allocation header/alignment. The interpreter's
 store-wide table still starts empty, has a 65,536-root high-water bound and cannot
 shrink. Pending invocations/requests are live semantic state, rather than a new
 cache; no new unbounded registry or host request queue was introduced.
+
+The cost model prioritizes cold compilation: the starting census attributed
+5,911,980 inclusive quick native bytes to 185 suspending functions (182 with no
+other blocker). Most are never entered during load. Moving their source bodies to
+bytecode avoids native generator/async state-machine expansion before invocation;
+it does not claim that copying a suspended register window makes hot code faster.
+The per-invocation frame/callback allocation and per-suspension reference copies
+are the runtime trade, while hot new invocations retain native promotion.
+
+The added for-await-of matrix exposed two variants of a return from a yield in
+an array-pattern default. The existing pattern cleanup handled throws only, so
+return skipped its iterator close. Pattern cleanup now records iterator/done and
+conditionally closes on return before outer cleanup, preserving original throws.
+The dedicated exact-output regression covers both synchronous and asynchronous
+patterns, promotion while suspended, close errors and original-throw precedence.
+Positive-tier cache identity advances to v18. Escaping resume errors also dispose
+frame roots if register-window allocation fails before dispatch starts.
+
+Both broader failures are reproduced on the `f48a8487` reference source. Its
+threshold-2 class fixture prints the first iteration's `0:1:2`, then `3:3:3` after
+native promotion. Its native-child fixture reports two interpreted bodies, while
+the existing library assertion still expects one: regexp and handlers ceased to
+force native execution at the preceding syntax-b integration. The source and
+assertion are unchanged in this lane. Baseline observations are preserved under
+`target/suspension-reference/`; final receipts keep these failures explicit.
