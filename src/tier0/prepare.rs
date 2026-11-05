@@ -39,6 +39,8 @@ impl Summary {
             || function.params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
             || !body.creations.is_empty() || !body.islands.is_empty() || !body.patterns.is_empty()
             || !body.context_ops.is_empty() || !body.private_fixups.is_empty() || body.constructor != 0
+            // Binding/name analysis must still see the direct eval call.
+            || body.dynamic_bindings
         { return None; }
         let source_body = function.body.as_ref()?;
         let interior = source_body.span.start as usize + 1..source_body.span.end as usize - 1;

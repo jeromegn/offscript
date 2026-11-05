@@ -3832,6 +3832,31 @@ mod tests {
     }
 
     #[test]
+    fn completed_data_eval_roots_release_caller_scope() {
+        use crate::units::{Variant, testing};
+        for threshold in [u32::MAX, 2] {
+            let retained = |size| {
+                let source = include_str!("../tests/js/tier0-direct-eval-retention.js")
+                    .replace("var directRetentionSize = 1;", &format!("var directRetentionSize = {size};"));
+                let artifact = crate::units::on_compiler_thread(|| {
+                    crate::units::runtime(Variant::Script, Default::default())?.compile_lazy_program(
+                        &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() })
+                }).unwrap();
+                let (mut store, runtime, result) = testing::start(Default::default(), &artifact.wasm, true);
+                assert!(matches!(result, Ok(0)), "{result:?}: {}", String::from_utf8_lossy(&store.data().stdout));
+                assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-direct-eval-retention.stdout"));
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_eval_active").unwrap(), 0);
+                store.gc(None).unwrap();
+                store.gc_heap_allocated_bytes()
+            };
+            let small = retained(1);
+            let large = retained(65_536);
+            eprintln!("data eval caller retained: threshold={threshold} small={small} large={large}");
+            assert!(large <= small + 4096, "completed caller retains its array: {small} -> {large}");
+        }
+    }
+
+    #[test]
     fn eval_expressions_load_only_data() {
         use crate::units::{Variant, testing};
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {

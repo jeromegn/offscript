@@ -609,3 +609,21 @@ namespace/source ownership when Wasmtime keeps an opaque native survivor. A
 later replay through the shared root must still protect that group before its
 first closure is created. The forced-release/namespace test passes after this
 follow-up; emitted Wasm is unchanged.
+
+The final retention fixture also exercises promotion of a body containing a
+loop and a direct eval. Its first native replay originally read local `values`
+and `i` as globals: the preparation summary had hidden the eval call, and the
+native reparse converted an unavailable nested-name set into an empty set.
+Dynamic bodies now keep their original Boa AST, and native reparsing preserves
+`None` as the general environment fallback. Policy v44 invalidates the earlier
+prepared artifacts. This is a correctness fix, not a relaxation of the gate.
+
+Once a shared root has copied its direct-eval context, it clears the four raw
+handoff globals. Completed data-root callers no longer stay rooted through that
+handoff. After full GC, a caller allocating one versus 65,536 array entries has
+identical live guest bytes: **320,608 / 320,608 at infinity** and
+**320,744 / 320,744 at 2**. This measures live guest allocation after collection,
+not RSS or committed heap capacity. Native general-root fallback retains its
+existing handoff behavior. Escaped eval closures still keep their complete
+caller Scope. The final corpus/selection and quiet measurements follow these
+fixes; precursor timing files are retained separately under `pre-retention`.

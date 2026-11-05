@@ -96,7 +96,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     for suffix in ["scope", "var_scope", "this", "new_target"] {
         root.add_local_exact(format!("$saved_{suffix}"), T::Anyref);
         root.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-            "global.get $fs_tier0_eval_{suffix} local.set $saved_{suffix} global.get $fs_direct_eval_{suffix} global.set $fs_tier0_eval_{suffix}"))));
+            "global.get $fs_tier0_eval_{suffix} local.set $saved_{suffix} global.get $fs_direct_eval_{suffix} global.set $fs_tier0_eval_{suffix} ref.null any global.set $fs_direct_eval_{suffix}"))));
         restore.push_str(&format!(" local.get $saved_{suffix} global.set $fs_tier0_eval_{suffix}"));
     }
     restore.push_str(" local.get $previous global.set $fs_tier0_eval_active local.get $base i32.const 2 call $fs_tier0_pop");

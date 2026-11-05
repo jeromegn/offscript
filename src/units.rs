@@ -1568,7 +1568,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-leaf-facts-eval-roots-v43\0");
+        digest.update(b" tier0-oxc-leaf-facts-eval-roots-v44\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -4004,8 +4004,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         // those of its free names the script binds below its top level; a
         // declaration's own name is the script's when declared at its top.
         let free = program.free(*id);
-        let nested = if info.nested {
-            let mut nested = jawsm::global_names::nested_bindings(script).unwrap_or_default();
+        let nested = if info.nested && let Some(mut nested) = jawsm::global_names::nested_bindings(script) {
             if let (Some(name), true) = (name, function.candidate.global_name) {
                 nested.remove(&name.sym());
             }
