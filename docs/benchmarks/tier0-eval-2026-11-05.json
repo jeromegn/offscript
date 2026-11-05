@@ -1,0 +1,4193 @@
+{
+  "date": "2026-11-05",
+  "lane": "agent/tier0-eval",
+  "tested_source": "214d0028cf3f7aebf24270717f5ce7383a7d555b",
+  "baseline_source": "520005ee24b6a56e05fe4bab1bbe05bc8da5aeb7",
+  "status": "Checkpoint: guarded indirect eval expressions only. Botguard, declarations, closures, direct eval and Function constructors remain native fallbacks.",
+  "merges": {
+    "agent/tier0-phase1": "520005ee",
+    "test262/trunk": "520005ee",
+    "result": "Already up to date before checkpoint gates."
+  },
+  "inputs": {
+    "url": "https://www.google.com/js/th/mF4clJLFLucIvL9cbeSukW57LEYuQUfqcuVkZ-wpgg4.js",
+    "script": {
+      "bytes": 63662,
+      "sha256": "985e1c9492c52ee708bcbf5c6de4ae916e7b2c462e4147ea72e56467ec29820e"
+    },
+    "captured_body": {
+      "bytes": 62727,
+      "sha256": "a5be03c9e3db0e854f572ff97e6dfc98c1044500b4772a1daba57e40f574971a",
+      "protocol": "Replace outer global eval; Math.random returns zero; stdout capture adds trailing newline. Minimal window/self globals for replay."
+    }
+  },
+  "binaries": {
+    "target/test262/ferroscript": {
+      "bytes": 103942744,
+      "sha256": "02e874a55900f81dd4b2e4eba15d9185cdd7c30518c6f6d233d65b747271604a"
+    },
+    "target/tier0-eval/baseline-ferroscript": {
+      "bytes": 103890976,
+      "sha256": "7e8deb6b553f50b661abada28dd95b8ad6294cacaade3ede28ba4f58d0574ce8"
+    },
+    "target/test262/examples/tier0_eval": {
+      "bytes": 77023352,
+      "sha256": "fee2510c3cbbb8125f650832ad0d7b8e6feec455b5712af244101258971cbf98"
+    },
+    "target/release/examples/tier0_steady": {
+      "bytes": 66835440,
+      "sha256": "21641dd87a80a30709c8d4e7ab2fab1cc4d4a53b0b48c113f83f70796a110b06"
+    }
+  },
+  "test262": {
+    "off": {
+      "report": "target/test262-agent/20261105T204351.944378881Z/report.json",
+      "results_sha256": "0f6a633d1789b29d39a4358b8c3a6638b3079c4f4249c1f4d051c38420629e85",
+      "report_sha256": "6df83f7220ba9afcbc7a217d284ea1e6ed868f044edd53ed21fc9d0458e8d4b1",
+      "variants": 1538,
+      "statuses": {
+        "pass": 1526,
+        "runtime-failure": 12
+      },
+      "passing_set_sha256": "363c834cce710cf78d5bff86a40416d90477517338ba775990853cf1844c9752",
+      "failures": [
+        {
+          "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a TypeError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a TypeError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a ReferenceError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a ReferenceError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/super-call-arrow.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00abfunction TypeError() { [native code] }\u00bb, \u00abfunction SyntaxError() { [native code] }\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/super-call-arrow.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00abfunction TypeError() { [native code] }\u00bb, \u00abfunction SyntaxError() { [native code] }\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/new.target-arrow.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00ab\"undefined\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/new.target-arrow.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00ab\"undefined\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-function-dynamic.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-function.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-global.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-with.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        }
+      ],
+      "lost_from_off": 0,
+      "gained_over_off": 0
+    },
+    "2": {
+      "report": "target/test262-agent/20261105T204418.493468076Z/report.json",
+      "results_sha256": "e95077a8a490b2154718604735e23d08724eeb8d0e0a45b4dd04d7de6128d4c0",
+      "report_sha256": "77e4d4e0078bbc363564094fd81cd69cd022db207c9b95ad7498d1c191780f15",
+      "variants": 1538,
+      "statuses": {
+        "pass": 1526,
+        "runtime-failure": 12
+      },
+      "passing_set_sha256": "363c834cce710cf78d5bff86a40416d90477517338ba775990853cf1844c9752",
+      "failures": [
+        {
+          "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a TypeError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a TypeError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a ReferenceError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a ReferenceError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/new.target-arrow.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00ab\"undefined\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/new.target-arrow.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00ab\"undefined\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/super-call-arrow.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00abfunction TypeError() { [native code] }\u00bb, \u00abfunction SyntaxError() { [native code] }\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/super-call-arrow.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00abfunction TypeError() { [native code] }\u00bb, \u00abfunction SyntaxError() { [native code] }\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-function-dynamic.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-function.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-global.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-with.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        }
+      ],
+      "lost_from_off": 0,
+      "gained_over_off": 0
+    },
+    "2-unoptimized": {
+      "report": "target/test262-agent/20261105T204529.437593447Z/report.json",
+      "results_sha256": "a0ffdc048b0ebd064a93c88816e9bf8bfadaf401205f66afff3dcb5d833bdea4",
+      "report_sha256": "e0849385ef3da27e883e9045ad70911107aec092eafed29848db483cb257e5d5",
+      "variants": 1538,
+      "statuses": {
+        "pass": 1526,
+        "runtime-failure": 12
+      },
+      "passing_set_sha256": "363c834cce710cf78d5bff86a40416d90477517338ba775990853cf1844c9752",
+      "failures": [
+        {
+          "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a TypeError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-return-val-realm.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a TypeError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a ReferenceError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "built-ins/Function/internals/Construct/derived-this-uninitialized-realm.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected a ReferenceError but got a different error constructor with the same name"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/new.target-arrow.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00ab\"undefined\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/new.target-arrow.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00ab\"undefined\"\u00bb, \u00ab\"object\"\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/super-call-arrow.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00abfunction TypeError() { [native code] }\u00bb, \u00abfunction SyntaxError() { [native code] }\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/eval-code/direct/super-call-arrow.js",
+          "mode": "strict",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "Test262Error",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Expected SameValue(\u00abfunction TypeError() { [native code] }\u00bb, \u00abfunction SyntaxError() { [native code] }\u00bb) to be true"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-function-dynamic.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-function.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-global.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        },
+        {
+          "path": "language/expressions/call/tco-non-eval-with.js",
+          "mode": "sloppy",
+          "status": "runtime-failure",
+          "outcome": {
+            "protocol": 1,
+            "phase": "runtime",
+            "status": "throw",
+            "error_type": "RangeError",
+            "diagnostic": null,
+            "stdout": "",
+            "message": "Maximum call stack size exceeded"
+          }
+        }
+      ],
+      "lost_from_off": 0,
+      "gained_over_off": 0
+    }
+  },
+  "corpus": {
+    "inf": {
+      "threshold": 4294967295,
+      "cases": 698,
+      "interpreter_entries": 4808720,
+      "compilations": 0,
+      "failures": 0,
+      "log_sha256": "bab5028c80421bcb05fd015415d88efe4751c0f5d8dbc3ecf0b426a7d15e5ac9"
+    },
+    "2": {
+      "threshold": 2,
+      "cases": 698,
+      "interpreter_entries": 7137,
+      "compilations": 3221,
+      "failures": 0,
+      "log_sha256": "e8c9829eb017b2121570cef4a14bf2af2481f775d2e7549c3c885e81a70275b9"
+    },
+    "0_selection": {
+      "cases": 6,
+      "interpreter_entries": 0,
+      "compilations": 0,
+      "failures": 0,
+      "log": "target/tier0-eval/corpus-final-0.log"
+    }
+  },
+  "default_off": {
+    "minimal": {
+      "bytes": 969127,
+      "sha256": "a4cb0fc6e70a3604bfb4fa19e1a8b4ae7c28c85d533ff51dd51a0e6516b51422"
+    },
+    "crypto": {
+      "bytes": 1596205,
+      "sha256": "e9cf1409561505e3de46925d3296da2e30795e942fd529ee0b453c1d7472c243"
+    },
+    "deltablue": {
+      "bytes": 1502135,
+      "sha256": "0d152165c5ef7d51e0f8b11275bd7377c241b2aa0b520ab19706a18c22fe820f"
+    },
+    "navier-stokes": {
+      "bytes": 1488923,
+      "sha256": "a0f7ca0c612339644ef7add2b7e08c1e0774a8c7cd26c8a1c3d7902547eba741"
+    },
+    "raytrace": {
+      "bytes": 1512723,
+      "sha256": "fe9a9d7c95fe4af48bfdb2c346828921420cf721b72e4b7725d11e669468c52c"
+    },
+    "richards": {
+      "bytes": 1484110,
+      "sha256": "34a02b007cd377263bead4e4c4b27f5477cfc5b211f27f203d2ff42d5923ec0b"
+    },
+    "splay": {
+      "bytes": 1008193,
+      "sha256": "fe4083fd906bdde00aa7380726e610ebf6e2023c68dae102a12854d24132894c"
+    }
+  },
+  "eval_measurements": {
+    "cpu": "10",
+    "iterations": 100000,
+    "repetitions": 3,
+    "clock": "Date.now milliseconds; warm batch / calls",
+    "rows": {
+      "literal": {
+        "baseline-off": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              253,
+              234,
+              241
+            ],
+            "warm_ns_per_call": 2410.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              236,
+              235,
+              236
+            ],
+            "warm_ns_per_call": 2360.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              230,
+              229,
+              229
+            ],
+            "warm_ns_per_call": 2290.0
+          }
+        ],
+        "baseline-2": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              237,
+              237,
+              254
+            ],
+            "warm_ns_per_call": 2370.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              231,
+              232,
+              232
+            ],
+            "warm_ns_per_call": 2320.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              233,
+              233,
+              235
+            ],
+            "warm_ns_per_call": 2330.0
+          }
+        ],
+        "candidate-off": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              234,
+              234,
+              237
+            ],
+            "warm_ns_per_call": 2340.0
+          },
+          {
+            "cold_ms": 1,
+            "warm_ms": [
+              232,
+              231,
+              230
+            ],
+            "warm_ns_per_call": 2310.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              236,
+              234,
+              233
+            ],
+            "warm_ns_per_call": 2340.0
+          }
+        ],
+        "candidate-2": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              231,
+              231,
+              243
+            ],
+            "warm_ns_per_call": 2310.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              234,
+              232,
+              234
+            ],
+            "warm_ns_per_call": 2340.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              233,
+              231,
+              233
+            ],
+            "warm_ns_per_call": 2330.0
+          }
+        ],
+        "quickjs-ng": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              75,
+              74,
+              74
+            ],
+            "warm_ns_per_call": 740.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              75,
+              74,
+              74
+            ],
+            "warm_ns_per_call": 740.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              74,
+              73,
+              73
+            ],
+            "warm_ns_per_call": 730.0
+          }
+        ],
+        "native_probe": {
+          "off": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.027732000000000003,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 237.779113,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 235.292005,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 238.952385,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.035035,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 239.516537,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 237.444013,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 236.986047,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.032691000000000005,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 245.92271399999998,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 244.467685,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 246.922802,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            }
+          ],
+          "2": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.02697,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 240.530273,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 237.97607000000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 239.252826,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.025728,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 239.785208,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 239.237113,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 239.437177,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.026049,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 239.227393,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 235.883985,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 236.83915,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            }
+          ]
+        }
+      },
+      "expression": {
+        "baseline-off": [
+          {
+            "cold_ms": 2,
+            "warm_ms": [
+              46,
+              46,
+              47
+            ],
+            "warm_ns_per_call": 460.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              46,
+              46,
+              45
+            ],
+            "warm_ns_per_call": 460.0
+          },
+          {
+            "cold_ms": 12,
+            "warm_ms": [
+              46,
+              46,
+              46
+            ],
+            "warm_ns_per_call": 460.0
+          }
+        ],
+        "baseline-2": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              46,
+              47,
+              46
+            ],
+            "warm_ns_per_call": 460.0
+          },
+          {
+            "cold_ms": 4,
+            "warm_ms": [
+              47,
+              48,
+              47
+            ],
+            "warm_ns_per_call": 470.0
+          },
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              47,
+              46,
+              46
+            ],
+            "warm_ns_per_call": 460.0
+          }
+        ],
+        "candidate-off": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              45,
+              45,
+              44
+            ],
+            "warm_ns_per_call": 450.0
+          },
+          {
+            "cold_ms": 12,
+            "warm_ms": [
+              46,
+              44,
+              44
+            ],
+            "warm_ns_per_call": 440.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              44,
+              44,
+              44
+            ],
+            "warm_ns_per_call": 440.0
+          }
+        ],
+        "candidate-2": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              70,
+              70,
+              70
+            ],
+            "warm_ns_per_call": 700.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              72,
+              71,
+              71
+            ],
+            "warm_ns_per_call": 710.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              72,
+              70,
+              71
+            ],
+            "warm_ns_per_call": 710.0
+          }
+        ],
+        "quickjs-ng": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              98,
+              101,
+              102
+            ],
+            "warm_ns_per_call": 1010.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              100,
+              97,
+              99
+            ],
+            "warm_ns_per_call": 990.0
+          },
+          {
+            "cold_ms": 1,
+            "warm_ms": [
+              99,
+              99,
+              100
+            ],
+            "warm_ns_per_call": 990.0
+          }
+        ],
+        "native_probe": {
+          "off": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.609696,
+                  "native_calls": 1,
+                  "native_ms": 1.112339,
+                  "native_wasm_bytes": 1174
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 52.060538,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.169793999999996,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.97491,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.701117,
+                  "native_calls": 1,
+                  "native_ms": 1.141182,
+                  "native_wasm_bytes": 1174
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 52.174831999999995,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.294596999999996,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.137994,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.702921,
+                  "native_calls": 1,
+                  "native_ms": 1.136132,
+                  "native_wasm_bytes": 1174
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 52.092538,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.217492,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.265823000000005,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            }
+          ],
+          "2": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.088265,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 78.690859,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 77.359722,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 77.144099,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.06709599999999999,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 78.23589799999999,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 78.469314,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 77.296854,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.084528,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 77.73704500000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 76.748068,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 76.510124,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            }
+          ]
+        }
+      },
+      "object": {
+        "baseline-off": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              72,
+              71,
+              71
+            ],
+            "warm_ns_per_call": 710.0
+          },
+          {
+            "cold_ms": 14,
+            "warm_ms": [
+              65,
+              64,
+              65
+            ],
+            "warm_ns_per_call": 650.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              66,
+              64,
+              65
+            ],
+            "warm_ns_per_call": 650.0
+          }
+        ],
+        "baseline-2": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              69,
+              68,
+              68
+            ],
+            "warm_ns_per_call": 680.0
+          },
+          {
+            "cold_ms": 4,
+            "warm_ms": [
+              67,
+              66,
+              67
+            ],
+            "warm_ns_per_call": 670.0
+          },
+          {
+            "cold_ms": 4,
+            "warm_ms": [
+              72,
+              70,
+              71
+            ],
+            "warm_ns_per_call": 710.0
+          }
+        ],
+        "candidate-off": [
+          {
+            "cold_ms": 4,
+            "warm_ms": [
+              62,
+              61,
+              62
+            ],
+            "warm_ns_per_call": 620.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              62,
+              62,
+              61
+            ],
+            "warm_ns_per_call": 620.0
+          },
+          {
+            "cold_ms": 14,
+            "warm_ms": [
+              63,
+              61,
+              62
+            ],
+            "warm_ns_per_call": 620.0
+          }
+        ],
+        "candidate-2": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              97,
+              97,
+              96
+            ],
+            "warm_ns_per_call": 970.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              97,
+              96,
+              96
+            ],
+            "warm_ns_per_call": 960.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              96,
+              95,
+              94
+            ],
+            "warm_ns_per_call": 950.0
+          }
+        ],
+        "quickjs-ng": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              286,
+              286,
+              289
+            ],
+            "warm_ns_per_call": 2860.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              283,
+              284,
+              284
+            ],
+            "warm_ns_per_call": 2840.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              283,
+              286,
+              283
+            ],
+            "warm_ns_per_call": 2830.0
+          }
+        ],
+        "native_probe": {
+          "off": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 3.249572,
+                  "native_calls": 1,
+                  "native_ms": 1.478834,
+                  "native_wasm_bytes": 2451
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 73.331793,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 72.256485,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 71.909587,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 3.241847,
+                  "native_calls": 1,
+                  "native_ms": 1.4921579999999999,
+                  "native_wasm_bytes": 2451
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 73.317537,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 72.176384,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 72.143213,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 3.15752,
+                  "native_calls": 1,
+                  "native_ms": 1.470578,
+                  "native_wasm_bytes": 2451
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 76.625978,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 73.802463,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 73.925562,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            }
+          ],
+          "2": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.13570300000000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 108.44045700000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 108.19659,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 106.753514,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.129412,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 106.97595899999999,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 106.52524700000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 106.086687,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 0.121948,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 105.674586,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 105.63007300000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 105.389814,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            }
+          ]
+        }
+      },
+      "direct": {
+        "baseline-off": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              42,
+              42,
+              42
+            ],
+            "warm_ns_per_call": 420.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              42,
+              42,
+              42
+            ],
+            "warm_ns_per_call": 420.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              42,
+              43,
+              42
+            ],
+            "warm_ns_per_call": 420.0
+          }
+        ],
+        "baseline-2": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              42,
+              43,
+              42
+            ],
+            "warm_ns_per_call": 420.0
+          },
+          {
+            "cold_ms": 4,
+            "warm_ms": [
+              42,
+              43,
+              43
+            ],
+            "warm_ns_per_call": 430.0
+          },
+          {
+            "cold_ms": 4,
+            "warm_ms": [
+              42,
+              42,
+              43
+            ],
+            "warm_ns_per_call": 420.0
+          }
+        ],
+        "candidate-off": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              42,
+              40,
+              41
+            ],
+            "warm_ns_per_call": 410.0
+          },
+          {
+            "cold_ms": 13,
+            "warm_ms": [
+              42,
+              42,
+              41
+            ],
+            "warm_ns_per_call": 420.0
+          },
+          {
+            "cold_ms": 12,
+            "warm_ms": [
+              43,
+              42,
+              42
+            ],
+            "warm_ns_per_call": 420.0
+          }
+        ],
+        "candidate-2": [
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              43,
+              43,
+              42
+            ],
+            "warm_ns_per_call": 430.0
+          },
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              42,
+              42,
+              41
+            ],
+            "warm_ns_per_call": 420.0
+          },
+          {
+            "cold_ms": 3,
+            "warm_ms": [
+              42,
+              41,
+              41
+            ],
+            "warm_ns_per_call": 410.0
+          }
+        ],
+        "quickjs-ng": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              123,
+              124,
+              123
+            ],
+            "warm_ns_per_call": 1230.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              124,
+              122,
+              126
+            ],
+            "warm_ns_per_call": 1240.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              122,
+              123,
+              123
+            ],
+            "warm_ns_per_call": 1230.0
+          }
+        ],
+        "native_probe": {
+          "off": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.868871,
+                  "native_calls": 1,
+                  "native_ms": 1.268019,
+                  "native_wasm_bytes": 1724
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.861786,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 49.85762,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.491374,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.86871,
+                  "native_calls": 1,
+                  "native_ms": 1.30006,
+                  "native_wasm_bytes": 1724
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.360507999999996,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.468261,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.222232,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.8449259999999996,
+                  "native_calls": 1,
+                  "native_ms": 1.257189,
+                  "native_wasm_bytes": 1724
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.215537999999995,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.206371,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.031405,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            }
+          ],
+          "2": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.898426,
+                  "native_calls": 1,
+                  "native_ms": 1.298697,
+                  "native_wasm_bytes": 1724
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.873829,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 49.937409,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 49.754608,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.86315,
+                  "native_calls": 1,
+                  "native_ms": 1.256729,
+                  "native_wasm_bytes": 1724
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 57.210469,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 56.427807,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 56.136092,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 2.799681,
+                  "native_calls": 1,
+                  "native_ms": 1.253021,
+                  "native_wasm_bytes": 1724
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 51.670488,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.729839,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 50.512815,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            }
+          ]
+        }
+      },
+      "function": {
+        "baseline-off": [
+          {
+            "cold_ms": 5,
+            "warm_ms": [
+              102,
+              103,
+              103
+            ],
+            "warm_ns_per_call": 1030.0
+          },
+          {
+            "cold_ms": 16,
+            "warm_ms": [
+              102,
+              102,
+              101
+            ],
+            "warm_ns_per_call": 1020.0
+          },
+          {
+            "cold_ms": 15,
+            "warm_ms": [
+              102,
+              102,
+              102
+            ],
+            "warm_ns_per_call": 1020.0
+          }
+        ],
+        "baseline-2": [
+          {
+            "cold_ms": 5,
+            "warm_ms": [
+              104,
+              103,
+              102
+            ],
+            "warm_ns_per_call": 1030.0
+          },
+          {
+            "cold_ms": 6,
+            "warm_ms": [
+              102,
+              101,
+              100
+            ],
+            "warm_ns_per_call": 1010.0
+          },
+          {
+            "cold_ms": 6,
+            "warm_ms": [
+              102,
+              102,
+              101
+            ],
+            "warm_ns_per_call": 1020.0
+          }
+        ],
+        "candidate-off": [
+          {
+            "cold_ms": 6,
+            "warm_ms": [
+              102,
+              102,
+              102
+            ],
+            "warm_ns_per_call": 1020.0
+          },
+          {
+            "cold_ms": 15,
+            "warm_ms": [
+              102,
+              102,
+              101
+            ],
+            "warm_ns_per_call": 1020.0
+          },
+          {
+            "cold_ms": 15,
+            "warm_ms": [
+              103,
+              102,
+              102
+            ],
+            "warm_ns_per_call": 1020.0
+          }
+        ],
+        "candidate-2": [
+          {
+            "cold_ms": 5,
+            "warm_ms": [
+              105,
+              104,
+              103
+            ],
+            "warm_ns_per_call": 1040.0
+          },
+          {
+            "cold_ms": 6,
+            "warm_ms": [
+              103,
+              103,
+              103
+            ],
+            "warm_ns_per_call": 1030.0
+          },
+          {
+            "cold_ms": 6,
+            "warm_ms": [
+              104,
+              103,
+              103
+            ],
+            "warm_ns_per_call": 1030.0
+          }
+        ],
+        "quickjs-ng": [
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              215,
+              216,
+              216
+            ],
+            "warm_ns_per_call": 2160.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              217,
+              218,
+              216
+            ],
+            "warm_ns_per_call": 2170.0
+          },
+          {
+            "cold_ms": 0,
+            "warm_ms": [
+              213,
+              213,
+              215
+            ],
+            "warm_ns_per_call": 2130.0
+          }
+        ],
+        "native_probe": {
+          "off": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 5.244099,
+                  "native_calls": 1,
+                  "native_ms": 3.114118,
+                  "native_wasm_bytes": 2995
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 128.85448599999998,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 127.51954200000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 127.784126,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 5.235793,
+                  "native_calls": 1,
+                  "native_ms": 3.1215330000000003,
+                  "native_wasm_bytes": 2995
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 127.68368699999999,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 126.135675,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 125.81577699999998,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 5.192772,
+                  "native_calls": 1,
+                  "native_ms": 3.075266,
+                  "native_wasm_bytes": 2995
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 128.832413,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 127.38859599999999,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 126.98832700000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            }
+          ],
+          "2": [
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 5.262862999999999,
+                  "native_calls": 1,
+                  "native_ms": 3.121462,
+                  "native_wasm_bytes": 2995
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 129.15833400000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 126.53204600000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 127.58614600000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 5.209925,
+                  "native_calls": 1,
+                  "native_ms": 3.119409,
+                  "native_wasm_bytes": 2995
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 127.933875,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 126.22540199999999,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 126.13624600000001,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 589824,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 5.21262,
+                  "native_calls": 1,
+                  "native_ms": 3.14162,
+                  "native_wasm_bytes": 2995
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 129.562086,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 128.02460399999998,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 100000,
+                  "kind": "warm",
+                  "ms": 128.30319400000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            }
+          ]
+        }
+      },
+      "botguard": {
+        "baseline-off": [
+          {
+            "cold_ms": 866,
+            "warm_ms": [
+              0,
+              1,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 604,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 605,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          }
+        ],
+        "baseline-2": [
+          {
+            "cold_ms": 866,
+            "warm_ms": [
+              0,
+              0,
+              1
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 593,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 594,
+            "warm_ms": [
+              0,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          }
+        ],
+        "candidate-off": [
+          {
+            "cold_ms": 880,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 602,
+            "warm_ms": [
+              0,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 600,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          }
+        ],
+        "candidate-2": [
+          {
+            "cold_ms": 873,
+            "warm_ms": [
+              0,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 602,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          },
+          {
+            "cold_ms": 591,
+            "warm_ms": [
+              1,
+              0,
+              0
+            ],
+            "warm_ns_per_call": 0.0
+          }
+        ],
+        "quickjs-ng": [
+          {
+            "cold_ms": 7,
+            "warm_ms": [
+              7,
+              6,
+              7
+            ],
+            "warm_ns_per_call": 7000000.0
+          },
+          {
+            "cold_ms": 7,
+            "warm_ms": [
+              6,
+              7,
+              6
+            ],
+            "warm_ns_per_call": 6000000.0
+          },
+          {
+            "cold_ms": 7,
+            "warm_ms": [
+              7,
+              6,
+              7
+            ],
+            "warm_ns_per_call": 7000000.0
+          }
+        ],
+        "native_probe": {
+          "off": [
+            {
+              "memory_bytes": 1114112,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 983.141444,
+                  "native_calls": 1,
+                  "native_ms": 508.86052699999993,
+                  "native_wasm_bytes": 327792
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.285122,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.204342,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.201456,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 1114112,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 721.142315,
+                  "native_calls": 1,
+                  "native_ms": 508.67774,
+                  "native_wasm_bytes": 327792
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.220923,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.193321,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.197158,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            },
+            {
+              "memory_bytes": 1114112,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 720.844319,
+                  "native_calls": 1,
+                  "native_ms": 508.35153499999996,
+                  "native_wasm_bytes": 327792
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.22446,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.194474,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.222586,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "off"
+            }
+          ],
+          "2": [
+            {
+              "memory_bytes": 1114112,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 724.23501,
+                  "native_calls": 1,
+                  "native_ms": 509.33621500000004,
+                  "native_wasm_bytes": 327792
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.222255,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.193472,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.19217900000000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 1114112,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 723.226978,
+                  "native_calls": 1,
+                  "native_ms": 504.39291399999996,
+                  "native_wasm_bytes": 327792
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.22508,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.192159,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.190235,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            },
+            {
+              "memory_bytes": 1114112,
+              "rows": [
+                {
+                  "calls": 1,
+                  "kind": "cold",
+                  "ms": 721.962688,
+                  "native_calls": 1,
+                  "native_ms": 508.43499999999995,
+                  "native_wasm_bytes": 327792
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.22485,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.19906200000000002,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                },
+                {
+                  "calls": 1,
+                  "kind": "warm",
+                  "ms": 0.188612,
+                  "native_calls": 0,
+                  "native_ms": 0.0,
+                  "native_wasm_bytes": 0
+                }
+              ],
+              "stdout": "",
+              "threshold": "2"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "zoo": {
+    "cpu": "10",
+    "rows": {
+      "raytrace": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.073916398,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1528664266
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.077913706,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1528670933
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.073517423,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1528670928
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.12e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.32e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.92e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              }
+            ]
+          },
+          "run_instructions": 1528670928,
+          "setup_instructions": 6342,
+          "instructions": 1528664586,
+          "seconds": 0.073915466
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.075858265,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 48,
+                "warm_interpreter_entries": 52,
+                "warmups": 3,
+                "instructions": 1526460303
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.076505475,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 48,
+                "warm_interpreter_entries": 52,
+                "warmups": 3,
+                "instructions": 1526460301
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.074819244,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 48,
+                "warm_interpreter_entries": 52,
+                "warmups": 3,
+                "instructions": 1526460306
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.92e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 7344
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 6.91e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 6.81e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6379
+              }
+            ]
+          },
+          "run_instructions": 1526460303,
+          "setup_instructions": 6379,
+          "instructions": 1526453924,
+          "seconds": 0.075857574
+        },
+        "change_percent": -0.1446139342957231,
+        "wall_speed_change_percent": -2.5602031512370726
+      },
+      "richards": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051003005,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1249080477
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.052374628,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1249080678
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051341197,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1249080673
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 8.51e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6797
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.42e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.61e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              }
+            ]
+          },
+          "run_instructions": 1249080673,
+          "setup_instructions": 6342,
+          "instructions": 1249074331,
+          "seconds": 0.051340435999999996
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.055579406,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "warmups": 3,
+                "instructions": 1304141135
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.056265227,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "warmups": 3,
+                "instructions": 1304141256
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.055468919,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "warmups": 3,
+                "instructions": 1304141140
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 8.02e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "warmups": 3,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.51e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "warmups": 3,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.42e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "warmups": 3,
+                "instructions": 6834
+              }
+            ]
+          },
+          "run_instructions": 1304141140,
+          "setup_instructions": 6379,
+          "instructions": 1304134761,
+          "seconds": 0.055578655
+        },
+        "change_percent": 4.408098752291156,
+        "wall_speed_change_percent": -7.625623541987481
+      },
+      "navier-stokes": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.087387907,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 2165715840
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.083710576,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 2165716335
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.084020465,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 2165716335
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002086198,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 53040417
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.00213021,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 53040418
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002125571,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 53040418
+              }
+            ]
+          },
+          "run_instructions": 2165716335,
+          "setup_instructions": 53040418,
+          "instructions": 2112675917,
+          "seconds": 0.081894894
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.084911169,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "warmups": 3,
+                "instructions": 2167149733
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.085199797,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "warmups": 3,
+                "instructions": 2167149980
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.08531351,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "warmups": 3,
+                "instructions": 2167149990
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.001990319,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "warmups": 3,
+                "instructions": 53691387
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002014203,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "warmups": 3,
+                "instructions": 53693373
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.00200711,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "warmups": 3,
+                "instructions": 53692180
+              }
+            ]
+          },
+          "run_instructions": 2167149980,
+          "setup_instructions": 53692180,
+          "instructions": 2113457800,
+          "seconds": 0.08319268699999999
+        },
+        "change_percent": 0.0370091311075349,
+        "wall_speed_change_percent": -1.5599844731544632
+      },
+      "deltablue": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.065589849,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1442178271
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.063060713,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1442177910
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.062801999,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1442178264
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.62e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.81e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.12e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 6342
+              }
+            ]
+          },
+          "run_instructions": 1442178264,
+          "setup_instructions": 6342,
+          "instructions": 1442171922,
+          "seconds": 0.063059932
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.066318729,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "warmups": 3,
+                "instructions": 1477696936
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.06565002,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "warmups": 3,
+                "instructions": 1477697326
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.065650351,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "warmups": 3,
+                "instructions": 1477697264
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.71e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.02e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 6.32e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "warmups": 3,
+                "instructions": 6379
+              }
+            ]
+          },
+          "run_instructions": 1477697264,
+          "setup_instructions": 6379,
+          "instructions": 1477690885,
+          "seconds": 0.06564964899999999
+        },
+        "change_percent": 2.462879942270857,
+        "wall_speed_change_percent": -3.944753764030018
+      },
+      "splay": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.190261202,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 3369788622
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.192155671,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 3369788833
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.199358198,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 3369788848
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.080534931,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1657975592
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.078526988,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1657975583
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.07441724,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1657975582
+              }
+            ]
+          },
+          "run_instructions": 3369788833,
+          "setup_instructions": 1657975583,
+          "instructions": 1711813250,
+          "seconds": 0.113628683
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.193960041,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "warmups": 3,
+                "instructions": 3408581852
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.195495579,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "warmups": 3,
+                "instructions": 3408581852
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.194527099,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "warmups": 3,
+                "instructions": 3408581854
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.075694446,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "warmups": 3,
+                "instructions": 1678172593
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.075462061,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "warmups": 3,
+                "instructions": 1678172694
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.075735071,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "warmups": 3,
+                "instructions": 1678172689
+              }
+            ]
+          },
+          "run_instructions": 3408581852,
+          "setup_instructions": 1678172689,
+          "instructions": 1730409163,
+          "seconds": 0.11883265300000001
+        },
+        "change_percent": 1.0863283713921534,
+        "wall_speed_change_percent": -4.379242462928112
+      },
+      "crypto": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051195973,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1211580901
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051079175,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1211632188
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.052455466,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 1211458712
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.22e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 7126
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.62e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 7126
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.21e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "warmups": 3,
+                "instructions": 10133
+              }
+            ]
+          },
+          "run_instructions": 1211580901,
+          "setup_instructions": 7126,
+          "instructions": 1211573775,
+          "seconds": 0.051195251
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051114971,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 63,
+                "warm_interpreter_entries": 70,
+                "warmups": 3,
+                "instructions": 1211906558
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.051529365,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 63,
+                "warm_interpreter_entries": 70,
+                "warmups": 3,
+                "instructions": 1212077560
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.05129628,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 63,
+                "warm_interpreter_entries": 70,
+                "warmups": 3,
+                "instructions": 1211906706
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.873e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "warmups": 3,
+                "instructions": 7164
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.12e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "warmups": 3,
+                "instructions": 7163
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.42e-07,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "warmups": 3,
+                "instructions": 7163
+              }
+            ]
+          },
+          "run_instructions": 1211906706,
+          "setup_instructions": 7163,
+          "instructions": 1211899543,
+          "seconds": 0.051295338
+        },
+        "change_percent": 0.02688800358030541,
+        "wall_speed_change_percent": -0.1951190963982108
+      }
+    }
+  },
+  "layout": {
+    "test_build_dynamic_state_before": 712,
+    "test_build_dynamic_state_after": 720,
+    "WatModule": 832,
+    "LazyScriptUnit": 256,
+    "Program": 184,
+    "cache_payload_limit": 1048576,
+    "cache_entries_limit": 128,
+    "source_bytes_limit": 4096,
+    "cache_lifetime": "Store; no eviction/recycling; allocate only on first supported expression",
+    "RSS_claim": null
+  },
+  "runtime_artifacts": {
+    "cache-baseline-off": {
+      "wasm_bytes": 1486581,
+      "wasm_sha256": "c1e9127852f8146d3a396fec461d4fd6aa027f2d1551e303cd2fbc43595cd7e5",
+      "serialized_bytes": 12211128,
+      "ELF_sections": {
+        ".text": 8544256
+      }
+    },
+    "cache-candidate-off": {
+      "wasm_bytes": 1486780,
+      "wasm_sha256": "e8f207fa5bb57be032fd6746667ac1705e95cef61e4716c84d9532fd3ccbe745",
+      "serialized_bytes": 12211352,
+      "ELF_sections": {
+        ".text": 8544256
+      }
+    }
+  },
+  "notes": [
+    "Eval timings are test262 profile, not release; native compiler/initial program preparation precede the timing window.",
+    "Eager callers in all timed engines; CLI warm batches are 100000 calls, 3 samples/process, 3 fresh processes; Date.now milliseconds.",
+    "Native embedding probes use Instant and count actual host native callbacks.",
+    "Zoo is release; 3 warmups/3 samples, setup subtracted; all timed counters are zero.",
+    "The full Test262 off/0/infinity/2 matrix is deferred to final integration.",
+    "General eval entry/function descriptors, direct caller contexts and Function constructors are unfinished."
+  ],
+  "inherited_failures": {
+    "report": "target/test262-agent/20261105T202947.846937884Z/report.json",
+    "variants": 12,
+    "all_statuses_and_outcomes_identical": true
+  },
+  "whole_module_fixtures": {
+    "cases": 6,
+    "failures": 0,
+    "dynamic_blocks_guarded": true,
+    "log_sha256": "3bbfe8d0de176cce20c6ce0d0d4d047d911d5103c6a95991ddcab17e111d082e"
+  },
+  "host_tests": {
+    "data_only_and_cache_bound_tests": 2,
+    "all_pass": true,
+    "log_sha256": "ecda6961de856a1037ba7e1325fbaab22463ad88590daa217eb9fcbdd35987a6",
+    "independent_unit_reuse_passes": true,
+    "independent_log_sha256": "14da7667ed0fd64d228e1e7d05e950b44ae000164be7805bd06d541e3d566754"
+  },
+  "differential_fixtures": {
+    "off/tier0-eval-cache-bound.js": {
+      "ferroscript": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "off/tier0-eval-data-only.js": {
+      "ferroscript": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "off/tier0-eval-expressions.js": {
+      "ferroscript": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "0/tier0-eval-cache-bound.js": {
+      "ferroscript": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "0/tier0-eval-data-only.js": {
+      "ferroscript": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "0/tier0-eval-expressions.js": {
+      "ferroscript": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "inf/tier0-eval-cache-bound.js": {
+      "ferroscript": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "inf/tier0-eval-data-only.js": {
+      "ferroscript": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "inf/tier0-eval-expressions.js": {
+      "ferroscript": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "2/tier0-eval-cache-bound.js": {
+      "ferroscript": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "eval cache bound ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "2/tier0-eval-data-only.js": {
+      "ferroscript": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "data-only eval ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    },
+    "2/tier0-eval-expressions.js": {
+      "ferroscript": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      },
+      "quickjs-ng": {
+        "stdout": "tier0 eval expressions ok\n",
+        "status": "ok",
+        "message": "",
+        "exit": 0,
+        "note": ""
+      }
+    }
+  }
+}
