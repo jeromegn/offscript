@@ -171,9 +171,18 @@ impl Catalog {
         if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|set| set.contains(&script))
             || options.eager.is_some() || options.eager_profile.is_some()
             || std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some()
-        { self.summaries.clear(); }
+        { self.summaries = Vec::new(); }
         self.summaries.retain(|summary| (summary.end - summary.start) as usize >= options.min_bytes);
         if self.summaries.is_empty() { return None; }
+        // Building a shell and its position index scans the complete source.
+        // A large JSON payload with a few tiny callbacks cannot repay that
+        // fixed work. Keep the original parse when bodies cover under 1/8 of
+        // the source; selection/emission still use the existing oxc catalog.
+        let omitted = self.summaries.iter().map(super::prepare::Summary::bytes).sum::<usize>();
+        if omitted < source.len() / 8 {
+            self.summaries = Vec::new();
+            return None;
+        }
         self.summaries.sort_unstable_by_key(|summary| summary.start);
         self.coverage.boa_summary_bytes = self.summaries.capacity() * std::mem::size_of::<super::prepare::Summary>()
             + self.summaries.iter().map(super::prepare::Summary::buffers).sum::<usize>();

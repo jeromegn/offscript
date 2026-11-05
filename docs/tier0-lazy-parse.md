@@ -29,6 +29,10 @@ parameters, native islands, destructuring pattern helpers, private/lexical
 contexts, class field/static initializer code and `with` subtrees in Boa.
 Diagnostics from oxc retain the original Boa validation/error path. Explicit
 eager profiles and function-probe instrumentation retain the full source path.
+The shell is used only when omitted interiors cover at least one eighth of
+the source. Per-script profiling found that a handful of small callbacks in
+large JSON payloads cannot repay the shell and position-index source scans.
+Units without hidden names also keep the original single static-name sort.
 The retry is conservative across the complete unit; shrinking such retries to
 the relevant source range is remaining work. Native hooks may run again on a
 late preparation retry, so callers should keep compiler hooks repeatable.

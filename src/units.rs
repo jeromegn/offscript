@@ -956,6 +956,8 @@ fn compile_unit_inner(
         let Some(expected) = expected else {
             let options = *options;
             drop(scripts);
+            drop(elided);
+            drop(interner);
             drop(lazy);
             return crate::timings::time("tier0 Boa fallback", || compile_unit_inner(runtime, sources, hook, page, Some(options), false));
         };
@@ -1022,6 +1024,7 @@ fn compile_unit_inner(
         || !expected.is_subset(&translator.lazy_stubs.iter().map(|stub| stub.candidate).collect())) {
         let options = lazy.as_ref().unwrap().options;
         drop(scripts);
+        drop(expected);
         drop(translator);
         drop(lazy);
         return crate::timings::time("tier0 Boa fallback", || compile_unit_inner(runtime, sources, hook, page, Some(options), false));
@@ -3508,7 +3511,7 @@ fn compile_dynamic_unit(
     if track && request.kind==DynamicKind::Script {
         time("static name prefix",|| {
             let mut names = crate::lazy::script_static_names(script,&translator.interner);
-            if let Some(catalogs) = &catalogs {
+            if let Some(catalogs) = &catalogs && catalogs.iter().any(|catalog| !catalog.predeclared.is_empty()) {
                 names.extend(catalogs.iter().flat_map(|catalog| catalog.predeclared.iter().copied()));
                 names.sort_unstable_by(|a, b| translator.interner.resolve_expect(*a).utf16().cmp(translator.interner.resolve_expect(*b).utf16()));
                 names.dedup();
