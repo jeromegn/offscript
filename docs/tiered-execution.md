@@ -1,9 +1,10 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: tier 0 remains opt-in; the latest checkpoint covers optional chains,
-nullish expressions, untagged templates and labels (see the final Phase 2
-section). Correctness and Zoo instruction gates pass; cold load still exceeds
-2 seconds. The phase-0 dispatch stop criteria were exceeded; their results
+Status: tier 0 remains opt-in. The latest templates/context checkpoint interprets
+the outer IIFE and passes targeted Test262 and Zoo instruction checks. Cold load
+is 82.65G instructions / 8.11 seconds; the 2-second target and the ordinary/
+threshold-2 JS gates remain red because of an existing native class-field
+iteration-capture defect (see the final Phase 2 section). The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
 to V8 jitless (2.6x fewer instructions today). Its answer is that both
@@ -2352,6 +2353,203 @@ substitutions and invocation are bytecode. The conservative factory-wide
 identity guard is removed. Delete, exponentiation, ordinary new.target,
 method-child selection, outward for-in completion and parameter/body environment
 separation are implemented in this lane. See [the implementation and cost
-note](tier0-templates.md). Focused development tests pass; checkpoint measurement
-and final correctness selections are pending. No completion or cold-load win is
-claimed from the development checks alone.
+note](tier0-templates.md). The final checkpoint below supersedes the development checks.
+
+
+### Templates/context checkpoint (2026-11-05 UTC)
+
+Production changes through `7f897a26` add tagged-template identity across tiers,
+delete, exponentiation, ordinary new.target, method-child selection, outward
+for-in completion and parameter/body environment separation. Template tags,
+receivers, substitutions and calls are bytecode; a small native helper only
+gets the site's frozen strings arrays. Old and new native modules consult a
+shared source-site cache once, then retain their existing local-global fast
+path. The [lane note](tier0-templates.md) describes ownership and fallbacks.
+Tiering remains opt-in; positive-tier cache identity is v19.
+
+**One-shot promotion correction.** Interpreting the actual outer IIFE exposed
+an avoidable cost: its back-edge threshold compiled the entire body during its
+only invocation, even though there is no OSR. That development batch had
+8,784,820 Wasm code bytes / 22,265 machine bodies and a 56,845,592-byte native
+artifact. Back-edges now saturate heat; the next entry compiles before running.
+The current invocation continues in tier 0. A regression proves 20,000 loop
+iterations, one interpreter entry and zero compilations at threshold 2 in both
+compiler configurations. Entry threshold 0 and infinity retain their policies.
+
+**Cold-load target remains unmet.** The matched release CLI, CPU 10, one
+compiler thread, `RAYON_NUM_THREADS=1`, runtime-only fresh caches, threshold
+1000, three samples, and the same shim/base/workload hashes produce:
+
+| Load | Median user instructions | Median seconds |
+| --- | ---: | ---: |
+| Matched eager | 157,831,888,961 | 15.223 |
+| Previous `f48a8487` | 91,216,141,610 | 9.467 |
+| Templates/context | **82,653,706,933** | **8.107** |
+
+This reduces instructions **47.63% versus matched eager** and **9.39% versus
+f48a8487**. All six loads print `object,object,object,undefined`. Shared-host
+seconds remain indicative. An accidentally overlapping census/cold series was
+stopped and discarded; it is retained separately and not pooled into these
+three-sample medians. Later measurements exclude this worktree's tests from
+the measurement CPU and its SMT sibling.
+
+The **real outer IIFE is interpreted through load**: **6,547 bindings / 6,203
+captured**, zero attributed native bodies, and no promotion. Initially **13,186
+of 15,451 base.js functions** are interpreted and **2,265 native**. One other
+46-byte function promotes, so **2,266 explicit base functions (14.67%)** compile
+through load. The combined unit has **16,971 initial machine bodies plus 8 in
+the hot batch**; these counts include helpers and adapters, not just source
+functions.
+
+**Native accounting correction.** `FERROSCRIPT_QUICK_UNITS=1` does **not**
+select quick compilation for a lazy bootstrap: `LazyBootstrapTier` defaults to
+**Full**, unless its separate override is set. The earlier checkpoint's
+17.5-MB "actual quick" label must be read as its explicit opt-none probe
+configuration. This checkpoint reads symbols from the actual loaded serialized
+ELF; an independent speed-configured native probe matches its body and text
+sizes exactly. The historical configurations remain separate:
+
+| Base-attributed native bytes through load | Previous | Current |
+| --- | ---: | ---: |
+| Actual Full / historical speed configuration | 14,651,684 | **12,162,303** |
+| Historical opt-none probe configuration | 17,517,395 | **13,913,997** |
+
+The current actual combined shim/base body total is **12,320,548 native bytes /
+2,947,464 Wasm code bytes**, including the hot batch's **3,792 native / 615
+Wasm bytes**. Base-attributed Wasm is **2,836,592 bytes**, including 250 implicit
+constructors. The initial native artifact has **13,287,424 text bytes /
+29,676,464 serialized bytes**. Its **6,592 creation helpers** cost **150,628
+Wasm / 583,856 actual native bytes**; **1,660 native islands** cost **432,723
+Wasm / 1,667,938 actual native bytes**. These costs are already included in the
+totals. The [ELF census helper](../bench/tier0/native-census.py) distinguishes
+body symbols from trampolines, alignment and whole-artifact text.
+
+The initial data section is **8,454,212 bytes** (header/bytecode **6,598,461**,
+directory **53,348**); these are overlapping representations, not additive
+resident totals. The shared cached runtime is separately **1,481,438 Wasm /
+11,966,456 serialized native bytes**. Cold process peak RSS is **483.3–526.0
+MiB tiered**, versus **735.3–744.5 MiB eager**. This does not establish lower
+RSS versus the prior 466.1–480.5-MiB tiered checkpoint, nor a post-GC guest heap
+improvement. Compilation, temporary representations and native mappings are
+included in the process peak.
+
+Remaining blockers, weighted by **actual Full native body bytes**, are below.
+Inclusive weights overlap; native helpers remain visible separately.
+
+| Blocker | Functions | Wasm bytes | Native bytes | Alone functions / Wasm bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Suspension | 185 | 784,241 | 4,969,077 | 185 / 784,241 |
+| Super | 1,114 | 1,151,628 | 3,831,817 | 480 / 246,149 |
+| Class constructor context | 1,095 | 1,100,445 | 3,653,751 | 461 / 194,966 |
+| Selection/creation context | 505 | 95,509 | 381,671 | 505 / 95,509 |
+
+The last category includes 504 translator-held derived-arrow contexts. Tagged
+sites, delete, binary operators, island completion/context and parameter
+environments are absent as remaining base.js blocker categories. Lexical
+new.target arrows keep their conservative native fallback; import.meta belongs
+to module execution, where this classic-script tier is not offered.
+
+**Where the remaining instructions go.** `tier0_load_cost` uses acknowledged
+process-wide perf windows and paired compiler phase observers. Windows are
+fresh processes, three samples per phase. The corrected native window uses
+`Module::new`, matching the CLI's Full bootstrap; the initial quick diagnostic
+is retained separately. Nested parser/emitter rows are not added to their
+parent frontend total. Independent timing medians need not sum to a single
+end-to-end wall time.
+
+| Disjoint work | Instructions | Seconds, phase median |
+| --- | ---: | ---: |
+| Boa syntax + scopes | 3,558,922,277 | 0.537 + 0.091 |
+| oxc parse + scopes + bytecode + cleanup | 926,525,730 | 0.188 |
+| Remaining Rust native frontend / passes / metadata / encoding | 22,880,907,287 | 3.372 (frontend minus parsers) |
+| Wasmtime Full program compilation | **51,547,087,114** | **4.880** |
+| Cached runtime/engine load | 62,277,417 | 0.011 |
+| Instantiation | 10,110,661 | 0.001 |
+| Load execution, runtime helpers and one small promotion | 238,647,774 | 0.031 |
+| Other CLI/cache work and cross-run residual | 3,429,228,673 | not isolated |
+
+The complete Rust frontend window is **27,366,355,294 instructions / 4.187 s**.
+Within oxc: parsing **205,428,838**, scopes **175,483,376**, and bytecode
+emission **526,502,719 instructions**; its enclosing 926.5M window also includes
+capture analysis and teardown. The first quick native diagnostic cost
+34,386,222,349 instructions / 3.323 s; it is **not** substituted for the CLI's
+Full compilation. The remaining 4.15% residual is explicit rather than assigned
+to a guessed cause.
+
+The measured Rust frontend plus Wasmtime compilation account for **95.48%** of
+the current cold instructions. Interpreter dispatch is not the dominant path
+to 2 seconds. The next coverage work is the class/constructor and suspension
+lanes. After that, profile shared creation descriptors: 6,592 tiny bridges
+represent 38.8% of the initial native function count despite only 583,856 body
+bytes, so removing per-site native functions may save compiler work as well as
+code. This is a supported follow-up, not a measured prediction of reaching 2 s.
+
+**Zoo instruction gate passes.** Both policies use three warmups and three
+fresh-process samples with setup subtraction. Two warmups left one Navier-Stokes
+promotion in the timed window after the no-OSR correction; that attempt failed
+its compilation check and is retained. The final three-warmup windows all have
+**zero interpreter entries and zero compilations**. No gate or driver was changed.
+
+| Zoo | Eager instructions | Tiered instructions | Change |
+| --- | ---: | ---: | ---: |
+| RayTrace | 1,528,048,820 | 1,525,783,711 | -0.148% |
+| Richards | 1,249,044,599 | 1,304,106,902 | +4.408% |
+| Navier-Stokes | 2,112,591,496 | 2,113,335,672 | +0.035% |
+| DeltaBlue | 1,442,937,938 | 1,478,595,246 | +2.471% |
+| Splay | 2,012,832,150 | 2,033,382,647 | +1.021% |
+| Crypto | 1,210,638,205 | 1,211,014,589 | +0.031% |
+
+**Correctness is not merge-ready.** The lighter targeted checkpoint selection
+contains **1,390 files / 2,376 variants**: templates, optional chaining,
+coalesce, labels, delete, exponentiation/compound assignment, new.target,
+for-in, method definitions, function-code and default-parameter fixtures.
+Shipping off/0/infinity/2 and unoptimized infinity each pass **all 2,376** with
+identical passing-set hashes. Four shipping records were written through
+`test262-progress.py record`. No full expanded matrix or stratified sample was
+rerun under the user's lighter checkpoint rule.
+
+The full linked corpus passes **652/652 cases at infinity** (4,751,436 entries,
+zero compilations), and **651/652 at 2** (5,692 entries / 2,700 compilations).
+The sole threshold-2 failure is the existing optimized native class-field
+iteration capture: the first interpreted call yields 0/1/2, but promoted calls
+read the final loop value 3 for all three classes. The ordinary JS suite has
+**649/650 cases** with that same default native failure; a saved earlier compiler
+reproduces the exact output. The initial library run has **304 passes / 2
+failures / 16 ignored**: one is this boundary failure at threshold 0; the other
+was a stale native-child fixture whose try/regexp child became interpretable in
+syntax-b. That fixture now uses a generator child and retains the original
+one-selected-body / three-interpreter-entry proof; its focused library and both
+ordinary JS variants pass. Final focused template/context, once-loop and
+native-child runs pass **6 cases per threshold**, with **300 entries / zero
+compilations at infinity**, and **56 entries / 34 compilations at 2**. The
+class-field failure was not rebaselined or removed and remains outside this
+lane's storage scope.
+
+**Default output identity passes.** The minimal and six original Zoo Wasm hashes
+are byte-identical to f48a8487. The release perf gate is skipped under the user's
+explicit identity waiver; this does not make the failing default JS gate green.
+
+The cost audit additionally removes transient named-delete keys and compact
+property descriptors on guarded ordinary objects. A 10,000-delete diagnostic
+keeps 4-MiB guest capacity in both versions, but changes one minor collection
+to zero and guest resident pages **1,372,160 → 929,792 bytes**; zero-iteration
+resident pages match at 454,656 bytes. This is a small guest-heap diagnostic,
+not a steady process-RSS or total-allocation measurement. Exotic references
+retain the existing general helper. The shared template cache retains one
+immutable node per evaluated source site, bounded by the Store's script sites;
+its current guest layout is 32 bytes (12-byte header, i32, i64, two compressed
+references). Its arrays are shared across local module caches. First visits
+still search the list, ordinary conversions can allocate, and native bridges
+still have per-site code. No Scope/Function wrapper or host crossing is added
+per repeated template evaluation.
+
+`agent/tier0-phase1` (f48a8487) was merged before the checkpoint and checked
+again before handoff; it remains an ancestor. No other worktree, protected
+runner/adapter/gate/aggregate ledger or default policy was changed. The
+[checkpoint receipt](benchmarks/tier0-templates-2026-11-05.json) contains raw
+samples, exact passing hashes, both native configurations, the outer row and
+census, retained failed attempts, default hashes and memory diagnostics.
+Remaining work is the native class-field capture fix and integration of the
+other coverage lanes, followed by the deferred broader correctness gate and
+the still-red 2-second cold target. This is an opt-in checkpoint, not completion
+of Phase 1 or a claim that every merge gate passes.

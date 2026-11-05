@@ -16,6 +16,7 @@ p.add_argument('--source', type=Path, required=True)
 p.add_argument('--work', type=Path, required=True)
 p.add_argument('--cpu', default='10')
 p.add_argument('--repetitions', type=int, default=3)
+p.add_argument('--phases', nargs='+', help='select independent phase windows')
 a = p.parse_args()
 a.work.mkdir(parents=True, exist_ok=True)
 (a.work / 'tmp').mkdir(exist_ok=True)
@@ -23,7 +24,7 @@ env = dict(os.environ, TMPDIR=str((a.work/'tmp').resolve()), FERROSCRIPT_CACHE_D
 command = [str(a.probe.resolve()), str(a.source.resolve())]
 subprocess.run(['taskset', '-c', a.cpu, *command, 'seed'], env=env, capture_output=True, text=True, check=True)
 receipt = {'cpu':a.cpu, 'rows':{}}
-for phase in ['runtime','oxc parse','oxc scopes','oxc bytecode','tier0 whole-script parse/scopes/emission','parse syntax','parse scopes','frontend','native','instantiate','execute']:
+for phase in a.phases or ['runtime','oxc parse','oxc scopes','oxc bytecode','tier0 whole-script parse/scopes/emission','parse syntax','parse scopes','frontend','native','instantiate','execute']:
     counts, runs = [], []
     for index in range(a.repetitions):
         with tempfile.TemporaryDirectory(dir=a.work/'tmp', prefix='phase-') as tmp:
