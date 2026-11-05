@@ -11,11 +11,11 @@ use tarnik_ast::{WatInstruction as W, WatModule};
 /// Bit 31 distinguishes a site record from an ordinary code-table index. A
 /// record holds the shared helper's code index followed by varying i32 values.
 /// Only expression/creation helpers that never read the fourth frame argument
-/// can borrow it for the record address. Metadata-aware arrows and declaration
+/// can borrow it for the record address. Contextual arrows, field hooks and declaration
 /// islands keep the original, fully general ABI.
 pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
-    let allowed: HashSet<_> = creators.iter().filter(|creator| creator.declaration.is_none()
-        && !matches!(creator.island, Some((11 | 12, _)))).map(|creator| creator.helper.as_str()).collect();
+    let allowed: HashSet<_> = creators.iter().filter(|creator| creator.declaration.is_none() && !creator.derived_context
+        && !matches!(creator.island, Some((11 | 12 | jawsm::lazy::TIER0_FIELD_INITIALIZER, _)))).map(|creator| creator.helper.as_str()).collect();
     struct Leaf { name: String, constants: Vec<i32> }
     let mut groups = HashMap::<String, Vec<Leaf>>::new();
     let mut visited = HashSet::new();

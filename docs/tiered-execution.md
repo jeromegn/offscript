@@ -3895,3 +3895,40 @@ footprints, context metadata counts and default-off output hashes. Scratch/logs
 stay in this worktree's target directory. Protected runners, adapters, gates and
 aggregate ledgers are unchanged. The cold two-second target and full expanded
 threshold matrix remain integration work.
+
+## Phase 2: class-completion / load-cost merge continuation — 2026-11-05
+
+Merge `e4ba2f43` incorporates integration `03b353d1` into this lane's `28334747`.
+The immediate, unmodified combined cold measurement is **23,160,374,069 user
+instructions / 2.533 s** for Full CLI and **19,978,710,814 / 2.153 s** for the
+Bowser quick-host embedding total window. These are three-process medians on CPU
+10, one compiler/Rayon thread, fresh program caches with only the shared runtime
+seeded. The eager CLI control is 158,081,681,324 / 14.503 s. All outputs are
+`object,object,object,undefined`; neither configuration meets two seconds.
+Quick-host frontend/native windows are 8,440,037,662 / 6,460,981,801 instructions.
+These are the requested before-continuation numbers, not an application run of
+Bowser. Raw samples and logs stay under `target/load-costs3/` until the final
+receipt is recorded.
+
+The initial merge's infinity corpus exposed four optimized-script traps:
+`arrow-super-call`, `class-constructor-locals`, `tier0-class-body-context` and
+`tier0-class-context`. There are eight reported failures including uncleared
+register windows after those native traps; 676 cases execute. Contextual creators
+now use the incoming derived-closure opcode, which requires an ordinary code
+index. The older sharing pass could instead give it a tagged site-record address
+when the helper happened not to read its fourth parameter. Sharing must exclude
+`derived_context`, and field-initializer hooks also require ordinary code indices.
+This is a merge integration defect, not a pre-existing passing-set failure.
+The targeted four scripts pass all eight compiler-variant cases at infinity
+with the contextual guard (1,756 entries, zero compilations). Full light gates
+will be rerun on the corrected final source; no passing merge checkpoint is
+claimed from the failed corpus.
+
+The next measured-weight experiment is bulk creation of ordinary named class
+methods from immutable records, preserving declaration helpers' fourth Scope
+argument and every per-evaluation Function. The prior actual unit contains
+6,468 matching method sequences. Implicit constructor auditing also finds two
+code shapes after ignoring encoder-generated control-label names (222 derived,
+28 base). Any constructor sharing will require exact compiler-body equality,
+with separate constructor objects and source descriptors; this audit alone is
+not a production optimization or a measured latency saving.
