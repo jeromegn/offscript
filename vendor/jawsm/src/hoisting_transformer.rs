@@ -159,9 +159,23 @@ fn gather_block(module: &WatModule, instr: &WatInstruction, result: &mut Vec<Ins
             // block separately, retaining the caller's phase hook and the
             // initial strict-mode assignment before instantiation.
             let declarations = gather_declarations(module, instructions);
-            let (mut variables, functions) = partition_declarations(declarations);
-            variables.extend(functions);
+            let (mut variables, mut functions) = partition_declarations(declarations);
             let mut block = instructions.borrow_mut();
+            if let Some(lexical) = block.iter().position(|i| *i == WatInstruction::local_set("$fs_eval_lexical_scope")) {
+                // Only the declaration target changes. Function creation must
+                // keep the eval's lexical Scope, including uninitialized cells.
+                let mut start = 0;
+                for at in 0..functions.len() {
+                    if functions[at] == WatInstruction::call("$declare_variable") {
+                        assert_eq!(functions[start], WatInstruction::local_get("$scope"));
+                        functions[start] = WatInstruction::local_get("$fs_eval_var_environment");
+                        start = at + 1;
+                    }
+                }
+                block.splice(lexical + 1..lexical + 1, functions);
+            } else {
+                variables.extend(functions);
+            }
             let insertion = block.iter()
                 .position(|i| *i == WatInstruction::call("$fs_script_lexicals_instantiated"))
                 .map_or(2, |index| index + 1);
