@@ -239,7 +239,7 @@ impl Program<'_> {
                 W::RefI31 => {
                     self.op(11, 0, 1, 1)?;
                 }
-                W::RefTest(T::Ref(name, _)) => {
+                W::RefTest(T::Ref(name, tarnik_ast::Nullable::False)) => {
                     self.op(
                         TEST + TYPES
                             .iter()
@@ -375,6 +375,9 @@ pub(super) fn lower(
     patches: &mut Vec<(u32, String)>,
     creators: &[jawsm::lazy::Tier0Creator],
 ) -> Result<()> {
+    if patches.is_empty() || creators.is_empty() {
+        return Ok(());
+    }
     let signatures = signatures(module);
     if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_SETUP_DUMP") {
         use std::io::Write;
@@ -426,6 +429,7 @@ pub(super) fn lower(
             continue;
         };
         if function.params.len() != 4
+            || function.params.iter().any(|(name, _)| name.is_none())
             || function.results != [T::Anyref]
             || function
                 .locals
@@ -463,8 +467,13 @@ pub(super) fn lower(
         if program.body(&function.body.borrow()).is_none() || program.depth != 1 {
             continue;
         }
-        program.op(0, 0, 1, 0);
         let local_count = 4 + function.locals.len();
+        // The shared register stack has the same fixed bound as fs_tier0_push.
+        // Keep a helper native if its window cannot fit even an empty stack.
+        if local_count + program.maximum > 65_536 {
+            continue;
+        }
+        program.op(0, 0, 1, 0);
         program.code[..4].copy_from_slice(&(local_count as u32).to_le_bytes());
         program.code[4..8].copy_from_slice(&((local_count + program.maximum) as u32).to_le_bytes());
         let Program {
@@ -537,6 +546,9 @@ pub(super) fn lower(
         module.add_raw_data(code);
         records.insert(creator.helper.clone(), at as u32);
     }
+    if records.is_empty() {
+        return Ok(());
+    }
     // Verify every use has the private opcode ABI before removing any helper.
     for (address, helper) in patches.iter() {
         if let Some(&record) = records.get(helper) {
@@ -587,43 +599,45 @@ pub(super) fn lower(
     }
     patches.extend(code_patches);
     module.retain_defined_functions(|function| !removed.contains(function.name.as_str()));
-    // Retire pool globals that lost their last native user. Their immutable
-    // value is materialized once, on demand, by the program's data cache.
-    fn uses(body: &[W], live: &mut HashSet<String>) {
-        for instruction in body {
-            match instruction {
-                W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
-                    live.insert(name.to_string());
+    if !constants.is_empty() {
+        // Retire pool globals that lost their last native user. Their immutable
+        // value is materialized once, on demand, by the program's data cache.
+        fn uses(body: &[W], live: &mut HashSet<String>) {
+            for instruction in body {
+                match instruction {
+                    W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
+                        live.insert(name.to_string());
+                    }
+                    W::Identifier(text) => {
+                        live.extend(
+                            text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+                                .filter(|token| token.starts_with("$fs_constant_string_"))
+                                .map(str::to_owned),
+                        );
+                    }
+                    _ => {}
                 }
-                W::Identifier(text) => {
-                    live.extend(
-                        text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
-                            .filter(|token| token.starts_with("$fs_constant_string_"))
-                            .map(str::to_owned),
-                    );
-                }
-                _ => {}
+                super::super::late_cleanup::for_each_list(instruction, |nested| uses(nested, live));
             }
-            super::super::late_cleanup::for_each_list(instruction, |nested| uses(nested, live));
         }
+        let mut live = HashSet::new();
+        for function in module.functions() {
+            uses(&function.body.borrow(), &mut live);
+        }
+        for global in module.globals.values() {
+            uses(&global.init, &mut live);
+        }
+        live.extend(
+            module
+                .exports
+                .iter()
+                .filter(|(_, kind, _)| kind == "global")
+                .map(|(_, _, name)| name.to_string()),
+        );
+        module.globals.retain(|name, _| {
+            !constants.contains_key(name.as_str()) || live.contains(name.as_str())
+        });
     }
-    let mut live = HashSet::new();
-    for function in module.functions() {
-        uses(&function.body.borrow(), &mut live);
-    }
-    for global in module.globals.values() {
-        uses(&global.init, &mut live);
-    }
-    live.extend(
-        module
-            .exports
-            .iter()
-            .filter(|(_, kind, _)| kind == "global")
-            .map(|(_, _, name)| name.to_string()),
-    );
-    module
-        .globals
-        .retain(|name, _| !constants.contains_key(name.as_str()) || live.contains(name.as_str()));
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         eprintln!(
             "ferroscript-tier0-setup: {} interpreted helpers, {bytes} data bytes",

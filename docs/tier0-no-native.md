@@ -27,7 +27,7 @@ native fallback; field-initializer hooks retain their existing ABI.
 A strictly matched generated class-name finalizer restores only the helper's
 local `$scope`. Supported programs cannot return or branch out of this wrapper.
 On success the restore executes; on exception the entire borrowed frame is
-cleared and the original exception is rethrown. General finalizers, branches,
+cleared and the original exception is rethrown. General finalizers, explicit Wasm branches,
 loops, raw text and unrecognized typed operations keep their native bodies.
 
 Native code references inside supported creation programs use existing table-code
@@ -51,7 +51,7 @@ fallback for values outside the signed i31 range. Calls use their original typed
 runtime signature. The same bounded 65,536-entry register table supplies locals
 and the operand stack. It is cleared on return, JavaScript throw and generator
 return; there is no per-call frame object or process cache. Consumed operands can
-remain roots until the short helper invocation finishes.
+remain roots until the helper returns, including across nested JavaScript calls.
 
 Pooled immutable strings materialize only on first evaluation. A 12-byte data
 record holds the source address, length and a Store-local reference-table index.
@@ -67,6 +67,12 @@ The encoder's helper maps, local maps, signature copies, code vectors and fixup
 vectors die after compilation. Patch reads/writes use ordered data walks rather
 than searching every segment for every helper. Raw-data relocations and hidden
 canonical-name/string-value evidence use the existing linked-unit metadata.
+Helpers with nullable GC type tests, unnamed parameters or windows larger
+than the shared register stack retain native code. The encoder returns before
+building metadata when there are no helper patch sites; pool-global liveness is
+scanned only when a pool literal was encoded. The unoptimized funcref ABI retains
+native creation helpers that require code references; for-in bytecode works in
+both configurations.
 Positive-tier cache identity is `tier0-setup-programs-v40`; independent snapshot
 keys use `tier0-script-v4`. Tiering-off policy identities are unchanged.
 
