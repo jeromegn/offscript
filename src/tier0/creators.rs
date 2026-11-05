@@ -16,7 +16,7 @@ use tarnik_ast::{WatInstruction as W, WatModule};
 pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
     let allowed: HashSet<_> = creators.iter().filter(|creator| creator.declaration.is_none() && !creator.derived_context
         && !matches!(creator.island, Some((11 | 12 | jawsm::lazy::TIER0_FIELD_INITIALIZER, _)))).map(|creator| creator.helper.as_str()).collect();
-    struct Leaf { name: String, constants: Vec<(i32, bool)> }
+    struct Leaf { name: String, constants: Vec<(i32, bool)>, kinds: Vec<u32> }
     let mut groups = HashMap::<String, Vec<Leaf>>::new();
     let mut visited = HashSet::new();
     for (_, name) in patches.iter() {
@@ -37,18 +37,20 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
             continue;
         }
         let mut constants = Vec::new();
+        let mut kinds = Vec::new();
         // The key contains all operations, types and local names; only i32
         // immediates are site data. Avoid cloning the instruction tree just to
         // hash its shape. Locals have a stable insertion order.
         let mut key = format!("{:?}{:?}{:?}", function.params, function.results, function.locals);
-        for instruction in body.iter() {
+        for (index, instruction) in body.iter().enumerate() {
             if let Some((value, relocated)) = relocation_constant(instruction) {
                 constants.push((value, relocated));
+                if module.unit_lazy_sites.is_some() { kinds.push(relocation_kind(&body, index)); }
                 key.push_str(if relocated { "address;" } else { "i32;" });
             } else { write!(key, "{instruction:?};").unwrap(); }
         }
         if constants.is_empty() || constants.len() > 16 { continue; }
-        groups.entry(key).or_default().push(Leaf { name: name.clone(), constants });
+        groups.entry(key).or_default().push(Leaf { name: name.clone(), constants, kinds });
     }
     let mut replacements = HashMap::new();
     let mut removed = HashSet::new();
@@ -89,6 +91,7 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
             for (slot, &index) in varying.iter().enumerate() {
                 let (value, relocated) = leaf.constants[index];
                 if relocated { module.unit_data_relocations.push((at + 4 + slot * 4, 0)); }
+                if module.unit_lazy_sites.is_some() { module.unit_name_uses.push((value as u32, leaf.kinds[index] == 2)); }
                 data.extend(value.to_le_bytes());
             }
             record_bytes += data.len();
@@ -125,6 +128,16 @@ pub(super) fn relocation_constant(instruction: &W) -> Option<(i32, bool)> {
             name.strip_prefix(prefix).and_then(|at| at.parse().ok()).map(|at| (at, true))),
         _ => None,
     }
+}
+
+/// Match the same static-string operand sequence the binary value-use scan
+/// proves. When outlining replaces the operand with a record load, retain its
+/// canonical-key versus string-value contract in the unit metadata.
+pub(super) fn relocation_kind(body: &[W], index: usize) -> u32 {
+    if matches!(body.get(index + 1), Some(W::I32Const(_)))
+        && matches!(body.get(index + 2), Some(W::Call(name)) if name == "$new_static_string")
+        || matches!(body.get(index + 1), Some(W::I32Const(_)))
+        && matches!(body.get(index + 2), Some(W::StructNew(name)) if name == "$StaticString") { 2 } else { 3 }
 }
 
 /// Once table lowering has assigned code indices, serialize patch cells into

@@ -26,7 +26,7 @@ let policy = ferroscript::lazy::LazyOptions {
 let shell = ferroscript::browser::page::compile_with_options(&[], &policy)?;
 // Per realm: instantiate shell.runtime + shell.unit, enable_dynamic, PAGE_START.
 let snapshot = embedding::LazyScriptSnapshot::independent(
-    Variant::Browser, javascript_options, owned_source, script_index, policy);
+    Variant::Browser, javascript_options, owned_source, script_index, policy.clone());
 // Or, from the realm thread:
 let snapshot = embedding::snapshot_independent_lazy_script_unit(
     &mut store, &source, script_index, &policy)?;
@@ -42,7 +42,7 @@ let failed = page.get_typed_func::<Option<wasmtime::Func>, i32>(
 On a cache hit use `LazyScriptUnit::restore(wasm, &metadata, exact_source)` and
 `link_lazy_script_unit`. Cache identity also includes origin, compiler/runtime
 build and native-engine compatibility. Positive-tier independent snapshot keys
-use `tier0-script-v2`; old positive-tier artifacts without bytecode placement
+use `tier0-script-v3`; old positive-tier artifacts without bytecode placement
 are rejected on restore and must be recompiled. Ordinary lazy/eager keys and
 non-tiered Wasm remain unchanged. Do not route tiered scripts through the eager
 `snapshot_independent_script_unit` / `compile_script_unit` / `link_script_unit`
@@ -64,7 +64,10 @@ Wasm custom section carries relative positions, tag masks and code-index kinds.
 Linking copies the unit's data once through the existing linker and patches that
 fresh Store copy. It resolves canonical names using the existing indexed name
 lookup, relocates jumps/strings/layout pointers, preserves cleanup/site tag bits,
-and rebases code-table indices. No bytecode decoding or per-operation host call
+and rebases code-table indices. A separate compact name-use section retains
+string-value versus canonical-key evidence hidden by bytecode and outlined
+records. This preserves the existing map-local interning guard and lets pure
+string values keep their string-key fallback across script boundaries. No bytecode decoding or per-operation host call
 is added. Creation helpers and class recipes retain sharing within a unit;
 Function objects, mutable captures, source descriptors and property cells retain
 their existing per-site semantics. Indexed creator code cells serialize directly
@@ -82,7 +85,11 @@ per-call allocation.
 Compiler relocation vectors die with the compiler module. A cached LazyScriptUnit
 keeps only a byte range into its existing immutable Wasm for relocation records,
 without a decoded relocation-table allocation; host cache bounds
-still apply. Linking retains the existing per-Store bound Program/free-name
+still apply. Metadata transport uses Postcard's bulk byte-buffer path. Its bytes remain
+compatible with the previous sequence encoding; restoring borrows both nested
+records and copies the final owned data once. This avoids byte-at-a-time growth
+and temporary nested buffer copies. Existing metadata readers still work.
+Linking retains the existing per-Store bound Program/free-name
 metadata and source pins. Bytecode and property cells remain live after promotion.
 Serialized native images, Wasm/data and guest linear copies overlap conceptually
 and must not be summed as independent resident allocations. No resident-memory

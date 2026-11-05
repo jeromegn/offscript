@@ -364,3 +364,17 @@ fn tier0_browser_linked_page() {
         assert!(runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap() > 0);
     }
 }
+
+
+#[test]
+fn script_metadata_bulk_decode_capacity_and_legacy_wire() {
+    let unit = super::ScriptUnit { wasm: Vec::new(), data: vec![0x83; 9_555_284], names: Vec::new(),
+        data_start: 65536, table_length: 123, names_digest: [0;32], dependencies: Vec::new(), position_independent: true };
+    let metadata = unit.link_metadata().unwrap();
+    let (legacy, _, _, _, _, _, _): (Vec<u8>, Vec<(u32, Vec<u8>)>, u32, u32, [u8;32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(&metadata).unwrap();
+    let restored = super::ScriptUnit::restore(Vec::new(), &metadata).unwrap();
+    assert_eq!(legacy, unit.data, "legacy readers accept bulk metadata");
+    assert_eq!(restored.data, unit.data);
+    assert_eq!(restored.data.capacity(), restored.data.len());
+    eprintln!("script metadata capacity: bytes={} legacy={} bulk={}", unit.data.len(), legacy.capacity(), restored.data.capacity());
+}

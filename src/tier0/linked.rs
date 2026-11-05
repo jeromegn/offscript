@@ -2,6 +2,7 @@
 //! patches only the new Store's copy, without decoding the bytecode stream.
 use anyhow::{Context, Result, ensure};
 use tarnik_ast::WatModule;
+pub(crate) const NAMES_SECTION: &str = "ferroscript.tier0.names.v1";
 const SECTION: &str = "ferroscript.tier0.link.v1";
 
 pub(crate) struct Data {
@@ -10,7 +11,7 @@ pub(crate) struct Data {
     relocations: std::ops::Range<usize>,
 }
 
-pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, directory: Option<(usize, usize)>) -> Result<()> {
+pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u32, Vec<u8>)], directory: Option<(usize, usize)>) -> Result<()> {
     let Some((directory, count)) = directory else { return Ok(()) };
     use wasm_encoder::Encode;
     let mut bytes = Vec::with_capacity(8 + module.unit_data_relocations.len() * 8);
@@ -20,8 +21,21 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, directo
         bytes.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
         bytes.extend(mask.to_le_bytes());
     }
+    let wanted: std::collections::HashSet<_> = names.iter().map(|&(at, _)| at).collect();
+    let mut uses = std::collections::HashMap::<u32, bool>::new();
+    for &(at, value) in &module.unit_name_uses {
+        if wanted.contains(&at) { uses.entry(at).and_modify(|only_value| *only_value &= value).or_insert(value); }
+    }
     wasm.push(0);
     wasm_encoder::CustomSection { name: SECTION.into(), data: bytes.into() }.encode(wasm);
+    if !uses.is_empty() {
+        let mut uses: Vec<_> = uses.into_iter().collect();
+        uses.sort_unstable_by_key(|&(at, _)| at);
+        let mut bytes = Vec::with_capacity(uses.len() * 5);
+        for (at, value) in uses { bytes.extend(at.to_le_bytes()); bytes.push(u8::from(value)); }
+        wasm.push(0);
+        wasm_encoder::CustomSection { name: NAMES_SECTION.into(), data: bytes.into() }.encode(wasm);
+    }
     Ok(())
 }
 
@@ -71,11 +85,12 @@ impl Data {
                 word.copy_from_slice(&index.to_le_bytes());
                 continue;
             }
-            let pointer = value & !mask;
+            let tag = if mask == 0x8000_0000 { mask } else { 0 };
+            let pointer = value & !tag;
             if pointer >= start {
                 let physical = address(pointer)?;
                 ensure!(physical < 0x8000_0000, "tier0 data relocation exceeds address space");
-                word.copy_from_slice(&(physical | (value & mask)).to_le_bytes());
+                word.copy_from_slice(&(physical | (value & tag)).to_le_bytes());
             }
         }
         Ok(())

@@ -41,7 +41,7 @@ impl LazyScriptSnapshot {
     pub fn cache_key_material(&self) -> Result<Vec<u8>> {
         let snapshot = &self.snapshot;
         let identity = crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy);
-        let version = if self.lazy.tier_threshold.is_some_and(|n| n != 0) { b"tier0-script-v2".as_slice() } else { b"lazy-script-v1".as_slice() };
+        let version = if self.lazy.tier_threshold.is_some_and(|n| n != 0) { b"tier0-script-v3".as_slice() } else { b"lazy-script-v1".as_slice() };
         Ok(postcard::to_allocvec(&(version, identity.bytes(), self.script_index,
             snapshot.position_independent, if snapshot.position_independent { [0;32] } else { snapshot.names_digest },
             if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?)

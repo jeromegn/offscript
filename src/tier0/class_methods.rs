@@ -45,6 +45,12 @@ pub(super) fn outline(
                 end += 8;
             }
             let count = (end - at) / 8;
+            if module.unit_lazy_sites.is_some() {
+                for chunk in body[at..end].chunks_exact(8) {
+                    let (_, row) = method(chunk).expect("class method name");
+                    module.unit_name_uses.push((row[0] as u32, false));
+                }
+            }
             let mut records = Vec::with_capacity(4 + count * 12);
             records.extend((count as u32).to_le_bytes());
             records.extend(row.into_iter().flat_map(i32::to_le_bytes));

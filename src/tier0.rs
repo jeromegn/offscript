@@ -2542,6 +2542,10 @@ pub(crate) fn place(
                 }
             })
             .collect();
+        if translator.module.unit_lazy_sites.is_some() {
+            translator.module.unit_name_uses.extend(keys.iter().map(|&key| (key as u32, false)));
+            translator.module.unit_name_uses.extend(literals.iter().filter(|&&at| at >= 0).map(|&at| (at as u32, true)));
+        }
         let relocatable = translator.module.unit_data_base.is_some();
         let mut relocations = Vec::new();
         for (at, index) in body.string_fixups {

@@ -7,7 +7,7 @@ use std::{collections::{HashMap, HashSet}, fmt::Write};
 use tarnik_ast::{Global, WatFunction, WatInstruction as W, WatModule, WasmType as T};
 
 pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
-    struct Site { name: String, constants: Vec<(i32, bool)> }
+    struct Site { name: String, constants: Vec<(i32, bool)>, kinds: Vec<u32> }
     let mut groups = HashMap::<String, Vec<Site>>::new();
     let mut seen = HashSet::new();
     for creator in creators {
@@ -17,8 +17,9 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
         if function.params.len() != 4 || function.results != [T::Anyref] { continue; }
         let mut key = format!("{:?}{:?}{:?}", function.params, function.results, function.locals);
         let mut constants = Vec::new();
-        if !shape(&function.body.borrow(), &mut key, &mut constants) || constants.is_empty() { continue; }
-        groups.entry(key).or_default().push(Site { name: creator.helper.clone(), constants });
+        let mut kinds = Vec::new();
+        if !shape(&function.body.borrow(), &mut key, &mut constants, &mut kinds, module.unit_lazy_sites.is_some()) || constants.is_empty() { continue; }
+        groups.entry(key).or_default().push(Site { name: creator.helper.clone(), constants, kinds });
     }
     let mut groups: Vec<_> = groups.into_values().filter(|sites| sites.len() > 1).collect();
     groups.sort_unstable_by(|a,b| a[0].name.cmp(&b[0].name));
@@ -61,6 +62,7 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
             for (slot, &at) in varying.iter().enumerate() {
                 let (value, relocated) = site.constants[at];
                 if relocated { module.unit_data_relocations.push((address + slot * 4, 0)); }
+                if module.unit_lazy_sites.is_some() { module.unit_name_uses.push((value as u32, site.kinds[at] == 2)); }
                 data.extend(value.to_le_bytes());
             }
             bytes += data.len();
@@ -89,12 +91,14 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
 // If nodes carry no named labels in this IR. Keep branches/loops/EH and raw
 // instruction text on the general path. Named-property caches placed later
 // require a literal key: never turn such a key into a varying record operand.
-fn shape(body: &[W], key: &mut String, constants: &mut Vec<(i32, bool)>) -> bool {
-    for instruction in body {
+fn shape(body: &[W], key: &mut String, constants: &mut Vec<(i32, bool)>, kinds: &mut Vec<u32>, relocatable: bool) -> bool {
+    for (index, instruction) in body.iter().enumerate() {
         match instruction {
             constant if super::creators::relocation_constant(constant).is_some() => {
                 let value = super::creators::relocation_constant(constant).unwrap();
-                constants.push(value); key.push_str(if value.1 { "address;" } else { "i32;" });
+                constants.push(value);
+                if relocatable { kinds.push(super::creators::relocation_kind(body, index)); }
+                key.push_str(if value.1 { "address;" } else { "i32;" });
             }
             // Debug does not distinguish NaN payloads. They cannot be used
             // as evidence of equal code, even if JS ordinarily canonicalizes.
@@ -106,11 +110,11 @@ fn shape(body: &[W], key: &mut String, constants: &mut Vec<(i32, bool)>) -> bool
             W::LocalGetSlot(_) | W::LocalSetSlot(_) | W::LocalTeeSlot(_) => return false,
             W::If { then, r#else } => {
                 key.push_str("if{");
-                if !shape(&then.borrow(), key, constants) { return false; }
+                if !shape(&then.borrow(), key, constants, kinds, relocatable) { return false; }
                 key.push('}');
                 if let Some(other) = r#else {
                     key.push_str("else{");
-                    if !shape(&other.borrow(), key, constants) { return false; }
+                    if !shape(&other.borrow(), key, constants, kinds, relocatable) { return false; }
                     key.push('}');
                 }
             }

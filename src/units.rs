@@ -3058,6 +3058,7 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
     let wanted: HashSet<u32> = names.iter().copied().collect();
     let mut readers: Vec<OperatorsReader<'_>> = Vec::new();
     let mut encoded_keys = Vec::new();
+    let mut tier0_uses = Vec::new();
     let (mut imported, mut new_static, mut static_type) = (0_u32, None, None);
     let mut globals=Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
@@ -3081,6 +3082,13 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
             }
             Payload::CodeSectionEntry(body) => readers.push(body.get_operators_reader()?),
             Payload::CustomSection(section) => {
+                if section.name() == crate::tier0::linked::NAMES_SECTION {
+                    ensure!(section.data().len() % 5 == 0, "invalid tier0 name uses");
+                    for entry in section.data().chunks_exact(5) {
+                        ensure!(entry[4] <= 1, "invalid tier0 name use kind");
+                        tier0_uses.push((u32::from_le_bytes(entry[..4].try_into()?), entry[4] != 0));
+                    }
+                }
                 if section.name() == DATA_LITERAL_KEYS {
                     ensure!(section.data().len() % 8 == 0, "invalid encoded key relocations");
                     for entry in section.data().chunks_exact(8) {
@@ -3111,6 +3119,7 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
             *state = 2;
         }
     };
+    for (offset, value) in tier0_uses { if wanted.contains(&offset) { note(offset, value); } }
     for offset in encoded_keys {
         if wanted.contains(&offset) { note(offset, keys_are_values); }
     }
@@ -3436,6 +3445,7 @@ fn compile_dynamic_unit(
             }
         });
     }
+    if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
         let mut selection = time("lazy selection", || crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options));
         let facts = (jawsm::lazy::undefined_is_constant(script, &translator.interner), selection.nested[0]);
@@ -3655,7 +3665,7 @@ fn compile_dynamic_unit(
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
     let mut wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
     append_data_literal_keys(&mut wasm, &relocations);
-    crate::tier0::linked::append(&mut wasm, &module, request.data_start, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
+    crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();
