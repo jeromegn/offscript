@@ -266,6 +266,7 @@ impl WasmTranslator {
     pub fn translate_lazy_body(
         &mut self,
         kind: LazyKind,
+        suspension: u8,
         name: Option<Identifier>,
         params: &FormalParameterList,
         body: &FunctionBody,
@@ -291,7 +292,14 @@ impl WasmTranslator {
         };
         // The creation sequence stays the stub's.
         self.pending_derived_constructor = kind == LazyKind::DerivedConstructor;
-        let _ = self.translate_function_body(name, params, body, ordinary, own_arguments, false, false, named_expression);
+        if suspension == 3 {
+            let next = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
+            self.async_generator_functions.push(next);
+        }
+        let _ = self.translate_function_body(name, params, body, ordinary && suspension == 0, own_arguments,
+            suspension == 2, suspension & 1 != 0, named_expression && suspension == 0);
+        if suspension & 1 != 0 { self.generator_functions.push(self.translated_functions[first].clone()); }
+        if suspension == 2 { self.async_functions.push(self.translated_functions[first].clone()); }
         if matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) {
             self.insert_class_constructor_check(&self.translated_functions[first].clone());
         }

@@ -1516,7 +1516,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-shared-creators-v21\0");
+        digest.update(b" tier0-suspension-templates-classes-creators-v22\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3681,6 +3681,7 @@ fn lazy_function(
     script: &boa_ast::Script,
     kind: jawsm::lazy::LazyKind,
 ) -> Result<(
+    u8,
     Option<boa_ast::expression::Identifier>,
     &boa_ast::function::FormalParameterList,
     &boa_ast::function::FunctionBody,
@@ -3695,20 +3696,37 @@ fn lazy_function(
     };
     Ok(match (kind, parenthesized.expression()) {
         (LazyKind::Declaration | LazyKind::Expression, E::FunctionExpression(function)) => {
-            (function.name(), function.parameters(), function.body(), function.scopes())
+            (0, function.name(), function.parameters(), function.body(), function.scopes())
         }
         (LazyKind::Arrow, E::ArrowFunction(function)) => {
-            (function.name(), function.parameters(), function.body(), function.scopes())
+            (0, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Declaration | LazyKind::Expression, E::GeneratorExpression(function)) => {
+            (1, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Declaration | LazyKind::Expression, E::AsyncFunctionExpression(function)) => {
+            (2, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Declaration | LazyKind::Expression, E::AsyncGeneratorExpression(function)) => {
+            (3, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Arrow, E::AsyncArrowFunction(function)) => {
+            (2, function.name(), function.parameters(), function.body(), function.scopes())
         }
         (LazyKind::Method | LazyKind::BaseConstructor, E::ObjectLiteral(object)) => match object.properties() {
             [boa_ast::expression::literal::PropertyDefinition::MethodDefinition(method)] => {
-                (None, method.parameters(), method.body(), method.scopes())
+                (match method.kind() {
+                    boa_ast::property::MethodDefinitionKind::Generator => 1,
+                    boa_ast::property::MethodDefinitionKind::Async => 2,
+                    boa_ast::property::MethodDefinitionKind::AsyncGenerator => 3,
+                    _ => 0,
+                }, None, method.parameters(), method.body(), method.scopes())
             }
             _ => bail!("lazy method text is not one method"),
         },
         (LazyKind::DerivedConstructor, E::ClassExpression(class)) => {
             let constructor = class.constructor().context("lazy constructor missing")?;
-            (None, constructor.parameters(), constructor.body(), constructor.scopes())
+            (0, None, constructor.parameters(), constructor.body(), constructor.scopes())
         }
         _ => bail!("lazy function text is not a function of its kind"),
     })
@@ -3771,7 +3789,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         let function = program.function(*id as usize).context("lazy function")?;
         let info = &program.scripts[function.candidate.script as usize];
         let kind = function.candidate.kind;
-        let (name, params, body, scopes) = lazy_function(script, kind)?;
+        let (suspension, name, params, body, scopes) = lazy_function(script, kind)?;
         // The names that do not resolve globally from the body: its own and
         // those of its free names the script binds below its top level; a
         // declaration's own name is the script's when declared at its top.
@@ -3805,6 +3823,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(request.id_base)));
         let wat = translator.translate_lazy_body(
             kind,
+            suspension,
             name,
             params,
             body,

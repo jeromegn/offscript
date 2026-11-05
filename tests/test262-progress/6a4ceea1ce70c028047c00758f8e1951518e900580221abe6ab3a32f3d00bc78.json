@@ -1,0 +1,27 @@
+{
+  "id": "6a4ceea1ce70c028047c00758f8e1951518e900580221abe6ab3a32f3d00bc78",
+  "label": "tier0 merged suspension/templates threshold 2",
+  "reference_only": false,
+  "source_revision": "5308754d2f63bb3a82f491a3fb31bb50e673a8fb",
+  "recorded_utc": "2026-11-05T07:26:53.727918+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "e97c7199cd125a6d850a2bf13217e9a8ee2b2054b115565b6be9c12c753e85e8",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/suspension-final-merged-test262-2",
+  "binary_sha256": "63e9062db2a84179c0ca6aac9c5ce552b9b0ffa481551d9b81d3c47babb75473",
+  "result_integrity": "sha256",
+  "files": 3192,
+  "variants": 6192,
+  "statuses": {
+    "pass": 6192
+  },
+  "positive": {
+    "pass": 5431
+  },
+  "files_all_variants_pass": 3192
+}
