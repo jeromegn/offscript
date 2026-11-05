@@ -264,3 +264,351 @@ and `CFLAGS=-O3`; its acknowledged window surrounds `JS_Eval` with
 Scratch, frozen binaries, failed/noisy experiments and raw repeats remain under
 `target/no-native/`. The [machine-readable receipt](benchmarks/tier0-no-native-2026-11-05.json)
 retains component counts/times, unit sizes, gates and audit provenance.
+
+## Second checkpoint: early setup, script roots and site data
+
+This continuation fast-forwards `b43750a8` to integrated `f9028554` before
+measurement, then merges the indirect-eval integration `f3935df4` at `133fd82c`.
+`test262/trunk` is already an ancestor. Tiering remains opt-in. Production work
+is `e0c38468` and `8c2a5a72`; the receipts below distinguish their
+measurements from the earlier checkpoint. Work and scratch remain in this
+worktree, under `target/no-native2/`.
+
+Binding analysis still consumes the complete helper bodies and compiler capture
+edges. Source descriptors and shared lazy factories are then resolved, and the
+guarded setup encoder runs **before** numeric, suspension, constant-pooling and
+local passes. Removed stubs/helpers are excluded from native pass selections;
+implicit-constructor lists are narrowed to their remaining definitions. This
+avoids the rename-compatible linear lookup fallback for removed names. Actual
+JavaScript-to-IR lowering and binding analysis still happen: this checkpoint
+does not claim emission before native lowering or an oxc-only frontend.
+
+The vocabulary now includes literal arrays/objects/methods, construction-site
+operations, RegExp records and private field initialization. Mutable RegExp and
+NewSite caches become four-byte data cells. A cell holds zero until first write,
+then one reference-table index plus one. Every native fallback use of a moved
+cache is rewritten to the same cell, retaining identity, mutation and aliasing.
+Each evaluated site retains at most one current cache value, as its native
+Global did; there is no per-invocation root or host crossing. Unknown globals,
+typed operations, control flow and unsupported helpers retain native code.
+
+Literal strings and IEEE-754 number bits use immutable twelve-byte records and
+materialize on demand in the existing Store-local constant table. Equal source
+ranges/numeric bits share a record within an encoding pass; signed zero and NaN
+bits remain distinct. The encoder consumes literal construction sequences
+before the native constant-pooling passes and avoids reboxing a literal through
+the bridge. Compiler maps, fixups and IR die after preparation. The data and
+reference table have the Store lifetime; host artifact-cache bounds remain the
+embedder's responsibility. Register windows retain their fixed 65,536-reference
+bound and are cleared on normal return and JavaScript/generator exceptions.
+Consumed temporary operands can remain roots until their setup program returns.
+
+Guarded script roots use the same interpreter. Declaration-instantiation checks,
+strictness stores and script boundaries keep their original order. Unsupported
+branches, loops and exception regions retain the original root. Independent
+script completion is a frame-local value only when no other function or export
+can observe its intermediate unit global; the existing generated entry still
+saves/restores completion on recursive evaluation. The remaining native root is
+a short call into the runtime. Empty function directories reserve no data bytes.
+
+Field-initializer hooks use bit 31 of their existing header word to distinguish
+a setup-record address from a native code index. The common runtime hook selects
+the appropriate ABI without constructing a Function or argument wrapper.
+Linked relocation preserves this tag. Compiler-only `ref.func/drop` capture edges
+are removed after binding analysis when their hook is retired. Native promotion
+continues reading the original constructor descriptor/header and therefore uses
+the same initializer data after tier-up. Complex hooks keep their native path.
+
+Default constructors without instance initialization or private/with context
+use two fixed precompiled runtime bodies. Each class still creates a fresh
+Function, prototype and source descriptor. Derived forwarding keeps its actual
+constructor and original new.target/arguments through the existing super-call
+helpers. The runtime factories keep both code entries in the shared code table;
+linked data rebases only unit-local code indices. Constructors with instance
+initialization retain their general lowering. No Function/Scope/frame layout
+changes are introduced.
+
+Positive-tier policy identity is
+`tier0-oxc-leaf-facts-early-setup-sites-v42`; independent snapshot identity is
+`tier0-script-v5`. Off-mode policy strings are unchanged. The optional
+`FERROSCRIPT_TIER_SETUP_DUMP` diagnostics also show roots and implicit bodies.
+
+### Entry-template experiment and current boundary
+
+`examples/tier0/entry_template.rs`, enabled by `PROBE_ENTRY_TEMPLATE=1` in
+`tier0_prepare`, measures a functional success-path entry-template prototype.
+It requires exactly the native init/link/run carrier and finds the setup record
+from the real unit. One immutable `fs_unit_record` import binds each instance;
+the template calls the common recipe entry using the original relocated data,
+name registration, source pins and lazy namespace. Its code bytes contain no
+source-specific relocation/name metadata. The probe separately times first
+native compilation, reuse of the immutable Module, instantiation and execution.
+
+This is deliberately an experiment, **not a shipping data-only loader**. The
+existing loader/module prepares and links the data outside those template
+windows; the prototype only covers successful script execution. A production
+replacement must move link/name/relocation metadata out of the native code key,
+validate eligible units, preserve repeated/reentrant execution and exceptions,
+and retain the general native fallback. Residual unsupported setup is still
+native in the large page. Timing a Module clone does not claim that all remaining
+loader or frontend work has disappeared.
+
+### Measured receipt (2026-11-05)
+
+The frozen performance comparison is integrated `f9028554` against `8c2a5a72`,
+after integrating `f3935df4`. Measurements pin CPU 10 and one compiler/Rayon
+thread, with source/unit/hot-code caches cold and shared runtime/engines cached.
+Three repetitions alternate reference/candidate for independent units. Own
+builds/tests had completed before these repeats; other work on this shared host
+still makes seconds noisy. Phase medians come from separate runs and are not
+additive. These are preparation measurements, not navigation-to-first-script
+latencies. Both probes use the Script runtime; “Quick” selects Bowser's quick
+native compiler/bootstrap configuration, without operating Bowser.
+
+The combined source is dom-shim.js plus base.js and the drain script. Each cell
+below is **G instructions / seconds**, before → after. Native means initial
+source-unit compilation, excluding the already cached runtime and engines.
+Setup encoding is included within passes. Boa syntax/scopes and oxc are within
+frontend. Full total includes load execution.
+
+| Phase | Full | Quick |
+|---|---|---|
+| Prepare and execute | 8.697 / 1.313 → 6.565 / 1.000 | 8.569 / 1.151 → 6.601 / 0.940 |
+| Frontend | 7.103 / 1.083 → 6.174 / 0.898 | 7.100 / 1.044 → 6.174 / 0.894 |
+| Initial native compilation | 1.297 / 0.114 → 0.087 / 0.014 | 1.105 / 0.090 → 0.067 / 0.011 |
+| Load execution | 0.235 / 0.030 → 0.239 / 0.028 | 0.300 / 0.031 → 0.297 / 0.031 |
+| Boa syntax | 2.273 / 0.319 → 2.278 / 0.307 | 2.273 / 0.297 → 2.278 / 0.300 |
+| Boa scopes | 0.396 / 0.058 → 0.396 / 0.054 | 0.397 / 0.053 → 0.396 / 0.053 |
+| oxc parse/scopes/bytecode | 1.027 / 0.179 → 1.027 / 0.181 | 1.027 / 0.172 → 1.027 / 0.172 |
+| Native IR lowering | 0.528 / 0.101 → 0.529 / 0.096 | 0.528 / 0.096 → 0.528 / 0.093 |
+| Passes including early setup | 1.309 / 0.177 → 0.837 / 0.120 | 1.306 / 0.148 → 0.838 / 0.115 |
+| Early setup encoding | 0.000 / 0.000 → 0.231 / 0.022 | 0.000 / 0.000 → 0.230 / 0.020 |
+| Late shared creators | 0.223 / 0.027 → 0.002 / 0.000 | 0.223 / 0.021 → 0.002 / 0.000 |
+
+QuickJS-NG compile-only for that combined source is **1.563 G /
+0.216 s**, excluding execution/context creation/source I/O. Full CLI's
+same old/new API path measures 8.690 → 6.561 G; the actual new release CLI
+measures 6.595 G (median 1.534 s). No old release CLI binary was retained, so
+that last number is a new-head cross-check, not a paired CLI comparison.
+
+Independent-unit tables use the actual eleven corpus files through
+`LazyScriptSnapshot::independent` → `compile_lazy_script_snapshot` →
+`link_lazy_script_unit`. There is no source execution or snapshot serialization
+in these windows. Each cell is **M instructions / milliseconds**; Ferroscript
+cells show before → after. QuickJS is compile-only eval of the same file.
+
+#### Full independent units
+
+| Script | QuickJS | Frontend | Native | Link | Total |
+|---|---|---|---|---|---|
+| base.js | 1587.88 / 218.42 | 7898.54 / 2107.86 → 6978.15 / 1884.77 | 1154.72 / 138.83 → 89.17 / 13.42 | 102.95 / 18.90 → 101.81 / 29.07 | 9152.98 / 2295.60 → 7168.93 / 1934.17 |
+| dom-shim.js | 2.46 / 0.40 | 121.57 / 15.96 → 81.80 / 14.19 | 210.29 / 19.18 → 7.03 / 1.40 | 1.03 / 0.22 → 0.55 / 0.13 | 332.86 / 39.50 → 89.34 / 19.26 |
+| inline0.js | 137.04 / 11.61 | 164.68 / 20.73 → 165.34 / 28.21 | 21.28 / 3.00 → 7.05 / 1.44 | 2.62 / 0.57 → 2.60 / 0.71 | 188.57 / 26.95 → 174.96 / 31.17 |
+| inline1.js | 36.89 / 2.46 | 65.83 / 11.31 → 68.51 / 12.58 | 9.85 / 1.82 → 9.85 / 1.70 | 0.22 / 0.20 → 0.22 / 0.18 | 75.89 / 14.84 → 78.60 / 17.10 |
+| inline2.js | 4.82 / 0.52 | 55.70 / 10.44 → 58.50 / 13.95 | 8.11 / 1.90 → 7.05 / 1.81 | 0.58 / 0.18 → 0.58 / 0.19 | 64.45 / 11.74 → 66.14 / 15.43 |
+| intersection-observer.min.js | 3.17 / 0.51 | 68.51 / 13.73 → 67.32 / 12.72 | 25.22 / 3.52 → 7.03 / 1.68 | 0.31 / 0.14 → 0.29 / 0.14 | 94.05 / 18.70 → 74.62 / 12.78 |
+| network.js | 9.08 / 0.97 | 95.27 / 14.95 → 90.87 / 14.39 | 29.95 / 5.77 → 7.05 / 1.54 | 0.63 / 0.19 → 0.60 / 0.16 | 125.83 / 19.43 → 98.49 / 16.65 |
+| scheduler.js | 5.14 / 0.79 | 75.20 / 16.07 → 74.63 / 13.30 | 8.65 / 1.59 → 7.04 / 1.42 | 0.39 / 0.14 → 0.40 / 0.12 | 84.17 / 15.08 → 82.05 / 17.94 |
+| spf.js | 25.45 / 3.50 | 176.67 / 25.41 → 162.98 / 32.90 | 34.17 / 4.23 → 7.05 / 1.64 | 1.71 / 0.42 → 1.68 / 0.37 | 212.54 / 28.78 → 171.69 / 25.23 |
+| web-animations-next-lite.min.js | 35.32 / 3.25 | 208.07 / 28.64 → 180.85 / 26.95 | 100.81 / 10.08 → 7.03 / 1.85 | 1.78 / 0.37 → 1.57 / 0.38 | 310.52 / 49.49 → 189.37 / 37.79 |
+| webcomponents-sd.js | 45.75 / 4.38 | 271.99 / 37.90 → 238.84 / 44.70 | 84.59 / 9.74 → 7.05 / 1.44 | 2.81 / 0.56 → 2.63 / 0.46 | 359.32 / 59.03 → 248.55 / 48.71 |
+
+#### Quick independent units
+
+| Script | QuickJS | Frontend | Native | Link | Total |
+|---|---|---|---|---|---|
+| base.js | 1587.88 / 218.42 | 7893.09 / 2385.10 → 6977.84 / 2081.68 | 961.07 / 125.76 → 67.89 / 9.99 | 102.97 / 27.82 → 101.82 / 30.09 | 8958.22 / 2501.96 → 7147.70 / 2054.91 |
+| dom-shim.js | 2.46 / 0.40 | 121.58 / 16.28 → 81.70 / 18.79 | 190.62 / 20.19 → 5.85 / 1.45 | 1.03 / 0.26 → 0.54 / 0.15 | 313.24 / 43.60 → 88.16 / 16.96 |
+| inline0.js | 137.04 / 11.61 | 164.66 / 26.95 → 165.33 / 26.33 | 13.45 / 1.93 → 5.86 / 1.14 | 2.62 / 0.51 → 2.60 / 0.56 | 180.77 / 31.06 → 173.74 / 30.52 |
+| inline1.js | 36.89 / 2.46 | 65.83 / 14.49 → 68.51 / 14.51 | 7.61 / 1.41 → 7.62 / 1.37 | 0.22 / 0.20 → 0.22 / 0.22 | 73.65 / 12.36 → 76.38 / 17.02 |
+| inline2.js | 4.82 / 0.52 | 55.68 / 12.80 → 58.47 / 10.41 | 6.52 / 1.55 → 5.84 / 1.16 | 0.58 / 0.18 → 0.58 / 0.19 | 62.82 / 12.32 → 64.93 / 11.82 |
+| intersection-observer.min.js | 3.17 / 0.51 | 68.50 / 17.09 → 67.32 / 15.90 | 19.43 / 2.66 → 5.85 / 1.19 | 0.31 / 0.15 → 0.29 / 0.11 | 88.26 / 14.99 → 73.45 / 15.75 |
+| network.js | 9.08 / 0.97 | 95.25 / 18.87 → 90.84 / 14.11 | 23.87 / 3.50 → 5.85 / 1.19 | 0.63 / 0.17 → 0.60 / 0.17 | 119.82 / 18.69 → 97.34 / 16.55 |
+| scheduler.js | 5.14 / 0.79 | 75.09 / 11.82 → 74.60 / 12.47 | 6.81 / 1.61 → 5.87 / 1.14 | 0.39 / 0.14 → 0.40 / 0.13 | 82.30 / 18.28 → 80.88 / 16.88 |
+| spf.js | 25.45 / 3.50 | 176.69 / 24.11 → 163.05 / 24.58 | 27.62 / 3.39 → 5.86 / 1.41 | 1.72 / 0.31 → 1.69 / 0.29 | 205.82 / 28.88 → 170.56 / 34.49 |
+| web-animations-next-lite.min.js | 35.32 / 3.25 | 208.25 / 38.99 → 180.75 / 30.34 | 86.22 / 8.41 → 5.86 / 1.27 | 1.79 / 0.39 → 1.57 / 0.34 | 296.13 / 36.90 → 188.19 / 36.38 |
+| webcomponents-sd.js | 45.75 / 4.38 | 271.56 / 41.76 → 238.86 / 46.14 | 73.08 / 7.80 → 5.85 / 1.18 | 2.82 / 0.54 → 2.63 / 0.46 | 347.89 / 51.46 → 247.41 / 47.50 |
+
+The large-script preparation target is not met: combined preparation is still
+about four times QuickJS's compile-only instructions. DOM shim improves from
+333 M to 89 M at Full (313 M to 88 M at Quick), against QuickJS's 2.46 M. The
+remaining fixed frontend/loader costs matter much more than syntax size here.
+Inline1 and inline2 regress by 2.71 M and 1.69 M at Full in the frozen comparison;
+their native compilation is unchanged or smaller. A final compiler-only audit
+uses exact immutable ABI-name lookup for the setup call vocabulary, avoiding
+whole-module scans for absent reserved helpers. It saves roughly 0.5 M per small
+script, with identical emitted combined-page Wasm and 60/60 focused corpus
+checks. Its separate four-file receipt is **not** substituted into the broad
+frozen tables. The regression is reduced, not eliminated. Runtime baseline
+reconstruction still regenerates helper bodies on a compiler thread; reducing
+that fixed work needs a measured follow-up.
+
+### Code, data and retention
+
+The initial Full native body sum drops **251,652 → 13,384 bytes** (94.7%); Quick
+305,348 → 16,270. Native function count falls **389 → 12**, Wasm code-body bytes
+66,205 → 3,153, Full native text 344,064 → 24,576 and Quick text 401,408 → 24,576.
+The load separately promotes one source function; that later module is outside
+this initial-unit census. This is not a claim of zero native promotion. All 15,600 source functions in the combined source
+initially select interpretation. Setup covers 9,228 helpers and one script root,
+with 834,116 bytes of setup records. The remaining initial native bodies are:
+
+| Kind | Functions | Full native body bytes |
+|---|---:|---:|
+| Mixed class declaration groups | 5 | 8,504 |
+| Object-method helper | 1 | 922 |
+| Tagged-template helpers | 3 | 1,143 |
+| Init carrier | 1 | 115 |
+| Global-read carrier | 1 | 373 |
+| Entry | 1 | 2,327 |
+
+The 242 RegExp helpers, assignment thunks and large root are retired. The former
+81 mixed declaration groups become five, so mixed initializers are **not fully
+eliminated**. The remaining islands are 776/1115/1333/1367/1444 (mixed classes),
+151 (object), and 7/32/859 (templates) in the combined source census.
+
+Accounting includes the cost moved into data and fixed code: unit data grows
+10,757,880 → 10,873,668 bytes, while total portable unit Wasm shrinks only
+10,893,914 → 10,888,074. Full serialized unit drops 11,307,032 → 10,926,704 bytes;
+Quick 11,380,848 → 10,926,832. The fixed runtime grows from 4,001 to 4,008 defined
+functions, Wasm 1,491,940 → 1,495,553 bytes, Full native text
+8,409,088 → 8,425,472 (+16 KiB), and Quick text 5,873,664 → 5,881,856 (+8 KiB).
+These shared costs are excluded from per-script native timings but remain real.
+
+Post-load diagnostics count 2,065 logical constant reference slots and a
+716-reference logical register capacity; these are not allocator capacities or
+RSS measurements. Whole-process compiler/load peak RSS does **not demonstrate a
+saving**: Full medians 346.3 → 354.2 MiB, Quick 345.9 → 352.7 MiB. The current
+DynamicState test layout is 720 bytes and embedding state 160; the +8-byte
+DynamicState change from the prior integration is the eval cache. Setup leaves
+Function, Scope and frame layouts unchanged. Data/literal roots live with the
+Store even after promotion; temporary operands can retain references until a
+setup program returns. No unbounded per-invocation cache or new per-element
+host/Wasm crossing is introduced.
+
+### Template evidence and next checkpoint
+
+Two distinct small sources and the actual DOM shim produce the same 12,393-byte
+template Wasm (SHA-256
+`2cb4127eb2c7a14d5f4bbefd4614672fec31ec8a023fd9ae570e26549c1cd602`), with
+4 KiB native text. Both small sources return their expected `42` output and DOM
+shim executes successfully. Full template compilation is 10.65 M instructions /
+about 1.15 ms; Quick 8.89 M / 0.95 ms. Reusing its immutable Module costs
+1,754–1,779 instructions / about 0.3 microseconds; instantiation costs roughly
+16 K / 6–8 microseconds. This establishes a reusable code key and a substantial
+native compilation opportunity for small data-only units. It does not remove
+the original loader, which is outside the template windows. Production reuse is
+therefore deferred to the next checkpoint with these concrete tasks:
+
+1. Emit the remaining five class, object and template islands as guarded data;
+   move setup generation before native lowering/bindings, rather than merely
+   before subsequent passes. Coordinate the needed scope/source facts with the
+   oxc-owned scope-plan lane; retain native fallback for unknown shapes.
+2. Add a runtime script-record entry with the existing script completion,
+   strictness, repeated/reentrant execution and exception semantics. Move data,
+   creator/name relocation and namespace/source pins into a data-only link
+   record. Cache the immutable entry Module per runtime/engine configuration,
+   outside the source-specific key. Keep the measured prototype separate until
+   that loader passes independent/linked/eval and background tests.
+3. Profile per-thread runtime-baseline reconstruction and avoid building bodies
+   that are discarded immediately; rerun tiny scripts and layout/size/RSS checks.
+   Do not infer a general memory win from lower allocation traffic.
+
+### Correctness and reproduction
+
+The frozen `8c2a5a72` gate passed the complete linked JS corpus at infinity and
+2, **704/704** at each threshold, in both compiler configurations. Interpreter
+entries were 4,809,158 / 7,223; observed compilations 0 / 2,920. Script-unit
+embedding tests passed 10 (two explicit ignored), background tests passed two,
+and the focused cold independent corpus passed 60/60, including linked units,
+class/field/private/setup cases. A warm-cache fixture run was discarded because
+it asserted a new compilation profile must occur even when native cache reuse
+already fulfilled tier-up; the fresh-cache run is the recorded gate.
+
+Optimized targeted Test262 at off and 2 runs 23,280 variants each: **23,252 pass,
+4 unsupported, 24 runtime failures**, with identical passing paths and outcomes
+and no lost passing variants. The selection covers class statements/expressions,
+arrows, async functions, generators, async generators, global/function code,
+var/let/const, RegExp, objects and new expressions. The sorted passing-pair hash
+is `8086d7067e21c392fac58fa0f53a727867a7000fb96507023774be61f11e5882`.
+New progress records use `scripts/test262-progress.py record`; no campaign,
+aggregate ledger, runner or gate was changed. A stale development-CLI attempt
+was abandoned before these runs and supplies no gate results.
+
+All seven default-off whole-Wasm outputs remain byte-identical: minimal and the
+six Zoo programs. The release perf gate is skipped under the user's explicit
+byte-identity waiver. The warmed tiered Zoo instruction gate (three warmups and
+three repeats, zero timed interpretation/compilation) changes raytrace −0.27%,
+Richards +4.41%, Navier–Stokes +0.04%, DeltaBlue +2.26%, Splay +1.09%, Crypto
++0.03%; all within 5%. The final full off/0/infinity/2 Test262 matrix remains an
+integration-end gate.
+
+A final integration-head refresh and its rerun results are recorded below;
+these are distinct from the frozen paired performance measurements. All raw
+repetitions, rejected diagnostics and logs remain under `target/no-native2/`.
+The [machine-readable second receipt](benchmarks/tier0-no-native2-2026-11-05.json)
+contains per-file source hashes, phase instructions/seconds, native body maps,
+fixed runtime sizes, RSS, code-template evidence and gate provenance.
+
+### Final integration refresh
+
+Final production source is `b687df3f`: merge `3f02bc07` brings in
+`agent/tier0-phase1` at `232f6e2f` (indirect-eval functions), and `b687df3f`
+merges `test262/trunk` at `69a5c068` (WAT instruction separation). Both merge
+cleanly; no gate, runner or other worktree is changed. Gates are rerun after
+these merges. The complete linked corpus passes **710/710** at each of infinity
+and 2, both compiler configurations; interpreter entries 4,809,627 / 7,414,
+compilations 0 / 3,380. Embedding passes 10, background passes three, and the cold
+independent selection (including the new eval cases) passes **72/72**. Layouts
+remain DynamicState 720 and embedding state 160 bytes.
+
+Optimized Test262 off: 23,280 variants, statuses `{'pass': 23252, 'unsupported-compiler': 4, 'runtime-failure': 24}`, passing hash `8086d7067e21c392fac58fa0f53a727867a7000fb96507023774be61f11e5882`.
+
+Optimized Test262 2: 23,280 variants, statuses `{'pass': 23252, 'unsupported-compiler': 4, 'runtime-failure': 24}`, passing hash `8086d7067e21c392fac58fa0f53a727867a7000fb96507023774be61f11e5882`.
+
+Lost passing variants: 0; gained: 0. All seven default-off Wasm outputs are byte-identical again. Zoo changes on this final head:
+
+| Zoo | Instruction change |
+|---|---:|
+| raytrace | -0.27% |
+| richards | +4.41% |
+| navier-stokes | +0.04% |
+| deltablue | +2.26% |
+| splay | +1.08% |
+| crypto | +0.03% |
+
+Post-merge combined phases, **G instructions / seconds** (same cold/warm protocol, three repeats):
+
+| Phase | Full | Quick |
+|---|---|---|
+| total | 6.529 / 1.681 | 6.568 / 1.728 |
+| frontend | 6.140 / 1.661 | 6.142 / 1.614 |
+| native | 0.087 / 0.022 | 0.067 / 0.018 |
+| execute | 0.238 / 0.051 | 0.296 / 0.052 |
+| parse syntax | 2.271 / 0.482 | 2.271 / 0.484 |
+| parse scopes | 0.396 / 0.098 | 0.396 / 0.099 |
+| tier0 whole-script parse/scopes/emission | 1.027 / 0.275 | 1.027 / 0.275 |
+| lower | 0.530 / 0.175 | 0.529 / 0.168 |
+| passes | 0.815 / 0.303 | 0.815 / 0.292 |
+| tier0 early setup | 0.230 / 0.056 | 0.230 / 0.061 |
+| tier0 shared creators | 0.002 / 0.001 | 0.002 / 0.001 |
+
+Post-merge independent totals, **M instructions / milliseconds**, alongside newly repeated QuickJS. Per-file frontend/native/link windows, individual repeats and unchanged-source reference pairs are in `final_integrated.independent` in the receipt.
+
+| Script | QuickJS | Full | Quick |
+|---|---|---|---|
+| base.js | 1587.88 / 184.37 | 7133.16 / 2090.47 | 7111.53 / 1936.06 |
+| dom-shim.js | 2.46 / 0.42 | 89.00 / 17.82 | 87.71 / 19.40 |
+| inline0.js | 137.04 / 7.17 | 174.55 / 24.87 | 173.29 / 33.29 |
+| inline1.js | 36.89 / 3.17 | 78.10 / 17.33 | 75.81 / 17.23 |
+| inline2.js | 4.82 / 0.55 | 65.64 / 16.93 | 64.43 / 16.15 |
+| intersection-observer.min.js | 3.17 / 0.38 | 74.10 / 16.60 | 72.91 / 17.44 |
+| network.js | 9.08 / 1.31 | 97.82 / 18.84 | 96.63 / 19.12 |
+| scheduler.js | 5.14 / 0.79 | 81.56 / 20.05 | 80.30 / 18.52 |
+| spf.js | 25.45 / 3.46 | 170.72 / 27.72 | 169.54 / 34.40 |
+| web-animations-next-lite.min.js | 35.32 / 4.37 | 188.17 / 44.54 | 186.96 / 38.60 |
+| webcomponents-sd.js | 45.75 / 6.14 | 247.19 / 39.59 | 245.89 / 49.45 |
+
+The final initial-unit census is 12 functions, 13,402 Full / 16,286 Quick native body bytes, 3,158 Wasm code-body bytes and 24,576 native text bytes in either configuration. The final actual release CLI cross-check is 6.561 G instructions / 1.613 s, with expected stdout in every sample.
+
+The final measurements retain the same remaining native helper groups and unfinished loader/lowering work listed above. Default-off identity still permits skipping the release perf gate; the explicit tiered Zoo gate passes. `scripts/agents.py check --path .` and `git diff --check` pass at handoff. No push is performed.

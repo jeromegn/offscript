@@ -7202,6 +7202,19 @@ impl WasmTranslator {
             }
             result = wrapped;
         }
+        if constructor.is_none()
+            && self.tier0_template_context.is_some_and(|(_, base)| base.is_none())
+            && self.with_depth == 0 && !has_private_elements
+            && !elements.iter().any(|element| matches!(element, ClassElement::FieldDefinition(_) | ClassElement::PrivateFieldDefinition(_)))
+        {
+            // This source class still creates its own Function and descriptor.
+            // Its empty/default forwarding body is fixed runtime behavior.
+            let helper = if super_ref.is_some() { "$fs_tier0_default_derived" } else { "$fs_tier0_default_base" };
+            let function = self.module.get_function_mut(&constructor_function_name).unwrap();
+            function.locals.clear();
+            function.set_body(vec![W::local_get("$parentScope"), W::local_get("$this"),
+                W::local_get("$arguments"), W::local_get("$meta"), W::ReturnCall(helper.into())]);
+        }
         self.strict = enclosing_strict;
         self.private_name_environments.pop();
         result
