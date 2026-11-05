@@ -47,8 +47,8 @@ struct CensusRow {
 impl Catalog {
     pub fn parse(source: &str) -> Self {
         let allocator = oxc_allocator::Allocator::default();
-        let parsed =
-            oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse();
+        let parsed = crate::timings::time("oxc parse", ||
+            oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse());
         let mut result = Self {
             rows: Vec::new(),
             by_end: HashMap::new(),
@@ -59,7 +59,7 @@ impl Catalog {
             return result;
         }
         // Compiler mode does not retain an AstNodes mirror or CFG/JSDoc tables.
-        let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
+        let semantic = crate::timings::time("oxc scopes", || oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program));
         let scopes = semantic.semantic.scoping();
         result.coverage.scopes = scopes.scopes_len();
         result.coverage.symbols = scopes.symbols_len();
@@ -71,13 +71,11 @@ impl Catalog {
             scopes: &'s oxc_semantic::Scoping,
             field_captures: &'s super::islands::Captures,
             census: bool,
-            native_sites: Vec<u32>,
             constructors: HashMap<u32, u8>,
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
-                    AstKind::TaggedTemplateExpression(template) => self.native_sites.push(template.span.start),
                     AstKind::Class(class) => {
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
@@ -129,19 +127,10 @@ impl Catalog {
             scopes,
             field_captures: &field_captures,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
-            native_sites: Vec::new(),
             constructors: HashMap::new(),
         };
-        collect.visit_program(&parsed.program);
-        let mut native_sites = std::mem::take(&mut collect.native_sites);
+        crate::timings::time("oxc bytecode", || collect.visit_program(&parsed.program));
         drop(collect);
-        native_sites.sort_unstable();
-        for row in &mut result.rows {
-            if row.body.is_some() && native_sites.get(native_sites.partition_point(|&at| at < row.start)).is_some_and(|&at| at < row.end) {
-                row.body = None;
-                row.reason = "native template-site identity";
-            }
-        }
         result.coverage.functions = result.rows.len();
         // Semantic diagnostics never replace Boa's existing early errors.
         // If the parsers disagree, retain the eager general fallback.

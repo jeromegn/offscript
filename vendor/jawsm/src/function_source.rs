@@ -196,6 +196,11 @@ impl FunctionSources {
         self.placeholder_kind(table, span, arity, None)
     }
 
+    pub(crate) fn template_offset(&mut self, position: Position) -> u32 {
+        let unit = self.offsets.get_or_insert_with(|| Offsets::new(&self.source)).unit(position);
+        self.fragment.map_or(unit, |(prefix, base, _)| base + unit.saturating_sub(prefix))
+    }
+
     pub(crate) fn byte_range(&mut self, span: Span) -> (u32, u32) {
         let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
         (offsets.byte(&self.source, span.start()), offsets.byte(&self.source, span.end()))

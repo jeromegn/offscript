@@ -331,6 +331,7 @@ impl WasmTranslator {
             use boa_ast::{Expression as E, expression::literal::PropertyDefinition as P};
             Some(match e {
                 E::RegExpLiteral(_) => 0,
+                E::TaggedTemplate(_) => 14,
                 E::Assign(a) if anonymous_class(a.rhs()) => 13,
                 E::ClassExpression(_) => 1,
                 E::ObjectLiteral(o) if o.properties().iter().any(|p| matches!(p, P::MethodDefinition(_)) || matches!(p, P::Property(_, e) if anonymous_class(e))) => 2,
@@ -338,21 +339,23 @@ impl WasmTranslator {
                 _ => return None,
             })
         }
-        struct Collect<'a> { islands: Vec<((u8, u32), Island<'a>)>, counts: [u32; 14], creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
+        struct Collect<'a> { requests: &'a [(u8, u32)], islands: Vec<((u8, u32), Island<'a>)>, counts: [u32; 15], creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
         impl<'a> Visitor<'a> for Collect<'a> {
             type BreakTy = ();
             fn visit_statement(&mut self, s: &'a boa_ast::Statement) -> ControlFlow<()> {
                 use boa_ast::Statement as S;
                 let kind = match s { S::ForInLoop(_) => 11, _ => return s.visit_with(self) };
                 let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
-                self.islands.push(((kind, ordinal), Island::Statement(s)));
-                ControlFlow::Continue(())
+                if self.requests.contains(&(kind, ordinal)) {
+                    self.islands.push(((kind, ordinal), Island::Statement(s)));
+                    ControlFlow::Continue(())
+                } else { s.visit_with(self) }
             }
             fn visit_expression(&mut self, e: &'a boa_ast::Expression) -> ControlFlow<()> {
                 if let Some(kind) = island_kind(e) {
                     let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
                     self.islands.push(((kind, ordinal), Island::Expression(e)));
-                    ControlFlow::Continue(())
+                    if kind == 14 { e.visit_with(self) } else { ControlFlow::Continue(()) }
                 } else { e.visit_with(self) }
             }
             fn visit_declaration(&mut self, d: &'a boa_ast::Declaration) -> ControlFlow<()> {
@@ -382,7 +385,7 @@ impl WasmTranslator {
             fn visit_arrow_function(&mut self, f: &'a ArrowFunction) -> ControlFlow<()> { self.creations.push(Creation::Arrow(f)); ControlFlow::Continue(()) }
             fn visit_function_declaration(&mut self, f: &'a FunctionDeclaration) -> ControlFlow<()> { self.creations.push(Creation::Declaration(f)); ControlFlow::Continue(()) }
         }
-        let mut collect = Collect { islands: Vec::new(), counts: [0; 14], creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
+        let mut collect = Collect { requests, islands: Vec::new(), counts: [0; 15], creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
         let _ = params.visit_with(&mut collect);
         let _ = body.visit_with(&mut collect);
         if requests.iter().any(|&(kind, _)| matches!(kind, 11 | 12)) && self.module.get_function("$fs_tier0_initialize_binding").is_none() {
@@ -482,6 +485,19 @@ impl WasmTranslator {
             function.locals.insert("$scope".into(), WasmType::r#ref("$Scope"));
             function.add_instruction(W::Identifier("local.get $parentScope".into()));
             function.add_instruction(W::local_set("$scope"));
+            // Expression islands borrow constructor metadata as well as this.
+            // Keep this work local to islands that actually observe new.target.
+            let new_target = match island {
+                Island::Expression(e) => boa_ast::operations::contains(e, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Statement(s) => boa_ast::operations::contains(s, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Declaration(d) => boa_ast::operations::contains(d, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Var(v) => boa_ast::operations::contains(v, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Lexical(v) => boa_ast::operations::contains(v, boa_ast::operations::ContainsSymbol::NewTarget),
+            };
+            if new_target {
+                function.add_local_exact("$new_target", WasmType::Anyref);
+                function.add_instruction(W::Identifier("local.get $meta ref.test (ref $FunctionMetadata) if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end local.set $new_target".into()));
+            }
             self.enter_function(function);
             self.enter_lexical_function(false);
             self.async_function_scopes.push(false);
@@ -496,6 +512,10 @@ impl WasmTranslator {
             let previous = self.strict; self.strict = strict;
             let pending = self.pending_body_scope.take();
             let mut code = match island {
+                Island::Expression(boa_ast::Expression::TaggedTemplate(template)) => {
+                    let (site, mut code) = self.translate_template_object(template);
+                    code.push(W::global_get(site)); code
+                }
                 Island::Expression(e) => self.translate_expression(e, true),
                 Island::Declaration(d) => { let mut code = self.translate_declaration(d); code.push(W::ref_null_any()); code }
                 Island::Statement(s) => { let mut code = self.translate_statement(s); code.push(W::ref_null_any()); code }

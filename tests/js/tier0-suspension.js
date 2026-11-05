@@ -70,3 +70,21 @@ for (var si = 0; si < 3; si++) {
   check(superNew.next(), '{"value":32,"done":false}');
 }
 check(superOld.next(), '{"value":32,"done":false}');
+// Parameter-created closures and body vars use different environments.
+function* suspendedParameterScope(read = () => 41) {
+  var initial = 1;
+  yield initial;
+  var afterResume = 2;
+  yield afterResume;
+  return read();
+}
+var splitOld = suspendedParameterScope();
+check(splitOld.next(), '{"value":1,"done":false}');
+for (var pi = 0; pi < 3; pi++) {
+  var splitNew = suspendedParameterScope();
+  check(splitNew.next(), '{"value":1,"done":false}');
+  check(splitNew.next(), '{"value":2,"done":false}');
+  check(splitNew.next(), '{"value":41,"done":true}');
+}
+check(splitOld.next(), '{"value":2,"done":false}');
+check(splitOld.next(), '{"value":41,"done":true}');

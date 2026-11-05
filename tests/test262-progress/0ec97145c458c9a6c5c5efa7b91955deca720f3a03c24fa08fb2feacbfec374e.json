@@ -1,0 +1,27 @@
+{
+  "id": "0ec97145c458c9a6c5c5efa7b91955deca720f3a03c24fa08fb2feacbfec374e",
+  "label": "tier0-templates-merged-0",
+  "reference_only": false,
+  "source_revision": "75163e8c191771c94442400e5b89ad5934d4b052",
+  "recorded_utc": "2026-11-05T06:38:59.237770+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "b342e10f086872c1273621c5e421106ada3eaf704f7e685f8ab53ddec27b1e50",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/templates-merged-t262-0",
+  "binary_sha256": "e1ea460b96243a8e999669ba7c52b38f04e1326a92ba11cc1262a8767f5937d0",
+  "result_integrity": "sha256",
+  "files": 1390,
+  "variants": 2376,
+  "statuses": {
+    "pass": 2376
+  },
+  "positive": {
+    "pass": 1921
+  },
+  "files_all_variants_pass": 1390
+}

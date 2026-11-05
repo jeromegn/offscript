@@ -739,10 +739,10 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
         };
         if plain && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
             // A computed name is evaluated where the method is created.
-            if let boa_ast::property::PropertyName::Computed(name) = method.name() {
-                let _ = self.visit_expression(name);
+            if self.select.options.tier_threshold.is_none() {
+                if let boa_ast::property::PropertyName::Computed(name) = method.name() { let _ = self.visit_expression(name); }
+                return ControlFlow::Continue(());
             }
-            return ControlFlow::Continue(());
         }
         method.visit_with(self)
     }
@@ -764,10 +764,10 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
                     ClassElementName::PrivateName(_) => false,
                 };
                 if plain && named && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
-                    if let ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) = method.name() {
-                        let _ = self.visit_expression(name);
+                    if self.select.options.tier_threshold.is_none() {
+                        if let ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) = method.name() { let _ = self.visit_expression(name); }
+                        return ControlFlow::Continue(());
                     }
-                    return ControlFlow::Continue(());
                 }
                 element.visit_with(self)
             }
@@ -2159,7 +2159,11 @@ pub(crate) fn linked_sites(module: &WatModule, data_start: u32) -> Result<Vec<u3
 pub(crate) fn relocate_stub_ids(module: &mut WatModule) -> Result<()> {
     fn rewrite(list: &mut tarnik_ast::InstructionsList) -> Result<bool> {
         let mut changed = false;
-        for instruction in list.iter() {
+        for instruction in list.iter_mut() {
+            if *instruction == W::global_get("$fs_tier0_template_namespace") {
+                *instruction = W::global_get("$fs_unit_lazy_base");
+                changed = true;
+            }
             let mut result = Ok(false);
             crate::late_cleanup::for_each_list(instruction, |nested| { result = rewrite(nested); });
             changed |= result?;

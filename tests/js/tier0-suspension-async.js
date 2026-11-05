@@ -63,3 +63,11 @@ for (var ai = 0; ai < 4; ai++) {
   asyncSuperGenerator.next().then(function (r) { check(r, '{"value":41,"done":false}'); });
   asyncSuperGenerator.next().then(function (r) { check(r, '{"value":42,"done":false}'); });
 }
+async function suspendedAsyncParameterScope(read = () => 41) {
+  await 0;
+  var afterResume = 2;
+  return afterResume + read();
+}
+for (var api = 0; api < 4; api++) {
+  suspendedAsyncParameterScope().then(function (v) { check(v, '43'); });
+}

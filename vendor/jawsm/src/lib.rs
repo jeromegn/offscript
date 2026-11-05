@@ -1564,6 +1564,8 @@ pub struct WasmTranslator {
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
+    /// Positive tiering only: (script index, bound namespace for a hot batch).
+    pub tier0_template_context: Option<(u32, Option<u32>)>,
     // Each regular expression literal site caches its compiled record in a global.
     pub regexp_literal_sites: usize,
     /// `new` sites created so far; names their `NewSite` globals.
@@ -1706,6 +1708,7 @@ impl WasmTranslator {
             new_scratch_depth: 0,
             prelude: false,
             tagged_template_source: 0,
+            tier0_template_context: None,
             tagged_template_sites: HashMap::new(),
             tagged_template_site_count: 0,
             completion: None,
@@ -7054,9 +7057,7 @@ impl WasmTranslator {
         (callee, W::local_get(&receiver))
     }
 
-    fn translate_tagged_template(&mut self, template: &TaggedTemplate, tail_target: Option<&TailSelfTarget>) -> InstructionsList {
-        use boa_ast::expression::access::PropertyAccessField;
-
+    pub(crate) fn translate_template_object(&mut self, template: &TaggedTemplate) -> (String, InstructionsList) {
         let key = (self.tagged_template_source, template.identifier());
         let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
             existing.clone()
@@ -7070,6 +7071,59 @@ impl WasmTranslator {
             self.tagged_template_sites.insert(key, name.clone());
             name
         };
+
+        let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
+        let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
+        let count = template.raws().len() as i32; // checked by syntax_support
+        let mut initialize = vec![
+            W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
+            W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
+        ];
+        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
+            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
+            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
+            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
+                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
+                W::call("$new_static_string"), W::call("$fs_template_set")]);
+            initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
+            if let Some(cooked) = cooked {
+                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
+                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
+                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
+            } else { initialize.push(W::ref_null_any()); }
+            initialize.push(W::call("$fs_template_set"));
+        }
+        initialize.extend([
+            W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
+            W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
+            W::call("$fs_template_finish"), W::global_set(site.as_str()),
+        ]);
+        // A factory's native children can be recreated by its hot batch. Their
+        // local globals are distinct but must refer to the original site object.
+        // An initial shared site always follows an emitted stub, so its namespace
+        // is reserved (empty lazy programs cannot accidentally share base zero).
+        if let Some((script, base)) = self.tier0_template_context.filter(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()) {
+            if let Some(position) = template.position() {
+                let offset = self.function_sources.as_mut().expect("tiered source").template_offset(position);
+                let key = (u64::from(script) << 32) | u64::from(offset);
+                let namespace = if let Some(base) = base { W::i32_const(base as i32) } else {
+                    self.module.globals.entry("$fs_tier0_template_namespace".into()).or_insert_with(|| Global {
+                        name: "$fs_tier0_template_namespace".into(), ty: WasmType::I32, mutable: false, init: vec![W::i32_const(0)],
+                    });
+                    W::global_get("$fs_tier0_template_namespace")
+                };
+                initialize.extend([namespace.clone(), W::I64Const(key as i64), W::global_get(site.as_str()), W::call("$fs_tier0_template_put")]);
+                initialize = vec![namespace, W::I64Const(key as i64), W::call("$fs_tier0_template_get"), W::global_set(site.as_str()),
+                    W::global_get(site.as_str()), W::RefTest(WasmType::NullRef), W::r#if(initialize, None)];
+            }
+        }
+        let result = vec![W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None)];
+        (site, result)
+
+    }
+
+    fn translate_tagged_template(&mut self, template: &TaggedTemplate, tail_target: Option<&TailSelfTarget>) -> InstructionsList {
+        use boa_ast::expression::access::PropertyAccessField;
 
         // Evaluate the tag once and preserve a property reference's receiver.
         let function = self.current_function().add_local("$template_tag", WasmType::Anyref);
@@ -7119,33 +7173,8 @@ impl WasmTranslator {
         }
         result.push(W::local_set(&function));
 
-        let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
-        let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
-        let count = template.raws().len() as i32; // checked by syntax_support
-        let mut initialize = vec![
-            W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
-            W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
-        ];
-        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
-            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
-            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
-            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
-                W::call("$new_static_string"), W::call("$fs_template_set")]);
-            initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
-            if let Some(cooked) = cooked {
-                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
-                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
-                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
-            } else { initialize.push(W::ref_null_any()); }
-            initialize.push(W::call("$fs_template_set"));
-        }
-        initialize.extend([
-            W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
-            W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-            W::call("$fs_template_finish"), W::global_set(site.as_str()),
-        ]);
-        result.extend([W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None)]);
+        let (site, object) = self.translate_template_object(template);
+        result.extend(object);
 
         let args = self.current_function().add_local("$template_args", WasmType::ref_null("$JSArgs"));
         let temp = self.current_function().add_local("$template_arg", WasmType::Anyref);

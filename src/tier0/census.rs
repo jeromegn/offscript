@@ -25,13 +25,9 @@ impl<'a> Visit<'a> for Scan {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
     fn visit_class(&mut self, _: &Class<'a>) {}
     fn visit_statement(&mut self, node: &Statement<'a>) {
-        if super::islands::statement_kind(node).is_some() {
-            if !super::islands::safe_statement(node) { self.block("native island completion/context"); }
-            return;
-        }
+        if super::islands::statement_kind(node).is_some() && super::islands::safe_statement(node) { return; }
         match node {
             Statement::ClassDeclaration(c) if !super::islands::safe_class(c) => self.block("native island context"),
-            Statement::ForInStatement(_) => self.block("for-in"),
             Statement::WithStatement(_) => self.block("with"),
             _ => {}
         }
@@ -46,7 +42,7 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_variable_declaration(self, node);
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {
-        if super::islands::expression_kind(node).is_some() {
+        if super::islands::expression_kind(node).is_some_and(|kind| kind != 14) {
             if !super::islands::safe(node) { self.block("native island context"); }
             return;
         }
@@ -55,7 +51,6 @@ impl<'a> Visit<'a> for Scan {
             Expression::ArrowFunctionExpression(f) if f.r#async => self.block("suspending function creation"),
             Expression::ClassExpression(_) => self.block("class"),
             Expression::RegExpLiteral(_) => self.block("regexp"),
-            Expression::TaggedTemplateExpression(_) => self.block("template"),
             Expression::PrivateFieldExpression(_) => self.block("private property"),
             // Property super is executable in method bytecode; direct calls
             // still need the native derived-constructor context.
@@ -69,7 +64,6 @@ impl<'a> Visit<'a> for Scan {
             Expression::ImportMeta(_) => self.block("meta property"),
             Expression::BigIntLiteral(_) => self.block("bigint"),
             Expression::BinaryExpression(e) if super::binary_op(e.operator.as_str()).is_none() => self.block("binary operator"),
-            Expression::UnaryExpression(e) if e.operator.as_str() == "delete" => self.block("delete"),
             Expression::AssignmentExpression(e) => {
                 if !matches!(e.operator.as_str(), "=" | "??=") && e.operator.as_str().strip_suffix('=').and_then(super::binary_op).is_none() {
                     self.block("assignment operator");

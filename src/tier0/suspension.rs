@@ -24,6 +24,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     for name in [
         "scope",
         "function_scope",
+        "var_scope",
         "this",
         "arguments",
         "meta",
@@ -47,6 +48,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
          local.get $frame local.get $identity struct.set $fs_tier0_frame $identity
          local.get $frame local.get $scope struct.set $fs_tier0_frame $scope
          local.get $frame local.get $scope struct.set $fs_tier0_frame $function_scope
+         local.get $frame local.get $scope struct.set $fs_tier0_frame $var_scope
          local.get $frame local.get $this struct.set $fs_tier0_frame $this
          local.get $frame local.get $record i32.load offset=20 i32.const 1 i32.and
          if (result anyref) local.get $arguments else global.get $fs_empty_js_args end struct.set $fs_tier0_frame $arguments
@@ -71,7 +73,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
         W::local_get("$frame"),
     ]);
     crate::ecmascript::raw(module, "fs_tier0_save",
-        &[("$frame", frame.clone()), ("$pc", T::I32), ("$base", T::I32), ("$scope", T::r#ref("$Scope")), ("$handler", T::I32), ("$handler_slot", T::I32), ("$done", T::I32)], None,
+        &[("$frame", frame.clone()), ("$pc", T::I32), ("$base", T::I32), ("$scope", T::r#ref("$Scope")), ("$var_scope", T::r#ref("$Scope")), ("$handler", T::I32), ("$handler_slot", T::I32), ("$done", T::I32)], None,
         &[("$registers", T::r#ref("$AnyrefArray")), ("$size", T::I32), ("$i", T::I32)],
         "local.get $frame struct.get $fs_tier0_frame $record i32.load local.set $size
          local.get $frame struct.get $fs_tier0_frame $registers ref.is_null
@@ -84,6 +86,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
          end end
          local.get $frame local.get $pc struct.set $fs_tier0_frame $pc
          local.get $frame local.get $scope struct.set $fs_tier0_frame $scope
+         local.get $frame local.get $var_scope struct.set $fs_tier0_frame $var_scope
          local.get $frame local.get $handler struct.set $fs_tier0_frame $handler
          local.get $frame local.get $handler_slot local.get $base i32.sub struct.set $fs_tier0_frame $handler_slot
          local.get $frame local.get $done struct.set $fs_tier0_frame $done");
@@ -94,6 +97,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
     for name in [
         "scope",
         "function_scope",
+        "var_scope",
         "this",
         "arguments",
         "meta",
@@ -193,7 +197,7 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
          local.get $frame struct.get $fs_tier0_frame $scope ref.cast (ref $Scope)
          local.get $frame struct.get $fs_tier0_frame $this
          local.get $frame struct.get $fs_tier0_frame $arguments ref.cast (ref $JSArgs)
-         local.get $frame struct.get $fs_tier0_frame $meta local.get $scope local.get $frame local.get $value call $fs_tier0_loop local.set $result");
+         local.get $frame struct.get $fs_tier0_frame $meta local.get $frame struct.get $fs_tier0_frame $var_scope ref.cast (ref $Scope) local.get $frame local.get $value call $fs_tier0_loop local.set $result");
     let step = module.get_function_mut("fs_tier0_step").unwrap();
     step.add_instruction(W::r#try(vec![W::Identifier(invoke)],
         ["$JSException", "$GeneratorReturn"].into_iter().map(|tag| (tag.into(), vec![W::Identifier(crate::allocator::flat_body(&format!(
