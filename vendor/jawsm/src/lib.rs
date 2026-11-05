@@ -1658,6 +1658,9 @@ pub struct WasmTranslator {
     pub lazy_candidates: HashMap<usize, lazy::LazyCandidate>,
     pub lazy_stubs: Vec<lazy::LazyStub>,
     pub tier0_creators: Vec<lazy::Tier0Creator>,
+    /// Synthetic constructors created while lowering an opt-in tier-0 unit.
+    /// Their identities/source descriptors stay separate when equal code shares.
+    pub tier0_implicit_constructors: Vec<String>,
     /// Candidates kept eager by the translation context, by reason.
     pub lazy_blocked: std::collections::BTreeMap<&'static str, usize>,
 }
@@ -1775,6 +1778,7 @@ impl WasmTranslator {
             lazy_candidates: HashMap::new(),
             lazy_stubs: Vec::new(),
             tier0_creators: Vec::new(),
+            tier0_implicit_constructors: Vec::new(),
             lazy_blocked: Default::default(),
         }
     }
@@ -6296,6 +6300,9 @@ impl WasmTranslator {
                 false,
             );
                 let function_name = self.translated_functions[constructor_first].clone();
+                if self.tier0_template_context.is_some_and(|(_, base)| base.is_none()) {
+                    self.tier0_implicit_constructors.push(function_name.clone());
+                }
                 self.insert_class_constructor_check(&function_name);
             if super_ref.is_none() {
                 let function = self.module.get_function_mut(&function_name).unwrap();

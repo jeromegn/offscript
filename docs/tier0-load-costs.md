@@ -259,3 +259,16 @@ are allocated only for helpers with a matching sequence, and each record reserve
 its exact size. Native lowering/body passes still visit the original sequences
 before this late outlining step. Cold instruction savings require release
 measurement; a smaller method loop alone does not establish lower RSS.
+
+Synthetic constructor sharing follows method outlining. The translator records
+only implicit constructor names in initial positive-tier units, then the late
+pass compares complete parameters/results/locals/body structure after source
+resolution. Equal code is referenced through one definition; immutable source
+records and each Function object's Scope/name/prototype/identity remain separate.
+Constructor metadata still supplies the actual constructor/new.target, so changing
+its heritage or using Reflect.construct cannot bind it to the representative.
+Nonmatching field/private/native contexts keep their full bodies. This adds one
+compile-local Vec (24 bytes in WasmTranslator), not a Program/Function field or
+Store cache, and avoids collecting it in hot-body compilation. Shape maps and
+reference replacements die after the pass. Earlier lowering/body passes still
+process all synthetic constructors; this primarily avoids repeated Wasmtime work.
