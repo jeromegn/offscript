@@ -269,17 +269,39 @@ pub fn take_tier_up_requests<T: crate::embedding::Host>(
     let table_length = runtime
         .get_table(&mut *store, "table/fs_js_code_table")
         .map_or(0, |t| t.size(&*store) as usize);
-    let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+    let directory = global_i32(store, runtime, "fs_tier0_directory")? as usize;
+    let (data, host) = memory.data_and_store_mut(&mut *store);
+    let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
     for pending in &mut state.background.as_mut().unwrap().pending {
         if pending.dispatched {
             continue;
         }
-        let ids = pending
+        let mut ids: Vec<u32> = pending
             .batches
             .iter()
             .flat_map(|batch| pending.program.batch(*batch as usize).unwrap().iter())
             .collect();
+        // Distinct Scope-layout stubs can share one bytecode header/counter.
+        // Install all those variants before releasing that shared header from
+        // infinity; otherwise the next alias would fall back to a synchronous
+        // lazy compile. Scan once per drain, never on a hot function entry.
+        ids.sort_unstable();
+        let headers: std::collections::HashSet<u32> = ids
+            .iter()
+            .map(|id| read_u32(data, directory + (pending.base + id) as usize * 4))
+            .collect::<Result<_>>()?;
+        let original = ids.len();
+        for id in 0..pending.program.functions() as u32 {
+            let header = read_u32(data, directory + (pending.base + id) as usize * 4)?;
+            if header != 0
+                && headers.contains(&header)
+                && ids[..original].binary_search(&id).is_err()
+            {
+                ids.push(id);
+            }
+        }
+        ids.sort_unstable();
         requests.push(TierUpRequest {
             ticket: pending.ticket,
             variant: state.variant,
@@ -493,6 +515,29 @@ mod tests {
             let requests = take_tier_up_requests(&mut store).unwrap();
             assert_eq!(requests.len(), 1, "coalesce one namespace");
             assert!(requests[0].functions() >= 6, "actual hot functions");
+            let request = &requests[0];
+            let spans: std::collections::HashSet<_> = request
+                .ids
+                .iter()
+                .map(|id| {
+                    let c = &request
+                        .request
+                        .program
+                        .function(*id as usize)
+                        .unwrap()
+                        .candidate;
+                    (c.script, c.start, c.end)
+                })
+                .collect();
+            for (id, function) in request.request.program.functions_iter().enumerate() {
+                let c = &function.candidate;
+                if spans.contains(&(c.script, c.start, c.end)) {
+                    assert!(
+                        request.ids.contains(&(id as u32)),
+                        "include aliased Scope variants"
+                    );
+                }
+            }
             assert!(take_tier_up_requests(&mut store).unwrap().is_empty());
             let engine = testing::engine().clone();
             let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -546,6 +591,17 @@ mod tests {
                 "old closures now native"
             );
             turn(&mut store, "bgAfter(); __fsDrain();");
+            assert_eq!(
+                store
+                    .data()
+                    .ferroscript()
+                    .dynamic
+                    .as_ref()
+                    .unwrap()
+                    .lazy_translation_attempts,
+                before,
+                "new closures and suspension aliases must not compile synchronously"
+            );
             assert_eq!(
                 String::from_utf8_lossy(&store.data().stdout),
                 include_str!("../../tests/js/tier0-background.stdout")
