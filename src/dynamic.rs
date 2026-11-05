@@ -1505,7 +1505,12 @@ struct ExpressionCache {
 fn expression_entry<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, record: u32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
-    set_global_i32(caller, runtime, "fs_tier0_eval_record", record)?;
+    // This runs on every cache hit. Use the static export name rather than
+    // formatting a fresh String through the general global setter.
+    runtime.get_global(&mut *caller, "global/fs_tier0_eval_record")
+        .context("interpreted eval record")?
+        .set(&mut *caller, wasmtime::Val::I32(record as i32))
+        .map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
     runtime.get_func(&mut *caller, "func/fs_tier0_eval").context("interpreted eval entry").map_err(Failure::Trap)
 }
 
