@@ -494,6 +494,14 @@ fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32
         let env = info.env.as_mut().unwrap();
         env.set_arguments(if needs_arguments { arguments_id } else { None });
         let root = env.root.unwrap();
+        // A hoisted var can be a parameter's first declaration, so its
+        // stored flags alone do not identify cells observed by arguments.
+        // Build this set once, rather than rescanning operations per binding.
+        let mapped_parameters: BTreeSet<i32> = if mapped {
+            env.ops.iter().filter(|op| op.prologue == Some(root)
+                && matches!(op.kind, Kind::Declare { flags: Some(VARIABLE_PARAM) } | Kind::PredeclareParameter))
+                .filter_map(|op| op.id).collect()
+        } else { BTreeSet::new() };
         let mut ids: BTreeSet<i32> = if opaque || env.nodes[root].layout.len() > MAX_PROMOTED_BINDINGS {
             // Localizing a large kept environment defeats the same guard in
             // the full rewrite: native EH/SSA then tracks every promoted value
@@ -507,7 +515,7 @@ fn plan_environments(functions: &mut NameMap<Function>, arguments_id: Option<i32
                     !binding.tdz
                         && matches!(binding.flags, VARIABLE_VAR | VARIABLE_PARAM | VARIABLE_FUNC)
                         && !needed.contains(&binding.id)
-                        && !(mapped && binding.flags == VARIABLE_PARAM)
+                        && !(mapped && (binding.flags == VARIABLE_PARAM || mapped_parameters.contains(&binding.id)))
                 })
                 .map(|binding| binding.id)
                 .collect()
