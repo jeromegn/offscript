@@ -94,3 +94,12 @@ fallback. This preserves naming before static initialization without introducing
 a new island or changing Scope storage. The cache identity advances to v19.
 The full frozen-binary selection is retained and its nonpassing files will be
 rerun against this correction; the final receipt must identify that composition.
+
+The first cold-load attempt (before v19) found a class-lowering assumption:
+constructor lookup selected the last function inserted into the module. A
+field-free interpreted constructor containing a regexp emits a native literal
+helper after its stub, so the class evaluator tried to initialize the helper as
+the constructor and panicked at its prologue marker. Constructor lookup now uses
+the first translated function for that constructor, which remains stable when
+helpers are emitted. The constructor regression includes this literal-helper
+case. Failed cold attempts are retained as diagnostic scratch, not gate samples.

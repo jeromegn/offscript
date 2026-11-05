@@ -35,6 +35,7 @@ class Completion extends Base {
 }
 class Defaults extends Base { constructor(n = 5, target = new.target) { super(n); this.defaultTarget = target; } }
 class BeforeDefault extends Base { constructor(n = this.n) { super(n); } }
+class Regex extends Base { constructor(n) { super(n); this.regex = /native-helper/; } }
 var originalSource = Derived.toString();
 for (var i = 0; i < 4; ++i) {
   log = ''; var d = new Derived(3);
@@ -46,6 +47,7 @@ for (var i = 0; i < 4; ++i) {
   log = ''; var twice = new Twice(); check(log, 'BBR'); check(twice.n, 1);
   log = ''; new KeyOrder(); check(log, 'B');
   check(new Completion().n, 3);
+  check(new Regex(7).regex.test('native-helper'), true);
   var defaults = new Defaults(); check(defaults.n, 5); check(defaults.defaultTarget, Defaults);
   try { new BeforeDefault(); throw 0; } catch (e) { check(e instanceof ReferenceError, true); }
   check(Derived.toString(), originalSource);
