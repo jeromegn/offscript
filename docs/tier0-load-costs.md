@@ -328,7 +328,10 @@ site's immutable varying constants. A per-site tail-call thunk passes the
 original Scope, this, arguments and metadata unchanged. In particular, declaration
 initialization still receives its original fourth Scope argument, and reentry
 cannot replace a process-global record pointer because there is no such pointer.
-No JavaScript wrapper, argument array or new Store root is introduced. Every
+No JavaScript wrapper or argument array is introduced. A private typed code
+reference per recipe lives with its unit/Store and refers only to native code.
+The sites tail-call through that reference because Full Wasmtime inlines direct
+calls back into each site, defeating the code sharing. Every
 constructor, prototype and method is still created by the original runtime calls
 in the original order. Source descriptors, method-run addresses and binding keys
 remain site data. Mutations, aliasing and identity therefore stay per evaluation.

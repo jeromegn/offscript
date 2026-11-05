@@ -4,7 +4,7 @@
 //! initialization Scope, including across reentrant heritage evaluation.
 use anyhow::{Context, Result, ensure};
 use std::{collections::{HashMap, HashSet}, fmt::Write};
-use tarnik_ast::{WatFunction, WatInstruction as W, WatModule, WasmType as T};
+use tarnik_ast::{Global, WatFunction, WatInstruction as W, WatModule, WasmType as T};
 
 pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
     struct Site { name: String, constants: Vec<i32> }
@@ -14,7 +14,7 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
         if creator.derived_context || !matches!(creator.island, Some((1 | 7 | 12 | 13, _))) { continue; }
         if !seen.insert(creator.helper.as_str()) { continue; }
         let Some(function) = module.get_function(&creator.helper) else { continue; };
-        if function.params.len() != 4 { continue; }
+        if function.params.len() != 4 || function.results != [T::Anyref] { continue; }
         let mut key = format!("{:?}{:?}{:?}", function.params, function.results, function.locals);
         let mut constants = Vec::new();
         if !shape(&function.body.borrow(), &mut key, &mut constants) || constants.is_empty() { continue; }
@@ -31,6 +31,8 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
         // small tail-call thunk in addition to its immutable varying words.
         if module.get_function(&first.name).unwrap().body.borrow().len() < 24 { continue; }
         let name = format!("tier0_class_recipe_{index}");
+        let signature = format!("$fs_tier0_class_recipe_type_{index}");
+        let entry = format!("$fs_tier0_class_recipe_entry_{index}");
         let original = module.get_function(&first.name).context("class recipe")?;
         let mut recipe = WatFunction::new(&name);
         recipe.params = original.params.clone();
@@ -40,6 +42,16 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
         let mut constant = 0;
         recipe.set_body(rewrite(&original.body.borrow(), &varying, &mut constant));
         let params: Vec<_> = original.params.iter().map(|(name,_)| name.clone().expect("named island parameter")).collect();
+        module.add_type(&signature, T::func(None, recipe.params.clone(), Some(T::Anyref)));
+        // A direct tail call is module-wide-inlined by Full Wasmtime, which
+        // duplicates the setup and its record loads at every site. A private
+        // mutable typed code reference keeps the recipe outlined in both
+        // native tiers. It never changes after instantiation and roots code
+        // only, not a JavaScript Function, Scope or argument wrapper.
+        module.globals.insert(entry.clone(), Global {
+            name: entry.clone(), ty: T::r#ref(&signature), mutable: true,
+            init: vec![W::ref_func(format!("${name}"))],
+        });
         module.add_function(recipe);
         for site in group {
             let address = (module.data_offset + 3) & !3;
@@ -54,7 +66,8 @@ pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Crea
             let function = module.get_function_mut(&site.name).context("class recipe thunk")?;
             let mut body: Vec<_> = params.iter().cloned().map(W::LocalGet).collect();
             body.push(W::i32_const(address as i32));
-            body.push(W::ReturnCall(format!("${name}").into()));
+            body.push(W::global_get(&entry));
+            body.push(W::Identifier(format!("return_call_ref {signature}")));
             function.set_body(body);
             function.locals.clear();
             function.locals_counters.clear();
