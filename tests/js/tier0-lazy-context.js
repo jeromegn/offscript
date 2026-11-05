@@ -61,3 +61,19 @@ function nativeBlocks(seed) {
     return result;
 }
 for (var blockIndex = 0; blockIndex < 4; blockIndex++) print(nativeBlocks(blockIndex & 1).value());
+
+class PrivateReaderBase {}
+class PrivateReader extends PrivateReaderBase {
+    #value = 7;
+    constructor(object) {
+        let read = () => { var temporary = object.#value; return temporary + 1; };
+        let result = object ? read() : 0;
+        super();
+        this.read = read;
+        this.result = result;
+    }
+}
+var readerFirst = new PrivateReader();
+var readerSecond = new PrivateReader(readerFirst);
+var readerThird = new PrivateReader(readerFirst);
+print(readerFirst.result + " " + readerSecond.result + " " + readerThird.result + " " + readerThird.read());

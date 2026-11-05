@@ -78,10 +78,9 @@ impl Summary {
         let interior = if let Some(e) = expression { e.span().start as usize..e.span().end as usize }
             else { let source_body = source_body?; source_body.span.start as usize + 1..source_body.span.end as usize - 1 };
         if interior.len() < 32 { return None; }
-        // Bulk string literals are cheap for Boa and become expensive trivia
-        // if replaced by one space per source character. Reuse emitted code
-        // density as a conservative proxy for syntax work, without scanning
-        // those literal payloads again just to make an elision decision.
+        // Bulk literal payloads parse cheaply. Use emitted-code density after
+        // excluding native ranges to avoid building facts for those payloads.
+        // The existing bytecode supplies this test without another source scan.
         struct Facts<'a, 's> {
             scopes: &'s Scoping,
             root: ScopeId,
@@ -214,13 +213,13 @@ impl Summary {
         if self.context.this { statements.push(Statement::Expression(E::This).into()); }
         if self.context.new_target { statements.push(Statement::Expression(E::NewTarget).into()); }
         if self.context.super_property {
-            let field = boa_ast::expression::access::PropertyAccessField::Expr(Box::new(E::This));
+            let field = boa_ast::expression::access::PropertyAccessField::Expr(Box::new(E::Literal(boa_ast::expression::literal::Literal::Null)));
             statements.push(Statement::Expression(E::PropertyAccess(boa_ast::expression::access::SuperPropertyAccess::new(field).into())).into());
         }
         if self.context.super_call { statements.push(Statement::Expression(E::SuperCall(boa_ast::expression::SuperCall::new(Vec::new()))).into()); }
         for name in &self.private {
             let name = boa_ast::function::PrivateName::new(interner.get_or_intern(name.as_str()));
-            statements.push(Statement::Expression(E::PropertyAccess(boa_ast::expression::access::PrivatePropertyAccess::new(E::This, name).into())).into());
+            statements.push(Statement::Expression(E::PropertyAccess(boa_ast::expression::access::PrivatePropertyAccess::new(E::Literal(boa_ast::expression::literal::Literal::Null), name).into())).into());
         }
         if self.direct {
         for child in &self.children {
@@ -265,9 +264,9 @@ pub(super) fn outer<'a>(summaries: &[&'a Summary]) -> Vec<&'a Summary> {
     result
 }
 
-/// Only native source ranges and function headers are materialized. Each
-/// omission occupies a single space (a block for concise arrows), independent
-/// of the omitted byte count. The map dies after restoring source metadata.
+/// Only native source ranges and function headers are materialized. Discarded
+/// code has fixed-size scaffolding instead of source-sized whitespace. The map
+/// dies after restoring source metadata.
 pub(crate) struct Shell {
     pub text: String,
     pub omitted_bytes: usize,
@@ -414,6 +413,33 @@ mod tests {
     }
 
     #[test]
+    fn lexical_witnesses_preserve_actual_arrow_context() {
+        use boa_ast::visitor::{VisitWith, Visitor};
+        use boa_ast::operations::{contains, ContainsSymbol};
+        use std::{collections::HashMap, ops::ControlFlow};
+        struct Arrows(HashMap<boa_ast::Span, (bool, bool, bool, bool)>);
+        impl<'a> Visitor<'a> for Arrows {
+            type BreakTy = ();
+            fn visit_arrow_function(&mut self, arrow: &'a boa_ast::function::ArrowFunction) -> ControlFlow<()> {
+                let body = arrow.body();
+                self.0.insert(body.source_span().unwrap(), (
+                    contains(body, ContainsSymbol::This), contains(body, ContainsSymbol::NewTarget),
+                    contains(body, ContainsSymbol::Super), boa_ast::operations::all_private_identifiers_valid(body, Vec::new())));
+                arrow.visit_with(self)
+            }
+        }
+        let source = include_str!("../../tests/js/tier0-lazy-context.js");
+        let (original, _) = crate::script_frontend::parse_scripts(&[source]).unwrap();
+        let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
+        let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let (prepared, _, omitted) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
+        assert!(!omitted.is_empty());
+        let mut before = Arrows(HashMap::new()); let mut after = Arrows(HashMap::new());
+        let _ = original[0].visit_with(&mut before); let _ = prepared[0].visit_with(&mut after);
+        assert_eq!(before.0, after.0, "private/super witnesses must not invent a receiver capture");
+    }
+
+    #[test]
     fn literal_payloads_and_sparse_callbacks_keep_the_original_parse() {
         let payload = "x".repeat(64 * 1024);
         let sources = [
@@ -457,9 +483,11 @@ mod tests {
 
     #[test]
     fn leaf_summaries_are_selected_and_keep_global_binding_facts() {
-        eprintln!("leaf preparation layouts: summary={} catalog={} body={} program={}",
+        eprintln!("preparation layouts: summary={} catalog={} body={} program={} key={} index={} translator={}",
             std::mem::size_of::<super::Summary>(), std::mem::size_of::<crate::tier0::Catalog>(),
-            std::mem::size_of::<crate::tier0::Body>(), std::mem::size_of::<crate::lazy::Program>());
+            std::mem::size_of::<crate::tier0::Body>(), std::mem::size_of::<crate::lazy::Program>(),
+            std::mem::size_of::<jawsm::lazy::BodyKey>(), std::mem::size_of::<crate::lazy::SourceIndex<'static>>(),
+            std::mem::size_of::<jawsm::WasmTranslator>());
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
         let (original, original_names) = crate::script_frontend::parse_scripts(&[source]).unwrap();
