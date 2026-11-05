@@ -231,3 +231,31 @@ unavailable under host perf-event permissions; phase instruction windows remain
 the evidence. At handoff integration has advanced to `03b353d1`, after freezing
 this checkpoint on the requested `363b49c2`. Per the short-session rule, merge
 that new head first next session; its changes are not attached to these results.
+
+## Third-session class-method records
+
+The merge guard excludes derived-context creators and field hooks from tagged
+record sharing: their call sites require plain code indices. The merge initially
+trapped four existing class scripts at infinity; the targeted infinity and 2
+reruns pass both compiler variants after guarding contextual helpers.
+
+The next path outlines exact native sequences for ordinary named class methods
+into `fs_tier0_class_methods`. One immutable record contains a count followed by
+12-byte `(name key, strict flags, source descriptor)` rows. Each run passes the
+original Scope and target to the precompiled runtime; the class-binding helper
+keeps its fourth initialization-Scope argument unchanged. The loop calls exactly
+the existing closure factory, nonconstructibility marker and method-definition
+helper in source order. Every method remains a fresh Function with its own source,
+name, arity, Scope, home object and property state. No argument/frame wrapper,
+per-entry metadata object, new GC root or host crossing is added.
+
+Computed names, accessors, private elements and any nonmatching sequence retain
+the native path. Runs end at intervening instructions or a changed target, so
+static/instance targets, duplicate definitions and evaluation order are preserved.
+Unoptimized units retain their existing factories and therefore do not match this
+fast path. The pattern scan and records are bounded by native class helper size;
+records transfer directly into unit data and live with that unit. Output buffers
+are allocated only for helpers with a matching sequence, and each record reserves
+its exact size. Native lowering/body passes still visit the original sequences
+before this late outlining step. Cold instruction savings require release
+measurement; a smaller method loop alone does not establish lower RSS.

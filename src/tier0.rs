@@ -8,6 +8,7 @@ use tarnik_ast::WatModule;
 mod catalog;
 mod census;
 mod creators;
+mod class_methods;
 mod islands;
 mod runtime;
 mod suspension;
@@ -2640,6 +2641,7 @@ pub(crate) fn place(
 }
 
 pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
+    class_methods::outline(module, creators)?;
     creators::share(module, patches, creators)
 }
 

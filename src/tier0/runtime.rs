@@ -2,6 +2,25 @@ use anyhow::Result;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    if function_tables {
+        // Site records hold count + (key, strict flags, source descriptor).
+        // Reuse the ordinary factory/definition helpers in source order. The
+        // caller keeps its initialization Scope; no frame/argument wrapper or
+        // method identity is shared between evaluations.
+        crate::ecmascript::raw(module, "fs_tier0_class_methods",
+            &[("$scope", T::r#ref("$Scope")), ("$target", T::Anyref), ("$record", T::I32)], None,
+            &[("$count", T::I32)],
+            "local.get $record i32.load local.set $count
+             local.get $record i32.const 4 i32.add local.set $record
+             block $done loop $next
+               local.get $count i32.eqz br_if $done
+               local.get $target local.get $record i32.load
+               local.get $scope local.get $record i32.load offset=4 local.get $record i32.load offset=8
+               call $fs_new_lazy_function_at call $fs_nonconstructible_without_prototype call $fs_define_class_method_named
+               local.get $record i32.const 12 i32.add local.set $record
+               local.get $count i32.const 1 i32.sub local.set $count br $next
+             end end");
+    }
     // Materialized only for evaluated sites that can be recreated by a hot
     // batch. Native local globals cache successful lookups: this list is never
     // scanned on the repeated-site path. Entries and frozen arrays live with
