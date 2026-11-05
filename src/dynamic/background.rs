@@ -556,14 +556,22 @@ mod tests {
             // New names, eval code and another turn can all run before install.
             turn(
                 &mut store,
-                "var bgWhilePending = { newNameWhilePending: 42 }; bgRecursive(100); Function('return 42')();",
+                "var bgWhilePending = { newNameWhilePending: 42 }; bgRecursive(100); Function('return 42')(); bgPendingOnly(1); bgPendingOnly(2);",
             );
-            assert!(
-                take_tier_up_requests(&mut store)
-                    .unwrap()
-                    .iter()
-                    .all(|r| r.functions() > 0)
+            let second = take_tier_up_requests(&mut store).unwrap();
+            assert_eq!(
+                second.len(),
+                1,
+                "a second burst while the first is outstanding"
             );
+            let engine = testing::engine().clone();
+            let second_worker = std::thread::spawn(move || {
+                second[0].compile(&engine, |engine, wasm, _| {
+                    wasmtime::Module::new(engine, wasm).map_err(|e| anyhow::anyhow!("{e:#}"))
+                })
+            });
+            // Install in reverse request order, after intervening linked code.
+            assert!(install_tier_up(&mut store, second_worker.join().unwrap().unwrap()).unwrap());
             release.send(()).unwrap();
             assert!(install_tier_up(&mut store, receive.recv().unwrap().unwrap()).unwrap());
             worker.join().unwrap();
@@ -584,7 +592,10 @@ mod tests {
                 .get_global(&mut store, "global/fs_tier0_entries")
                 .unwrap();
             let old = entries.get(&mut store).i32().unwrap();
-            turn(&mut store, "bgRecursive(100); bgOld(0); bgThrows(0);");
+            turn(
+                &mut store,
+                "bgRecursive(100); bgOld(0); bgThrows(0); bgPendingOnly(3);",
+            );
             assert_eq!(
                 entries.get(&mut store).i32().unwrap(),
                 old,

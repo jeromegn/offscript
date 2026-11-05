@@ -3,6 +3,7 @@ function bgAssert(value) { if (!value) throw new Error('background tier-up'); }
 function bgFactory(seed) { return function bgClosure(n) { seed += n; return seed; }; }
 function bgRecursive(n) { return n ? 1 + bgRecursive(n - 1) : 0; }
 function bgThrows(n) { if (n) throw n; return 7; }
+function bgPendingOnly(n) { return n * 2; }
 function bgCall(callback) { return callback(); }
 function* bgGenerator(seed) { try { yield seed; yield seed + 1; } finally { bgAsyncValue += 1; } }
 async function bgAsync(promise) { return (await promise) + 5; }
