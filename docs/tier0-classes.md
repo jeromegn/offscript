@@ -56,3 +56,18 @@ at off versus threshold 2, shipping rerun, both-variant class JS boundary/corpus
 checks, integration ancestry, default-off output identity, cold-load/native census
 and Zoo instruction measurements. Scratch and logs are under
 `target/tier0-classes/` in this worktree.
+
+The first broader boundary run exposed a pre-existing eager field-capture bug:
+`for (let i = 0; i < 3; ++i) classes.push(class { field = i; })` produced
+`3,3,3` at threshold 0 and in the saved pre-lane CLI. Boa's scope collector
+already creates a function scope for each field initializer, but its escape
+visitor did not enter it. Entering that existing scope marks delayed references
+as captures and selects the existing general lexical-loop path. This adds no
+Scope storage mechanism or fallback granularity. Ordinary loops retain their
+fast path; captured class fields now pay the required per-iteration environment
+cost. The focused linked corpus (class fixtures plus statement islands) passes
+8 cases at threshold 2, with 130 interpreter entries / 104 compilations.
+
+An initial development Test262 run is not a checkpoint receipt: the off run
+rejected a binary hash change during iteration and its paired 2 run was stopped.
+Final runs must use a frozen binary snapshot and fresh reports.
