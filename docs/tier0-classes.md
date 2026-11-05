@@ -8,7 +8,8 @@ assignments and updates in ordinary methods, plus explicit field-free base and
 derived constructors. Class definitions still use the existing native creation
 islands. Their heritage, computed names, accessors, static blocks, private names,
 brands and field initialization retain native evaluation order. Constructors
-with instance fields, private elements or creation helpers stay native; arrows
+with instance fields, private elements or contextual closure creation stay native;
+regexp literal helpers are supported. Arrows
 borrowing derived-this/new.target state also retain their prior fallback.
 
 A method uses its existing Function home object, which the call protocol saves
@@ -45,16 +46,17 @@ locals and handlers are fixed shared-runtime/code cost; measurement must count
 that separately from the reduction in program native bodies.
 
 Constructor closures and field hooks are deliberately a later checkpoint.
-Sharing the native derived-this cell and outlining per-class initializer hooks
-would be required to remove that fallback while retaining brand setup and
-per-super-call field timing. This checkpoint does not claim full class coverage.
+Plain nested functions may fit the existing creator ABI after capture validation;
+this checkpoint has not enabled them. Arrows borrowing constructor state need
+the native derived-this cell, while instance fields/private brands need per-class
+initializer hooks and correct per-super-call timing. This checkpoint does not claim full class coverage.
 
 ## Validation
 
-Pending checkpoint gates: targeted class/super/computed-name Test262 passing sets
-at off versus threshold 2, shipping rerun, both-variant class JS boundary/corpus
-checks, integration ancestry, default-off output identity, cold-load/native census
-and Zoo instruction measurements. Scratch and logs are under
+Completed results and the exact full-run/failure-rerun composition are in the
+final class/context section of `tiered-execution.md` and its JSON receipt. The
+full expanded off/0/infinity/2 Test262 matrix was not run under the user's lighter
+checkpoint rule. Scratch and logs are under
 `target/tier0-classes/` in this worktree.
 
 The first broader boundary run exposed a pre-existing eager field-capture bug:
