@@ -7515,6 +7515,11 @@ impl WasmTranslator {
         body: &FunctionBody,
         own_arguments: bool,
     ) -> InstructionsList {
+        if let Some(mut creation) = self.translate_lazy_stub(name.clone(), params, body) {
+            creation.push(W::call("$fs_async_function"));
+            return creation;
+        }
+
         let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name.to_string());
@@ -9234,6 +9239,11 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
+        if let Some(mut creation) = self.translate_lazy_stub(name.clone(), params, body) {
+            creation.push(W::call("$fs_generator_function"));
+            return creation;
+        }
+
         let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name.to_string());
@@ -9247,6 +9257,11 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
+        if let Some(mut creation) = self.translate_lazy_stub(name.clone(), params, body) {
+            creation.push(W::call("$fs_async_generator_function"));
+            return creation;
+        }
+
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
         let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);

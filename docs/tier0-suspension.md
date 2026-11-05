@@ -1,0 +1,52 @@
+# Tier 0 suspension lane
+
+Work begins at `f48a8487`. This lane implements per-invocation heap frames for
+ordinary generators, async functions and async generators. Tiering remains opt-in.
+The bytecode header records the suspension kind; lazy descriptor text kinds and
+the default-off source selection remain unchanged. Native promotion reparses the
+function's actual coroutine kind and uses the existing native transforms.
+
+A frame owns the saved pc, exact register window, current/function Scope,
+receiver, arguments, metadata and handler state. Its one private callback resumes
+the saved bytecode directly. Promotion of the function cannot redirect an older
+suspended invocation. The exact window is allocated on first suspension and
+reused; it is cleared while the live stack owns its contents, and all frame roots
+are cleared on completion or an escaping exception. Stack windows remain bounded
+at 65,536 roots and frame windows at 512 registers. Saved handler links are relative
+to the window, because resumed invocations may execute at another stack depth.
+
+`yield` and `await` save the window without a native state-machine transform.
+Resume bytecode injects a throw into the active handler, or uses the emitter's
+lexical cleanup stack for return; catch handlers do not intercept returns.
+Copied finalizers can themselves yield or await. `yield*` forwards completion kinds
+and preserves the exact synchronous delegate result, including value-getter
+ordering. Async delegation and for-await use the existing async iterator and
+promise helpers. Async functions use the existing PromiseResolve/reaction queue;
+async generators keep the existing native request queue and driver. Synchronously
+throwing PromiseResolve preparation resumes iteratively at the await site.
+
+Native fallback remains for eval/with, unsupported metadata/context, separate
+parameter environments and anonymous classes in named pattern defaults (their
+name must exist before static initialization). The initial targeted matrix exposed
+the latter existing pattern-emitter gap when generator bodies became eligible;
+pattern defaults now use the same naming guard as ordinary named expressions.
+No class storage, Scope layout or fallback-granularity implementation belongs here.
+
+Per operation, suspension copies one register window into its owned GC array and
+resumption copies it back. Wasm tables cannot bulk-copy to GC arrays, so these are
+bounded in-runtime loops; no per-register host crossing occurs. Each invocation
+currently owns a frame and Function callback, plus the
+normal generator/promise allocations. Each suspension still allocates the ordinary
+GeneratorResult (generators) or promise reaction; native iterator helpers retain
+their ordinary argument/result costs. Native code, header/bytecode data, retained
+table high-water capacity and guest frames must be counted separately. Measurements
+and final correctness receipts will be recorded before handoff.
+
+Development validation: the three exact-output suspension fixtures pass at off,
+0, infinity and 2. The first unoptimized targeted selection had 3,647/3,647 passes
+with tiering off and 3,613 at threshold 2; all 34 failures were named anonymous
+class defaults in patterns. The 17 failing files (34 variants) pass after routing
+those defaults through the existing naming fallback. That initial selection is an
+iteration receipt, not the final merged correctness gate. The final checkpoint
+uses the user's lighter scope: targeted suspension directories, threshold 2 versus
+off, shipping optimization; the broad off/0/infinity/2 Test262 matrix is deferred.

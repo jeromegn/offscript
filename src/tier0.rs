@@ -9,6 +9,7 @@ mod catalog;
 mod census;
 mod islands;
 mod runtime;
+mod suspension;
 pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
@@ -132,6 +133,22 @@ enum Op {
     Argument,
     RestArguments,
     PatternSkip,
+    GeneratorStart,
+    Suspend,
+    Resume,
+    ResumeKind,
+    IteratorThrow,
+    IteratorReturn,
+    IteratorCall,
+    IteratorValue,
+    MissingThrow,
+    AsyncIterator,
+    AsyncIteratorCall,
+    AsyncIteratorResult,
+    AsyncIteratorReturn,
+    AsyncIteratorHasResult,
+    IteratorResultDone,
+    AsyncIteratorStep,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -155,6 +172,7 @@ pub(crate) struct Body {
     arguments: bool,
     arrow: bool,
     non_simple: bool,
+    suspension: u8, // 0 ordinary, 1 generator, 2 async, 3 async generator
     strings: Vec<Vec<u16>>,
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
@@ -211,7 +229,7 @@ enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
 struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
 
 #[derive(Clone)]
-enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16) }
+enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16) }
 #[derive(Clone)]
 struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
 
@@ -481,6 +499,7 @@ impl<'a> Emitter<'a, '_> {
                 CleanupKind::Handler => {},
                 CleanupKind::Finally(block) => self.block(block)?,
                 CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
+                CleanupKind::AsyncIterator(iterator) => self.async_close(iterator, false)?,
             }
             self.branches.extend(branches);
             self.catch_names.extend(catches);
@@ -545,8 +564,28 @@ impl<'a> Emitter<'a, '_> {
         self.next = mark;
         Some(())
     }
+    fn async_close(&mut self, iterator: u16, throwing: bool) -> Option<()> {
+        let mark = self.next;
+        let handler = if throwing { Some(self.handler(CleanupKind::Handler)?) } else { None };
+        self.reg_op(Op::Load, iterator); self.op(Op::AsyncIteratorReturn);
+        let result = self.temp()?;
+        self.reg_op(Op::Store, result); self.op(Op::AsyncIteratorHasResult);
+        let absent = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, result); self.suspend(3)?; self.op(Op::AsyncIteratorResult);
+        self.patch(absent, self.body.code.len()); self.clear(result);
+        if let Some((slot, on_throw)) = handler {
+            self.end_handler(slot); self.cleanups.pop()?;
+            let done = self.jump(Op::Jump);
+            self.patch(on_throw, self.body.code.len()); self.end_handler(slot);
+            self.patch(done, self.body.code.len());
+        }
+        self.clear(iterator);
+        self.next = mark;
+        Some(())
+    }
     fn for_of(&mut self, statement: &'a ForOfStatement<'a>, labels: &[&'a str]) -> Option<()> {
-        if statement.r#await { return self.unsupported("suspension"); }
+        let asynchronous = statement.r#await;
+        if asynchronous && self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
         let mark = self.next;
         let declaration = if let ForStatementLeft::VariableDeclaration(v) = &statement.left { Some(v.as_ref()) } else { None };
         // The TDZ environment covers RHS evaluation, but iterator methods run
@@ -554,19 +593,21 @@ impl<'a> Emitter<'a, '_> {
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
         self.expr(&statement.right)?;
         self.leave_block(entered)?;
-        self.op(Op::Iterator);
+        self.op(if asynchronous { Op::AsyncIterator } else { Op::Iterator });
         let iterator = self.temp()?;
         let next = self.temp()?;
         self.reg_op(Op::Store, iterator);
         self.op(Op::IteratorNext);
         self.reg_op(Op::Store, next);
         let start = self.body.code.len();
-        self.reg_op(Op::IteratorStep, iterator); self.word(next);
+        self.reg_op(if asynchronous { Op::AsyncIteratorStep } else { Op::IteratorStep }, iterator); self.word(next);
+        if asynchronous { self.suspend(3)?; self.op(Op::AsyncIteratorResult); }
         let value = self.temp()?;
         self.reg_op(Op::Store, value);
-        self.op(Op::IteratorDone);
+        self.op(if asynchronous { Op::IteratorResultDone } else { Op::IteratorDone });
         let exhausted = self.jump(Op::JumpTrue);
-        let (slot, on_throw) = self.handler(CleanupKind::Iterator(iterator))?;
+        if asynchronous { self.reg_op(Op::Load, value); self.op(Op::IteratorValue); self.reg_op(Op::Store, value); }
+        let (slot, on_throw) = self.handler(if asynchronous { CleanupKind::AsyncIterator(iterator) } else { CleanupKind::Iterator(iterator) })?;
         let cleanup_depth = self.cleanups.len();
         let depth = self.environments.len();
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
@@ -591,12 +632,12 @@ impl<'a> Emitter<'a, '_> {
         let break_to = self.body.code.len();
         for at in branch.breaks { self.patch(at, break_to); }
         self.end_handler(slot);
-        self.reg_op(Op::IteratorClose, iterator);
+        if asynchronous { self.async_close(iterator, false)?; } else { self.reg_op(Op::IteratorClose, iterator); }
         let done = self.jump(Op::Jump);
         self.patch(on_throw, self.body.code.len());
         self.end_handler(slot);
         self.reg_op(Op::Store, value);
-        self.reg_op(Op::IteratorCloseThrow, iterator);
+        if asynchronous { self.async_close(iterator, true)?; } else { self.reg_op(Op::IteratorCloseThrow, iterator); }
         self.reg_op(Op::Load, value); self.clear(value);
         self.op(Op::Throw);
         self.patch(exhausted, self.body.code.len());
@@ -636,15 +677,13 @@ impl<'a> Emitter<'a, '_> {
         let Prepared { target, default, reference } = prepared;
         if let Some(default) = default {
             let defined = self.jump(Op::JumpDefined);
-            self.expr(default)?;
-            if Self::anonymous(default) {
-                match target {
-                    Target::Binding(BindingPattern::BindingIdentifier(id), _) => self.function_name(id.name.as_str()),
-                    Target::Assignment(AssignmentTarget::AssignmentTargetIdentifier(id)) => self.function_name(id.name.as_str()),
-                    Target::Identifier(id, _) => self.function_name(id.name.as_str()),
-                    _ => {},
-                }
-            }
+            let name = match target {
+                Target::Binding(BindingPattern::BindingIdentifier(id), _) => Some(id.name.as_str()),
+                Target::Assignment(AssignmentTarget::AssignmentTargetIdentifier(id)) => Some(id.name.as_str()),
+                Target::Identifier(id, _) => Some(id.name.as_str()),
+                _ => None,
+            };
+            if let Some(name) = name { self.named_expr(default, name)?; } else { self.expr(default)?; }
             self.patch(defined, self.body.code.len());
         }
         if let Some(reference) = reference { self.write_reference(&reference); return Some(()); }
@@ -1309,19 +1348,107 @@ impl<'a> Emitter<'a, '_> {
                 self.word(first);
                 self.body.code.push(c.arguments.len() as u8);
             }
+            Expression::YieldExpression(y) => {
+                if self.body.suspension & 1 == 0 { return self.unsupported("suspension"); }
+                if y.delegate { self.delegate(y.argument.as_ref()?)?; self.next = mark; return Some(()); }
+                if let Some(value) = &y.argument { self.expr(value)?; } else { self.op(Op::Undefined); }
+                self.suspend(if self.body.suspension == 3 { 4 } else { 0 })?;
+            }
+            Expression::AwaitExpression(a) => {
+                if self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
+                self.expr(&a.argument)?;
+                self.suspend(3)?;
+            }
             _ => return self.unsupported(expression_reason(expr)),
         }
         self.next = mark;
         Some(())
     }
+    fn delegate(&mut self, expression: &'a Expression<'a>) -> Option<()> {
+        let asynchronous = self.body.suspension == 3;
+        self.expr(expression)?;
+        self.op(if asynchronous { Op::AsyncIterator } else { Op::Iterator });
+        let iterator = self.temp()?;
+        let next = self.temp()?;
+        let mode = self.temp()?;
+        let value = self.temp()?;
+        let step = self.temp()?;
+        self.reg_op(Op::Store, iterator);
+        self.op(Op::IteratorNext); self.reg_op(Op::Store, next);
+        self.op(Op::Undefined); self.reg_op(Op::Store, value);
+        self.op(Op::False); self.reg_op(Op::Store, mode);
+        let start = self.body.code.len();
+        self.reg_op(Op::Load, mode);
+        let normal = self.jump(Op::JumpFalse);
+        self.op(Op::Number); self.body.code.extend(2f64.to_le_bytes());
+        self.reg_op(Op::Equal, mode);
+        let returning = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, iterator); self.op(Op::IteratorThrow); self.reg_op(Op::Store, step);
+        let has_throw = self.jump(Op::JumpNotNullish);
+        if asynchronous {
+            self.reg_op(Op::Load, iterator); self.op(Op::AsyncIteratorReturn); self.reg_op(Op::Store, step);
+            self.op(Op::AsyncIteratorHasResult);
+            let no_close = self.jump(Op::JumpFalse);
+            self.reg_op(Op::Load, step); self.suspend(3)?; self.op(Op::AsyncIteratorResult);
+            self.patch(no_close, self.body.code.len());
+        } else { self.reg_op(Op::IteratorClose, iterator); }
+        self.op(Op::MissingThrow);
+        self.patch(returning, self.body.code.len());
+        self.reg_op(Op::Load, iterator); self.op(Op::IteratorReturn); self.reg_op(Op::Store, step);
+        let has_return = self.jump(Op::JumpNotNullish);
+        self.reg_op(Op::Load, value);
+        if asynchronous { self.suspend(3)?; }
+        self.abrupt_return()?;
+        self.patch(normal, self.body.code.len());
+        self.reg_op(Op::Load, next); self.reg_op(Op::Store, step);
+        let call = self.body.code.len();
+        self.patch(has_throw, call); self.patch(has_return, call);
+        self.reg_op(Op::Load, value);
+        self.reg_op(if asynchronous { Op::AsyncIteratorCall } else { Op::IteratorCall }, iterator); self.word(step);
+        if asynchronous { self.suspend(3)?; self.op(Op::AsyncIteratorResult); }
+        self.reg_op(Op::Store, step);
+        self.op(Op::IteratorResultDone);
+        let more = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, step); self.op(Op::IteratorValue); self.reg_op(Op::Store, value);
+        self.op(Op::Number); self.body.code.extend(1f64.to_le_bytes()); self.reg_op(Op::Equal, mode);
+        let done = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, value); self.abrupt_return()?;
+        self.patch(more, self.body.code.len());
+        self.reg_op(Op::Load, step);
+        if asynchronous { self.op(Op::IteratorValue); }
+        self.clear(step);
+        self.op(Op::Suspend); self.body.code.push(if asynchronous { 0 } else { 2 });
+        // Delegation receives the completion itself rather than injecting it.
+        self.reg_op(Op::Store, value); self.op(Op::ResumeKind); self.reg_op(Op::Store, mode);
+        self.jump_to(start);
+        self.patch(done, self.body.code.len());
+        self.reg_op(Op::Load, value);
+        self.clear(iterator); self.clear(next); self.clear(mode); self.clear(value); self.clear(step);
+        Some(())
+    }
+    fn suspend(&mut self, mode: u8) -> Option<()> {
+        self.op(Op::Suspend);
+        self.body.code.push(mode);
+        let returned = self.jump(Op::Resume);
+        let normal = self.jump(Op::Jump);
+        self.patch(returned, self.body.code.len());
+        // A return resumption follows the lexical cleanup stack at this site.
+        // Its copied finalizers can suspend again without losing the completion.
+        self.abrupt_return()?;
+        self.patch(normal, self.body.code.len());
+        Some(())
+    }
     fn tail_return(&mut self) -> Option<()> {
-        if let Some(call) = self.last_call { self.body.code[call] = Op::TailCall as u8; }
+        if self.body.suspension == 0 {
+            if let Some(call) = self.last_call { self.body.code[call] = Op::TailCall as u8; }
+        }
         self.op(Op::Return);
         Some(())
     }
     fn returned(&mut self, expression: &'a Expression<'a>) -> Option<()> {
-        if !self.cleanups.is_empty() {
+        if self.body.suspension != 0 || !self.cleanups.is_empty() {
             self.expr(expression)?;
+            if self.body.suspension == 3 { self.suspend(3)?; }
             return self.abrupt_return();
         }
         match expression {
@@ -1649,7 +1776,7 @@ struct FunctionInput<'a> {
     scope_id: Option<oxc_syntax::scope::ScopeId>,
     private_name: Option<&'a str>,
     arrow: bool,
-    suspends: bool,
+    suspension: u8,
 }
 fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
@@ -1657,7 +1784,7 @@ fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semanti
         params: &f.params, body: f.body.as_deref(), expression: None,
         span: f.span, scope_id: f.scope_id.get(),
         private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
-        arrow: false, suspends: f.generator || f.r#async,
+        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
     }, scopes, fields, &mut reason).ok_or(reason)
 }
 fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
@@ -1668,15 +1795,11 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
     };
     emit_body(FunctionInput {
         params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
-        private_name: None, arrow: true, suspends: f.r#async,
+        private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
-    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspends } = input;
-    if suspends {
-        *reason = "suspension";
-        return None;
-    }
+    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension } = input;
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
     // Closures and observed arguments need shared Scope storage. Leaf
@@ -1780,6 +1903,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             arguments: !arrow && arguments.observed,
             arrow,
             non_simple,
+            suspension,
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -1909,6 +2033,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 }
             }
         }
+        if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
         for statement in &body.statements {
             if emitter.statement(statement).is_none() {
                 *reason = emitter.failure.unwrap_or("parameters/binding");
@@ -2064,7 +2189,7 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        let scope_flags = (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+        let scope_flags = (u32::from(body.suspension) << 8) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());

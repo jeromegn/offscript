@@ -31,7 +31,6 @@ impl<'a> Visit<'a> for Scan {
         match node {
             Statement::ClassDeclaration(c) if !super::islands::safe_class(c) => self.block("native island context"),
             Statement::ForInStatement(_) => self.block("for-in"),
-            Statement::ForOfStatement(f) if f.r#await => self.block("suspension"),
             Statement::WithStatement(_) => self.block("with"),
             _ => {}
         }
@@ -56,7 +55,6 @@ impl<'a> Visit<'a> for Scan {
             Expression::ClassExpression(_) => self.block("class"),
             Expression::RegExpLiteral(_) => self.block("regexp"),
             Expression::TaggedTemplateExpression(_) => self.block("template"),
-            Expression::AwaitExpression(_) | Expression::YieldExpression(_) => self.block("suspension"),
             Expression::PrivateFieldExpression(_) => self.block("private property"),
             Expression::Super(_) => self.block("super"),
             Expression::NewTarget(_) | Expression::ImportMeta(_) => self.block("meta property"),
@@ -102,7 +100,6 @@ fn params<'a>(scan: &mut Scan, params: &FormalParameters<'a>) {
 }
 pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default() };
-    if f.generator || f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     if let Some(body) = &f.body { scan.visit_function_body(body); }
     bindings(&mut scan.details, f.scope_id.get(), scopes, fields);
@@ -110,7 +107,6 @@ pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping, fie
 }
 pub(super) fn arrow<'a>(f: &ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default() };
-    if f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     scan.visit_arrow_function_body(&f.body);
     bindings(&mut scan.details, f.scope_id.get(), scopes, fields);
