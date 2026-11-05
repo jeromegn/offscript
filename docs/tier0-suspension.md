@@ -50,3 +50,25 @@ those defaults through the existing naming fallback. That initial selection is a
 iteration receipt, not the final merged correctness gate. The final checkpoint
 uses the user's lighter scope: targeted suspension directories, threshold 2 versus
 off, shipping optimization; the broad off/0/infinity/2 Test262 matrix is deferred.
+
+The guest-heap probe (`examples/tier0_suspension.rs`) uses one script with 64
+sync generators, 64 pending async functions, 64 async generators and 128 queued
+async-generator requests. It retains the completed generator/promise objects.
+Two independent process runs agree exactly. With 1-byte versus 65,536-byte typed
+arrays, suspended infinity runs occupy 428,336 versus 13,009,712 guest bytes;
+completed infinity runs occupy **377,096 bytes at either payload size**. The
+register stack is empty after each script. Eager completed controls occupy
+410,544 versus 4,604,336 bytes; threshold 2 occupies 410,120 versus 4,538,384 bytes.
+The latter retain 64 and 63 large native buffers respectively; this is remaining
+native-frame retention, not a tier-0 heap improvement claim for promoted frames.
+These are post-full-GC guest occupancy measurements, separate from native mappings,
+compilation peaks and heap capacity. The input scripts and all samples remain
+under `target/suspension-memory/` and the final receipt records the observations.
+
+The corpus probe preserves CRLF source bytes and permits unlimited output per
+case. The first scratch conformance-batch attempt normalized CRLF and hit that
+adapter's deliberate 128-KiB output cap on the console fixture; that attempt is
+not a corpus gate. It additionally exposed a threshold-2 native class-field
+per-iteration capture failure in `tier0-statement-islands.js`; baseline attribution
+and final corpus results are recorded below. This lane does not change Scope
+storage or native field-capture lowering.
