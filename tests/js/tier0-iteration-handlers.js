@@ -90,6 +90,21 @@ function finallyLoopContext() {
     }
     return count;
 }
+function catchVar() {
+    var e = 'outer';
+    try { throw 'caught'; }
+    catch (e) { var e = 'inner'; return e; }
+}
+function catchPatternVar() {
+    var e = 'outer';
+    try { throw 'caught'; }
+    catch (e) { var [e] = ['pattern']; return e; }
+}
+function catchFinallyVar() {
+    var e = 'outer';
+    try { try { throw 'caught'; } catch (e) { return e; } }
+    finally { var e = 'finally'; eq(e, 'finally'); }
+}
 for (var round = 0; round < 3; round++) {
     trace = ''; eq(exits('break', false), 'normal'); eq(trace, 'IN1C');
     trace = ''; eq(exits('return', false), 'return'); eq(trace, 'IN1C');
@@ -104,6 +119,7 @@ for (var round = 0; round < 3; round++) {
     trace = ''; eq(completion(0), 'override'); eq(trace, 'F');
     trace = ''; eq(completion(1), 'override'); eq(trace, 'initialF');
     trace = ''; eq(completion(2), 'caught'); eq(trace, 'nativeF');
+    eq(catchVar(), 'inner'); eq(catchPatternVar(), 'pattern'); eq(catchFinallyVar(), 'caught');
     eq(finallyBranches(), 'i0i1'); eq(nestedFinally(), 3); eq(finallyLoopContext(), 1);
 }
 print('tier0 iteration handlers ok');

@@ -205,7 +205,7 @@ struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, r
 #[derive(Clone)]
 enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16) }
 #[derive(Clone)]
-struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, kind: CleanupKind<'a> }
+struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
 
 struct Branch<'a> {
     breaks: Vec<usize>,
@@ -224,6 +224,7 @@ struct Emitter<'a, 's> {
     scopes: &'s oxc_semantic::Scoping,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
+    catch_names: Vec<&'a str>,
     declarations: std::collections::HashSet<u32>,
     environments: Vec<usize>,
     declaration_ordinals: HashMap<u32, u32>,
@@ -422,7 +423,7 @@ impl<'a> Emitter<'a, '_> {
         let at = self.body.code.len();
         self.body.code.extend(0u32.to_le_bytes());
         self.body.jumps.push(at);
-        self.cleanups.push(Cleanup { slot, depth: self.environments.len(), branches: self.branches.len(), kind });
+        self.cleanups.push(Cleanup { slot, depth: self.environments.len(), branches: self.branches.len(), catches: self.catch_names.len(), kind });
         Some((slot, at))
     }
     fn block(&mut self, block: &'a BlockStatement<'a>) -> Option<()> {
@@ -444,12 +445,14 @@ impl<'a> Emitter<'a, '_> {
             // An inlined finalizer has its own lexical branch context. Loops
             // inside the protected body cannot capture its break/continue.
             let branches = self.branches.split_off(cleanup.branches);
+            let catches = self.catch_names.split_off(cleanup.catches);
             match cleanup.kind {
                 CleanupKind::Handler => {},
                 CleanupKind::Finally(block) => self.block(block)?,
                 CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
             }
             self.branches.extend(branches);
+            self.catch_names.extend(catches);
         }
         self.leave_scopes(self.environments.len() - depth)?;
         self.environments = environments;
@@ -486,7 +489,10 @@ impl<'a> Emitter<'a, '_> {
                 self.target(Target::Binding(&param.pattern, 2))?;
                 entered
             } else { false };
+            let name = catch.param.as_ref().and_then(|p| if let BindingPattern::BindingIdentifier(id) = &p.pattern { Some(id.name.as_str()) } else { None });
+            if let Some(name) = name { self.catch_names.push(name); }
             self.block(&catch.body)?;
+            if name.is_some() { self.catch_names.pop()?; }
             self.leave_block(entered)?;
             self.patch(done, self.body.code.len());
         }
@@ -614,8 +620,7 @@ impl<'a> Emitter<'a, '_> {
         match target {
             Target::Binding(BindingPattern::BindingIdentifier(id), flags) => {
                 if flags != 4 { self.name(Op::InitLexical, id.name.as_str()); self.body.code.push(flags); }
-                else if self.body.own_scope { self.name(Op::WriteVar, id.name.as_str()); }
-                else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
+                else { self.write_var(id)?; }
             }
             Target::Binding(BindingPattern::ArrayPattern(p), flags) => self.array_pattern(p.elements.iter().map(|p| p.as_ref().map(|p| Target::Binding(p, flags))).collect(), p.rest.as_ref().map(|r| Target::Binding(&r.argument, flags)))?,
             Target::Assignment(AssignmentTarget::ArrayAssignmentTarget(p)) => self.array_pattern(p.elements.iter().map(|p| p.as_ref().map(Target::MaybeDefault)).collect(), p.rest.as_ref().map(|r| Target::Assignment(&r.target)))?,
@@ -704,6 +709,15 @@ impl<'a> Emitter<'a, '_> {
         } else { None };
         for (index, (key, target)) in properties.into_iter().enumerate() {
             let item_mark = self.next;
+            if excluded.is_none() {
+                if let PatternKey::Name(name) = key {
+                    let prepared = self.prepare_target(target)?;
+                    self.reg_op(Op::Load, object); self.name(Op::Get, name);
+                    self.apply_target(prepared)?;
+                    self.next = item_mark;
+                    continue;
+                }
+            }
             match key {
                 PatternKey::Name(name) => self.string(name.encode_utf16().collect()),
                 PatternKey::Expression(key) => self.expr(key.as_expression()?)?,
@@ -727,6 +741,18 @@ impl<'a> Emitter<'a, '_> {
         self.next = mark;
         Some(())
     }
+    fn write_var(&mut self, id: &'a BindingIdentifier<'a>) -> Option<()> {
+        if self.catch_names.contains(&id.name.as_str()) {
+            let mark = self.next;
+            let value = self.temp()?; self.reg_op(Op::Store, value);
+            let scope = self.temp()?; self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+            self.reg_op(Op::Load, value); self.clear(value);
+            self.name(Op::Write, id.name.as_str()); self.word(scope); self.clear(scope);
+            self.next = mark;
+        } else if self.body.own_scope { self.name(Op::WriteVar, id.name.as_str()); }
+        else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
+        Some(())
+    }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
         for d in &v.declarations {
             let BindingPattern::BindingIdentifier(id) = &d.id else {
@@ -739,11 +765,7 @@ impl<'a> Emitter<'a, '_> {
                 if v.kind != VariableDeclarationKind::Var {
                     self.name(Op::InitLexical, id.name.as_str());
                     self.body.code.push(if v.kind == VariableDeclarationKind::Const { 1 } else { 2 });
-                } else if self.body.own_scope {
-                    self.name(Op::WriteVar, id.name.as_str());
-                } else {
-                    self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?);
-                }
+                } else { self.write_var(id)?; }
             } else if v.kind != VariableDeclarationKind::Var {
                 self.op(Op::Undefined);
                 self.name(Op::InitLexical, id.name.as_str());
@@ -1695,6 +1717,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, reaso
         scopes,
         branches: Vec::new(),
         cleanups: Vec::new(),
+        catch_names: Vec::new(),
         declarations: std::collections::HashSet::new(),
         environments: Vec::new(),
         declaration_ordinals: std::mem::take(&mut creations.declarations),

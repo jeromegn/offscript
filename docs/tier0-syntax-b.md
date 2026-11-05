@@ -76,3 +76,17 @@ handler record itself remains until EndHandler reads and clears it. Finalizer
 emission restores the finalizer's lexical branch context so loops inside the
 protected body cannot capture its break/continue. Emission falls back above
 8 MiB of bytecode per function to bound duplicated-finalizer expansion.
+
+A post-implementation manual differential found a catch-var hole absent from
+the first fixtures: `catch (e) { var e = value; }` must initialize the catch
+binding. That case now resolves the current binding; ordinary var initializers
+keep their direct function write. Pattern var bindings and finalizer catch
+contexts have explicit regression cases too. Bytecode cache policy is v14.
+The first tiered matrix attempt at `e38481b6` was stopped before completion to
+include this correction. Off and zero matrix receipts remain valid for their
+unchanged executable; final tiered matrices use the corrected executable.
+
+The final cost audit also gives named object-pattern fields without rest the
+existing named-property site path. This avoids materializing a static string
+wrapper and repeating ToPropertyKey on each destructure. Computed keys and rest
+exclusions retain the general path and observable key conversion order.
