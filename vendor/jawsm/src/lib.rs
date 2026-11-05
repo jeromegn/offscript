@@ -6303,7 +6303,7 @@ impl WasmTranslator {
         // Initializers are class code, outside the constructor's parameter and
         // var environment. Keep one borrowed-frame helper per source constructor,
         // and share its code through the immutable bytecode descriptor on tier-up.
-        let deferred_constructor = self.lazy_stubs.get(constructor_stub_first).filter(|stub| stub.function == constructor_function_name).filter(|_| constructor.and_then(|c| self.lazy_candidates.get(&(std::ptr::from_ref(c.body()) as usize))).is_some_and(|c| c.initializers)).map(|stub| stub.candidate);
+        let deferred_constructor = self.lazy_stubs.get(constructor_stub_first).filter(|stub| stub.function == constructor_function_name && stub.initializers).map(|stub| stub.candidate);
         let field_function_name = if deferred_constructor.is_some() {
             let helper = self.gen_function_name(Some("tier0_fields".into()));
             let mut function = WatFunction::new(helper.clone());

@@ -84,4 +84,17 @@ for (var i = 0; i < 4; i++) {
   var e = escaped(); check(e.n, i);
 }
 for (var j = 0; j < retained.length; j++) { check(retained[j].self(), retained[j]); check(retained[j].saved(), j + 3); }
+// Annex B/native-owner boundaries can lower child creation through more than
+// one control-flow path. Each class keeps its computed key and initializer.
+function nativeOwner(take) {
+  var unused = {}; delete unused.x;
+  if (take) {
+    function make(key, value) {
+      return class { [key] = value; constructor() { this.get = () => value; } };
+    }
+  }
+  return make;
+}
+var make = nativeOwner(true);
+for (var k = 0; k < 4; k++) { var K = make('k' + k, k); var item = new K(); check(item['k' + k], k); check(item.get(), k); }
 print('tier0 class context ok');

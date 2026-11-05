@@ -109,6 +109,7 @@ pub struct LazyStub {
     pub strict: bool,
     /// ExpectedArgumentCount (the function's `length`).
     pub expected_arguments: i32,
+    pub initializers: bool,
 }
 
 /// Whether reads of `undefined` in `script` may compile to the value itself,
@@ -156,7 +157,13 @@ impl WasmTranslator {
             *self.lazy_blocked.entry(why).or_default() += 1;
             return None;
         }
-        Some(candidate.clone())
+        // A second lowering of the same parsed constructor can give computed
+        // fields different hidden keys. Keep that duplicate native rather than
+        // sharing the first constructor's initializer record. Ordinary bodies
+        // continue sharing bytecode; this also releases initializer selection
+        // metadata as soon as it is consumed.
+        if candidate.initializers { self.lazy_candidates.remove(&key) }
+        else { Some(candidate.clone()) }
     }
 
     /// The stub and creation sequence of a deferred function, if it is one.
@@ -227,6 +234,7 @@ impl WasmTranslator {
             enclosing_strict,
             strict,
             expected_arguments,
+            initializers: candidate.initializers,
         });
         if candidate.tier0 {
             self.outline_tier0_creations(candidate.candidate, params, body, strict, &candidate.islands, candidate.kind, candidate.initializers);
