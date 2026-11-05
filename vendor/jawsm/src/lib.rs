@@ -198,6 +198,34 @@ fn expand_derived_field_markers(instructions: &mut InstructionsList, initializat
     }
 }
 
+// Field initializers resolve names in their own class-side environment, never
+// in the constructor's parameters/vars. Rebind only this instruction tree;
+// nested function definitions already take the scope their creation captures.
+fn rebind_field_scope(instructions: &mut InstructionsList, scope: &str) -> bool {
+    let mut used = false;
+    for instruction in instructions {
+        match instruction {
+            W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name) if name == "$scope" => {
+                *name = scope.into(); used = true;
+            }
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                used |= rebind_field_scope(&mut instructions.borrow_mut(), scope);
+            }
+            W::If { then, r#else } => {
+                used |= rebind_field_scope(&mut then.borrow_mut(), scope);
+                if let Some(otherwise) = r#else { used |= rebind_field_scope(&mut otherwise.borrow_mut(), scope); }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                used |= rebind_field_scope(&mut try_block.borrow_mut(), scope);
+                for (_, block) in catches { used |= rebind_field_scope(&mut block.borrow_mut(), scope); }
+                if let Some(block) = catch_all { used |= rebind_field_scope(&mut block.borrow_mut(), scope); }
+            }
+            _ => {}
+        }
+    }
+    used
+}
+
 /// Read the this binding back from the constructor's cell, where an arrow
 /// function's super() call stores it.
 fn derived_cell_refresh() -> InstructionsList {
@@ -723,9 +751,11 @@ impl<'ast> Visitor<'ast> for ArrowSuperCallDetector {
 }
 
 fn constructor_calls_super_from_arrow(constructor: &FunctionExpression) -> bool {
+    constructor_calls_super_from_arrow_parts(constructor.parameters(), constructor.body())
+}
+fn constructor_calls_super_from_arrow_parts(params: &FormalParameterList, body: &FunctionBody) -> bool {
     let mut detector = ArrowSuperCallDetector { arrow_depth: 0 };
-    constructor.parameters().visit_with(&mut detector).is_break()
-        || constructor.body().visit_with(&mut detector).is_break()
+    params.visit_with(&mut detector).is_break() || body.visit_with(&mut detector).is_break()
 }
 
 fn has_unsupported_resource_declaration(script: &boa_ast::Script) -> bool {
@@ -1564,6 +1594,8 @@ pub struct WasmTranslator {
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
+    /// Positive tiering only: (script index, bound namespace for a hot batch).
+    pub tier0_template_context: Option<(u32, Option<u32>)>,
     // Each regular expression literal site caches its compiled record in a global.
     pub regexp_literal_sites: usize,
     /// `new` sites created so far; names their `NewSite` globals.
@@ -1580,6 +1612,7 @@ pub struct WasmTranslator {
     /// The index in each frame is a class-local private field slot; at runtime
     /// the enclosing class scope captures a fresh environment for each eval.
     private_name_environments: Vec<Vec<(Sym, i32, i32, i32)>>,
+    tier0_body_contexts: HashSet<std::sync::Arc<lazy::BodyContext>>,
     /// Active lexical names that suppress Annex B var copies. A simple catch
     /// BindingIdentifier is intentionally omitted under Annex B.3.5.
     annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
@@ -1601,6 +1634,7 @@ pub struct WasmTranslator {
     /// Present only while translating the body of an explicit derived
     /// constructor. Nested ordinary functions get their own empty frame.
     pending_derived_constructor: bool,
+    tier0_constructor_hooks: bool,
     derived_constructor_frames: Vec<bool>,
     /// Derived constructors whose this binding lives in a shared cell
     /// because an arrow function inside them calls super().
@@ -1623,6 +1657,10 @@ pub struct WasmTranslator {
     /// body, and the stubs emitted for them.
     pub lazy_candidates: HashMap<usize, lazy::LazyCandidate>,
     pub lazy_stubs: Vec<lazy::LazyStub>,
+    pub tier0_creators: Vec<lazy::Tier0Creator>,
+    /// Synthetic constructors created while lowering an opt-in tier-0 unit.
+    /// Their identities/source descriptors stay separate when equal code shares.
+    pub tier0_implicit_constructors: Vec<String>,
     /// Candidates kept eager by the translation context, by reason.
     pub lazy_blocked: std::collections::BTreeMap<&'static str, usize>,
 }
@@ -1705,6 +1743,7 @@ impl WasmTranslator {
             new_scratch_depth: 0,
             prelude: false,
             tagged_template_source: 0,
+            tier0_template_context: None,
             tagged_template_sites: HashMap::new(),
             tagged_template_site_count: 0,
             completion: None,
@@ -1718,6 +1757,7 @@ impl WasmTranslator {
             nested_names: None,
             with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
+            tier0_body_contexts: HashSet::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
             resource_stack_async: Vec::new(),
@@ -1726,6 +1766,7 @@ impl WasmTranslator {
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
             pending_derived_constructor: false,
+            tier0_constructor_hooks: false,
             derived_constructor_frames: Vec::new(),
             derived_super_cell_frames: Vec::new(),
             pending_derived_super_cell: false,
@@ -1736,6 +1777,8 @@ impl WasmTranslator {
             source_table,
             lazy_candidates: HashMap::new(),
             lazy_stubs: Vec::new(),
+            tier0_creators: Vec::new(),
+            tier0_implicit_constructors: Vec::new(),
             lazy_blocked: Default::default(),
         }
     }
@@ -2476,7 +2519,21 @@ impl WasmTranslator {
             .expect("target function exists while translating its body")
             .clone();
         self.enter_function(function);
+        // A field initializer has its own initialized receiver. A class
+        // defined inside a derived constructor must not borrow that outer
+        // constructor's uninitialized-this flag or lexical arrow cell.
+        let field = self.in_field_initializer;
+        if field {
+            self.derived_constructor_frames.push(false);
+            self.derived_lexical_context_frames.push(false);
+            self.derived_super_cell_frames.push(false);
+        }
         let instructions = self.translate_expression(expression, true);
+        if field {
+            self.derived_super_cell_frames.pop();
+            self.derived_lexical_context_frames.pop();
+            self.derived_constructor_frames.pop();
+        }
         let function = self.function_stack.pop().unwrap();
         self.module
             .get_function_mut(function_name)
@@ -4124,6 +4181,7 @@ impl WasmTranslator {
             W::call("$new_function"),
         ];
         if let Some(site) = site {
+            self.source_table.record_function(&function_name, site);
             // A function with source text keeps its arity in the descriptor
             // that locates the text. The operand is a placeholder until the
             // module's data is final (function_source.rs).
@@ -4485,6 +4543,7 @@ impl WasmTranslator {
             W::i32_const(2),
             W::global_get("$global_this"),
             W::array_set("$JSArgs"),
+            ..if self.tier0_constructor_hooks { vec![W::local_get(&receiver), ..slot(5), W::call("$fs_tier0_initialize_fields")] } else { Vec::new() },
             W::local_get(&receiver),
             W::ref_null_any(),
             W::local_set(&receiver),
@@ -6220,6 +6279,8 @@ impl WasmTranslator {
             )
         });
         let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
+        let constructor_first = self.translated_functions.len();
+        let constructor_stub_first = self.lazy_stubs.len();
         let (mut constructor_instructions, constructor_function_name) =
             if let Some(constructor) = constructor {
                 self.pending_derived_constructor = super_ref.is_some();
@@ -6235,16 +6296,20 @@ impl WasmTranslator {
                     false,
                 );
 
-            // At the moment `translate_function_generic` doesn't allow to easily get the last
-            // function. Here we rely on an implementation detail, ie. that the last function is
-            // inserted to the end of the functions vector.
-            // TODO: fix it, cause it will break when how functions are persisted changes
-            //
+            // Deferred constructors may emit native creation helpers after
+            // their stub. The first translated function is the constructor;
+            // the last function inserted into the module can be a helper.
             // A class constructor is construct-only. Insert the check into the
             // generated body before scope setup and parameter initialization;
             // the closure-creation instructions below do not execute it.
-            let function_name = self.module.functions().last().unwrap().name.clone();
+            let function_name = self.translated_functions[constructor_first].clone();
             self.insert_class_constructor_check(&function_name);
+            if super_ref.is_none() {
+                let function = self.module.get_function_mut(&function_name).unwrap();
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| matches!(w, W::If { .. })).expect("constructor check") + 1;
+                body.insert(at, W::call("$fs_base_field_init_marker"));
+            }
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -6257,8 +6322,17 @@ impl WasmTranslator {
                 &FunctionBody::default(),
                 false,
             );
-                let function_name = self.module.functions().iter().last().unwrap().name.clone();
+                let function_name = self.translated_functions[constructor_first].clone();
+                if self.tier0_template_context.is_some_and(|(_, base)| base.is_none()) {
+                    self.tier0_implicit_constructors.push(function_name.clone());
+                }
                 self.insert_class_constructor_check(&function_name);
+            if super_ref.is_none() {
+                let function = self.module.get_function_mut(&function_name).unwrap();
+                let mut body = function.body.borrow_mut();
+                let at = body.iter().position(|w| matches!(w, W::If { .. })).expect("constructor check") + 1;
+                body.insert(at, W::call("$fs_base_field_init_marker"));
+            }
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -6274,6 +6348,26 @@ impl WasmTranslator {
             setup.append(&mut constructor_instructions);
             constructor_instructions = setup;
         }
+
+        // Initializers are class code, outside the constructor's parameter and
+        // var environment. Keep one borrowed-frame helper per source constructor,
+        // and share its code through the immutable bytecode descriptor on tier-up.
+        let deferred_constructor = self.lazy_stubs.get(constructor_stub_first).filter(|stub| stub.function == constructor_function_name && stub.initializers).map(|stub| stub.candidate);
+        let field_function_name = if deferred_constructor.is_some() {
+            let helper = self.gen_function_name(Some("tier0_fields".into()));
+            let mut function = WatFunction::new(helper.clone());
+            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.add_local_exact("$scope", WasmType::r#ref("$Scope"));
+            function.add_result(WasmType::Anyref);
+            // Borrowed-frame ABI: never build a scalar adapter that consults
+            // current_function, which still names the running constructor.
+            function.add_instruction(W::Identifier("local.get $arguments drop".into()));
+            self.module.add_function(function);
+            helper
+        } else { constructor_function_name.clone() };
 
         use boa_ast::function::ClassElement;
 
@@ -6324,7 +6418,7 @@ impl WasmTranslator {
         for (_, slot, kind, _) in &private_descriptor_layout {
             if *kind == PRIVATE_INSTANCE_METHOD || *kind == PRIVATE_INSTANCE_ACCESSOR {
                 additional_constructor_instructions.push(W::local_get("$this"));
-                additional_constructor_instructions.extend(self.private_environment_instructions(0));
+                additional_constructor_instructions.extend([W::local_get("$parentScope"), W::i32_const(0), W::call("$fs_private_environment_at")]);
                 additional_constructor_instructions.extend([
                     W::i32_const(*slot),
                     W::call("$fs_brand_private_element"),
@@ -6613,7 +6707,7 @@ impl WasmTranslator {
                 ClassElement::FieldDefinition(class_field_definition) => {
                     let assign = if let Some(expr) = class_field_definition.field() {
                         let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
-                        let assign = self.translate_expression_in_function(&constructor_function_name, expr);
+                        let assign = self.translate_expression_in_function(&field_function_name, expr);
                         self.in_field_initializer = enclosing;
                         assign
                     } else {
@@ -6677,7 +6771,7 @@ impl WasmTranslator {
                 ClassElement::PrivateFieldDefinition(private_field_definition) => {
                     let assign = if let Some(expr) = private_field_definition.field() {
                         let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
-                        let assign = self.translate_expression_in_function(&constructor_function_name, expr);
+                        let assign = self.translate_expression_in_function(&field_function_name, expr);
                         self.in_field_initializer = enclosing;
                         assign
                     } else {
@@ -6694,7 +6788,7 @@ impl WasmTranslator {
                         .expect("private field declaration is in the current class environment");
                     let mut instructions = vec![
                         W::local_get("$this"),
-                        ..self.private_environment_instructions(depth),
+                        W::local_get("$parentScope"), W::i32_const(depth), W::call("$fs_private_environment_at"),
                         W::i32_const(slot),
                         ..assign,
                         W::call("$fs_define_private_field"),
@@ -6857,10 +6951,16 @@ impl WasmTranslator {
                     // its declarations keep their environment and shadow
                     // renamed outer bindings.
                     self.enter_lexical_function(false);
+                    self.derived_constructor_frames.push(false);
+                    self.derived_lexical_context_frames.push(false);
+                    self.derived_super_cell_frames.push(false);
                     let mut statements = vec![];
                     for stmt in static_block_body.statements().statements() {
                         statements.append(&mut self.translate_statement_list_item(stmt));
                     }
+                    self.derived_super_cell_frames.pop();
+                    self.derived_lexical_context_frames.pop();
+                    self.derived_constructor_frames.pop();
                     self.exit_lexical_function();
                     self.in_static_initialization = previous_static_initialization;
                     self.static_initialization_frame = previous_static_frame;
@@ -6893,6 +6993,44 @@ impl WasmTranslator {
             }
         }
 
+        if let Some(owner) = deferred_constructor {
+            assert!(!additional_constructor_instructions.is_empty());
+            {
+                let function = self.module.get_function_mut(&field_function_name).unwrap();
+                if rebind_field_scope(&mut additional_constructor_instructions, "$scope") {
+                    function.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
+                } else {
+                    function.locals.shift_remove(tarnik_ast::NameText::new("$scope"));
+                }
+                // Keep the existing leading-literal shape installation pass
+                // on this shared native hook, including after promotion.
+                function.add_instruction(W::call("$arguments_declared"));
+                function.add_instructions(std::mem::take(&mut additional_constructor_instructions));
+                function.add_instruction(W::ref_null_any());
+                // A compiler-only capture edge: the existing binding fixed
+                // point must keep the helper's outer references (including
+                // its children's free names) in the class-side environment.
+                // Shared stubs disappear after analysis; generic stubs keep
+                // only a ref.func/drop that native compilation eliminates.
+                self.module.get_function_mut(&constructor_function_name).unwrap().body.borrow_mut().splice(0..0, [W::ref_func(format!("${field_function_name}")), W::Drop]);
+                self.translated_functions.push(field_function_name.clone());
+                self.source_table.record_derived_function(&constructor_function_name, &field_function_name);
+                self.tier0_creators.push(lazy::Tier0Creator { owner, start: 0, end: 0, helper: field_function_name, child: String::new(), private_name: None, declaration: None, island: Some((lazy::TIER0_FIELD_INITIALIZER, 0)), derived_context: false });
+            }
+        }
+
+        if deferred_constructor.is_none() && !additional_constructor_instructions.is_empty() {
+            let function = self.module.get_function_mut(&constructor_function_name).unwrap();
+            let scope = function.add_local("$field_scope", WasmType::r#ref("$Scope"));
+            if rebind_field_scope(&mut additional_constructor_instructions, &scope) {
+                additional_constructor_instructions.splice(0..0, [W::local_get("$parentScope"), W::call("$new_scope"), W::local_set(&scope)]);
+            }
+        }
+
+        if self.with_depth > 0 && !additional_constructor_instructions.is_empty() {
+            additional_constructor_instructions = vec![W::block("$fs_field_initializer_boundary", Signature::default(), additional_constructor_instructions)];
+        }
+
         if constructor.is_some() && super_ref.is_some() {
             let constructor_function = self
                 .module
@@ -6914,19 +7052,18 @@ impl WasmTranslator {
                     W::Return,
                 ]);
             }
-            // Field initializers can read lexical variables, so every class's
-            // instance initializers run after the constructor has established
-            // its local scope. Base-class fields precede the constructor body;
+            // Field initializers use the class-side lexical environment.
+            // Base-class fields precede parameter binding and the body;
             // default derived constructors first forward through super(), then
             // initialize their own fields before returning.
             let mut body = constructor_function.body.borrow_mut();
-            let prologue_end = body
-                .iter()
-                .position(|instruction| {
-                    matches!(instruction, W::Call(name) if name == "$arguments_declared")
-                })
-                .expect("constructor function prologue marker")
-                + 1;
+            let prologue_end = if super_ref.is_none() {
+                let at = body.iter().position(|w| *w == W::call("$fs_base_field_init_marker")).expect("base field marker");
+                body.remove(at);
+                at
+            } else {
+                body.iter().position(|w| *w == W::call("$arguments_declared")).expect("constructor function prologue marker") + 1
+            };
             body.splice(
                 prologue_end..prologue_end,
                 additional_constructor_instructions,
@@ -7075,9 +7212,7 @@ impl WasmTranslator {
         (callee, W::local_get(&receiver))
     }
 
-    fn translate_tagged_template(&mut self, template: &TaggedTemplate, tail_target: Option<&TailSelfTarget>) -> InstructionsList {
-        use boa_ast::expression::access::PropertyAccessField;
-
+    pub(crate) fn translate_template_object(&mut self, template: &TaggedTemplate) -> (String, InstructionsList) {
         let key = (self.tagged_template_source, template.identifier());
         let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
             existing.clone()
@@ -7091,6 +7226,59 @@ impl WasmTranslator {
             self.tagged_template_sites.insert(key, name.clone());
             name
         };
+
+        let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
+        let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
+        let count = template.raws().len() as i32; // checked by syntax_support
+        let mut initialize = vec![
+            W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
+            W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
+        ];
+        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
+            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
+            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
+            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
+                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
+                W::call("$new_static_string"), W::call("$fs_template_set")]);
+            initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
+            if let Some(cooked) = cooked {
+                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
+                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
+                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
+            } else { initialize.push(W::ref_null_any()); }
+            initialize.push(W::call("$fs_template_set"));
+        }
+        initialize.extend([
+            W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
+            W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
+            W::call("$fs_template_finish"), W::global_set(site.as_str()),
+        ]);
+        // A factory's native children can be recreated by its hot batch. Their
+        // local globals are distinct but must refer to the original site object.
+        // An initial shared site always follows an emitted stub, so its namespace
+        // is reserved (empty lazy programs cannot accidentally share base zero).
+        if let Some((script, base)) = self.tier0_template_context.filter(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()) {
+            if let Some(position) = template.position() {
+                let offset = self.function_sources.as_mut().expect("tiered source").template_offset(position);
+                let key = (u64::from(script) << 32) | u64::from(offset);
+                let namespace = if let Some(base) = base { W::i32_const(base as i32) } else {
+                    self.module.globals.entry("$fs_tier0_template_namespace".into()).or_insert_with(|| Global {
+                        name: "$fs_tier0_template_namespace".into(), ty: WasmType::I32, mutable: false, init: vec![W::i32_const(0)],
+                    });
+                    W::global_get("$fs_tier0_template_namespace")
+                };
+                initialize.extend([namespace.clone(), W::I64Const(key as i64), W::global_get(site.as_str()), W::call("$fs_tier0_template_put")]);
+                initialize = vec![namespace, W::I64Const(key as i64), W::call("$fs_tier0_template_get"), W::global_set(site.as_str()),
+                    W::global_get(site.as_str()), W::RefTest(WasmType::NullRef), W::r#if(initialize, None)];
+            }
+        }
+        let result = vec![W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None)];
+        (site, result)
+
+    }
+
+    fn translate_tagged_template(&mut self, template: &TaggedTemplate, tail_target: Option<&TailSelfTarget>) -> InstructionsList {
+        use boa_ast::expression::access::PropertyAccessField;
 
         // Evaluate the tag once and preserve a property reference's receiver.
         let function = self.current_function().add_local("$template_tag", WasmType::Anyref);
@@ -7140,33 +7328,8 @@ impl WasmTranslator {
         }
         result.push(W::local_set(&function));
 
-        let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
-        let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
-        let count = template.raws().len() as i32; // checked by syntax_support
-        let mut initialize = vec![
-            W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
-            W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
-        ];
-        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
-            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
-            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
-            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
-                W::call("$new_static_string"), W::call("$fs_template_set")]);
-            initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
-            if let Some(cooked) = cooked {
-                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
-                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
-                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
-            } else { initialize.push(W::ref_null_any()); }
-            initialize.push(W::call("$fs_template_set"));
-        }
-        initialize.extend([
-            W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
-            W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-            W::call("$fs_template_finish"), W::global_set(site.as_str()),
-        ]);
-        result.extend([W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None)]);
+        let (site, object) = self.translate_template_object(template);
+        result.extend(object);
 
         let args = self.current_function().add_local("$template_args", WasmType::ref_null("$JSArgs"));
         let temp = self.current_function().add_local("$template_arg", WasmType::Anyref);
@@ -7535,6 +7698,11 @@ impl WasmTranslator {
         body: &FunctionBody,
         own_arguments: bool,
     ) -> InstructionsList {
+        if let Some(mut creation) = self.translate_lazy_stub(name.clone(), params, body) {
+            creation.push(W::call("$fs_async_function"));
+            return creation;
+        }
+
         let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name.to_string());
@@ -8968,7 +9136,13 @@ impl WasmTranslator {
         self.in_static_initialization = true;
         self.static_initialization_frame = self.function_stack.len();
         let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
+        self.derived_constructor_frames.push(false);
+        self.derived_lexical_context_frames.push(false);
+        self.derived_super_cell_frames.push(false);
         let result = self.translate_expression(expression, true);
+        self.derived_super_cell_frames.pop();
+        self.derived_lexical_context_frames.pop();
+        self.derived_constructor_frames.pop();
         self.in_field_initializer = enclosing;
         self.in_static_initialization = previous;
         self.static_initialization_frame = previous_frame;
@@ -9254,6 +9428,11 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
+        if let Some(mut creation) = self.translate_lazy_stub(name.clone(), params, body) {
+            creation.push(W::call("$fs_generator_function"));
+            return creation;
+        }
+
         let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name.to_string());
@@ -9267,6 +9446,11 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
+        if let Some(mut creation) = self.translate_lazy_stub(name.clone(), params, body) {
+            creation.push(W::call("$fs_async_generator_function"));
+            return creation;
+        }
+
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
         let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);

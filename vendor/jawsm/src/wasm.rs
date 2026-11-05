@@ -15194,6 +15194,7 @@ pub fn generate_module() -> WatModule {
             if kind == 1 {
                 fs_ag_enqueue(generator, 1, value, promise);
                 if state == 0 || state == 4 {
+                    if state == 0 { fs_generator_abandon(generator.generator); }
                     generator.state = 3;
                     fs_ag_await_return(generator);
                 } else if state == 1 {
@@ -15202,6 +15203,7 @@ pub fn generate_module() -> WatModule {
                 return promise;
             }
             if state == 0 {
+                fs_generator_abandon(generator.generator);
                 generator.state = 4;
                 state = 4;
             }
@@ -21571,6 +21573,17 @@ pub fn generate_module() -> WatModule {
             }
 
             return new_promise;
+        }
+
+        // An unstarted async generator completed by return/throw will never
+        // call its private continuation. Drop its captured frame/environment
+        // without allocating a replacement Function or mutating escaped cells.
+        fn fs_generator_abandon(generator: Generator) {
+            let callback: Function = generator.next_callback;
+            callback.scope = global_scope as Scope;
+            callback.this = null;
+            callback.home_object = null;
+            generator.completed = 1;
         }
 
         fn Generator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -28043,6 +28056,15 @@ pub fn generate_module() -> WatModule {
             let step: anyref = get_iterator_next(iterator, next_method);
             if is_iterator_done(step) { return fs_iterator_done_marker; }
             return get_iterator_result_value(step);
+        }
+
+        // An elision calls next and reads done, but never reads the result's
+        // value property. Intrinsic iterator next methods still compute their
+        // own values as part of next; only user result getters are skipped.
+        fn fs_iterator_elision_step(iterator: anyref, next_method: anyref) -> anyref {
+            let step: anyref = get_iterator_next(iterator, next_method);
+            if is_iterator_done(step) { return fs_iterator_done_marker; }
+            return null;
         }
 
         // No JavaScript value is an iterator record.

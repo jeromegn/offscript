@@ -13,7 +13,9 @@
 //! compile: `runtime_config()`, full optimization with inlining.
 //! `PROBE_OPT=none|speed`, `PROBE_REGALLOC=backtracking|single_pass`,
 //! `PROBE_FUEL=0|1`, `PROBE_EPOCH=0|1` and `PROBE_INLINING=0|1` override
-//! single settings. `PROBE_FUNCS=N` reports the N slowest functions and how
+//! single settings. `PROBE_GC_INITIAL_BYTES` matches the host heap configuration;
+//! `PROBE_NATIVE_INPUT` inspects a trusted same-build serialized module instead
+//! of recompiling the input Wasm. `PROBE_FUNCS=N` reports the N slowest functions and how
 //! compile time is spread over function sizes, from Wasmtime's per-function
 //! debug log.
 use anyhow::{Context, Result};
@@ -177,12 +179,20 @@ fn main() -> Result<()> {
         config.cranelift_opt_level(opt.unwrap_or(wasmtime::OptLevel::Speed));
         config.cranelift_regalloc_algorithm(regalloc);
     }
+    if let Ok(bytes) = std::env::var("PROBE_GC_INITIAL_BYTES") {
+        config.gc_heap_initial_size(bytes.parse().context("PROBE_GC_INITIAL_BYTES")?);
+    }
     if let Ok(dir) = std::env::var("PROBE_CLIF") {
         config.emit_clif(std::path::Path::new(&dir));
     }
     let engine = wasmtime::Engine::new(&config).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let (cpu, wall, peak) = (cpu_seconds(), Instant::now(), peak_mib());
-    let module = if bowser {
+    let module = if let Some(path) = std::env::var_os("PROBE_NATIVE_INPUT") {
+        // Measurement only: this must be an artifact produced by this same
+        // trusted build, never an untrusted serialized module.
+        unsafe { wasmtime::Module::deserialize_file(&engine, path) }
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?
+    } else if bowser {
         ferroscript::units::quick_module(&engine, &wasm)?
     } else {
         wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?
@@ -202,6 +212,26 @@ fn main() -> Result<()> {
     );
     if let Some(output) = output {
         std::fs::write(output, &native)?;
+    }
+    if let Some(path) = std::env::var_os("PROBE_NATIVE_ROWS") {
+        let mut sizes = Vec::new();
+        let mut imported = 0;
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            match payload? {
+                wasmparser::Payload::ImportSection(reader) => {
+                    for import in reader.into_imports() {
+                        if matches!(import?.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)) { imported += 1; }
+                    }
+                }
+                wasmparser::Payload::CodeSectionEntry(body) => sizes.push(body.get_binary_reader().bytes_remaining()),
+                _ => {}
+            }
+        }
+        let rows: Vec<_> = module.functions().map(|function| serde_json::json!({
+            "index":function.index.as_u32(), "name":function.name, "native_bytes":function.len,
+            "wasm_bytes":sizes[function.index.as_u32() as usize - imported],
+        })).collect();
+        std::fs::write(path, serde_json::to_vec(&serde_json::json!({"text_bytes":module.text().len(), "rows":rows}))?)?;
     }
     if report_functions > 0 {
         report(&wasm, &COLLECTOR.get().unwrap().rows.lock().unwrap(), report_functions)?;

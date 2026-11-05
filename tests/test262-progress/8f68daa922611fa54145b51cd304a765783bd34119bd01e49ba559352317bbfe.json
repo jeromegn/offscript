@@ -1,0 +1,31 @@
+{
+  "id": "8f68daa922611fa54145b51cd304a765783bd34119bd01e49ba559352317bbfe",
+  "label": "tier0-classes-complete-threshold-2",
+  "reference_only": false,
+  "source_revision": "7ec5b26726b84b8fdb0f2573776384d086e1e385",
+  "recorded_utc": "2026-11-05T10:07:57.984220+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "fcf7683b7a8832835d1d23f271c14db8148fb900130075d58c64173edd15144d",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T095401.402401602Z",
+  "binary_sha256": "89017864bf936ab2e16a211fc705e63d7313981cfbb5679ffa46e6588fea648e",
+  "result_integrity": "sha256",
+  "files": 3766,
+  "variants": 7263,
+  "statuses": {
+    "pass": 7235,
+    "unsupported-compiler": 4,
+    "runtime-failure": 24
+  },
+  "positive": {
+    "pass": 5544,
+    "runtime-failure": 24,
+    "unsupported-compiler": 4
+  },
+  "files_all_variants_pass": 3752
+}

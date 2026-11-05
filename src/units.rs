@@ -392,6 +392,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
+    crate::tier0::install(&mut translator.module, call_options(variant, options).1, options.optimize_function_tables)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
     if variant == Variant::Browser { crate::browser::page::install(translator)?; }
     if variant == Variant::Test262 {
@@ -701,7 +702,7 @@ fn describe(
 ) -> Result<Manifest> {
     // Units append to the code tables.
     module.growable_tables = true;
-    let tables: BTreeMap<_, _> = module
+    let mut tables: BTreeMap<_, _> = module
         .function_tables
         .iter()
         .map(|(name, table)| {
@@ -714,6 +715,9 @@ fn describe(
             )
         })
         .collect();
+    for (name, (initial, _)) in &module.reference_tables {
+        tables.insert(name.to_string(), Table { signature: "any".into(), functions: vec![String::new(); *initial as usize] });
+    }
     let mut start = WatFunction::new("fs_runtime_start");
     start.add_instructions(vec![
         W::call("$install_globals"),
@@ -910,6 +914,9 @@ fn compile_unit(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
+    let tier0_catalogs = if lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
+        crate::timings::time("tier0 whole-script parse/scopes/emission", || sources.iter().map(|source| crate::tier0::Catalog::parse(source)).collect())
+    } else { Vec::new() };
     let (mut scripts, mut interner) = crate::script_frontend::parse_scripts(sources)?;
     crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
@@ -920,7 +927,7 @@ fn compile_unit(
     // Lazy compilation: which functions to defer, and what a batch needs to
     // know about each script. Page units share one namespace across scripts.
     let lazy = lazy.map(|options| {
-        let selection = crate::timings::time("lazy selection", || crate::lazy::select(&scripts, sources, &interner, options));
+        let selection = crate::timings::time("lazy selection", || crate::lazy::select_catalogs(&scripts, sources, &interner, options, tier0_catalogs));
         let scripts: Vec<(bool, bool)> = scripts
             .iter()
             .zip(&selection.nested)
@@ -965,6 +972,7 @@ fn compile_unit(
     let lowering = crate::timings::phase("lower");
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
+        translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (index as u32, None));
         // Every script of a unit is the program's: none is runtime source.
         let identity = crate::backend::translate_user_script(&mut translator, script, sources[index])?;
         if let Some(lazy) = &mut lazy {
@@ -1165,15 +1173,22 @@ fn finish_unit(
     runtime: &Runtime,
     baseline_globals: &HashSet<String>,
     page: Option<usize>,
-    lazy: Option<LazyUnit<'_>>,
+    mut lazy: Option<LazyUnit<'_>>,
     sources: &[&str],
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let stubs = std::mem::take(&mut translator.lazy_stubs);
+    let tier0_owners = crate::timings::time("tier0 owners", || lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies)));
+    let mut tier0 = if let Some(lazy) = &mut lazy {
+        if let Some(threshold) = lazy.options.tier_threshold {
+            crate::timings::time("tier0 placement", || crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold))?
+        } else { None }
+    } else { None };
     let lazy_bindings = crate::bindings::Lazy {
         stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
         outer: BTreeMap::new(),
+        tier0_owners,
     };
     let passes = crate::timings::phase("passes");
     let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings)?;
@@ -1206,13 +1221,13 @@ fn finish_unit(
             crate::layout::record_strings(names.clone(), raw);
         }
         let table = if options.optimize_lookups {
-            crate::lookups::ordered_names(names.clone())?
+            crate::timings::time("ordered names", || crate::lookups::ordered_names(names.clone()))?
         } else { jawsm::generate_data_string(names.clone()) };
         let deferred_index = lazy.is_some() && options.optimize_lookups
             && name_count >= crate::lookups::LAZY_INDEX_MIN_NAMES;
         let index = if !options.optimize_lookups { None }
-            else if deferred_index { Some(crate::lookups::lazy_string_index(names)?) }
-            else { Some(crate::lookups::string_index(names)?) };
+            else if deferred_index { Some(crate::timings::time("name index", || crate::lookups::lazy_string_index(names))?) }
+            else { Some(crate::timings::time("name index", || crate::lookups::string_index(names))?) };
         (table, index, name_count, deferred_index)
     };
     let (names_offset, _) = module.add_data(table);
@@ -1232,13 +1247,20 @@ fn finish_unit(
         crate::layout::record_descriptors(&placed);
         false
     } else if options.optimize_function_tables && manifest.functions.get(crate::lazy::SHARED_FACTORY).is_some() {
-        jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?
+        let shared = crate::timings::time("source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
+        ensure!(shared || !translator.source_table.has_tier0_initializers(), "tier0 initializer descriptors exceed the address range");
+        shared
+    } else if tier0.is_some() {
+        // Field hooks also need stable constructor ids in the generic ABI.
+        // Preserve extended descriptors without sharing unindexed stubs.
+        ensure!(jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?, "tier0 source descriptors exceed the address range");
+        false
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
         false
     };
     if shared_stubs {
-        crate::lazy::share_stubs(&mut module, &stubs)?;
+        crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?;
     }
     if deferred_index {
         // Keep spare capacity after source descriptors, so that it does not
@@ -1252,6 +1274,9 @@ fn finish_unit(
         let (offset, _) = module._add_data_raw(module.data_offset, bytes);
         index = Some((offset, size));
     }
+    if let Some((_, _, patches)) = &mut tier0 {
+        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors))?;
+    }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -1260,13 +1285,35 @@ fn finish_unit(
         crate::layout::record_sites(&blocks);
         (end, blocks)
     } else {
-        (crate::lookups::place_read_sites(&mut module, &site_functions, data_end)?, Vec::new())
+        (crate::timings::time("read site cells", || crate::lookups::place_read_sites(&mut module, &site_functions, data_end))?, Vec::new())
     };
+    if let Some((_, _, patches)) = &tier0 {
+        if !patches.is_empty() {
+            let mut patch = WatFunction::new("fs_tier0_patch_creators");
+            if options.optimize_function_tables {
+                for (address, helper) in patches {
+                    patch.add_instructions(vec![W::i32_const(*address as i32), W::ref_func(format!("${helper}")), W::I32Store(None)]);
+                }
+            } else {
+                let base = patch.add_local("$base", T::I32);
+                patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("ref.null any i32.const {} table.grow $fs_tier0_creators local.tee {base} i32.const -1 i32.eq if unreachable end", patches.len()))));
+                for (index, (address, helper)) in patches.iter().enumerate() {
+                    patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("i32.const {address} local.get {base} i32.const {index} i32.add i32.store local.get {base} i32.const {index} i32.add"))));
+                    patch.add_instructions(vec![W::ref_func(format!("${helper}")), W::struct_new("$fs_tier0_creator")]);
+                    patch.add_instruction(W::Identifier("table.set $fs_tier0_creators".into()));
+                }
+            }
+            module.add_function(patch);
+        }
+    }
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
         .map_or(0, |table| table.functions.len());
     lower_tables(&mut module, runtime, runtime_length)?;
+    if options.optimize_function_tables {
+        crate::timings::time("tier0 creator code cells", || crate::tier0::place_creator_codes(&mut module))?;
+    }
     drop(tables);
     // After every pass that reads `i32.const name; call $fs_global_get`.
     if crate::global_records::offered(
@@ -1277,6 +1324,17 @@ fn finish_unit(
             crate::global_records::run(&mut module, None, &translator.global_lexical_names)
         });
     }
+    let tier0_coverage = if let Some(lazy) = &mut lazy {
+        let mut ends: Vec<HashSet<(u32, u32)>> = (0..sources.len()).map(|_| HashSet::new()).collect();
+        for stub in &stubs {
+            let candidate = &lazy.selection.found[stub.candidate as usize];
+            ends[candidate.script as usize].insert((candidate.start, candidate.end));
+        }
+        let first = std::env::var("FERROSCRIPT_TIER_STATS_START").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
+        let last = std::env::var("FERROSCRIPT_TIER_STATS_END").ok().and_then(|value| value.parse().ok()).unwrap_or(u32::MAX);
+        for (coverage, ends) in lazy.selection.tier0_coverage.iter_mut().zip(ends) { coverage.finish(&ends, first, last); }
+        std::mem::take(&mut lazy.selection.tier0_coverage)
+    } else { Vec::new() };
     let lazy_program = match lazy {
         Some(lazy) => Some(crate::timings::time("lazy program", || {
             lazy_program(&mut module, &translator, lazy, stubs, &resolved, runtime, runtime_length, sources, shared_stubs, true)
@@ -1376,6 +1434,9 @@ fn finish_unit(
               i32.const {count} global.set $fs_unit_index_count "
         );
     }
+    if let Some((directory, count, _)) = &tier0 {
+        let _ = write!(link, " i32.const {directory} global.set $fs_tier0_directory i32.const {count} global.set $fs_tier0_count ");
+    }
     if let Some(key) = lazy_key {
         let _ = write!(link, " i64.const {key} global.set $fs_lazy_key ");
     }
@@ -1385,6 +1446,7 @@ fn finish_unit(
         .map(|(name, table)| (name.clone(), table.functions.len()))
         .collect();
     link.push_str(&table_link(&module, &bases)?);
+    if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
     module
         .get_function_mut("fs_unit_run")
         .unwrap()
@@ -1409,6 +1471,25 @@ fn finish_unit(
         Some(program) => crate::script_sources::embed(wasm, program.scripts.iter().map(|script| &script.identity)),
         None => crate::script_sources::embed(wasm, translator.source_table.scripts()),
     };
+    crate::tier0::report_wasm(&wasm, &tier0_coverage)?;
+    if let Some(path) = std::env::var_os("FERROSCRIPT_TIER_CENSUS") {
+        let path = std::path::PathBuf::from(path);
+        std::fs::write(path.with_extension("wasm"), &wasm)?;
+        std::fs::write(path.with_extension("json"), serde_json::to_vec(&serde_json::json!({
+            "origins": translator.source_table.function_origins(),
+            "scripts": translator.source_table.scripts(),
+            "coverage": tier0_coverage,
+            // Join source ownership/kind with the actual serialized module's
+            // helper names. This is diagnostic-only; no mirror survives an
+            // ordinary compilation, and source/native counts stay separate.
+            "helpers": translator.tier0_creators.iter().map(|helper| serde_json::json!({
+                "name": helper.helper,
+                "owner": helper.owner,
+                "island": helper.island,
+                "declaration": helper.declaration,
+            })).collect::<Vec<_>>(),
+        }))?)?;
+    }
     crate::timings::size("unit Wasm", wasm.len());
     Ok(crate::Artifact {
         legacy_wat: String::new(),
@@ -1450,6 +1531,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if let Some(threshold) = lazy.tier_threshold {
+        digest.update(b" tier0-class-recipe-code-roots-v39\0");
+        digest.update(threshold.to_le_bytes());
+    }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
         digest.update(b" adaptive-source-batches-v1\0");
         digest.update((target_batches as u64).to_le_bytes());
@@ -1553,6 +1638,7 @@ fn lazy_program(
         let (undefined_constant, nested) = script_facts[index];
         scripts.push(crate::lazy::ProgramScript { text, identity, undefined_constant, nested });
     }
+    let contexts = stubs.iter().filter_map(|stub| stub.context.as_ref().map(|context| (stub.id, context.clone()))).collect();
     let mut functions = Vec::with_capacity(stubs.len());
     let mut free = Vec::with_capacity(stubs.iter().map(|stub| stub.free_ids.len()).sum());
     for stub in &stubs {
@@ -1599,7 +1685,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), coalesced,
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), contexts, coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -3415,6 +3501,7 @@ fn compile_dynamic_unit(
     let bindings = crate::bindings::Lazy {
         stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
         outer: BTreeMap::new(),
+        tier0_owners: BTreeMap::new(),
     };
     let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &bindings)?;
     if layout {
@@ -3432,8 +3519,8 @@ fn compile_dynamic_unit(
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
         std::mem::take(&mut module.shared_data_offsets), module.data.len()));
     if shared {
-        ensure!(jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
-        crate::lazy::share_stubs(&mut module, &stubs)?;
+        ensure!(crate::timings::time("source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
+        crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?;
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     }
@@ -3610,7 +3697,9 @@ pub(crate) struct CompiledLazyUnit {
 fn lazy_function(
     script: &boa_ast::Script,
     kind: jawsm::lazy::LazyKind,
+    context_layers: usize,
 ) -> Result<(
+    u8,
     Option<boa_ast::expression::Identifier>,
     &boa_ast::function::FormalParameterList,
     &boa_ast::function::FunctionBody,
@@ -3623,19 +3712,48 @@ fn lazy_function(
     else {
         bail!("lazy function text is not one expression");
     };
-    Ok(match (kind, parenthesized.expression()) {
+    let mut expression = parenthesized.expression();
+    for _ in 0..context_layers {
+        let E::ClassExpression(class) = expression else { bail!("lazy context class missing") };
+        let constructor = class.constructor().context("lazy context constructor missing")?;
+        let [StatementListItem::Statement(Statement::Return(ret))] = constructor.body().statements() else { bail!("lazy context return missing") };
+        let E::Parenthesized(inner) = ret.target().context("lazy context value missing")? else { bail!("lazy context expression missing") };
+        expression = inner.expression();
+    }
+    Ok(match (kind, expression) {
         (LazyKind::Declaration | LazyKind::Expression, E::FunctionExpression(function)) => {
-            (function.name(), function.parameters(), function.body(), function.scopes())
+            (0, function.name(), function.parameters(), function.body(), function.scopes())
         }
         (LazyKind::Arrow, E::ArrowFunction(function)) => {
-            (function.name(), function.parameters(), function.body(), function.scopes())
+            (0, function.name(), function.parameters(), function.body(), function.scopes())
         }
-        (LazyKind::Method, E::ObjectLiteral(object)) => match object.properties() {
+        (LazyKind::Declaration | LazyKind::Expression, E::GeneratorExpression(function)) => {
+            (1, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Declaration | LazyKind::Expression, E::AsyncFunctionExpression(function)) => {
+            (2, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Declaration | LazyKind::Expression, E::AsyncGeneratorExpression(function)) => {
+            (3, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Arrow, E::AsyncArrowFunction(function)) => {
+            (2, function.name(), function.parameters(), function.body(), function.scopes())
+        }
+        (LazyKind::Method | LazyKind::BaseConstructor, E::ObjectLiteral(object)) => match object.properties() {
             [boa_ast::expression::literal::PropertyDefinition::MethodDefinition(method)] => {
-                (None, method.parameters(), method.body(), method.scopes())
+                (match method.kind() {
+                    boa_ast::property::MethodDefinitionKind::Generator => 1,
+                    boa_ast::property::MethodDefinitionKind::Async => 2,
+                    boa_ast::property::MethodDefinitionKind::AsyncGenerator => 3,
+                    _ => 0,
+                }, None, method.parameters(), method.body(), method.scopes())
             }
             _ => bail!("lazy method text is not one method"),
         },
+        (LazyKind::DerivedConstructor, E::ClassExpression(class)) => {
+            let constructor = class.constructor().context("lazy constructor missing")?;
+            (0, None, constructor.parameters(), constructor.body(), constructor.scopes())
+        }
         _ => bail!("lazy function text is not a function of its kind"),
     })
 }
@@ -3665,7 +3783,35 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             .text
             .get(function.candidate.start as usize..function.candidate.end as usize)
             .context("lazy function text")?;
-        let (wrapped, prefix) = crate::lazy::wrapped(function.candidate.kind, text);
+        let (mut wrapped, mut prefix) = crate::lazy::wrapped(function.candidate.kind, text);
+            // Private method names need no private definition in the object
+            // wrapper: only their parameters/body are translated. Preserve all
+            // source columns by replacing the sigil with one space.
+            if function.candidate.kind == jawsm::lazy::LazyKind::Method {
+                let end = wrapped.find('(').unwrap_or(wrapped.len());
+                // The wrapper's leading parenthesis is not the parameter list.
+                let end = wrapped[2..].find('(').map_or(end, |at| at + 2);
+                if let Some(at) = wrapped[..end].find('#') { wrapped.replace_range(at..at+1, " "); }
+            }
+        if let Some(context) = program.contexts.get(&id) {
+            // Emit all lexical shells into one allocation: deeply nested
+            // private classes must not repeatedly copy the function text.
+            let layers = context.private_names.len().max(1);
+            let names = context.private_names.iter().flat_map(|names| names.iter());
+            let capacity = wrapped.len() + layers * 48 + names.map(|name| name.len() + 2).sum::<usize>();
+            let mut contextual = String::with_capacity(capacity);
+            for names in context.private_names.iter().map(Some).chain(context.private_names.is_empty().then_some(None)) {
+                let start = contextual.len();
+                contextual.push_str("(class extends Object {");
+                if let Some(names) = names { for name in names { contextual.push('#'); contextual.push_str(name); contextual.push(';'); } }
+                contextual.push_str("constructor(){return ");
+                prefix += contextual[start..].encode_utf16().count() as u32;
+            }
+            contextual.push_str(wrapped.trim_end_matches(';'));
+            for _ in 0..layers { contextual.push_str(";}})"); }
+            contextual.push(';');
+            wrapped = contextual;
+        }
         let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
         if function.enclosing_strict {
             parser.set_strict();
@@ -3697,7 +3843,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         let function = program.function(*id as usize).context("lazy function")?;
         let info = &program.scripts[function.candidate.script as usize];
         let kind = function.candidate.kind;
-        let (name, params, body, scopes) = lazy_function(script, kind)?;
+        let (suspension, name, params, body, scopes) = lazy_function(script, kind, program.contexts.get(id).map_or(0, |c| c.private_names.len().max(1)))?;
         // The names that do not resolve globally from the body: its own and
         // those of its free names the script binds below its top level; a
         // declaration's own name is the script's when declared at its top.
@@ -3728,13 +3874,17 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             base_unit: function.candidate.start_unit,
             identity: info.identity,
         };
+        translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(request.id_base)));
         let wat = translator.translate_lazy_body(
             kind,
+            suspension,
             name,
             params,
             body,
             scopes,
             function.enclosing_strict,
+            function.candidate.initializers,
+            program.contexts.get(id).map(|c| &**c),
             nested,
             info.undefined_constant,
             source,
@@ -3768,7 +3918,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             W::call("$fs_lazy_install"),
         ]);
     }
-    let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer };
+    let lazy = crate::bindings::Lazy { stubs: BTreeMap::new(), outer, tier0_owners: BTreeMap::new() };
     let (mut module, site_functions, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities(), &lazy))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -3834,6 +3984,15 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, &runtime.baseline_globals, Entry::Dynamic))?;
     let mut wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     append_data_literal_keys(&mut wasm, &relocations);
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        let spans: Vec<_> = ids.iter().map(|id| {
+            let function = program.function(id as usize).expect("validated lazy function");
+            let candidate = &function.candidate;
+            (candidate.script, candidate.start, candidate.end)
+        }).collect();
+        crate::tier0::report_tierup(&wasm, &spans)?;
+    }
+
     if let Some(((names, sites), stats)) = record_census {
         match crate::global_records::reader_wasm_stats(&wasm) {
             Ok((helpers, bytes)) => eprintln!("ferroscript-lazy-records: batch {} read_names {names} read_sites {sites} hot_names {} optimized_sites {} reader_helpers {helpers} record_globals {} reader_wasm_body_bytes {bytes}",
@@ -4182,7 +4341,14 @@ pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, key: &str, wasm: &
             return Ok(module);
         }
     }
-    let module = wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let phase = match key {
+        "regex" => "engine regex compile",
+        "Intl" => "engine intl compile",
+        "normalizer" => "engine normalizer compile",
+        _ => "engine other compile",
+    };
+    let module = crate::timings::time(phase, || wasmtime::Module::new(engine, wasm))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Ok(bytes) = module.serialize() {
             let _ = store.write(name, &bytes);
@@ -4494,7 +4660,7 @@ pub fn compile_program_lazy(
     if let Some(program) = &artifact.lazy_program {
         if let (Some(store), Some(name)) = (FileStore::open(), lazy_cache_name(program.key as i64, None))
     {
-            let descriptors = crate::lazy::encode(program);
+            let descriptors = crate::timings::time("lazy descriptor encode", || crate::lazy::encode(program));
             program.seed_native_digest(&descriptors);
             if descriptors.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
                 let _ = store.write(&name, &descriptors);
@@ -5097,7 +5263,7 @@ mod tests {
                     key: program_key.wrapping_add(number), scripts: Vec::new(),
                     tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
                         functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
-                    }), coalesced: false, input_identity: None, native_digest: Default::default(),
+                    }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
                 });
             }
             assert!(weak.upgrade().is_some(), "Store pin survives recent-cache eviction");

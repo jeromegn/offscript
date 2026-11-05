@@ -1,0 +1,31 @@
+{
+  "id": "8b01b2d762b8e3bff201152438bf58d219d1697f86434923f0499ad8cbcd1a80",
+  "label": "tier0 cold-load checkpoint shipping sample 8",
+  "reference_only": false,
+  "source_revision": "98eacaa3f4943a168c0175077ef01c17255c1762",
+  "recorded_utc": "2026-11-04T21:38:05.355333+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "1f1798d682212087b7e47989567ac7e2e5465aaec62ba650c10e9b57d973b2c3",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/checkpoint3/final2-sample-shipping",
+  "binary_sha256": "53b46ff905f489ae53d2676340bad94a659e7cf85387cd5f0923d5647695fddd",
+  "result_integrity": "sha256",
+  "files": 2140,
+  "variants": 3962,
+  "statuses": {
+    "pass": 3955,
+    "runtime-failure": 3,
+    "timeout": 4
+  },
+  "positive": {
+    "pass": 2867,
+    "runtime-failure": 3,
+    "timeout": 4
+  },
+  "files_all_variants_pass": 2136
+}

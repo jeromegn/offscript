@@ -86,12 +86,47 @@ pub struct SourceTable {
     scripts: Vec<(u64, u32)>,
     sites: Vec<Site>,
     by_site: HashMap<(usize, u32, u32, i32, Option<NonZeroU32>), usize>,
+    /// Measurement-only attribution, populated when FERROSCRIPT_TIER_CENSUS is set.
+    functions: Vec<(String, usize)>,
+    record_origins: bool,
+    // Only constructors with class-side initialization need this extension.
+    // Compiler-owned metadata dies after placement; guest descriptors retain
+    // a direct record address, independent of the currently linked program.
+    tier0_initializers: HashMap<u32, u32>,
 }
 
 impl SourceTable {
+    pub fn record_tier0_initializer(&mut self, lazy_id: u32, record: u32) {
+        self.tier0_initializers.insert(lazy_id, record);
+    }
+    pub fn has_tier0_initializers(&self) -> bool { !self.tier0_initializers.is_empty() }
+    pub(crate) fn records_origins(&self) -> bool { self.record_origins }
+
+    pub(crate) fn record_function(&mut self, name: &str, placeholder: i32) {
+        if self.record_origins {
+            self.functions.push((name.to_owned(), (!placeholder) as usize));
+        }
+    }
+
+    pub(crate) fn record_derived_function(&mut self, original: &str, derived: &str) {
+        if self.record_origins {
+            if let Some((_, site)) = self.functions.iter().find(|(name, _)| name == original) {
+                self.functions.push((derived.to_owned(), *site));
+            }
+        }
+    }
+
+    /// Wasm names and original script ranges (UTF-16 units), without nesting
+    /// expansion. These are diagnostic metadata, never used for execution.
+    pub fn function_origins(&self) -> Vec<(String, usize, u32, u32)> {
+        self.functions.iter().map(|(name, index)| {
+            let site = &self.sites[*index];
+            (name.clone(), site.script, site.start, site.end)
+        }).collect()
+    }
     /// A table for a module that already holds `runtime_functions` functions.
     pub(crate) fn new(runtime_functions: usize) -> Self {
-        Self { runtime_functions, ..Self::default() }
+        Self { runtime_functions, record_origins: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(), ..Self::default() }
     }
 
     /// The scripts whose text a host must supply, in the order they were first
@@ -169,6 +204,16 @@ impl FunctionSources {
         self.placeholder_kind(table, span, arity, None)
     }
 
+    pub(crate) fn template_offset(&mut self, position: Position) -> u32 {
+        let unit = self.offsets.get_or_insert_with(|| Offsets::new(&self.source)).unit(position);
+        self.fragment.map_or(unit, |(prefix, base, _)| base + unit.saturating_sub(prefix))
+    }
+
+    pub(crate) fn byte_range(&mut self, span: Span) -> (u32, u32) {
+        let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
+        (offsets.byte(&self.source, span.start()), offsets.byte(&self.source, span.end()))
+    }
+
     pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32, id: NonZeroU32) -> i32 {
         self.placeholder_kind(table, span, arity, Some(id))
     }
@@ -223,6 +268,7 @@ struct Offsets {
     line_starts: Vec<u32>,
     /// Code point indices of characters outside the BMP, which take two units.
     astral: Vec<u32>,
+    byte_extras: Option<Vec<(u32, u32)>>,
 }
 
 impl Offsets {
@@ -237,7 +283,7 @@ impl Offsets {
                 at = end + if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') { 2 } else { 1 };
                 line_starts.push(at as u32);
             }
-            return Self { line_starts, astral: Vec::new() };
+            return Self { line_starts, astral: Vec::new(), byte_extras: None };
         }
         let mut astral = Vec::new();
         let mut chars = source.chars().peekable();
@@ -258,7 +304,25 @@ impl Offsets {
                 _ => {}
             }
         }
-        Self { line_starts, astral }
+        Self { line_starts, astral, byte_extras: None }
+    }
+
+    fn byte(&mut self, source: &str, position: Position) -> u32 {
+        // Most compilations only need UTF-16 reflection offsets. Materialize
+        // UTF-8 conversion data only when tier-0 creation islands need it.
+        let extras = self.byte_extras.get_or_insert_with(|| {
+            if source.is_ascii() { return Vec::new(); }
+            let mut extra = 0;
+            source.chars().enumerate().filter_map(|(index, c)| {
+                if c.len_utf8() == 1 { return None; }
+                extra += c.len_utf8() as u32 - 1;
+                Some((index as u32, extra))
+            }).collect()
+        });
+        let line = (position.line_number() as usize - 1).min(self.line_starts.len() - 1);
+        let point = self.line_starts[line] + position.column_number() - 1;
+        let before = extras.partition_point(|&(at, _)| at < point);
+        point + before.checked_sub(1).map_or(0, |index| extras[index].1)
     }
 
     /// The UTF-16 offset of a position.
@@ -317,6 +381,9 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
             blob.extend_from_slice(&site.arity.to_le_bytes());
             if let Some(id) = site.lazy.filter(|_| shared) {
                 blob.extend_from_slice(&(id.get() - 1).to_le_bytes());
+                if let Some(record) = table.tier0_initializers.get(&(id.get() - 1)) {
+                    blob.extend_from_slice(&record.to_le_bytes());
+                }
             }
         }
     }

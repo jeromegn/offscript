@@ -1,0 +1,31 @@
+{
+  "id": "a2793edbac5757074a0e8ab8a1c2ac96863632a06463b077c8965bb0ea12d0d8",
+  "label": "tier0 opt-in tooling after merging 328ad430; shipping sample; no threshold mode",
+  "reference_only": false,
+  "source_revision": "95dddea4e054ac1daf4b41a7e9e37cebe7953ac1",
+  "recorded_utc": "2026-11-04T15:33:39.689973+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "5ce681f1a48be8c501baeab7bb00446f3be9289e8e0dfee18db49c5fea0235ed",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/tier0/postmerge-test262-optimized",
+  "binary_sha256": "ab6a0956cc085bc0c14dc10df2d8887efeafb46c29a884c83193572cb857beaa",
+  "result_integrity": "sha256",
+  "files": 1117,
+  "variants": 2072,
+  "statuses": {
+    "pass": 2069,
+    "runtime-failure": 1,
+    "timeout": 2
+  },
+  "positive": {
+    "pass": 1473,
+    "runtime-failure": 1,
+    "timeout": 2
+  },
+  "files_all_variants_pass": 1115
+}

@@ -1,0 +1,27 @@
+{
+  "id": "c7680f7f6c3a57125c4daff5315894409e252415afd350d511c38ee7c08393df",
+  "label": "tier0-load-costs inf targeted checkpoint",
+  "reference_only": false,
+  "source_revision": "6a473a2c462afa99c479081e0624ccf4bf05a69d",
+  "recorded_utc": "2026-11-05T09:43:24.513378+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "0fbee1347ab565254dd282d0d62d79db9ac2b7b79f05ac54252f9815f124b411",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T094050.732882316Z",
+  "binary_sha256": "066490cd0957c7fa558819521e825fa502a799af8477d1106dc71fec44108acf",
+  "result_integrity": "sha256",
+  "files": 1470,
+  "variants": 2536,
+  "statuses": {
+    "pass": 2536
+  },
+  "positive": {
+    "pass": 2081
+  },
+  "files_all_variants_pass": 1470
+}

@@ -40,6 +40,9 @@ pub const LAZY_ENTER: &str = "$fs_lazy_enter";
 /// The code index a stub passes before the host knows it; the host patches
 /// it once code indices are final (`-1`: the closure is not healed).
 pub const LAZY_CODE_PLACEHOLDER: i32 = -1;
+/// Class-side initialization uses the creator patch table, outside expression
+/// island ordinals (which the two parsers count independently).
+pub const TIER0_FIELD_INITIALIZER: u8 = u8::MAX;
 
 /// How a deferred function's body is translated, as its creation does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,16 +56,55 @@ pub enum LazyKind {
     Arrow,
     /// An object literal or class method, getter or setter.
     Method,
+    /// Explicit class constructors. Their creation still uses the
+    /// class evaluator; only the body is deferred.
+    BaseConstructor,
+    DerivedConstructor,
 }
 
 /// A function the host chose to defer.
 #[derive(Clone, Debug)]
 pub struct LazyCandidate {
+    pub kind: LazyKind,
     /// The host's index of the candidate.
     pub candidate: u32,
     /// The names its body (with its nested functions) may resolve beyond
     /// itself, which must stay in Scope storage under their keys.
     pub free: Vec<Sym>,
+    /// This body is emitted by the host bytecode compiler.
+    pub tier0: bool,
+    pub islands: Vec<(u8, u32)>,
+    pub initializers: bool,
+}
+
+/// A small native creation sequence called directly by an interpreted frame.
+/// It is never materialized as a JavaScript Function or entered via its protocol.
+#[derive(Clone, Debug)]
+pub struct Tier0Creator {
+    pub owner: u32,
+    pub start: u32,
+    pub end: u32,
+    pub helper: String,
+    pub child: String,
+    pub private_name: Option<Sym>,
+    pub declaration: Option<u32>,
+    pub island: Option<(u8, u32)>,
+    pub derived_context: bool,
+}
+
+/// Immutable lexical metadata needed only by contextual bytecode/promotions.
+/// Layouts are outermost first; empty class environments consume no depth.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct BodyContext {
+    pub private_names: Vec<Vec<String>>,
+    pub lexical_cell: bool,
+    pub constructor_hooks: bool,
+}
+impl BodyContext {
+    pub fn private(&self, name: &str) -> Option<(u32, u32)> {
+        self.private_names.iter().rev().enumerate().find_map(|(depth, names)|
+            names.iter().position(|candidate| candidate == name).map(|slot| (depth as u32, slot as u32)))
+    }
 }
 
 /// A stub the translator emitted for a deferred function.
@@ -82,6 +124,8 @@ pub struct LazyStub {
     pub strict: bool,
     /// ExpectedArgumentCount (the function's `length`).
     pub expected_arguments: i32,
+    pub initializers: bool,
+    pub context: Option<std::sync::Arc<BodyContext>>,
 }
 
 /// Whether reads of `undefined` in `script` may compile to the value itself,
@@ -109,10 +153,11 @@ impl WasmTranslator {
         }
         let key = std::ptr::from_ref(body) as usize;
         let candidate = self.lazy_candidates.get(&key)?;
+        let constructor = candidate.tier0 && matches!(candidate.kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor);
         let blocked = [
-            (self.pending_derived_constructor || self.pending_derived_super_cell, "derived constructor"),
-            (self.pending_derived_arrow_context, "derived arrow context"),
-            (self.source_override.is_some(), "class constructor"),
+            ((self.pending_derived_constructor || self.pending_derived_super_cell) && !constructor, "derived constructor"),
+            (self.pending_derived_arrow_context && !candidate.tier0, "derived arrow context"),
+            (self.source_override.is_some() && !constructor, "class constructor"),
             (self.with_depth > 0, "with"),
             (self.in_field_initializer, "field initializer"),
             (self.in_static_initialization, "static initialization"),
@@ -128,7 +173,13 @@ impl WasmTranslator {
             *self.lazy_blocked.entry(why).or_default() += 1;
             return None;
         }
-        Some(candidate.clone())
+        // A second lowering of the same parsed constructor can give computed
+        // fields different hidden keys. Keep that duplicate native rather than
+        // sharing the first constructor's initializer record. Ordinary bodies
+        // continue sharing bytecode; this also releases initializer selection
+        // metadata as soon as it is consumed.
+        if candidate.initializers { self.lazy_candidates.remove(&key) }
+        else { Some(candidate.clone()) }
     }
 
     /// The stub and creation sequence of a deferred function, if it is one.
@@ -152,7 +203,28 @@ impl WasmTranslator {
         // The pending scope belonged to this function; its body is not
         // translated here.
         self.pending_body_scope = None;
-        let source_span = body.source_span()?;
+        let source_span = self.source_override.take().or(body.source_span())?;
+        let constructor = matches!(candidate.kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor);
+        if constructor {
+            self.pending_derived_constructor = false;
+            self.pending_derived_super_cell = false;
+        }
+        let lexical_cell = candidate.tier0 && std::mem::take(&mut self.pending_derived_arrow_context);
+        let private = candidate.tier0 && (!boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
+            || !boa_ast::operations::all_private_identifiers_valid(body, Vec::new()));
+        let super_arrow = candidate.tier0 && candidate.kind == LazyKind::Arrow
+            && (boa_ast::operations::contains(params, boa_ast::operations::ContainsSymbol::Super)
+                || boa_ast::operations::contains(body, boa_ast::operations::ContainsSymbol::Super));
+        let context = if lexical_cell || private || super_arrow {
+            let context = BodyContext {
+                private_names: if private { self.private_name_environments.iter().filter(|e| !e.is_empty()).map(|e|
+                    e.iter().map(|(name, _, _, _)| self.interner.resolve_expect(*name).to_string()).collect()).collect() } else { Vec::new() },
+                lexical_cell,
+                constructor_hooks: lexical_cell && self.tier0_constructor_hooks,
+            };
+            if let Some(shared) = self.tier0_body_contexts.get(&context) { Some(shared.clone()) }
+            else { let shared = std::sync::Arc::new(context); self.tier0_body_contexts.insert(shared.clone()); Some(shared) }
+        } else { None };
         let enclosing_strict = self.strict;
         let strict = enclosing_strict || body.strict();
         let function_name =
@@ -164,6 +236,11 @@ impl WasmTranslator {
         stub.add_param("$arguments".to_string(), &WasmType::Ref("$JSArgs".into(), Nullable::False));
         stub.add_param("$meta".to_string(), &WasmType::Anyref);
         stub.set_results(vec![WasmType::Anyref]);
+        if constructor {
+            // The class evaluator inserts its construct-only check before
+            // this marker. Instance initialization lives in its class-side hook.
+            stub.add_instruction(W::call("$arguments_declared"));
+        }
         // Reading $current_function makes the stub observe the call
         // protocol, so its closures are never marked plain: the protocol sets
         // the global to the closure being called, which the runtime then
@@ -189,12 +266,27 @@ impl WasmTranslator {
             enclosing_strict,
             strict,
             expected_arguments,
+            initializers: candidate.initializers,
+            context: context.clone(),
         });
-        let strict = i32::from(strict);
+        if candidate.tier0 {
+            self.outline_tier0_creations(candidate.candidate, params, body, strict, &candidate.islands, candidate.kind, candidate.initializers, lexical_cell);
+        }
+        // Bit 6 is private tier-0 initializer metadata; bits 8+ are realm tags.
+        // It survives healing, while ordinary source descriptors never acquire it.
+        let strict = i32::from(strict) | if candidate.initializers { 64 } else { 0 };
         let site = self
             .function_sources
             .as_mut()
             .map(|sources| sources.lazy_placeholder(&mut self.source_table, source_span, expected_arguments, source_id));
+        if let Some(site) = site {
+            self.source_table.record_function(&function_name, site);
+            if candidate.tier0 && self.source_table.records_origins() {
+                for creator in self.tier0_creators.iter().filter(|creator| creator.owner == candidate.candidate) {
+                    self.source_table.record_derived_function(&function_name, &creator.helper);
+                }
+            }
+        }
         let mut creation = vec![
             W::local_get("$scope"),
             W::ref_func(format!("${function_name}")),
@@ -222,15 +314,24 @@ impl WasmTranslator {
     pub fn translate_lazy_body(
         &mut self,
         kind: LazyKind,
+        suspension: u8,
         name: Option<Identifier>,
         params: &FormalParameterList,
         body: &FunctionBody,
         scopes: &FunctionScopes,
         strict: bool,
+        initializers: bool,
+        context: Option<&BodyContext>,
         nested: Option<HashSet<Sym>>,
         undefined_constant: bool,
         source: LazySource<'_>,
     ) -> String {
+        let old_private = std::mem::take(&mut self.private_name_environments);
+        if let Some(context) = context {
+            self.pending_derived_arrow_context = context.lexical_cell;
+            self.private_name_environments = context.private_names.iter().map(|names| names.iter().enumerate()
+                .map(|(slot, name)| (self.interner.get_or_intern(name.as_str()), slot as i32, 0, 0)).collect()).collect();
+        }
         let sources = FunctionSources::fragment(source.text, source.prefix_units, source.base_unit, source.identity);
         self.strict = strict;
         self.nested_names = nested;
@@ -241,15 +342,288 @@ impl WasmTranslator {
         self.set_pending_body_scope(params, scopes);
         let first = self.translated_functions.len();
         let (ordinary, own_arguments, named_expression) = match kind {
-            LazyKind::Declaration | LazyKind::Method => (true, true, false),
+            LazyKind::Declaration | LazyKind::Method | LazyKind::BaseConstructor | LazyKind::DerivedConstructor => (true, true, false),
             LazyKind::Expression => (true, true, true),
             LazyKind::Arrow => (false, false, false),
         };
         // The creation sequence stays the stub's.
-        let _ = self.translate_function_body(name, params, body, ordinary, own_arguments, false, false, named_expression);
+        self.pending_derived_constructor = kind == LazyKind::DerivedConstructor;
+        self.pending_derived_super_cell = kind == LazyKind::DerivedConstructor && crate::constructor_calls_super_from_arrow_parts(params, body);
+        let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, initializers || context.is_some_and(|c| c.constructor_hooks));
+        if suspension == 3 {
+            let next = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
+            self.async_generator_functions.push(next);
+        }
+        let _ = self.translate_function_body(name, params, body, ordinary && suspension == 0, own_arguments,
+            suspension == 2, suspension & 1 != 0, named_expression && suspension == 0);
+        if suspension & 1 != 0 { self.generator_functions.push(self.translated_functions[first].clone()); }
+        if suspension == 2 { self.async_functions.push(self.translated_functions[first].clone()); }
+        if matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) {
+            self.insert_class_constructor_check(&self.translated_functions[first].clone());
+        }
+        self.tier0_constructor_hooks = previous_hooks;
+        if initializers {
+            let hook = vec![W::local_get("$this"), W::local_get("$meta"), W::call("$fs_tier0_initialize_fields")];
+            let function = self.module.get_function_mut(&self.translated_functions[first]).unwrap();
+            if kind == LazyKind::DerivedConstructor {
+                crate::expand_derived_field_markers(&mut function.body.borrow_mut(), &hook);
+            } else {
+                // Base fields precede parameter initialization.
+                function.body.borrow_mut().splice(0..0, hook);
+            }
+        }
+        self.private_name_environments = old_private;
         self.function_sources = None;
         self.nested_names = None;
         self.undefined_reads = None;
         self.translated_functions[first].clone()
+    }
+}
+
+impl WasmTranslator {
+    fn outline_tier0_creations(&mut self, owner: u32, params: &FormalParameterList, body: &FunctionBody, strict: bool, requests: &[(u8, u32)], kind: LazyKind, initializers: bool, lexical_cell: bool) {
+        use boa_ast::{function::{FunctionDeclaration, FunctionExpression, ArrowFunction}, visitor::{Visitor, VisitWith}};
+        use std::ops::ControlFlow;
+        #[derive(Clone, Copy)]
+        enum Creation<'a> { Function(&'a FunctionExpression), Arrow(&'a ArrowFunction), Declaration(&'a FunctionDeclaration) }
+        #[derive(Clone, Copy)]
+        enum Pattern<'a> { Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
+        #[derive(Clone, Copy)]
+        enum Island<'a> { Expression(&'a boa_ast::Expression), Declaration(&'a boa_ast::Declaration), Statement(&'a boa_ast::Statement), Var(&'a boa_ast::declaration::VarDeclaration), Lexical(&'a boa_ast::declaration::LexicalDeclaration) }
+        fn anonymous_class(e: &boa_ast::Expression) -> bool {
+            match e { boa_ast::Expression::ClassExpression(c) => c.name().is_none(), boa_ast::Expression::Parenthesized(p) => anonymous_class(p.expression()), _ => false }
+        }
+        fn class_initializer(list: &[boa_ast::declaration::Variable]) -> bool {
+            list.iter().all(|v| matches!(v.binding(), boa_ast::declaration::Binding::Identifier(_)))
+                && list.iter().any(|v| v.init().is_some_and(anonymous_class))
+        }
+        fn island_kind(e: &boa_ast::Expression) -> Option<u8> {
+            use boa_ast::{Expression as E, expression::literal::PropertyDefinition as P};
+            Some(match e {
+                E::RegExpLiteral(_) => 0,
+                E::TaggedTemplate(_) => 14,
+                E::Assign(a) if anonymous_class(a.rhs()) => 13,
+                E::ClassExpression(_) => 1,
+                E::ObjectLiteral(o) if o.properties().iter().any(|p| matches!(p, P::MethodDefinition(_)) || matches!(p, P::Property(_, e) if anonymous_class(e))) => 2,
+                E::GeneratorExpression(_) | E::AsyncFunctionExpression(_) | E::AsyncGeneratorExpression(_) | E::AsyncArrowFunction(_) => 6,
+                _ => return None,
+            })
+        }
+        struct Collect<'a> { requests: &'a [(u8, u32)], islands: Vec<((u8, u32), Island<'a>)>, counts: [u32; 15], creations: Vec<Creation<'a>>, patterns: Vec<(u32, Pattern<'a>)>, ordinal: u32 }
+        impl<'a> Visitor<'a> for Collect<'a> {
+            type BreakTy = ();
+            fn visit_statement(&mut self, s: &'a boa_ast::Statement) -> ControlFlow<()> {
+                use boa_ast::Statement as S;
+                let kind = match s { S::ForInLoop(_) => 11, _ => return s.visit_with(self) };
+                let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
+                if self.requests.contains(&(kind, ordinal)) {
+                    self.islands.push(((kind, ordinal), Island::Statement(s)));
+                    ControlFlow::Continue(())
+                } else { s.visit_with(self) }
+            }
+            fn visit_expression(&mut self, e: &'a boa_ast::Expression) -> ControlFlow<()> {
+                if let Some(kind) = island_kind(e) {
+                    let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
+                    self.islands.push(((kind, ordinal), Island::Expression(e)));
+                    if kind == 14 { e.visit_with(self) } else { ControlFlow::Continue(()) }
+                } else { e.visit_with(self) }
+            }
+            fn visit_declaration(&mut self, d: &'a boa_ast::Declaration) -> ControlFlow<()> {
+                use boa_ast::Declaration as D;
+                let kind = match d { D::ClassDeclaration(_) => 7, D::GeneratorDeclaration(_) | D::AsyncFunctionDeclaration(_) | D::AsyncGeneratorDeclaration(_) => 8, _ => return d.visit_with(self) };
+                let ordinal = self.counts[kind as usize]; self.counts[kind as usize] += 1;
+                self.islands.push(((kind, ordinal), Island::Declaration(d)));
+                ControlFlow::Continue(())
+            }
+            fn visit_var_declaration(&mut self, declaration: &'a boa_ast::declaration::VarDeclaration) -> ControlFlow<()> {
+                let ordinal = self.ordinal; self.ordinal += 1;
+                if class_initializer(declaration.0.as_ref()) {
+                    let ordinal = self.counts[12]; self.counts[12] += 1;
+                    self.islands.push(((12, ordinal), Island::Var(declaration))); return ControlFlow::Continue(());
+                }
+                declaration.visit_with(self)
+            }
+            fn visit_lexical_declaration(&mut self, declaration: &'a boa_ast::declaration::LexicalDeclaration) -> ControlFlow<()> {
+                let ordinal = self.ordinal; self.ordinal += 1;
+                if class_initializer(declaration.variable_list().as_ref()) {
+                    let ordinal = self.counts[12]; self.counts[12] += 1;
+                    self.islands.push(((12, ordinal), Island::Lexical(declaration))); return ControlFlow::Continue(());
+                }
+                declaration.visit_with(self)
+            }
+            fn visit_function_expression(&mut self, f: &'a FunctionExpression) -> ControlFlow<()> { self.creations.push(Creation::Function(f)); ControlFlow::Continue(()) }
+            fn visit_arrow_function(&mut self, f: &'a ArrowFunction) -> ControlFlow<()> { self.creations.push(Creation::Arrow(f)); ControlFlow::Continue(()) }
+            fn visit_function_declaration(&mut self, f: &'a FunctionDeclaration) -> ControlFlow<()> { self.creations.push(Creation::Declaration(f)); ControlFlow::Continue(()) }
+        }
+        let mut collect = Collect { requests, islands: Vec::new(), counts: [0; 15], creations: Vec::new(), patterns: Vec::new(), ordinal: 0 };
+        let _ = params.visit_with(&mut collect);
+        let _ = body.visit_with(&mut collect);
+        if requests.iter().any(|&(kind, _)| matches!(kind, 11 | 12)) && self.module.get_function("$fs_tier0_initialize_binding").is_none() {
+            let mut initialize = WatFunction::new("fs_tier0_initialize_binding");
+            initialize.add_param("$scope", &WasmType::r#ref("$Scope"));
+            initialize.add_param("$key", &WasmType::I32);
+            initialize.add_param("$value", &WasmType::Anyref);
+            initialize.add_param("$flags", &WasmType::I32);
+            initialize.add_param("$function_scope", &WasmType::r#ref("$Scope"));
+            // Vars already exist. Source initializers assign even undefined;
+            // a declaration without an initializer does not assign at all.
+            initialize.add_instruction(W::Identifier("local.get $flags i32.const 4 i32.and if local.get $flags i32.const 32 i32.and i32.eqz if local.get $function_scope local.get $key local.get $value call $fs_put_binding_reference end else local.get $scope local.get $key local.get $value local.get $flags call $declare_variable end".into()));
+            self.module.add_function(initialize);
+        }
+        for creation in collect.creations {
+            let derived_context = (kind == LazyKind::DerivedConstructor || lexical_cell) && match creation {
+                Creation::Arrow(f) => Self::arrow_contains_lexical_context(f.parameters()) || Self::arrow_contains_lexical_context(f.body()),
+                _ => false,
+            };
+            let (span, private_name) = match creation {
+                Creation::Function(f) => (f.body().source_span(), f.name().map(|id| id.sym())),
+                Creation::Arrow(f) => (f.body().source_span(), None),
+                Creation::Declaration(f) => (f.body().source_span(), None),
+            };
+            let Some(span) = span else { continue };
+            let Some((start, end)) = self.function_sources.as_mut().map(|sources| sources.byte_range(span)) else { continue };
+            let helper = self.gen_function_name(Some("tier0_create".into()));
+            self.translated_functions.push(helper.clone());
+            let mut function = WatFunction::new(helper.clone());
+            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.set_results(vec![WasmType::Anyref]);
+            function.locals.insert("$scope".into(), WasmType::r#ref("$Scope"));
+            function.add_instructions(vec![
+                // This borrows a live interpreter frame, rather than invoking a
+                // Function. Keep its ABI generic: scalar/wide proofs deliberately
+                // reject raw frame access, so no adapter may consult current_function.
+                W::Identifier("local.get $parentScope local.set $scope".into()),
+            ]);
+            if let Creation::Arrow(f) = creation {
+                use boa_ast::operations::{contains, ContainsSymbol};
+                if [ContainsSymbol::NewTarget, ContainsSymbol::DirectEval].iter().any(|symbol| contains(f.parameters(), *symbol) || contains(f.body(), *symbol)) {
+                    function.locals.insert("$new_target".into(), WasmType::Anyref);
+                    function.add_instructions(vec![
+                        W::local_get("$meta"), W::RefTest(WasmType::NullRef),
+                        W::r#if(vec![W::ref_null_any(), W::local_set("$new_target")], Some(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$FunctionMetadata")), W::struct_get("$FunctionMetadata", "$new_target"), W::local_set("$new_target")])),
+                    ]);
+                }
+            }
+            self.enter_function(function);
+            self.enter_lexical_function(false);
+            self.derived_constructor_frames.push(false);
+            self.derived_lexical_context_frames.push(derived_context);
+            let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, initializers);
+            let previous_strict = self.strict;
+            self.strict = strict;
+            let pending = self.pending_body_scope.take();
+            let first = self.translated_functions.len();
+            let code = match creation {
+                Creation::Function(f) => { let code = self.translate_function(f); self.translate_named_function_expression(f.name(), code) }
+                Creation::Arrow(f) => self.translate_arrow_function(f),
+                Creation::Declaration(f) => { self.set_pending_body_scope(f.parameters(), f.scopes()); self.translate_function_generic(Some(f.name()), f.parameters(), f.body(), false) }
+            };
+            let child = self.translated_functions[first].clone();
+            self.current_function().add_instructions(code);
+            self.pending_body_scope = pending;
+            self.strict = previous_strict;
+            self.tier0_constructor_hooks = previous_hooks;
+            self.derived_constructor_frames.pop();
+            self.derived_lexical_context_frames.pop();
+            self.exit_lexical_function();
+            self.exit_function();
+            self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None, island: None, derived_context });
+        }
+        let requests: HashSet<_> = requests.iter().copied().collect();
+            fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {
+                while let Some(instruction) = cursor.next() {
+                    // Class static blocks own their vars, even though native
+                    // lowering emits them inline inside this helper.
+                    if matches!(&instruction, W::Block { label, .. } if label == "$fs_static_block_boundary") { continue; }
+                    if instruction == W::call("$declare_variable") {
+                        cursor.replace_current(vec![W::local_get("$meta"), W::ref_cast(WasmType::r#ref("$Scope")), W::call("$fs_tier0_initialize_binding")]);
+                    }
+                    if instruction.is_block_type() {
+                        let mut arms = cursor.enter_block().unwrap();
+                        while arms.next(cursor) { initialize(cursor); }
+                        cursor.exit_block();
+                    }
+                }
+            }
+        for (site, island) in collect.islands {
+            if !requests.contains(&site) { continue; }
+            let helper = self.gen_function_name(Some("tier0_island".into()));
+            self.translated_functions.push(helper.clone());
+            let mut function = WatFunction::new(helper.clone());
+            function.add_param("$parentScope", &WasmType::r#ref("$Scope"));
+            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
+            function.add_param("$meta", &WasmType::Anyref);
+            function.set_results(vec![WasmType::Anyref]);
+            function.locals.insert("$scope".into(), WasmType::r#ref("$Scope"));
+            function.add_instruction(W::Identifier("local.get $parentScope".into()));
+            function.add_instruction(W::local_set("$scope"));
+            // Expression islands borrow constructor metadata as well as this.
+            // Keep this work local to islands that actually observe new.target.
+            let new_target = match island {
+                Island::Expression(e) => boa_ast::operations::contains(e, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Statement(s) => boa_ast::operations::contains(s, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Declaration(d) => boa_ast::operations::contains(d, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Var(v) => boa_ast::operations::contains(v, boa_ast::operations::ContainsSymbol::NewTarget),
+                Island::Lexical(v) => boa_ast::operations::contains(v, boa_ast::operations::ContainsSymbol::NewTarget),
+            };
+            let contextual = ((kind == LazyKind::DerivedConstructor || lexical_cell) && !matches!(site.0, 0 | 14))
+                || (new_target && matches!(site.0, 11 | 12));
+            if new_target {
+                function.add_local_exact("$new_target", WasmType::Anyref);
+                function.add_instruction(W::Identifier(if contextual {
+                    "local.get $this ref.cast (ref $JSArgs) i32.const 1 array.get $JSArgs local.set $new_target"
+                } else {
+                    "local.get $meta ref.test (ref $FunctionMetadata) if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end local.set $new_target"
+                }.into()));
+            }
+            self.enter_function(function);
+            self.enter_lexical_function(false);
+            self.async_function_scopes.push(false);
+            self.suspendable_function_scopes.push(false);
+            self.suspending_function_stack.push(false);
+            self.tail_self_targets.push(None);
+            self.derived_super_cell_frames.push(false);
+            let tail_barrier = self.tail_call_barrier_depth;
+            self.tail_call_barrier_depth = 0;
+            self.derived_constructor_frames.push(false);
+            self.derived_lexical_context_frames.push(contextual);
+            let hooks = initializers || self.tier0_constructor_hooks;
+            let previous_hooks = std::mem::replace(&mut self.tier0_constructor_hooks, hooks);
+            let previous = self.strict; self.strict = strict;
+            let pending = self.pending_body_scope.take();
+            let mut code = match island {
+                Island::Expression(boa_ast::Expression::TaggedTemplate(template)) => {
+                    let (site, mut code) = self.translate_template_object(template);
+                    code.push(W::global_get(site)); code
+                }
+                Island::Expression(e) => self.translate_expression(e, true),
+                Island::Declaration(d) => { let mut code = self.translate_declaration(d); code.push(W::ref_null_any()); code }
+                Island::Statement(s) => { let mut code = self.translate_statement(s); code.push(W::ref_null_any()); code }
+                Island::Var(v) => { let mut code = self.translate_var(v); code.push(W::ref_null_any()); code }
+                Island::Lexical(v) => { let mut code = self.translate_lexical(v); code.push(W::ref_null_any()); code }
+            };
+            self.current_function().add_instructions(std::mem::take(&mut code));
+            self.pending_body_scope = pending;
+            self.strict = previous;
+            self.tier0_constructor_hooks = previous_hooks;
+            self.derived_constructor_frames.pop();
+            self.derived_lexical_context_frames.pop();
+            self.tail_call_barrier_depth = tail_barrier;
+            self.derived_super_cell_frames.pop();
+            self.tail_self_targets.pop();
+            self.suspending_function_stack.pop();
+            self.suspendable_function_scopes.pop();
+            self.async_function_scopes.pop();
+            self.exit_lexical_function(); self.exit_function();
+            if matches!(site.0, 9..=12) {
+                let mut cursor = self.module.cursor(); cursor.set_current_function(&helper).unwrap();
+                initialize(&mut cursor);
+            }
+            self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site), derived_context: contextual });
+        }
     }
 }

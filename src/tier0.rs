@@ -1,0 +1,3083 @@
+//! Opt-in, deliberately small tier-0 checkpoint. Boa still validates the unit;
+//! oxc emits supported ordinary function bodies without translating them to Wasm.
+use anyhow::{Context, Result, ensure};
+use oxc_ast::ast::*;
+use std::collections::HashMap;
+use tarnik_ast::WatModule;
+
+mod catalog;
+mod census;
+mod creators;
+mod class_methods;
+mod class_recipes;
+mod islands;
+mod runtime;
+mod suspension;
+pub(crate) use catalog::{Catalog, Coverage};
+
+/// None leaves tiering disabled. Zero selects the ordinary eager compiler.
+pub fn threshold() -> Result<Option<u32>> {
+    std::env::var("FERROSCRIPT_TIER_THRESHOLD")
+        .ok()
+        .map(|value| {
+            if value == "inf" {
+                Ok(u32::MAX)
+            } else {
+                value
+                    .parse()
+                    .context("FERROSCRIPT_TIER_THRESHOLD must be an unsigned integer or inf")
+            }
+        })
+        .transpose()
+}
+
+// Compact instructions: opcode followed by little-endian operands, no padding.
+// Registers are u16; addresses are u32. Only compiler-produced bytecode is loaded.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Op {
+    Return,
+    Undefined,
+    Null,
+    True,
+    False,
+    Number,
+    Load,
+    Store,
+    This,
+    Read,
+    Write,
+    Get,
+    Call,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Equal,
+    Throw,
+    Resolve,
+    Jump,
+    JumpFalse,
+    JumpTrue,
+    NotEqual,
+    LooseEqual,
+    LooseNotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Ushr,
+    Neg,
+    Plus,
+    Not,
+    BitNot,
+    Typeof,
+    TypeofName,
+    Increment,
+    Decrement,
+    Numeric,
+    String,
+    Object,
+    Array,
+    DefineNamed,
+    DefineKey,
+    Prototype,
+    Element,
+    GetKey,
+    PutNamed,
+    PutKey,
+    ReferenceKey,
+    PropertyKey,
+    ReadReference,
+    In,
+    Instanceof,
+    WriteLocal,
+    TailCall,
+    Construct,
+    Closure,
+    FunctionName,
+    FunctionKey,
+    EnterScope,
+    LeaveScope,
+    InitLexical,
+    WriteVar,
+    CloneScope,
+    Pattern,
+    JumpNullish,
+    JumpNotNullish,
+    ToString,
+    Handler,
+    EndHandler,
+    Iterator,
+    IteratorNext,
+    IteratorStep,
+    IteratorDone,
+    IteratorClose,
+    IteratorCloseThrow,
+    Append,
+    AppendHole,
+    Spread,
+    ObjectSpread,
+    CallSpread,
+    ConstructSpread,
+    Clear,
+    JumpDefined,
+    RequireObject,
+    Exclusions,
+    Exclude,
+    ObjectRest,
+    PatternStep,
+    Argument,
+    RestArguments,
+    PatternSkip,
+    GeneratorStart,
+    Suspend,
+    Resume,
+    ResumeKind,
+    IteratorThrow,
+    IteratorReturn,
+    IteratorCall,
+    IteratorValue,
+    MissingThrow,
+    AsyncIterator,
+    AsyncIteratorCall,
+    AsyncIteratorResult,
+    AsyncIteratorReturn,
+    AsyncIteratorHasResult,
+    IteratorResultDone,
+    AsyncIteratorStep,
+    Exp,
+    DeleteKey,
+    DeleteName,
+    NewTarget,
+    ForInIterator,
+    ForInNext,
+    ParameterBodyScope,
+    DeleteNamed,
+    SuperBase,
+    SuperGetNamed,
+    SuperGetKey,
+    SuperPutNamed,
+    SuperPutKey,
+    DerivedThis,
+    DerivedSuperBase,
+    DerivedReturn,
+    SuperConstructor,
+    SuperCall,
+    SuperCallSpread,
+    DerivedClosure,
+    DerivedPattern,
+    LexicalNewTarget,
+    LexicalSuperConstructor,
+    LexicalSuperCall,
+    LexicalSuperCallSpread,
+    PrivateGet,
+    PrivatePut,
+    PrivateIn,
+}
+
+struct LexicalBinding { key: u32, flags: u32, release: bool }
+struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
+struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
+
+pub(crate) struct Body {
+    code: Vec<u8>,
+    context_ops: Vec<usize>,
+    private_fixups: Vec<(usize, String)>,
+    creations: Vec<Creation>,
+    layouts: Vec<LexicalLayout>,
+    layout_fixups: Vec<(usize, usize)>,
+    patterns: Vec<(usize, u32)>,
+    islands: Vec<(usize, u8, u32, Vec<usize>)>,
+    names: Vec<String>,
+    fixups: Vec<(usize, u32)>,
+    scope_keys: Vec<u32>,
+    binding_flags: Vec<u32>,
+    release: Vec<bool>,
+    release_arguments: bool,
+    own_scope: bool,
+    arguments: bool,
+    arrow: bool,
+    non_simple: bool,
+    suspension: u8, // 0 ordinary, 1 generator, 2 async, 3 async generator
+    constructor: u8,
+    derived_super_cell: bool,
+    strings: Vec<Vec<u16>>,
+    string_fixups: Vec<(usize, usize)>,
+    jumps: Vec<usize>,
+    registers: u16,
+    parameters: u32,
+}
+
+impl Body {
+    pub(crate) fn constructor(&self) -> u8 { self.constructor }
+    pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
+        self.islands.iter().map(|&(_, kind, ordinal, _)| (kind, ordinal)).collect()
+    }
+}
+
+enum Reference<'a> {
+    Local(u16),
+    Binding(&'a str, u16),
+    Named(&'a str, u16),
+    Key(u16, u16),
+    Private(&'a str, u16),
+    SuperNamed(&'a str, u16),
+    SuperKey(u16, u16),
+}
+fn binary_op(operator: &str) -> Option<Op> {
+    Some(match operator {
+        "+" => Op::Add,
+        "-" => Op::Sub,
+        "*" => Op::Mul,
+        "/" => Op::Div,
+        "%" => Op::Rem,
+        "**" => Op::Exp,
+        "===" => Op::Equal,
+        "!==" => Op::NotEqual,
+        "==" => Op::LooseEqual,
+        "!=" => Op::LooseNotEqual,
+        "<" => Op::Less,
+        "<=" => Op::LessEqual,
+        ">" => Op::Greater,
+        ">=" => Op::GreaterEqual,
+        "&" => Op::BitAnd,
+        "|" => Op::BitOr,
+        "^" => Op::BitXor,
+        "<<" => Op::Shl,
+        ">>" => Op::Shr,
+        ">>>" => Op::Ushr,
+        "in" => Op::In,
+        "instanceof" => Op::Instanceof,
+        _ => return None,
+    })
+}
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Binding(&'a BindingPattern<'a>, u8),
+    Assignment(&'a AssignmentTarget<'a>),
+    MaybeDefault(&'a AssignmentTargetMaybeDefault<'a>),
+    Identifier(&'a IdentifierReference<'a>, Option<&'a Expression<'a>>),
+}
+enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
+struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
+
+#[derive(Clone)]
+enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16) }
+#[derive(Clone)]
+struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
+
+struct Branch<'a> {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    loop_: bool,
+    unlabelled: bool,
+    labels: Vec<&'a str>,
+    depth: usize,
+    cleanups: usize,
+}
+
+struct Emitter<'a, 's> {
+    body: Body,
+    bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
+    scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
+    scopes: &'s oxc_semantic::Scoping,
+    field_captures: &'s islands::Captures,
+    branches: Vec<Branch<'a>>,
+    cleanups: Vec<Cleanup<'a>>,
+    catch_names: Vec<&'a str>,
+    declarations: std::collections::HashSet<u32>,
+    environments: Vec<usize>,
+    declaration_ordinals: HashMap<u32, u32>,
+    island_sites: HashMap<u32, (u8, u32)>,
+    name_indices: HashMap<&'a str, u32>,
+    next: u16,
+    strict: bool,
+    // Named expressions have a private self-binding that the enclosing Scope
+    // does not contain. Reject references rather than resolving the outer name.
+    private_name: Option<&'a str>,
+    failure: Option<&'static str>,
+    last_call: Option<usize>,
+}
+
+impl<'a> Emitter<'a, '_> {
+    fn unsupported<T>(&mut self, reason: &'static str) -> Option<T> {
+        self.failure.get_or_insert(reason);
+        None
+    }
+    fn op(&mut self, op: Op) {
+        self.last_call = None;
+        let op = if self.body.constructor == 2 {
+            match op { Op::This => Op::DerivedThis, Op::SuperBase => Op::DerivedSuperBase, Op::Return => Op::DerivedReturn, _ => op }
+        } else { op };
+        if self.body.arrow && matches!(op, Op::This | Op::SuperBase | Op::NewTarget | Op::SuperConstructor | Op::SuperCall | Op::SuperCallSpread) {
+            self.body.context_ops.push(self.body.code.len());
+        }
+        self.body.code.push(op as u8);
+    }
+    fn word(&mut self, value: u16) {
+        self.body.code.extend(value.to_le_bytes());
+    }
+    fn reg_op(&mut self, op: Op, register: u16) {
+        self.op(op);
+        self.word(register);
+    }
+    fn name_index(&mut self, name: &'a str) -> u32 {
+        *self.name_indices.entry(name).or_insert_with(|| {
+            let index = self.body.names.len() as u32;
+            self.body.names.push(name.into());
+            index
+        })
+    }
+    fn name(&mut self, op: Op, name: &'a str) {
+        self.op(op);
+        let index = self.name_index(name);
+        self.body.fixups.push((self.body.code.len(), index));
+        self.body.code.extend(0_u32.to_le_bytes());
+        if matches!(op, Op::Get) {
+            self.body.code.resize(self.body.code.len() + crate::lookups::SITE_BYTES, 0);
+        }
+    }
+    fn temp(&mut self) -> Option<u16> {
+        let register = self.next;
+        self.next = self.next.checked_add(1)?;
+        if self.next > 512 {
+            return self.unsupported("register limit");
+        }
+        self.body.registers = self.body.registers.max(self.next);
+        Some(register)
+    }
+    fn binding(&mut self, id: &BindingIdentifier<'a>) -> Option<u16> {
+        let name = id.name.as_str();
+        let symbol = id.symbol_id.get()?;
+        if name == "arguments" || name == "eval" {
+            return None;
+        }
+        if let Some(&register) = self.bindings.get(&symbol) {
+            return Some(register);
+        }
+        // Scope bindings are not temporary registers. In particular the page
+        // bootstrap has thousands of captured vars but a small expression
+        // working set. Never widen the bounded root table for those vars.
+        let register = if self.body.own_scope { 0 } else { self.temp()? };
+        self.bindings.insert(symbol, register);
+        if self.body.own_scope {
+            let key = self.name_index(name);
+            self.body.scope_keys.push(key);
+            self.body.binding_flags.push(4);
+            self.scope_bindings.push(symbol);
+        }
+        Some(register)
+    }
+    fn local(&self, id: &IdentifierReference<'a>) -> Option<u16> {
+        self.scopes
+            .get_reference(id.reference_id.get()?)
+            .symbol_id()
+            .and_then(|symbol| self.bindings.get(&symbol).copied())
+    }
+    fn jump(&mut self, op: Op) -> usize {
+        self.op(op);
+        let at = self.body.code.len();
+        self.body.code.extend(0u32.to_le_bytes());
+        self.body.jumps.push(at);
+        at
+    }
+    fn patch(&mut self, at: usize, to: usize) {
+        self.body.code[at..at + 4].copy_from_slice(&(to as u32).to_le_bytes());
+    }
+    fn jump_to(&mut self, to: usize) {
+        let at = self.jump(Op::Jump);
+        self.patch(at, to);
+    }
+    fn end_branch(&mut self, continue_to: usize) {
+        let branch = self.branches.pop().unwrap();
+        for at in branch.breaks {
+            self.patch(at, self.body.code.len());
+        }
+        for at in branch.continues {
+            self.patch(at, continue_to);
+        }
+    }
+    fn closure(&mut self, span: oxc_span::Span) {
+        self.op(Op::Closure);
+        self.body.creations.push(Creation { at: self.body.code.len(), start: span.start, end: span.end, environments: self.environments.clone() });
+        self.body.code.extend(0u32.to_le_bytes());
+    }
+    fn island(&mut self, start: u32) -> Option<()> {
+        let &(kind, ordinal) = self.island_sites.get(&start)?;
+        // Statement/declaration initializers borrow the function var Scope in
+        // the fourth argument. Expression helpers borrow constructor metadata.
+        self.op(if matches!(kind, 11 | 12) { Op::Pattern } else { Op::Closure });
+        self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone()));
+        self.body.code.extend(0u32.to_le_bytes());
+        Some(())
+    }
+    fn private_op(&mut self, op: Op, name: &str, receiver: Option<u16>) {
+        self.op(op);
+        if let Some(receiver) = receiver { self.word(receiver); }
+        self.body.private_fixups.push((self.body.code.len(), name.into()));
+        self.body.code.extend([0; 8]);
+    }
+    fn function_name(&mut self, name: &str) {
+        self.op(Op::FunctionName);
+        let units: Vec<_> = name.encode_utf16().collect();
+        self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
+        self.body.code.extend(0u32.to_le_bytes());
+        self.body.code.extend((units.len() as u32).to_le_bytes());
+        self.body.strings.push(units);
+    }
+    fn anonymous(expr: &Expression<'_>) -> bool {
+        match expr {
+            Expression::FunctionExpression(f) => f.id.is_none(),
+            Expression::ArrowFunctionExpression(_) => true,
+            Expression::ParenthesizedExpression(p) => Self::anonymous(&p.expression),
+            _ => false,
+        }
+    }
+    fn named_expr(&mut self, expr: &'a Expression<'a>, name: &str) -> Option<()> {
+        // Naming a class must precede its static initialization. Other naming
+        // contexts use complete native declaration/object/assignment islands.
+        if islands::anonymous_class(expr) { return self.unsupported("class named pattern context"); }
+        self.expr(expr)?;
+        if Self::anonymous(expr) { self.function_name(name); }
+        Some(())
+    }
+    fn captured(&self, symbol: oxc_syntax::symbol::SymbolId) -> bool {
+        self.field_captures.captured(symbol, self.scopes)
+    }
+    fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
+        let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
+        for declaration in declarations {
+            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const => 1, VariableDeclarationKind::Var => continue, _ => return self.unsupported("resource binding") };
+            for declarator in &declaration.declarations {
+                for id in pattern_names(&declarator.id) {
+                    if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
+                    let symbol = id.symbol_id.get()?;
+                    self.bindings.insert(symbol, 0);
+                    let captured = self.captured(symbol);
+                    layout.captured |= captured;
+                    let key = self.name_index(id.name.as_str());
+                    layout.bindings.push(LexicalBinding { key, flags, release: !captured });
+                }
+            }
+        }
+        for class in classes {
+            let id = class.id.as_ref()?;
+            let symbol = id.symbol_id.get()?;
+            self.bindings.insert(symbol, 0);
+            let captured = self.captured(symbol);
+            layout.captured |= captured;
+            let key = self.name_index(id.name.as_str());
+            layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured });
+        }
+        self.enter_layout(layout)
+    }
+    fn enter_pattern_scope(&mut self, pattern: &'a BindingPattern<'a>) -> Option<bool> {
+        let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
+        for id in pattern_names(pattern) {
+            if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
+            let symbol = id.symbol_id.get()?;
+            self.bindings.insert(symbol, 0);
+            let captured = self.captured(symbol);
+            layout.captured |= captured;
+            let key = self.name_index(id.name.as_str());
+            layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured });
+        }
+        self.enter_layout(layout)
+    }
+    fn enter_layout(&mut self, layout: LexicalLayout) -> Option<bool> {
+        if layout.bindings.is_empty() { return Some(false); }
+        let index = self.body.layouts.len();
+        self.body.layouts.push(layout);
+        self.environments.push(index);
+        self.op(Op::EnterScope);
+        self.body.layout_fixups.push((self.body.code.len(), index));
+        self.body.code.extend(0u32.to_le_bytes());
+        Some(true)
+    }
+    fn enter_block<I>(&mut self, statements: I) -> Option<bool>
+    where I: IntoIterator<Item = &'a Statement<'a>>, I::IntoIter: Clone {
+        let statements = statements.into_iter();
+        self.enter_lexicals(statements.clone().filter_map(|statement| if let Statement::VariableDeclaration(v) = statement { Some(v.as_ref()) } else { None }),
+            statements.filter_map(|statement| if let Statement::ClassDeclaration(c) = statement { Some(c.as_ref()) } else { None }))
+    }
+    fn leave_scopes(&mut self, count: usize) -> Option<()> {
+        if count != 0 { self.op(Op::LeaveScope); self.word(count.try_into().ok()?); }
+        Some(())
+    }
+    fn leave_block(&mut self, entered: bool) -> Option<()> {
+        if entered { self.leave_scopes(1)?; self.environments.pop()?; }
+        Some(())
+    }
+    // Handlers use three registers for the prior target, prior slot and Scope.
+    // No per-entry guest object or dynamic handler stack is allocated.
+    fn handler(&mut self, kind: CleanupKind<'a>) -> Option<(u16, usize)> {
+        let slot = self.temp()?;
+        self.temp()?;
+        self.temp()?;
+        self.op(Op::Handler);
+        self.word(slot);
+        let at = self.body.code.len();
+        self.body.code.extend(0u32.to_le_bytes());
+        self.body.jumps.push(at);
+        self.cleanups.push(Cleanup { slot, depth: self.environments.len(), branches: self.branches.len(), catches: self.catch_names.len(), kind });
+        Some((slot, at))
+    }
+    fn block(&mut self, block: &'a BlockStatement<'a>) -> Option<()> {
+        let entered = self.enter_block(block.body.iter())?;
+        for statement in &block.body { self.statement(statement)?; }
+        self.leave_block(entered)
+    }
+    fn end_handler(&mut self, slot: u16) { self.reg_op(Op::EndHandler, slot); }
+    fn clear(&mut self, register: u16) { self.reg_op(Op::Clear, register); }
+    fn unwind(&mut self, keep: usize, depth: usize) -> Option<()> {
+        if self.cleanups.len() == keep { return self.leave_scopes(self.environments.len() - depth); }
+        let cleanups = self.cleanups.clone();
+        let environments = self.environments.clone();
+        while self.cleanups.len() > keep {
+            let cleanup = self.cleanups.pop()?;
+            self.leave_scopes(self.environments.len() - cleanup.depth)?;
+            self.environments.truncate(cleanup.depth);
+            self.end_handler(cleanup.slot);
+            // An inlined finalizer has its own lexical branch context. Loops
+            // inside the protected body cannot capture its break/continue.
+            let branches = self.branches.split_off(cleanup.branches);
+            let catches = self.catch_names.split_off(cleanup.catches);
+            match cleanup.kind {
+                CleanupKind::Handler => {},
+                CleanupKind::Finally(block) => self.block(block)?,
+                CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
+                CleanupKind::AsyncIterator(iterator) => self.async_close(iterator, false)?,
+                CleanupKind::PatternIterator(iterator, done) => {
+                    self.reg_op(Op::Load, done);
+                    let exhausted = self.jump(Op::JumpTrue);
+                    self.reg_op(Op::IteratorClose, iterator);
+                    self.patch(exhausted, self.body.code.len());
+                },
+            }
+            self.branches.extend(branches);
+            self.catch_names.extend(catches);
+        }
+        self.leave_scopes(self.environments.len() - depth)?;
+        self.environments = environments;
+        self.cleanups = cleanups;
+        Some(())
+    }
+    fn abrupt_return(&mut self) -> Option<()> {
+        if self.cleanups.is_empty() { self.op(Op::Return); return Some(()); }
+        let mark = self.next;
+        let value = self.temp()?;
+        self.reg_op(Op::Store, value);
+        self.unwind(0, 0)?;
+        self.reg_op(Op::Load, value);
+        self.op(Op::Return);
+        self.next = mark;
+        Some(())
+    }
+    fn try_statement(&mut self, statement: &'a TryStatement<'a>) -> Option<()> {
+        let mark = self.next;
+        let finalizer = if let Some(block) = &statement.finalizer {
+            Some(self.handler(CleanupKind::Finally(block))?)
+        } else { None };
+        let catch = if statement.handler.is_some() { Some(self.handler(CleanupKind::Handler)?) } else { None };
+        self.block(&statement.block)?;
+        if let Some((slot, target)) = catch {
+            self.end_handler(slot);
+            self.cleanups.pop()?;
+            let done = self.jump(Op::Jump);
+            self.patch(target, self.body.code.len());
+            self.end_handler(slot);
+            let catch = statement.handler.as_ref()?;
+            let entered = if let Some(param) = &catch.param {
+                let entered = self.enter_pattern_scope(&param.pattern)?;
+                self.target(Target::Binding(&param.pattern, 2))?;
+                entered
+            } else { false };
+            let name = catch.param.as_ref().and_then(|p| if let BindingPattern::BindingIdentifier(id) = &p.pattern { Some(id.name.as_str()) } else { None });
+            if let Some(name) = name { self.catch_names.push(name); }
+            self.block(&catch.body)?;
+            if name.is_some() { self.catch_names.pop()?; }
+            self.leave_block(entered)?;
+            self.patch(done, self.body.code.len());
+        }
+        if let Some((slot, target)) = finalizer {
+            self.end_handler(slot);
+            self.cleanups.pop()?;
+            self.block(statement.finalizer.as_ref()?)?;
+            let done = self.jump(Op::Jump);
+            self.patch(target, self.body.code.len());
+            self.end_handler(slot);
+            let exception = self.temp()?;
+            self.reg_op(Op::Store, exception);
+            self.block(statement.finalizer.as_ref()?)?;
+            self.reg_op(Op::Load, exception);
+            self.clear(exception);
+            self.op(Op::Throw);
+            self.patch(done, self.body.code.len());
+        }
+        self.next = mark;
+        Some(())
+    }
+    fn async_close(&mut self, iterator: u16, throwing: bool) -> Option<()> {
+        let mark = self.next;
+        let handler = if throwing { Some(self.handler(CleanupKind::Handler)?) } else { None };
+        self.reg_op(Op::Load, iterator); self.op(Op::AsyncIteratorReturn);
+        let result = self.temp()?;
+        self.reg_op(Op::Store, result); self.op(Op::AsyncIteratorHasResult);
+        let absent = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, result); self.suspend(3)?; self.op(Op::AsyncIteratorResult);
+        self.patch(absent, self.body.code.len()); self.clear(result);
+        if let Some((slot, on_throw)) = handler {
+            self.end_handler(slot); self.cleanups.pop()?;
+            let done = self.jump(Op::Jump);
+            self.patch(on_throw, self.body.code.len()); self.end_handler(slot);
+            self.patch(done, self.body.code.len());
+        }
+        self.clear(iterator);
+        self.next = mark;
+        Some(())
+    }
+    fn for_of(&mut self, statement: &'a ForOfStatement<'a>, labels: &[&'a str]) -> Option<()> {
+        let asynchronous = statement.r#await;
+        if asynchronous && self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
+        let mark = self.next;
+        let declaration = if let ForStatementLeft::VariableDeclaration(v) = &statement.left { Some(v.as_ref()) } else { None };
+        // The TDZ environment covers RHS evaluation, but iterator methods run
+        // in the outer environment. Each item receives a fresh lexical Scope.
+        let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+        self.expr(&statement.right)?;
+        self.leave_block(entered)?;
+        self.op(if asynchronous { Op::AsyncIterator } else { Op::Iterator });
+        let iterator = self.temp()?;
+        let next = self.temp()?;
+        self.reg_op(Op::Store, iterator);
+        self.op(Op::IteratorNext);
+        self.reg_op(Op::Store, next);
+        let start = self.body.code.len();
+        self.reg_op(if asynchronous { Op::AsyncIteratorStep } else { Op::IteratorStep }, iterator); self.word(next);
+        if asynchronous { self.suspend(3)?; self.op(Op::AsyncIteratorResult); }
+        let value = self.temp()?;
+        self.reg_op(Op::Store, value);
+        self.op(if asynchronous { Op::IteratorResultDone } else { Op::IteratorDone });
+        let exhausted = self.jump(Op::JumpTrue);
+        if asynchronous { self.reg_op(Op::Load, value); self.op(Op::IteratorValue); self.reg_op(Op::Store, value); }
+        let (slot, on_throw) = self.handler(if asynchronous { CleanupKind::AsyncIterator(iterator) } else { CleanupKind::Iterator(iterator) })?;
+        let cleanup_depth = self.cleanups.len();
+        let depth = self.environments.len();
+        let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+        self.reg_op(Op::Load, value);
+        self.clear(value);
+        if let Some(v) = declaration {
+            let d = v.declarations.first()?;
+            self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+        } else {
+            self.target(Target::Assignment(statement.left.as_assignment_target()?))?;
+        }
+        self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: cleanup_depth });
+        self.statement(&statement.body)?;
+        self.leave_block(entered)?;
+        let continue_to = self.body.code.len();
+        self.end_handler(slot);
+        self.cleanups.pop()?;
+        self.jump_to(start);
+        let branch = self.branches.pop()?;
+        for at in branch.continues { self.patch(at, continue_to); }
+        // A local break also closes; a local continue does not.
+        let break_to = self.body.code.len();
+        for at in branch.breaks { self.patch(at, break_to); }
+        self.end_handler(slot);
+        if asynchronous { self.async_close(iterator, false)?; } else { self.reg_op(Op::IteratorClose, iterator); }
+        let done = self.jump(Op::Jump);
+        self.patch(on_throw, self.body.code.len());
+        self.end_handler(slot);
+        self.reg_op(Op::Store, value);
+        if asynchronous { self.async_close(iterator, true)?; } else { self.reg_op(Op::IteratorCloseThrow, iterator); }
+        self.reg_op(Op::Load, value); self.clear(value);
+        self.op(Op::Throw);
+        self.patch(exhausted, self.body.code.len());
+        self.patch(done, self.body.code.len());
+        self.clear(iterator); self.clear(next); self.clear(value);
+        self.next = mark;
+        Some(())
+    }
+    fn for_in(&mut self, statement: &'a ForInStatement<'a>, labels: &[&'a str]) -> Option<()> {
+        let mark = self.next;
+        let declaration = if let ForStatementLeft::VariableDeclaration(v) = &statement.left { Some(v.as_ref()) } else { None };
+        // Annex B's sloppy `var x = initializer in object` evaluates the
+        // initializer before the RHS, once, even for an empty enumeration.
+        if let Some(v) = declaration.filter(|v| v.kind == VariableDeclarationKind::Var) { self.variables(v)?; }
+        let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+        self.expr(&statement.right)?;
+        self.leave_block(entered)?;
+        self.op(Op::ForInIterator);
+        let iterator = self.temp()?;
+        self.reg_op(Op::Store, iterator);
+        let start = self.body.code.len();
+        self.reg_op(Op::ForInNext, iterator);
+        let done = self.jump(Op::JumpDefined);
+        let exhausted = self.jump(Op::Jump);
+        self.patch(done, self.body.code.len());
+        let value = self.temp()?;
+        self.reg_op(Op::Store, value);
+        let depth = self.environments.len();
+        let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+        self.reg_op(Op::Load, value); self.clear(value);
+        if let Some(v) = declaration {
+            self.target(Target::Binding(&v.declarations.first()?.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+        } else { self.target(Target::Assignment(statement.left.as_assignment_target()?))?; }
+        self.branches.push(Branch { breaks: vec![exhausted], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: self.cleanups.len() });
+        self.statement(&statement.body)?;
+        self.leave_block(entered)?;
+        let continue_to = self.body.code.len();
+        self.jump_to(start);
+        self.end_branch(continue_to);
+        self.clear(iterator); self.clear(value);
+        self.next = mark;
+        Some(())
+    }
+    fn identifier_reference(&mut self, id: &'a IdentifierReference<'a>) -> Option<Reference<'a>> {
+        if id.name == "eval" { return self.unsupported("eval"); }
+        if let Some(register) = self.local(id) {
+            if !self.body.own_scope { return Some(Reference::Local(register)); }
+        }
+        let scope = self.temp()?;
+        self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+        Some(Reference::Binding(id.name.as_str(), scope))
+    }
+    fn prepare_target(&mut self, mut target: Target<'a>) -> Option<Prepared<'a>> {
+        let mut default = None;
+        loop {
+            match target {
+                Target::Binding(BindingPattern::AssignmentPattern(p), flags) => { default = Some(&p.right); target = Target::Binding(&p.left, flags); }
+                Target::MaybeDefault(AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(p)) => { default = Some(&p.init); target = Target::Assignment(&p.binding); }
+                Target::MaybeDefault(p) => target = Target::Assignment(p.as_assignment_target()?),
+                Target::Identifier(_, init) => { default = init; break; }
+                _ => break,
+            }
+        }
+        let reference = match target {
+            Target::Assignment(t) => if let Some(t) = t.as_simple_assignment_target() { Some(self.reference(t, false)?) } else { None },
+            Target::Identifier(id, _) => Some(self.identifier_reference(id)?),
+            _ => None,
+        };
+        Some(Prepared { target, default, reference })
+    }
+    fn apply_target(&mut self, prepared: Prepared<'a>) -> Option<()> {
+        let Prepared { target, default, reference } = prepared;
+        if let Some(default) = default {
+            let defined = self.jump(Op::JumpDefined);
+            let name = match target {
+                Target::Binding(BindingPattern::BindingIdentifier(id), _) => Some(id.name.as_str()),
+                Target::Assignment(AssignmentTarget::AssignmentTargetIdentifier(id)) => Some(id.name.as_str()),
+                Target::Identifier(id, _) => Some(id.name.as_str()),
+                _ => None,
+            };
+            if let Some(name) = name { self.named_expr(default, name)?; }
+            else { self.expr(default)?; }
+            self.patch(defined, self.body.code.len());
+        }
+        if let Some(reference) = reference { self.write_reference(&reference); return Some(()); }
+        match target {
+            Target::Binding(BindingPattern::BindingIdentifier(id), flags) => {
+                if flags != 4 { self.name(Op::InitLexical, id.name.as_str()); self.body.code.push(flags); }
+                else { self.write_var(id)?; }
+            }
+            Target::Binding(BindingPattern::ArrayPattern(p), flags) => self.array_pattern(p.elements.iter().map(|p| p.as_ref().map(|p| Target::Binding(p, flags))).collect(), p.rest.as_ref().map(|r| Target::Binding(&r.argument, flags)))?,
+            Target::Assignment(AssignmentTarget::ArrayAssignmentTarget(p)) => self.array_pattern(p.elements.iter().map(|p| p.as_ref().map(Target::MaybeDefault)).collect(), p.rest.as_ref().map(|r| Target::Assignment(&r.target)))?,
+            Target::Binding(BindingPattern::ObjectPattern(p), flags) => {
+                let properties = p.properties.iter().map(|p| {
+                    let key = if !p.computed { if let PropertyKey::StaticIdentifier(id) = &p.key { PatternKey::Name(id.name.as_str()) } else { PatternKey::Expression(&p.key) } } else { PatternKey::Expression(&p.key) };
+                    (key, Target::Binding(&p.value, flags))
+                }).collect();
+                self.object_pattern(properties, p.rest.as_ref().map(|r| Target::Binding(&r.argument, flags)))?;
+            }
+            Target::Assignment(AssignmentTarget::ObjectAssignmentTarget(p)) => {
+                let properties = p.properties.iter().map(|p| match p {
+                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => (PatternKey::Name(p.binding.name.as_str()), Target::Identifier(&p.binding, p.init.as_ref())),
+                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                        let key = if !p.computed { if let PropertyKey::StaticIdentifier(id) = &p.name { PatternKey::Name(id.name.as_str()) } else { PatternKey::Expression(&p.name) } } else { PatternKey::Expression(&p.name) };
+                        (key, Target::MaybeDefault(&p.binding))
+                    }
+                }).collect();
+                self.object_pattern(properties, p.rest.as_ref().map(|r| Target::Assignment(&r.target)))?;
+            }
+            _ => return self.unsupported("destructuring target"),
+        }
+        Some(())
+    }
+    fn target(&mut self, target: Target<'a>) -> Option<()> {
+        let mark = self.next;
+        let value = self.temp()?; self.reg_op(Op::Store, value);
+        let prepared = self.prepare_target(target)?;
+        self.reg_op(Op::Load, value); self.clear(value);
+        self.apply_target(prepared)?;
+        self.next = mark;
+        Some(())
+    }
+    fn array_pattern(&mut self, elements: Vec<Option<Target<'a>>>, rest: Option<Target<'a>>) -> Option<()> {
+        let mark = self.next;
+        self.op(Op::Iterator);
+        let iterator = self.temp()?; self.reg_op(Op::Store, iterator);
+        self.op(Op::IteratorNext);
+        let next = self.temp()?; self.reg_op(Op::Store, next);
+        let done = self.temp()?; self.op(Op::False); self.reg_op(Op::Store, done);
+        let (slot, on_throw) = self.handler(CleanupKind::PatternIterator(iterator, done))?;
+        for target in elements {
+            let item_mark = self.next;
+            let prepared = if let Some(target) = target { Some(self.prepare_target(target)?) } else { None };
+            self.reg_op(if prepared.is_some() { Op::PatternStep } else { Op::PatternSkip }, iterator); self.word(next); self.word(done);
+            if let Some(prepared) = prepared { self.apply_target(prepared)?; }
+            self.next = item_mark;
+        }
+        if let Some(rest) = rest {
+            let prepared = self.prepare_target(rest)?;
+            self.op(Op::Array); self.body.code.extend(0u32.to_le_bytes());
+            let array = self.temp()?; self.reg_op(Op::Store, array);
+            let start = self.body.code.len();
+            self.reg_op(Op::PatternStep, iterator); self.word(next); self.word(done);
+            let item = self.temp()?; self.reg_op(Op::Store, item);
+            self.reg_op(Op::Load, done); let exhausted = self.jump(Op::JumpTrue);
+            self.reg_op(Op::Load, item); self.clear(item); self.reg_op(Op::Append, array);
+            self.jump_to(start);
+            self.patch(exhausted, self.body.code.len());
+            self.reg_op(Op::Load, array); self.clear(array); self.clear(item);
+            self.apply_target(prepared)?;
+        }
+        self.end_handler(slot); self.cleanups.pop()?;
+        self.reg_op(Op::Load, done); let exhausted = self.jump(Op::JumpTrue);
+        self.reg_op(Op::IteratorClose, iterator);
+        self.patch(exhausted, self.body.code.len());
+        let finished = self.jump(Op::Jump);
+        self.patch(on_throw, self.body.code.len()); self.end_handler(slot);
+        let exception = self.temp()?; self.reg_op(Op::Store, exception);
+        self.reg_op(Op::Load, done); let skip_close = self.jump(Op::JumpTrue);
+        self.reg_op(Op::IteratorCloseThrow, iterator);
+        self.patch(skip_close, self.body.code.len());
+        self.reg_op(Op::Load, exception); self.clear(exception); self.op(Op::Throw);
+        self.patch(finished, self.body.code.len());
+        self.clear(iterator); self.clear(next); self.clear(done);
+        self.next = mark;
+        Some(())
+    }
+    fn object_pattern(&mut self, properties: Vec<(PatternKey<'a>, Target<'a>)>, rest: Option<Target<'a>>) -> Option<()> {
+        let mark = self.next;
+        self.op(Op::RequireObject);
+        let object = self.temp()?; self.reg_op(Op::Store, object);
+        let excluded = if rest.is_some() {
+            self.op(Op::Exclusions); self.body.code.extend((properties.len() as u32).to_le_bytes());
+            let excluded = self.temp()?; self.reg_op(Op::Store, excluded); Some(excluded)
+        } else { None };
+        for (index, (key, target)) in properties.into_iter().enumerate() {
+            let item_mark = self.next;
+            if excluded.is_none() {
+                if let PatternKey::Name(name) = key {
+                    let prepared = self.prepare_target(target)?;
+                    self.reg_op(Op::Load, object); self.name(Op::Get, name);
+                    self.apply_target(prepared)?;
+                    self.next = item_mark;
+                    continue;
+                }
+            }
+            match key {
+                PatternKey::Name(name) => self.string(name.encode_utf16().collect()),
+                PatternKey::Expression(key) => self.expr(key.as_expression()?)?,
+            }
+            self.op(Op::PropertyKey);
+            let key = self.temp()?; self.reg_op(Op::Store, key);
+            let prepared = self.prepare_target(target)?;
+            self.reg_op(Op::Load, key); self.clear(key);
+            if let Some(excluded) = excluded { self.reg_op(Op::Exclude, excluded); self.body.code.extend((index as u32).to_le_bytes()); }
+            self.reg_op(Op::GetKey, object);
+            self.apply_target(prepared)?;
+            self.next = item_mark;
+        }
+        if let Some(rest) = rest {
+            let prepared = self.prepare_target(rest)?;
+            self.reg_op(Op::ObjectRest, object); self.word(excluded?);
+            self.clear(excluded?);
+            self.apply_target(prepared)?;
+        }
+        self.clear(object);
+        self.next = mark;
+        Some(())
+    }
+    fn write_var(&mut self, id: &'a BindingIdentifier<'a>) -> Option<()> {
+        if self.catch_names.contains(&id.name.as_str()) {
+            let mark = self.next;
+            let value = self.temp()?; self.reg_op(Op::Store, value);
+            let scope = self.temp()?; self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+            self.reg_op(Op::Load, value); self.clear(value);
+            self.name(Op::Write, id.name.as_str()); self.word(scope); self.clear(scope);
+            self.next = mark;
+        } else if self.body.own_scope { self.name(Op::WriteVar, id.name.as_str()); }
+        else { self.reg_op(Op::Store, *self.bindings.get(&id.symbol_id.get()?)?); }
+        Some(())
+    }
+    fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
+        if islands::variable_island(v) {
+            if v.kind == VariableDeclarationKind::Var && v.declarations.iter().any(|d| pattern_names(&d.id).iter().any(|id| self.catch_names.contains(&id.name.as_str()))) { return self.unsupported("class catch var context"); }
+            if !islands::safe_variable(v) { return self.unsupported("native island context"); }
+            return self.island(v.span.start);
+        }
+
+        for d in &v.declarations {
+            let BindingPattern::BindingIdentifier(id) = &d.id else {
+                self.expr(d.init.as_ref()?)?;
+                self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+                continue;
+            };
+            if let Some(init) = &d.init {
+                self.named_expr(init, id.name.as_str())?;
+                if v.kind != VariableDeclarationKind::Var {
+                    self.name(Op::InitLexical, id.name.as_str());
+                    self.body.code.push(if v.kind == VariableDeclarationKind::Const { 1 } else { 2 });
+                } else { self.write_var(id)?; }
+            } else if v.kind != VariableDeclarationKind::Var {
+                self.op(Op::Undefined);
+                self.name(Op::InitLexical, id.name.as_str());
+                self.body.code.push(if v.kind == VariableDeclarationKind::Const { 1 } else { 2 });
+            }
+        }
+        Some(())
+    }
+    fn reference(
+        &mut self,
+        target: &'a SimpleAssignmentTarget<'a>,
+        read: bool,
+    ) -> Option<Reference<'a>> {
+        Some(match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                if let Some(register) = self.local(id) {
+                    if self.body.own_scope {
+                        let scope = self.temp()?;
+                        self.name(Op::Resolve, id.name.as_str());
+                        self.reg_op(Op::Store, scope);
+                        Reference::Binding(id.name.as_str(), scope)
+                    } else {
+                        Reference::Local(register)
+                    }
+                } else {
+                    let name = id.name.as_str();
+                    if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
+                        || name == "eval"
+                        || Some(name) == self.private_name
+                    {
+                        return self.unsupported("special binding");
+                    }
+                    let scope = self.temp()?;
+                    self.name(Op::Resolve, name);
+                    self.reg_op(Op::Store, scope);
+                    Reference::Binding(name, scope)
+                }
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                self.op(Op::SuperBase);
+                let base = self.temp()?;
+                self.reg_op(Op::Store, base);
+                Reference::SuperNamed(m.property.name.as_str(), base)
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                let key = self.temp()?;
+                let base = self.temp()?;
+                if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
+                self.expr(&m.expression)?;
+                // GetSuperBase precedes ToPropertyKey and RHS evaluation.
+                self.reg_op(Op::Store, key);
+                self.op(Op::SuperBase);
+                self.reg_op(Op::Store, base);
+                if read {
+                    self.reg_op(Op::Load, key);
+                    self.op(Op::PropertyKey);
+                    self.reg_op(Op::Store, key);
+                }
+                Reference::SuperKey(base, key)
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(m) if !m.optional => {
+                let receiver = self.temp()?;
+                self.expr(&m.object)?;
+                self.reg_op(Op::Store, receiver);
+                Reference::Named(m.property.name.as_str(), receiver)
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(m) if !m.optional => {
+                let receiver = self.temp()?;
+                let key = self.temp()?;
+                self.expr(&m.object)?;
+                self.reg_op(Op::Store, receiver);
+                self.expr(&m.expression)?;
+                if read {
+                    self.reg_op(Op::ReferenceKey, receiver);
+                }
+                self.reg_op(Op::Store, key);
+                Reference::Key(receiver, key)
+            }
+            SimpleAssignmentTarget::PrivateFieldExpression(m) if !m.optional => {
+                let receiver = self.temp()?;
+                self.expr(&m.object)?;
+                self.reg_op(Op::Store, receiver);
+                Reference::Private(m.field.name.as_str(), receiver)
+            }
+            _ => return self.unsupported("assignment target"),
+        })
+    }
+    fn read_reference(&mut self, reference: &Reference<'a>) {
+        match *reference {
+            Reference::Local(register) => self.reg_op(Op::Load, register),
+            Reference::Binding(name, scope) => {
+                self.name(Op::ReadReference, name);
+                self.word(scope);
+            }
+            Reference::Named(name, receiver) => {
+                self.reg_op(Op::Load, receiver);
+                self.name(Op::Get, name);
+            }
+            Reference::SuperNamed(name, base) => {
+                self.name(Op::SuperGetNamed, name); self.word(base);
+            }
+            Reference::SuperKey(base, key) => {
+                self.reg_op(Op::Load, key); self.reg_op(Op::SuperGetKey, base);
+            }
+            Reference::Private(name, receiver) => self.private_op(Op::PrivateGet, name, Some(receiver)),
+            Reference::Key(receiver, key) => {
+                self.reg_op(Op::Load, key);
+                self.reg_op(Op::GetKey, receiver);
+            }
+        }
+    }
+    fn write_reference(&mut self, reference: &Reference<'a>) {
+        match *reference {
+            Reference::Local(register) => self.reg_op(Op::Store, register),
+            Reference::Binding(name, scope) => {
+                self.name(Op::Write, name);
+                self.word(scope);
+            }
+            Reference::Named(name, receiver) => {
+                self.name(Op::PutNamed, name);
+                self.word(receiver);
+            }
+            Reference::SuperNamed(name, base) => {
+                self.name(Op::SuperPutNamed, name); self.word(base);
+            }
+            Reference::SuperKey(base, key) => {
+                self.reg_op(Op::SuperPutKey, base); self.word(key);
+            }
+            Reference::Private(name, receiver) => self.private_op(Op::PrivatePut, name, Some(receiver)),
+            Reference::Key(receiver, key) => {
+                self.reg_op(Op::PutKey, receiver);
+                self.word(key);
+            }
+        }
+    }
+    fn string(&mut self, units: Vec<u16>) {
+        self.op(Op::String);
+        self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
+        self.body.code.extend(0u32.to_le_bytes());
+        self.body.code.extend((units.len() as u32).to_le_bytes());
+        self.body.strings.push(units);
+    }
+    fn logical_jump(operator: &str) -> Op {
+        match operator { "&&" => Op::JumpFalse, "||" => Op::JumpTrue, "??" => Op::JumpNotNullish, _ => unreachable!() }
+    }
+    fn chain(&mut self, chain: &'a ChainExpression<'a>, receiver: Option<u16>) -> Option<()> {
+        if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
+        let mut shorts = Vec::new();
+        match &chain.expression {
+            ChainElement::StaticMemberExpression(m) => self.static_member(m, receiver, &mut shorts)?,
+            ChainElement::ComputedMemberExpression(m) => self.computed_member(m, receiver, &mut shorts)?,
+            ChainElement::CallExpression(c) => self.call(c, &mut shorts)?,
+            ChainElement::PrivateFieldExpression(m) => self.private_member(m, receiver, &mut shorts)?,
+            _ => return self.unsupported("optional chain context"),
+        }
+        if !shorts.is_empty() {
+            let done = self.jump(Op::Jump);
+            for at in shorts { self.patch(at, self.body.code.len()); }
+            self.op(Op::Undefined);
+            self.patch(done, self.body.code.len());
+        }
+        Some(())
+    }
+    // Raw member/call nodes belong to the current chain. A parenthesized
+    // expression or nested ChainExpression ends its short-circuit region.
+    fn chain_value(&mut self, expression: &'a Expression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        let mark = self.next;
+        match expression {
+            Expression::StaticMemberExpression(m) => self.static_member(m, receiver, shorts)?,
+            Expression::ComputedMemberExpression(m) => self.computed_member(m, receiver, shorts)?,
+            Expression::PrivateFieldExpression(m) => self.private_member(m, receiver, shorts)?,
+            Expression::CallExpression(c) => {
+                if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
+                self.call(c, shorts)?;
+            }
+            Expression::ChainExpression(c) => self.chain(c, receiver)?,
+            Expression::ParenthesizedExpression(p) => {
+                // Parentheses end the chain but preserve a member Reference.
+                self.chain_value(&p.expression, receiver, &mut Vec::new())?;
+            }
+            _ => {
+                if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
+                self.expr(expression)?;
+            }
+        }
+        self.next = mark;
+        Some(())
+    }
+    fn private_member(&mut self, m: &'a PrivateFieldExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        let receiver = receiver.or_else(|| self.temp())?;
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        self.reg_op(Op::Store, receiver);
+        self.private_op(Op::PrivateGet, m.field.name.as_str(), Some(receiver));
+        Some(())
+    }
+    fn static_member(&mut self, m: &'a StaticMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
+            let base = self.temp()?;
+            self.op(Op::SuperBase); self.reg_op(Op::Store, base);
+            self.name(Op::SuperGetNamed, m.property.name.as_str()); self.word(base);
+        } else {
+            self.chain_value(&m.object, None, shorts)?;
+            if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+            if let Some(receiver) = receiver { self.reg_op(Op::Store, receiver); }
+            self.name(Op::Get, m.property.name.as_str());
+        }
+        Some(())
+    }
+    fn computed_member(&mut self, m: &'a ComputedMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
+            let key = self.temp()?;
+            let base = self.temp()?;
+            if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
+            self.expr(&m.expression)?; self.reg_op(Op::Store, key);
+            self.op(Op::SuperBase); self.reg_op(Op::Store, base);
+            self.reg_op(Op::Load, key); self.op(Op::PropertyKey);
+            self.reg_op(Op::SuperGetKey, base);
+            return Some(());
+        }
+        let receiver = receiver.or_else(|| self.temp())?;
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        self.reg_op(Op::Store, receiver);
+        self.expr(&m.expression)?;
+        self.reg_op(Op::GetKey, receiver);
+        Some(())
+    }
+    fn delete_static(&mut self, m: &'a StaticMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        let receiver = self.temp()?;
+        self.reg_op(Op::Store, receiver);
+        self.name(Op::DeleteNamed, m.property.name.as_str());
+        self.word(receiver);
+        self.body.code.extend((m.property.name.encode_utf16().count() as u32).to_le_bytes());
+        Some(())
+    }
+    fn delete_computed(&mut self, m: &'a ComputedMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        let receiver = self.temp()?;
+        self.reg_op(Op::Store, receiver);
+        self.expr(&m.expression)?;
+        self.reg_op(Op::DeleteKey, receiver);
+        Some(())
+    }
+    fn delete(&mut self, expression: &'a Expression<'a>) -> Option<()> {
+        match expression {
+            Expression::ParenthesizedExpression(p) => self.delete(&p.expression)?,
+            Expression::StaticMemberExpression(m) => self.delete_static(m, &mut Vec::new())?,
+            Expression::ComputedMemberExpression(m) => self.delete_computed(m, &mut Vec::new())?,
+            Expression::Identifier(id) => {
+                if self.local(id).is_some() { self.op(Op::False); }
+                else { self.name(Op::DeleteName, id.name.as_str()); }
+            }
+            Expression::ChainExpression(c) => {
+                let mut shorts = Vec::new();
+                match &c.expression {
+                    ChainElement::StaticMemberExpression(m) => self.delete_static(m, &mut shorts)?,
+                    ChainElement::ComputedMemberExpression(m) => self.delete_computed(m, &mut shorts)?,
+                    ChainElement::CallExpression(call) => { self.call(call, &mut shorts)?; self.op(Op::True); }
+                    _ => return self.unsupported("delete reference"),
+                }
+                let done = self.jump(Op::Jump);
+                for at in shorts { self.patch(at, self.body.code.len()); }
+                self.op(Op::True);
+                self.patch(done, self.body.code.len());
+            }
+            Expression::PrivateFieldExpression(_) | Expression::Super(_) => return self.unsupported("delete reference"),
+            _ => { self.expr(expression)?; self.op(Op::True); }
+        }
+        Some(())
+    }
+    fn spread_arguments(&mut self, arguments: &'a [Argument<'a>]) -> Option<u16> {
+        self.op(Op::Array); self.body.code.extend(0u32.to_le_bytes());
+        let array = self.temp()?;
+        self.reg_op(Op::Store, array);
+        for argument in arguments {
+            if let Argument::SpreadElement(spread) = argument {
+                self.expr(&spread.argument)?;
+                self.reg_op(Op::Spread, array);
+            } else {
+                self.expr(argument.as_expression()?)?;
+                self.reg_op(Op::Append, array);
+            }
+        }
+        Some(array)
+    }
+    fn call(&mut self, c: &'a CallExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(c.callee, Expression::Super(_)) { return self.super_call(c); }
+        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
+        let callee = self.temp()?;
+        let receiver = self.temp()?;
+        self.chain_value(&c.callee, Some(receiver), shorts)?;
+        if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        self.reg_op(Op::Store, callee);
+        if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            let arguments = self.spread_arguments(&c.arguments)?;
+            self.op(Op::CallSpread); self.word(callee); self.word(receiver); self.word(arguments); self.body.code.push(0);
+            self.clear(arguments);
+            return Some(());
+        }
+        let first = self.next;
+        for _ in 0..c.arguments.len().max(4) { self.temp()?; }
+        for (index, argument) in c.arguments.iter().enumerate() {
+            self.expr(argument.as_expression()?)?;
+            self.reg_op(Op::Store, first + index as u16);
+        }
+        let call = self.body.code.len();
+        self.op(Op::Call);
+        self.last_call = Some(call);
+        self.word(callee);
+        self.word(receiver);
+        self.word(first);
+        self.body.code.push(c.arguments.len() as u8);
+        Some(())
+    }
+    fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
+        if self.body.constructor != 2 && !self.body.arrow { return self.unsupported("super call context"); }
+        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
+        let callee = self.temp()?;
+        self.op(Op::SuperConstructor); self.reg_op(Op::Store, callee);
+        if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            let arguments = self.spread_arguments(&c.arguments)?;
+            self.op(Op::SuperCallSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
+            self.clear(arguments);
+        } else {
+            let first = self.next;
+            for _ in &c.arguments { self.temp()?; }
+            for (index, argument) in c.arguments.iter().enumerate() {
+                self.expr(argument.as_expression()?)?;
+                self.reg_op(Op::Store, first + index as u16);
+            }
+            self.op(Op::SuperCall); self.word(callee); self.word(0); self.word(first); self.body.code.push(c.arguments.len() as u8);
+        }
+        Some(())
+    }
+    fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
+        let mark = self.next;
+        if islands::expression_kind(expr).is_some_and(|kind| kind != 14) {
+            if !islands::safe(expr) { return self.unsupported("native island context"); }
+            return self.island(oxc_span::GetSpan::span(expr).start);
+        }
+        match expr {
+            Expression::StringLiteral(literal) => {
+                self.string(literal.value.encode_utf16().collect());
+            }
+            Expression::TaggedTemplateExpression(t) => {
+                if t.quasi.expressions.len() >= 255 { return self.unsupported("call arity"); }
+                let callee = self.temp()?;
+                let receiver = self.temp()?;
+                self.chain_value(&t.tag, Some(receiver), &mut Vec::new())?;
+                self.reg_op(Op::Store, callee);
+                let first = self.next;
+                for _ in 0..(t.quasi.expressions.len() + 1).max(4) { self.temp()?; }
+                self.island(t.span.start)?;
+                self.reg_op(Op::Store, first);
+                for (index, expression) in t.quasi.expressions.iter().enumerate() {
+                    self.expr(expression)?;
+                    self.reg_op(Op::Store, first + 1 + index as u16);
+                }
+                let call = self.body.code.len();
+                self.op(Op::Call); self.last_call = Some(call);
+                self.word(callee); self.word(receiver); self.word(first);
+                self.body.code.push((t.quasi.expressions.len() + 1) as u8);
+            }
+            Expression::TemplateLiteral(t) => {
+                self.string(t.quasis.first()?.value.cooked?.encode_utf16().collect());
+                if !t.expressions.is_empty() {
+                    let text = self.temp()?;
+                    for (expression, quasi) in t.expressions.iter().zip(t.quasis.iter().skip(1)) {
+                        self.reg_op(Op::Store, text);
+                        self.expr(expression)?;
+                        // Template substitutions use the string hint and reject
+                        // symbols before evaluating the next substitution.
+                        self.op(Op::ToString);
+                        self.reg_op(Op::Add, text);
+                        let units: Vec<_> = quasi.value.cooked?.encode_utf16().collect();
+                        if !units.is_empty() {
+                            self.reg_op(Op::Store, text);
+                            self.string(units);
+                            self.reg_op(Op::Add, text);
+                        }
+                    }
+                }
+            }
+            Expression::NumericLiteral(n) => {
+                self.op(Op::Number);
+                self.body.code.extend(n.value.to_le_bytes());
+            }
+            Expression::BooleanLiteral(b) => self.op(if b.value { Op::True } else { Op::False }),
+            Expression::NullLiteral(_) => self.op(Op::Null),
+            Expression::ThisExpression(_) => self.op(Op::This),
+            Expression::NewTarget(_) => self.op(Op::NewTarget),
+            Expression::FunctionExpression(f) if !f.generator && !f.r#async => self.closure(f.span),
+            Expression::ArrowFunctionExpression(f) if !f.r#async => self.closure(f.span),
+            Expression::Identifier(id) => {
+                let name = id.name.as_str();
+                if let Some(register) = self.local(id) {
+                    if self.body.own_scope {
+                        self.name(Op::Read, name);
+                    } else {
+                        self.reg_op(Op::Load, register);
+                    }
+                } else {
+                    if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
+                        || name == "eval"
+                        || Some(name) == self.private_name
+                    {
+                        return self.unsupported(if name == "arguments" {
+                            "arguments binding"
+                        } else {
+                            "special binding"
+                        });
+                    }
+                    self.name(Op::Read, name);
+                }
+            }
+            Expression::ParenthesizedExpression(p) => self.expr(&p.expression)?,
+            Expression::PrivateFieldExpression(m) => self.private_member(m, None, &mut Vec::new())?,
+            Expression::PrivateInExpression(p) => {
+                self.expr(&p.right)?;
+                self.private_op(Op::PrivateIn, p.left.name.as_str(), None);
+            }
+            Expression::BinaryExpression(b) => {
+                let Some(op) = binary_op(b.operator.as_str()) else {
+                    return self.unsupported("binary operator");
+                };
+                self.expr(&b.left)?;
+                let left = self.temp()?;
+                self.reg_op(Op::Store, left);
+                self.expr(&b.right)?;
+                self.reg_op(op, left);
+            }
+            Expression::SequenceExpression(s) => {
+                for e in &s.expressions {
+                    self.expr(e)?;
+                }
+            }
+            Expression::ConditionalExpression(c) => {
+                self.expr(&c.test)?;
+                let no = self.jump(Op::JumpFalse);
+                self.expr(&c.consequent)?;
+                let done = self.jump(Op::Jump);
+                self.patch(no, self.body.code.len());
+                self.expr(&c.alternate)?;
+                self.patch(done, self.body.code.len());
+            }
+            Expression::LogicalExpression(l) => {
+                self.expr(&l.left)?;
+                let done = self.jump(Self::logical_jump(l.operator.as_str()));
+                self.expr(&l.right)?;
+                self.patch(done, self.body.code.len());
+            }
+            Expression::UnaryExpression(u) if u.operator.as_str() == "delete" => self.delete(&u.argument)?,
+            Expression::UnaryExpression(u) => {
+                if u.operator.as_str() == "typeof" {
+                    if let Expression::Identifier(id) = &u.argument {
+                        if self.local(id).is_none() {
+                            if id.name == "eval"
+                                || (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
+                                || Some(id.name.as_str()) == self.private_name
+                            {
+                                return self.unsupported("special binding");
+                            }
+                            self.name(Op::TypeofName, id.name.as_str());
+                        } else {
+                            self.expr(&u.argument)?;
+                        }
+                    } else {
+                        self.expr(&u.argument)?;
+                    }
+                } else {
+                    self.expr(&u.argument)?;
+                }
+                self.op(match u.operator.as_str() {
+                    "-" => Op::Neg,
+                    "+" => Op::Plus,
+                    "!" => Op::Not,
+                    "~" => Op::BitNot,
+                    "typeof" => Op::Typeof,
+                    "void" => Op::Undefined,
+                    _ => return self.unsupported("unary operator"),
+                });
+            }
+            Expression::UpdateExpression(u) => {
+                let reference = self.reference(&u.argument, true)?;
+                self.read_reference(&reference);
+                self.op(Op::Numeric);
+                let old = self.temp()?;
+                if !u.prefix {
+                    self.reg_op(Op::Store, old);
+                }
+                self.op(if u.operator.as_str() == "++" {
+                    Op::Increment
+                } else {
+                    Op::Decrement
+                });
+                self.write_reference(&reference);
+                if !u.prefix {
+                    self.reg_op(Op::Load, old);
+                }
+            }
+            Expression::AssignmentExpression(a) => {
+                if a.left.as_simple_assignment_target().is_none() && a.operator.as_str() == "=" {
+                    self.expr(&a.right)?;
+                    let value = self.temp()?; self.reg_op(Op::Store, value);
+                    self.target(Target::Assignment(&a.left))?;
+                    self.reg_op(Op::Load, value); self.clear(value);
+                    self.next = mark;
+                    return Some(());
+                }
+                if a.operator.as_str() == "??=" {
+                    let reference = self.reference(a.left.as_simple_assignment_target()?, true)?;
+                    self.read_reference(&reference);
+                    let done = self.jump(Op::JumpNotNullish);
+                    self.expr(&a.right)?;
+                    if Self::anonymous(&a.right) {
+                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
+                    }
+                    self.write_reference(&reference);
+                    self.patch(done, self.body.code.len());
+                    self.next = mark;
+                    return Some(());
+                }
+                let compound = a.operator.as_str() != "=";
+                let op = if compound {
+                    let Some(op) = a.operator.as_str().strip_suffix('=').and_then(binary_op) else {
+                        return self.unsupported("assignment operator");
+                    };
+                    Some(op)
+                } else {
+                    None
+                };
+                let reference = self.reference(a.left.as_simple_assignment_target()?, compound)?;
+                if let Some(op) = op {
+                    self.read_reference(&reference);
+                    let left = self.temp()?;
+                    self.reg_op(Op::Store, left);
+                    self.expr(&a.right)?;
+                    self.reg_op(op, left);
+                } else {
+                    self.expr(&a.right)?;
+                    if Self::anonymous(&a.right) {
+                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
+                    }
+                }
+                self.write_reference(&reference);
+            }
+            Expression::ObjectExpression(o) => {
+                self.op(Op::Object);
+                self.body
+                    .code
+                    .extend((o.properties.len() as u32).to_le_bytes());
+                let object = self.temp()?;
+                self.reg_op(Op::Store, object);
+                for property in &o.properties {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        let ObjectPropertyKind::SpreadProperty(spread) = property else { unreachable!() };
+                        self.expr(&spread.argument)?;
+                        self.reg_op(Op::ObjectSpread, object);
+                        continue;
+                    };
+                    if property.method || property.kind != PropertyKind::Init {
+                        return self.unsupported("object method/accessor");
+                    }
+                    if !property.computed {
+                        if let PropertyKey::StaticIdentifier(key) = &property.key {
+                            if key.name == "__proto__" && !property.shorthand {
+                                self.expr(&property.value)?;
+                                self.reg_op(Op::Prototype, object);
+                            } else {
+                                self.named_expr(&property.value, key.name.as_str())?;
+                                self.name(Op::DefineNamed, key.name.as_str());
+                                self.word(object);
+                            }
+                            continue;
+                        }
+                    }
+                    // String/numeric literal keys also use ToPropertyKey, preserving
+                    // UTF-16 surrogate keys and the runtime's canonical key interner.
+                    self.expr(property.key.as_expression()?)?;
+                    self.op(Op::PropertyKey);
+                    let key = self.temp()?;
+                    self.reg_op(Op::Store, key);
+                    self.expr(&property.value)?;
+                    if Self::anonymous(&property.value) && (property.computed || !matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")) { self.reg_op(Op::FunctionKey, key); }
+                    if !property.computed
+                        && matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")
+                    {
+                        self.reg_op(Op::Prototype, object);
+                    } else {
+                        self.reg_op(Op::DefineKey, object);
+                        self.word(key);
+                    }
+                    // The key is no longer live; avoid one extra root per property.
+                    self.next = key;
+                }
+                self.reg_op(Op::Load, object); self.clear(object);
+            }
+            Expression::ArrayExpression(a) if a.elements.iter().any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_))) => {
+                self.op(Op::Array); self.body.code.extend(0u32.to_le_bytes());
+                let array = self.temp()?;
+                self.reg_op(Op::Store, array);
+                for element in &a.elements {
+                    match element {
+                        ArrayExpressionElement::Elision(_) => self.reg_op(Op::AppendHole, array),
+                        ArrayExpressionElement::SpreadElement(spread) => {
+                            self.expr(&spread.argument)?; self.reg_op(Op::Spread, array);
+                        }
+                        _ => { self.expr(element.as_expression()?)?; self.reg_op(Op::Append, array); }
+                    }
+                }
+                self.reg_op(Op::Load, array); self.clear(array);
+            }
+            Expression::ArrayExpression(a) => {
+                self.op(Op::Array);
+                self.body
+                    .code
+                    .extend((a.elements.len() as u32).to_le_bytes());
+                let array = self.temp()?;
+                self.reg_op(Op::Store, array);
+                for (index, element) in a.elements.iter().enumerate() {
+                    if matches!(element, ArrayExpressionElement::Elision(_)) {
+                        continue;
+                    }
+                    let Some(element) = element.as_expression() else {
+                        return self.unsupported("array spread");
+                    };
+                    self.expr(element)?;
+                    self.reg_op(Op::Element, array);
+                    self.body.code.extend((index as u32).to_le_bytes());
+                }
+                self.reg_op(Op::Load, array); self.clear(array);
+            }
+            Expression::ChainExpression(c) => self.chain(c, None)?,
+            Expression::ComputedMemberExpression(_) | Expression::StaticMemberExpression(_)
+            | Expression::CallExpression(_) => self.chain_value(expr, None, &mut Vec::new())?,
+            Expression::NewExpression(c) if c.arguments.len() <= 255 => {
+                let callee = self.temp()?;
+                self.expr(&c.callee)?;
+                self.reg_op(Op::Store, callee);
+                if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+                    let arguments = self.spread_arguments(&c.arguments)?;
+                    self.op(Op::ConstructSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
+                    self.clear(arguments);
+                    self.next = mark;
+                    return Some(());
+                }
+                let first = self.next;
+                for _ in &c.arguments { self.temp()?; }
+                for (index, argument) in c.arguments.iter().enumerate() {
+                    let Some(argument) = argument.as_expression() else {
+                        return self.unsupported("argument spread");
+                    };
+                    self.expr(argument)?;
+                    self.reg_op(Op::Store, first + index as u16);
+                }
+                // Same compact argument-vector operands as Call; no receiver
+                // is read. The runtime validates the constructor after args.
+                self.op(Op::Construct);
+                self.word(callee);
+                self.word(0);
+                self.word(first);
+                self.body.code.push(c.arguments.len() as u8);
+            }
+            Expression::YieldExpression(y) => {
+                if self.body.suspension & 1 == 0 { return self.unsupported("suspension"); }
+                if y.delegate { self.delegate(y.argument.as_ref()?)?; self.next = mark; return Some(()); }
+                if let Some(value) = &y.argument { self.expr(value)?; } else { self.op(Op::Undefined); }
+                self.suspend(if self.body.suspension == 3 { 4 } else { 0 })?;
+            }
+            Expression::AwaitExpression(a) => {
+                if self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
+                self.expr(&a.argument)?;
+                self.suspend(3)?;
+            }
+            _ => return self.unsupported(expression_reason(expr)),
+        }
+        self.next = mark;
+        Some(())
+    }
+    fn delegate(&mut self, expression: &'a Expression<'a>) -> Option<()> {
+        let asynchronous = self.body.suspension == 3;
+        self.expr(expression)?;
+        self.op(if asynchronous { Op::AsyncIterator } else { Op::Iterator });
+        let iterator = self.temp()?;
+        let next = self.temp()?;
+        let mode = self.temp()?;
+        let value = self.temp()?;
+        let step = self.temp()?;
+        self.reg_op(Op::Store, iterator);
+        self.op(Op::IteratorNext); self.reg_op(Op::Store, next);
+        self.op(Op::Undefined); self.reg_op(Op::Store, value);
+        self.op(Op::False); self.reg_op(Op::Store, mode);
+        let start = self.body.code.len();
+        self.reg_op(Op::Load, mode);
+        let normal = self.jump(Op::JumpFalse);
+        self.op(Op::Number); self.body.code.extend(2f64.to_le_bytes());
+        self.reg_op(Op::Equal, mode);
+        let returning = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, iterator); self.op(Op::IteratorThrow); self.reg_op(Op::Store, step);
+        let has_throw = self.jump(Op::JumpNotNullish);
+        if asynchronous {
+            self.reg_op(Op::Load, iterator); self.op(Op::AsyncIteratorReturn); self.reg_op(Op::Store, step);
+            self.op(Op::AsyncIteratorHasResult);
+            let no_close = self.jump(Op::JumpFalse);
+            self.reg_op(Op::Load, step); self.suspend(3)?; self.op(Op::AsyncIteratorResult);
+            self.patch(no_close, self.body.code.len());
+        } else { self.reg_op(Op::IteratorClose, iterator); }
+        self.op(Op::MissingThrow);
+        self.patch(returning, self.body.code.len());
+        self.reg_op(Op::Load, iterator); self.op(Op::IteratorReturn); self.reg_op(Op::Store, step);
+        let has_return = self.jump(Op::JumpNotNullish);
+        self.reg_op(Op::Load, value);
+        if asynchronous { self.suspend(3)?; }
+        self.abrupt_return()?;
+        self.patch(normal, self.body.code.len());
+        self.reg_op(Op::Load, next); self.reg_op(Op::Store, step);
+        let call = self.body.code.len();
+        self.patch(has_throw, call); self.patch(has_return, call);
+        self.reg_op(Op::Load, value);
+        self.reg_op(if asynchronous { Op::AsyncIteratorCall } else { Op::IteratorCall }, iterator); self.word(step);
+        if asynchronous { self.suspend(3)?; self.op(Op::AsyncIteratorResult); }
+        self.reg_op(Op::Store, step);
+        self.op(Op::IteratorResultDone);
+        let more = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, step); self.op(Op::IteratorValue); self.reg_op(Op::Store, value);
+        self.op(Op::Number); self.body.code.extend(1f64.to_le_bytes()); self.reg_op(Op::Equal, mode);
+        let done = self.jump(Op::JumpFalse);
+        self.reg_op(Op::Load, value); self.abrupt_return()?;
+        self.patch(more, self.body.code.len());
+        self.reg_op(Op::Load, step);
+        if asynchronous { self.op(Op::IteratorValue); }
+        self.clear(step);
+        self.op(Op::Suspend); self.body.code.push(if asynchronous { 0 } else { 2 });
+        // Delegation receives the completion itself rather than injecting it.
+        self.reg_op(Op::Store, value); self.op(Op::ResumeKind); self.reg_op(Op::Store, mode);
+        self.jump_to(start);
+        self.patch(done, self.body.code.len());
+        self.reg_op(Op::Load, value);
+        self.clear(iterator); self.clear(next); self.clear(mode); self.clear(value); self.clear(step);
+        Some(())
+    }
+    fn suspend(&mut self, mode: u8) -> Option<()> {
+        self.op(Op::Suspend);
+        self.body.code.push(mode);
+        let returned = self.jump(Op::Resume);
+        let normal = self.jump(Op::Jump);
+        self.patch(returned, self.body.code.len());
+        // A return resumption follows the lexical cleanup stack at this site.
+        // Its copied finalizers can suspend again without losing the completion.
+        self.abrupt_return()?;
+        self.patch(normal, self.body.code.len());
+        Some(())
+    }
+    fn tail_return(&mut self) -> Option<()> {
+        // Constructors validate completion; suspended calls cannot tail-transfer.
+        if self.body.constructor != 0 { return self.abrupt_return(); }
+        if self.body.suspension == 0 {
+            if let Some(call) = self.last_call { self.body.code[call] = Op::TailCall as u8; }
+        }
+        self.op(Op::Return);
+        Some(())
+    }
+    fn returned(&mut self, expression: &'a Expression<'a>) -> Option<()> {
+        if self.body.suspension != 0 || !self.cleanups.is_empty() {
+            self.expr(expression)?;
+            if self.body.suspension == 3 { self.suspend(3)?; }
+            return self.abrupt_return();
+        }
+        match expression {
+            Expression::ParenthesizedExpression(p) => self.returned(&p.expression)?,
+            Expression::ConditionalExpression(c) => {
+                self.expr(&c.test)?;
+                let no = self.jump(Op::JumpFalse);
+                self.returned(&c.consequent)?;
+                self.patch(no, self.body.code.len());
+                self.returned(&c.alternate)?;
+            }
+            Expression::SequenceExpression(s) => {
+                let (last, before) = s.expressions.split_last()?;
+                for expression in before {
+                    self.expr(expression)?;
+                }
+                self.returned(last)?;
+            }
+            Expression::LogicalExpression(l) => {
+                self.expr(&l.left)?;
+                let short = self.jump(Self::logical_jump(l.operator.as_str()));
+                self.returned(&l.right)?;
+                self.patch(short, self.body.code.len());
+                self.op(Op::Return);
+            }
+            Expression::CallExpression(_) if islands::expression_kind(expression).is_some() => {
+                // A native expression helper cannot tail-transfer its caller.
+                // Strict proper tail calls keep the complete native function.
+                if self.strict { return self.unsupported("native island tail call"); }
+                self.expr(expression)?;
+                self.op(Op::Return);
+            }
+            Expression::ChainExpression(chain) if matches!(chain.expression, ChainElement::CallExpression(_)) => {
+                let ChainElement::CallExpression(call) = &chain.expression else { unreachable!() };
+                let mark = self.next;
+                let mut shorts = Vec::new();
+                self.call(call, &mut shorts)?;
+                self.tail_return()?;
+                for at in shorts { self.patch(at, self.body.code.len()); }
+                self.op(Op::Undefined);
+                self.op(Op::Return);
+                self.next = mark;
+            }
+            Expression::CallExpression(_) | Expression::TaggedTemplateExpression(_) => {
+                self.expr(expression)?;
+                self.tail_return()?;
+            }
+            _ => {
+                self.expr(expression)?;
+                self.op(Op::Return);
+            }
+        }
+        Some(())
+    }
+    fn statement(&mut self, statement: &'a Statement<'a>) -> Option<()> {
+        self.statement_with_labels(statement, &[])
+    }
+    fn statement_with_labels(&mut self, statement: &'a Statement<'a>, labels: &[&'a str]) -> Option<()> {
+        if self.body.code.len() > 8 * 1024 * 1024 { return self.unsupported("bytecode size limit"); }
+        if islands::statement_kind(statement).is_some() && islands::safe_statement(statement) {
+            return self.island(oxc_span::GetSpan::span(statement).start);
+        }
+        match statement {
+            Statement::LabeledStatement(s) => {
+                let mut labels = vec![s.label.name.as_str()];
+                let mut body = &s.body;
+                while let Statement::LabeledStatement(s) = body {
+                    labels.push(s.label.name.as_str());
+                    body = &s.body;
+                }
+                if matches!(body, Statement::WhileStatement(_) | Statement::DoWhileStatement(_) | Statement::ForStatement(_) | Statement::ForOfStatement(_) | Statement::ForInStatement(_)) {
+                    self.statement_with_labels(body, &labels)?;
+                } else {
+                    self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: false, unlabelled: false, labels, depth: self.environments.len(), cleanups: self.cleanups.len() });
+                    self.statement(body)?;
+                    self.end_branch(0);
+                }
+            }
+            Statement::EmptyStatement(_) => {}
+            Statement::ExpressionStatement(s) => self.expr(&s.expression)?,
+            Statement::ReturnStatement(s) => {
+                if let Some(expr) = &s.argument {
+                    self.returned(expr)?;
+                } else {
+                    self.op(Op::Undefined);
+                    self.abrupt_return()?;
+                }
+            }
+            Statement::ThrowStatement(s) => {
+                self.expr(&s.argument)?;
+                self.op(Op::Throw);
+            }
+            Statement::VariableDeclaration(v) => self.variables(v)?,
+            Statement::BlockStatement(b) => {
+                let entered = self.enter_block(b.body.iter())?;
+                for s in &b.body { self.statement(s)?; }
+                self.leave_block(entered)?;
+            }
+            Statement::IfStatement(s) => {
+                self.expr(&s.test)?;
+                let no = self.jump(Op::JumpFalse);
+                self.statement(&s.consequent)?;
+                let done = self.jump(Op::Jump);
+                self.patch(no, self.body.code.len());
+                if let Some(alternate) = &s.alternate {
+                    self.statement(alternate)?;
+                }
+                self.patch(done, self.body.code.len());
+            }
+            Statement::TryStatement(s) => self.try_statement(s)?,
+            Statement::ForOfStatement(s) => self.for_of(s, labels)?,
+            Statement::ForInStatement(s) => self.for_in(s, labels)?,
+            Statement::WhileStatement(s) => {
+                let start = self.body.code.len();
+                self.expr(&s.test)?;
+                let done = self.jump(Op::JumpFalse);
+                self.branches.push(Branch {
+                    breaks: vec![done],
+                    continues: vec![],
+                    loop_: true,
+                    unlabelled: true,
+                    labels: labels.to_vec(),
+                    depth: self.environments.len(), cleanups: self.cleanups.len(),
+                });
+                self.statement(&s.body)?;
+                self.jump_to(start);
+                self.end_branch(start);
+            }
+            Statement::DoWhileStatement(s) => {
+                let start = self.body.code.len();
+                self.branches.push(Branch {
+                    breaks: vec![],
+                    continues: vec![],
+                    loop_: true,
+                    unlabelled: true,
+                    labels: labels.to_vec(),
+                    depth: self.environments.len(), cleanups: self.cleanups.len(),
+                });
+                self.statement(&s.body)?;
+                let test = self.body.code.len();
+                self.expr(&s.test)?;
+                let branch = self.jump(Op::JumpTrue);
+                self.patch(branch, start);
+                self.end_branch(test);
+            }
+            Statement::ForStatement(s) => {
+                let declaration = s.init.as_ref().and_then(|init| if let ForStatementInit::VariableDeclaration(v) = init { Some(v.as_ref()) } else { None });
+                let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+                let clone = entered && declaration.is_some_and(|v| v.kind == VariableDeclarationKind::Let) && self.body.layouts[*self.environments.last()?].captured;
+                if let Some(init) = &s.init {
+                    if let ForStatementInit::VariableDeclaration(v) = init {
+                        self.variables(v)?;
+                    } else {
+                        self.expr(init.as_expression()?)?;
+                    }
+                }
+                if clone { self.op(Op::CloneScope); }
+                let start = self.body.code.len();
+                let mut breaks = vec![];
+                if let Some(test) = &s.test {
+                    self.expr(test)?;
+                    breaks.push(self.jump(Op::JumpFalse));
+                }
+                self.branches.push(Branch {
+                    breaks,
+                    continues: vec![],
+                    loop_: true,
+                    unlabelled: true,
+                    labels: labels.to_vec(),
+                    depth: self.environments.len(), cleanups: self.cleanups.len(),
+                });
+                self.statement(&s.body)?;
+                let update = self.body.code.len();
+                if clone { self.op(Op::CloneScope); }
+                if let Some(update) = &s.update {
+                    self.expr(update)?;
+                }
+                self.jump_to(start);
+                self.end_branch(update);
+                self.leave_block(entered)?;
+            }
+            Statement::BreakStatement(s) => {
+                let target = self.branches.iter().rposition(|b| s.label.as_ref().map_or(b.unlabelled, |label| b.labels.contains(&label.name.as_str())))?;
+                self.unwind(self.branches[target].cleanups, self.branches[target].depth)?;
+                let at = self.jump(Op::Jump);
+                self.branches[target].breaks.push(at);
+            }
+            Statement::ContinueStatement(s) => {
+                let target = self.branches.iter().rposition(|b| b.loop_ && s.label.as_ref().is_none_or(|label| b.labels.contains(&label.name.as_str())))?;
+                self.unwind(self.branches[target].cleanups, self.branches[target].depth)?;
+                let at = self.jump(Op::Jump);
+                self.branches[target].continues.push(at);
+            }
+            Statement::SwitchStatement(s) => {
+                let mark = self.next;
+                self.expr(&s.discriminant)?;
+                let value = self.temp()?;
+                self.reg_op(Op::Store, value);
+                let entered = self.enter_block(s.cases.iter().flat_map(|case| case.consequent.iter()))?;
+                let mut jumps = Vec::new();
+                for (index, case) in s.cases.iter().enumerate() {
+                    if let Some(test) = &case.test {
+                        self.expr(test)?;
+                        self.reg_op(Op::Equal, value);
+                        jumps.push((index, self.jump(Op::JumpTrue)));
+                    }
+                }
+                let no_match = self.jump(Op::Jump);
+                let default = s.cases.iter().position(|c| c.test.is_none());
+                self.branches.push(Branch {
+                    breaks: vec![],
+                    continues: vec![],
+                    loop_: false,
+                    unlabelled: true,
+                    labels: vec![],
+                    depth: self.environments.len(), cleanups: self.cleanups.len(),
+                });
+                for (index, case) in s.cases.iter().enumerate() {
+                    let here = self.body.code.len();
+                    for &(_, at) in jumps.iter().filter(|(i, _)| *i == index) {
+                        self.patch(at, here);
+                    }
+                    if default == Some(index) {
+                        self.patch(no_match, here);
+                    }
+                    for statement in &case.consequent {
+                        self.statement(statement)?;
+                    }
+                }
+                if default.is_none() {
+                    self.patch(no_match, self.body.code.len());
+                }
+                self.end_branch(0);
+                self.leave_block(entered)?;
+                self.next = mark;
+            }
+            Statement::ClassDeclaration(c) => {
+                if !islands::safe_class(c) { return self.unsupported("native island context"); }
+                self.island(c.span.start)?;
+            }
+            Statement::FunctionDeclaration(f) if self.declarations.contains(&f.span.end) => {},
+            _ => return self.unsupported(statement_reason(statement)),
+        }
+        Some(())
+    }
+}
+
+fn expression_reason(expr: &Expression<'_>) -> &'static str {
+    match expr {
+        Expression::StringLiteral(_) => "string literal",
+        Expression::ObjectExpression(_) => "object literal",
+        Expression::ArrayExpression(_) => "array literal",
+        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {
+            "closure creation"
+        }
+        Expression::AssignmentExpression(_) => "assignment target/operator",
+        Expression::UnaryExpression(_) => "unary operator",
+        Expression::UpdateExpression(_) => "update operator",
+        Expression::LogicalExpression(_) | Expression::ConditionalExpression(_) => {
+            "expression control flow"
+        }
+        Expression::NewExpression(_) => "construction",
+        Expression::ComputedMemberExpression(_) => "computed property",
+        Expression::ClassExpression(_) => "class",
+        Expression::RegExpLiteral(_) => "regexp",
+        Expression::TemplateLiteral(_) | Expression::TaggedTemplateExpression(_) => "template",
+        Expression::AwaitExpression(_) | Expression::YieldExpression(_) => "suspension",
+        Expression::SequenceExpression(_) => "sequence",
+        Expression::CallExpression(_) => "call arity/optional",
+        Expression::ChainExpression(_) => "optional chain",
+        Expression::PrivateFieldExpression(_) => "private property",
+        Expression::NewTarget(_) | Expression::ImportMeta(_) => "meta property",
+        Expression::Super(_) => "super",
+        Expression::BigIntLiteral(_) => "bigint",
+        _ => "other expression",
+    }
+}
+fn statement_reason(statement: &Statement<'_>) -> &'static str {
+    match statement {
+        Statement::IfStatement(_) => "if",
+        Statement::WhileStatement(_)
+        | Statement::ForStatement(_)
+        | Statement::DoWhileStatement(_) => "loop",
+        Statement::ForInStatement(_) | Statement::ForOfStatement(_) => "iteration",
+        Statement::BlockStatement(_) => "block",
+        Statement::TryStatement(_) => "try/catch/finally",
+        Statement::SwitchStatement(_) => "switch",
+        Statement::LabeledStatement(_)
+        | Statement::BreakStatement(_)
+        | Statement::ContinueStatement(_) => "abrupt branch",
+        Statement::FunctionDeclaration(_) => "function declaration",
+        Statement::ClassDeclaration(_) => "class",
+        Statement::VariableDeclaration(_) => "lexical/destructured binding",
+        Statement::WithStatement(_) => "with",
+        _ => "other statement",
+    }
+}
+
+// A declaration island borrows lexical state; it cannot introduce a child
+// with its own context or observe constructor/suspension metadata.
+fn pattern_names<'a, 'p>(pattern: &'p BindingPattern<'a>) -> Vec<&'p BindingIdentifier<'a>> {
+    fn collect<'a, 'p>(pattern: &'p BindingPattern<'a>, names: &mut Vec<&'p BindingIdentifier<'a>>) {
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => names.push(id),
+            BindingPattern::AssignmentPattern(p) => collect(&p.left, names),
+            BindingPattern::ObjectPattern(p) => {
+                for property in &p.properties { collect(&property.value, names); }
+                if let Some(rest) = &p.rest { collect(&rest.argument, names); }
+            }
+            BindingPattern::ArrayPattern(p) => {
+                for element in p.elements.iter().flatten() { collect(element, names); }
+                if let Some(rest) = &p.rest { collect(&rest.argument, names); }
+            }
+        }
+    }
+    let mut names = Vec::new(); collect(pattern, &mut names); names
+}
+
+/// oxc owns the complete AST and scope pass; emitted bytecode owns no AST data.
+struct FunctionInput<'a> {
+    params: &'a FormalParameters<'a>,
+    body: Option<&'a FunctionBody<'a>>,
+    expression: Option<&'a Expression<'a>>,
+    span: oxc_span::Span,
+    scope_id: Option<oxc_syntax::scope::ScopeId>,
+    private_name: Option<&'a str>,
+    arrow: bool,
+    suspension: u8,
+    constructor: u8,
+}
+fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8) -> std::result::Result<Body, &'static str> {
+    let mut reason = "parameters/binding";
+    emit_body(FunctionInput {
+        params: &f.params, body: f.body.as_deref(), expression: None,
+        span: f.span, scope_id: f.scope_id.get(),
+        private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
+        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor,
+    }, scopes, fields, &mut reason).ok_or(reason)
+}
+fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
+    let mut reason = "parameters/binding";
+    let (body, expression) = match &f.body {
+        ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
+        body => (None, body.as_expression()),
+    };
+    emit_body(FunctionInput {
+        params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
+        private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0,
+    }, scopes, fields, &mut reason).ok_or(reason)
+}
+fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
+    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor } = input;
+    // Three slots suffice for lexical this/new.target. Only an arrow that
+    // calls super() must retain the running constructor, entry receiver and
+    // metadata as well. Decide once, before any arrow can share the cell.
+    struct ArrowSuper { arrow: bool, found: bool }
+    impl<'a> oxc_ast_visit::Visit<'a> for ArrowSuper {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            let outer = std::mem::replace(&mut self.arrow, true);
+            oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+            self.arrow = outer;
+        }
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            self.found |= self.arrow && matches!(c.callee, Expression::Super(_));
+            oxc_ast_visit::walk::walk_call_expression(self, c);
+        }
+    }
+    let derived_super_cell = if constructor == 2 {
+        use oxc_ast_visit::Visit;
+        let mut scan = ArrowSuper { arrow: false, found: false };
+        scan.visit_formal_parameters(params);
+        if let Some(body) = body { scan.visit_function_body(body); }
+        scan.found
+    } else { false };
+    let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
+
+    // Closures and observed arguments need shared Scope storage. Leaf
+    // functions retain registers unless their binding count exceeds 512.
+    use oxc_ast_visit::Visit;
+    struct Arguments<'s> {
+        scopes: &'s oxc_semantic::Scoping,
+        root: Option<oxc_syntax::scope::ScopeId>,
+        arrows: usize,
+        observed: bool,
+        captured: bool,
+    }
+    impl<'a> Visit<'a> for Arguments<'_> {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            self.arrows += 1;
+            oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+            self.arrows -= 1;
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if id.name != "arguments" { return; }
+            // An arrow's explicit arguments parameter/local shadows the
+            // enclosing implicit arguments binding, without capturing it.
+            if let (Some(root), Some(reference)) = (self.root, id.reference_id.get()) {
+                if let Some(symbol) = self.scopes.get_reference(reference).symbol_id() {
+                    let scope = self.scopes.symbol_scope_id(symbol);
+                    if scope != root && self.scopes.scope_ancestors(scope).any(|id| id == root) { return; }
+                }
+            }
+            self.observed = true;
+            self.captured |= self.arrows != 0;
+        }
+    }
+    let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
+    if let Some(body) = body { arguments.visit_function_body(body); }
+    if let Some(expression) = expression { arguments.visit_expression(expression); }
+    arguments.visit_formal_parameters(params);
+    struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: HashMap<u32, u32> }
+    impl<'a> Visit<'a> for Creations {
+        fn visit_statement(&mut self, s: &Statement<'a>) {
+            if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
+            else { oxc_ast_visit::walk::walk_statement(self, s); }
+        }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if let Some(kind) = islands::expression_kind(e).filter(|&kind| kind != 14) { self.closures |= kind != 0; }
+            else { oxc_ast_visit::walk::walk_expression(self, e); }
+        }
+        fn visit_class(&mut self, _: &Class<'a>) { self.closures = true; }
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.closures = true; }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.closures = true; }
+        fn visit_catch_clause(&mut self, c: &CatchClause<'a>) {
+            self.lexical |= c.param.is_some();
+            oxc_ast_visit::walk::walk_catch_clause(self, c);
+        }
+        fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+            let ordinal = self.declarations.len() as u32;
+            self.declarations.insert(v.span.start, ordinal);
+            if islands::variable_island(v) { self.closures = true; return; }
+            self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
+            self.lexical |= v.kind != VariableDeclarationKind::Var;
+            oxc_ast_visit::walk::walk_variable_declaration(self, v);
+        }
+    }
+    let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
+    if let Some(body) = body { creations.visit_function_body(body); }
+    if let Some(expression) = expression { creations.visit_expression(expression); }
+    // Parameter-created closures must see only the parameter environment.
+    // Until a separate var environment is emitted, conservatively retain
+    // native execution for defaults containing closures and body vars.
+    let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: HashMap::new() };
+    parameter_creations.visit_formal_parameters(params);
+    let parameter_closures = parameter_creations.closures;
+    creations.closures |= parameter_closures;
+
+    let mut island_plan = islands::Plan::new();
+    island_plan.visit_formal_parameters(params);
+    if let Some(body) = body { island_plan.visit_function_body(body); }
+    if let Some(expression) = expression { island_plan.visit_expression(expression); }
+    // Regexp creation reads no borrowed bindings. Keep a leaf's register
+    // locals and avoid allocating a Scope just to create the literal.
+    let has_islands = island_plan.sites.values().any(|&(kind, _)| !matches!(kind, 0 | 14));
+    // Regexp/template site helpers borrow no constructor state. Other
+    // contextual expression islands retain the complete native fallback.
+
+    let mut emitter = Emitter {
+        body: Body {
+            code: {
+                let mut code = Vec::with_capacity(36 + (span.size() as usize).min(4096));
+                code.resize(36, 0);
+                code[32..36].fill(255);
+                code
+            },
+            context_ops: Vec::new(),
+            private_fixups: Vec::new(),
+            creations: Vec::new(),
+            layouts: Vec::new(),
+            layout_fixups: Vec::new(),
+            patterns: Vec::new(),
+            islands: Vec::new(),
+            names: Vec::new(),
+            fixups: Vec::new(),
+            scope_keys: Vec::new(),
+            binding_flags: Vec::new(),
+            release: Vec::new(),
+            release_arguments: !arrow && arguments.observed && !arguments.captured,
+            own_scope: non_simple || has_islands || creations.closures || creations.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            arguments: !arrow && arguments.observed,
+            arrow,
+            non_simple,
+            suspension,
+            constructor,
+            derived_super_cell: derived_super_cell || (constructor == 2 && has_islands),
+            strings: Vec::new(),
+            string_fixups: Vec::new(),
+            jumps: Vec::new(),
+            registers: 0,
+            parameters: 0,
+        },
+        bindings: HashMap::new(),
+        scope_bindings: Vec::new(),
+        scopes,
+        field_captures: fields,
+        branches: Vec::new(),
+        cleanups: Vec::new(),
+        catch_names: Vec::new(),
+        declarations: std::collections::HashSet::new(),
+        environments: Vec::new(),
+        declaration_ordinals: std::mem::take(&mut creations.declarations),
+        island_sites: island_plan.sites,
+        name_indices: HashMap::new(),
+        next: 0,
+        strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
+        failure: None,
+        last_call: None,
+        private_name,
+    };
+    for param in &params.items {
+        for id in pattern_names(&param.pattern) {
+            if emitter.bindings.contains_key(&id.symbol_id.get()?) { *reason = "duplicate parameter"; return None; }
+            if emitter.binding(id).is_none() { *reason = "special parameter binding"; return None; }
+            if non_simple { *emitter.body.binding_flags.last_mut()? = 8; }
+        }
+        if !non_simple { emitter.body.parameters += 1; }
+    }
+    if let Some(rest) = &params.rest {
+        for id in pattern_names(&rest.rest.argument) {
+            emitter.binding(id)?;
+            *emitter.body.binding_flags.last_mut()? = 8;
+        }
+    }
+    let parameter_bindings = emitter.body.scope_keys.len();
+    // Emit parameter initialization before hoisting body identifiers. Reads
+    // resolved by oxc to an outer binding must not see a body var environment.
+    // The conservative overlap guard below protects the shared-scope subset.
+    let parameter_start = emitter.body.code.len();
+    if non_simple {
+        for (index, param) in params.items.iter().enumerate() {
+            emitter.op(Op::Argument); emitter.body.code.extend((index as u32).to_le_bytes());
+            let mut prepared = emitter.prepare_target(Target::Binding(&param.pattern, 8))?;
+            prepared.default = param.initializer.as_deref().or(prepared.default);
+            if emitter.apply_target(prepared).is_none() { *reason = emitter.failure.unwrap_or("parameter initializer"); return None; }
+        }
+        if let Some(rest) = &params.rest {
+            emitter.op(Op::RestArguments); emitter.body.code.extend((params.items.len() as u32).to_le_bytes());
+            if emitter.target(Target::Binding(&rest.rest.argument, 8)).is_none() { *reason = emitter.failure.unwrap_or("rest parameter"); return None; }
+        }
+    }
+    let parameter_reads: std::collections::HashSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
+        (at > parameter_start).then_some(key)
+    }).collect();
+    if let Some(body) = body {
+        for statement in &body.statements {
+            if let Statement::FunctionDeclaration(f) = statement {
+                emitter.binding(f.id.as_ref()?)?;
+                emitter.declarations.insert(f.span.end);
+            }
+        }
+    }
+    // Hoist all vars before resolving any identifier, including reads before
+    // initialization. No scope/layout conversion is done through Boa's AST.
+    struct Hoist<'e, 'a, 's> {
+        emitter: &'e mut Emitter<'a, 's>,
+        failed: bool,
+        vars: Vec<(u32, oxc_syntax::symbol::SymbolId)>,
+        track_vars: bool,
+    }
+    impl<'a> Visit<'a> for Hoist<'_, 'a, '_> {
+        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+            if v.kind != VariableDeclarationKind::Var { return; }
+            for d in &v.declarations {
+                for id in pattern_names(&d.id) {
+                    self.failed |= self.emitter.binding(id).is_none();
+                    if self.track_vars {
+                        if let Some(symbol) = id.symbol_id.get() { self.vars.push((self.emitter.name_indices[id.name.as_str()], symbol)); }
+                    }
+                }
+            }
+        }
+    }
+    let mut hoist = Hoist {
+        emitter: &mut emitter,
+        failed: false,
+        vars: Vec::new(),
+        track_vars: non_simple && (parameter_closures || !parameter_reads.is_empty()),
+    };
+    if let Some(body) = body { hoist.visit_function_body(body); }
+    if hoist.failed {
+        *reason = emitter.failure.unwrap_or("lexical/destructured binding");
+        return None;
+    }
+    let vars = std::mem::take(&mut hoist.vars);
+    drop(hoist);
+    if let Some(body) = body {
+        // Function-body lexicals can share the function environment: simple
+        // parameters cannot redeclare them, and eval/with remain native.
+        for statement in &body.statements {
+            if let Statement::ClassDeclaration(c) = statement {
+                emitter.binding(c.id.as_ref()?)?;
+                *emitter.body.binding_flags.last_mut()? = 2;
+            }
+            if let Statement::VariableDeclaration(v) = statement {
+                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const => 1, VariableDeclarationKind::Var => continue, _ => return None };
+                for d in &v.declarations {
+                    for id in pattern_names(&d.id) {
+                        let previous = emitter.body.scope_keys.len();
+                        emitter.binding(id)?;
+                        if emitter.body.scope_keys.len() == previous { return None; }
+                        *emitter.body.binding_flags.last_mut()? = flags;
+                    }
+                }
+            }
+        }
+        if non_simple && (emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
+            || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
+                || body.statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
+            // Parameter-created closures capture this environment before body
+            // vars exist. Body vars/lexicals get a child environment; a var
+            // redeclaring a parameter copies its initialized value once.
+            let parameters: std::collections::HashSet<_> = emitter.body.scope_keys[..parameter_bindings].iter().copied().collect();
+            let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
+            let mut keys = std::collections::HashSet::new();
+            for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
+                keys.insert(key);
+                let captured = emitter.captured(emitter.scope_bindings[slot]);
+                layout.captured |= captured;
+                let flags = emitter.body.binding_flags[slot];
+                layout.bindings.push(LexicalBinding { key, flags: flags | if flags & 3 == 0 && parameters.contains(&key) { 256 } else { 0 }, release: !captured });
+            }
+            let mut vars = vars;
+            for statement in &body.statements {
+                if let Statement::FunctionDeclaration(f) = statement {
+                    let id = f.id.as_ref()?;
+                    vars.push((emitter.name_indices[id.name.as_str()], id.symbol_id.get()?));
+                }
+            }
+            for (key, symbol) in vars {
+                if keys.insert(key) {
+                    let captured = emitter.captured(symbol);
+                    layout.captured |= captured;
+                    layout.bindings.push(LexicalBinding { key, flags: 4 | if parameters.contains(&key) { 256 } else { 0 }, release: !captured });
+                }
+            }
+            emitter.body.scope_keys.truncate(parameter_bindings);
+            emitter.body.binding_flags.truncate(parameter_bindings);
+            emitter.scope_bindings.truncate(parameter_bindings);
+            let at = emitter.body.code.len();
+            if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope as u8; }
+        }
+        for statement in &body.statements {
+            if let Statement::FunctionDeclaration(f) = statement {
+                let name = f.id.as_ref()?.name.as_str();
+                if f.generator || f.r#async { emitter.island(f.span.start)?; }
+                else {
+                    emitter.closure(f.span);
+                    emitter.function_name(name);
+                    emitter.name(Op::WriteVar, name);
+                }
+            }
+        }
+        if suspension & 1 != 0 { emitter.op(Op::GeneratorStart); }
+        for statement in &body.statements {
+            if emitter.statement(statement).is_none() {
+                *reason = emitter.failure.unwrap_or("parameters/binding");
+                return None;
+            }
+        }
+    }
+    if let Some(expression) = expression {
+        if emitter.returned(expression).is_none() {
+            *reason = emitter.failure.unwrap_or("parameters/binding");
+            return None;
+        }
+    }
+    emitter.op(Op::Undefined);
+    emitter.op(Op::Return);
+    for flag in emitter.body.binding_flags.iter_mut().take(emitter.body.parameters as usize) { *flag = 8; }
+    if emitter.body.own_scope && (creations.closures || emitter.body.arguments) {
+        emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
+            // Mapped arguments can escape even without an explicit closure.
+            // Their parameter aliases keep the same cells after this return.
+            if emitter.body.arguments && slot < emitter.body.parameters as usize { return false; }
+            if scope_id.is_none() { return false; }
+            !fields.captured(symbol, scopes)
+        }).collect();
+    }
+    if !emitter.body.layouts.is_empty() {
+        emitter.body.registers = emitter.body.registers.checked_add(1)?;
+        if emitter.body.registers > 512 { *reason = "register limit"; return None; }
+    }
+    Some(emitter.body)
+}
+
+/// Native child bodies and later tier-ups see the exact storage already used
+/// by their interpreted parent, including a named expression's private Scope.
+pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: &HashMap<u32, Body>) -> std::collections::BTreeMap<String, crate::bindings::Tier0Owner> {
+    use crate::environments::{Binding, OuterBinding};
+    use std::{collections::BTreeMap, sync::Arc};
+    let mut owners = BTreeMap::new();
+    let parents: HashMap<u32, tarnik_ast::Name> = stubs.iter().map(|stub| (stub.candidate, stub.function.as_str().into())).collect();
+    let mut layouts = HashMap::new();
+    let mut lexical_layouts = HashMap::new();
+    let mut initializer_bindings = None;
+    let mut creation_environments = HashMap::<_, Vec<_>>::new();
+    let mut island_environments = HashMap::new();
+    for (&owner, body) in bodies {
+        for creation in &body.creations {
+            creation_environments.entry((owner, creation.end)).or_default().push(creation);
+        }
+        for (_, kind, ordinal, environments) in &body.islands {
+            island_environments.insert((owner, *kind, *ordinal), environments);
+        }
+    }
+    for index in 0..translator.tier0_creators.len() {
+        let creator = translator.tier0_creators[index].clone();
+        if creator.declaration.is_some() { continue; }
+        if creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            owners.insert(creator.helper, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings: initializer_bindings.get_or_insert_with(|| Arc::new(BTreeMap::new())).clone(), private: None, hops: 0, environments: Vec::new() });
+            continue;
+        }
+        let body = &bodies[&creator.owner];
+        let bindings = layouts.entry(creator.owner).or_insert_with(|| {
+            let mut bindings = BTreeMap::new();
+            for (slot, &index) in body.scope_keys.iter().enumerate() {
+                let id = translator.name_key(&body.names[index as usize]);
+                let flags = body.binding_flags[slot] as i32;
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: true });
+            }
+            if body.arguments {
+                let id = translator.name_key("arguments");
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot: body.scope_keys.len(), binding: Binding { id, flags: 4, tdz: false }, fixed: true });
+            }
+            Arc::new(bindings)
+        }).clone();
+        let environment_layouts = if let Some((kind, ordinal)) = creator.island {
+            island_environments[&(creator.owner, kind, ordinal)]
+        } else {
+            &creation_environments[&(creator.owner, creator.end)].iter()
+                .filter(|creation| creation.start >= creator.start)
+                .min_by_key(|creation| creation.start - creator.start).expect("creator lexical environment").environments
+        };
+        let mut environments = Vec::new();
+        for &layout in environment_layouts {
+            let environment = lexical_layouts.entry((creator.owner, layout)).or_insert_with(|| {
+                let mut bindings = BTreeMap::new();
+                for (slot, binding) in body.layouts[layout].bindings.iter().enumerate() {
+                    let id = translator.name_key(&body.names[binding.key as usize]);
+                    bindings.insert(id, OuterBinding::Slot { depth: 0, slot: slot + 1, binding: Binding { id, flags: (binding.flags & 255) as i32, tdz: binding.flags & 3 != 0 }, fixed: true });
+                }
+                Arc::new(bindings)
+            });
+            environments.push(environment.clone());
+        }
+        let private = creator.private_name.map(|name| {
+            let text = translator.interner.resolve_expect(name).to_string();
+            let id = translator.name_key(&text);
+            Binding { id, flags: 17, tdz: true }
+        });
+        // A large factory shares one immutable layout across all creation
+        // sites. In particular do not copy 6,547 bindings for each child of
+        // the page bootstrap when its remaining syntax becomes supported.
+        owners.insert(if creator.island.is_some() { creator.helper } else { creator.child }, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), environments });
+    }
+    owners
+}
+
+pub(crate) fn place(
+    translator: &mut jawsm::WasmTranslator,
+    stubs: &[jawsm::lazy::LazyStub],
+    mut bodies: HashMap<u32, Body>,
+    threshold: u32,
+) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+    if stubs.is_empty() {
+        return Ok(None);
+    }
+    let mut directory = Vec::with_capacity(stubs.len() * 4);
+    let mut patches = Vec::new();
+    let mut creators = HashMap::<_, Vec<_>>::new();
+    for creator in &translator.tier0_creators {
+        creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone(), creator.derived_context));
+    }
+    let islands: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|c| c.island.map(|(kind, ordinal)| ((c.owner, kind, ordinal), c.helper.clone()))).collect();
+    let contextual_islands: std::collections::HashSet<_> = translator.tier0_creators.iter()
+        .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
+    let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
+    let mut bytes = 0;
+    let mut placed = HashMap::<u32, u32>::new();
+    for stub in stubs {
+        if let Some(offset) = placed.get(&stub.candidate) {
+            if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+                translator.source_table.record_tier0_initializer(stub.id, *offset);
+            }
+            directory.extend(offset.to_le_bytes());
+            continue;
+        }
+        let mut body = bodies
+            .remove(&stub.candidate)
+            .context("tier0 stub without bytecode")?;
+        let lexical = stub.context.as_ref().is_some_and(|c| c.lexical_cell);
+        if lexical {
+            for &at in &body.context_ops {
+                body.code[at] = match body.code[at] {
+                    n if n == Op::This as u8 => Op::DerivedThis,
+                    n if n == Op::SuperBase as u8 => Op::DerivedSuperBase,
+                    n if n == Op::NewTarget as u8 => Op::LexicalNewTarget,
+                    n if n == Op::SuperConstructor as u8 => Op::LexicalSuperConstructor,
+                    n if n == Op::SuperCall as u8 => Op::LexicalSuperCall,
+                    n if n == Op::SuperCallSpread as u8 => Op::LexicalSuperCallSpread,
+                    _ => unreachable!(),
+                } as u8;
+            }
+        }
+        for (at, name) in &body.private_fixups {
+            let (depth, slot) = stub.context.as_ref().and_then(|c| c.private(name)).context("missing private layout")?;
+            body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
+            body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
+        }
+        let keys: Vec<_> = body
+            .names
+            .iter()
+            .map(|name| translator.name_key(name))
+            .collect();
+        let literals: Vec<_> = body
+            .strings
+            .iter()
+            .map(|units| {
+                if units.is_empty() {
+                    -1
+                } else {
+                    translator.insert_data(units).0
+                }
+            })
+            .collect();
+        for (at, index) in body.string_fixups {
+            body.code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
+        }
+        for (at, index) in body.fixups {
+            body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
+        }
+        body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
+        body.code[4..8].copy_from_slice(&u32::from(body.parameters).to_le_bytes());
+        body.code[12..16].copy_from_slice(&threshold.to_le_bytes());
+        // Source-body identity is shared by duplicate stubs; runtime tier
+        // transfers carry the actual function descriptor ID separately.
+        body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
+        let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+            | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
+        body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
+        body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
+        let module = &mut translator.module;
+        let at = (module.data_offset + 3) & !3;
+        ensure!(
+            at.checked_add(body.code.len() + body.scope_keys.len() * 8)
+                .is_some_and(|end| end <= i32::MAX as usize),
+            "tier0 bytecode exceeds address space"
+        );
+        if let Some(helper) = islands.get(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            translator.source_table.record_tier0_initializer(stub.id, at as u32);
+            patches.push(((at + 32) as u32, helper.clone()));
+        }
+        for creation in body.creations {
+            let Creation { at: operand, start, end, .. } = creation;
+            let creator = creators.get(&(stub.candidate, end)).into_iter().flatten()
+                .filter(|creator| creator.0 <= start)
+                .min_by_key(|creator| start - creator.0)
+                .with_context(|| format!("missing tier0 creator for {start}..{end}"))?;
+            if creator.2 { body.code[operand - 1] = Op::DerivedClosure as u8; }
+            patches.push(((at + operand) as u32, creator.1.clone()));
+        }
+        for (operand, ordinal) in body.patterns {
+            let helper = patterns.get(&(stub.candidate, ordinal)).with_context(|| format!("missing tier0 pattern declaration {ordinal}"))?;
+            patches.push(((at + operand) as u32, helper.clone()));
+        }
+        for (operand, kind, ordinal, _) in body.islands {
+            let helper = islands.get(&(stub.candidate, kind, ordinal)).context("missing tier0 native island")?;
+            if contextual_islands.contains(&(stub.candidate, kind, ordinal)) {
+                body.code[operand - 1] = if matches!(kind, 11 | 12) { Op::DerivedPattern } else { Op::DerivedClosure } as u8;
+            }
+            patches.push(((at + operand) as u32, helper.clone()));
+        }
+        let scope_keys = at + body.code.len();
+        body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
+        for (slot, index) in body.scope_keys.into_iter().enumerate() {
+            // Binding keys are positive word addresses. Reserve bit 31 in
+            // this private initialization table for end-of-frame cleanup.
+            let key = keys[index as usize] as u32;
+            ensure!(key < 0x8000_0000, "tier0 binding key exceeds address space");
+            let release = u32::from(body.release.get(slot).copied().unwrap_or(false)) << 31;
+            body.code.extend((key | release).to_le_bytes());
+            body.code.extend(body.binding_flags[slot].to_le_bytes());
+        }
+        let mut layouts = Vec::with_capacity(body.layouts.len());
+        for layout in &body.layouts {
+            layouts.push(at + body.code.len());
+            body.code.extend((layout.bindings.len() as u32).to_le_bytes());
+            for binding in &layout.bindings {
+                let key = keys[binding.key as usize] as u32 | (u32::from(binding.release) << 31);
+                body.code.extend(key.to_le_bytes());
+                body.code.extend(binding.flags.to_le_bytes());
+            }
+        }
+        for (operand, layout) in body.layout_fixups { body.code[operand..operand+4].copy_from_slice(&(layouts[layout] as u32).to_le_bytes()); }
+        for jump in body.jumps {
+            let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
+            body.code[jump..jump + 4].copy_from_slice(&(target + at as u32).to_le_bytes());
+        }
+        ensure!(at + body.code.len() <= i32::MAX as usize, "tier0 layouts exceed address space");
+        bytes += body.code.len();
+        module.data_offset = at;
+        module.add_raw_data(body.code);
+        placed.insert(stub.candidate, at as u32);
+        directory.extend((at as u32).to_le_bytes());
+    }
+    let module = &mut translator.module;
+    let at = (module.data_offset + 3) & !3;
+    module.data_offset = at;
+    module.add_raw_data(directory);
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        eprintln!(
+            "ferroscript-tier0: {} interpreted bodies, {bytes} header/bytecode bytes, {} directory bytes",
+            stubs.len(),
+            stubs.len() * 4
+        );
+    }
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_none() && creator.island.is_none()).count());
+        eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some_and(|(kind, _)| kind != jawsm::lazy::TIER0_FIELD_INITIALIZER)).count());
+        eprintln!("ferroscript-tier0-fields: {} class initializer helpers", translator.tier0_creators.iter().filter(|c| c.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).count());
+        eprintln!("ferroscript-tier0-patterns: {} native declaration helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_some()).count());
+    }
+    Ok(Some((at, stubs.len(), patches)))
+}
+
+pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
+    class_methods::share_implicit(module, implicit_constructors)?;
+    class_methods::outline(module, creators)?;
+    class_recipes::outline(module, creators)?;
+    creators::share(module, patches, creators)
+}
+
+pub(crate) fn place_creator_codes(module: &mut WatModule) -> Result<()> {
+    creators::place_codes(module)
+}
+
+pub(crate) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    runtime::install(module, scalar, function_tables)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        JavascriptOptions,
+        lazy::LazyOptions,
+        units::{self, Variant, testing},
+    };
+
+    #[test]
+    fn returned_closures_release_uncaptured_scope_values() {
+        let live = |size, threshold| {
+            let source = include_str!("../tests/js/tier0-factory-scope-lifetime.js").replace("var allocationSize = 1;", &format!("var allocationSize = {size};"));
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, Default::default())?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-scope-lifetime.stdout"));
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        for threshold in [u32::MAX, 2] {
+            let small = live(1, threshold);
+            let large = live(65_536, threshold);
+            eprintln!("tier0 factory retained heap: threshold={threshold} small={small} large={large}");
+            assert!(large <= small + 4096, "uncaptured buffers retained: {small} -> {large}");
+        }
+    }
+
+    #[test]
+    fn class_island_self_names_do_not_retain_unused_static_buffers() {
+        let live = |size, threshold| {
+            let source = include_str!("../tests/js/tier0-island-class-lifetime.js").replace("var allocationSize = 1;", &format!("var allocationSize = {size};"));
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, Default::default())?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-island-class-lifetime.stdout"));
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        let mut deltas = Vec::new();
+        for threshold in [0, u32::MAX, 2] {
+            let small = live(1, threshold);
+            let large = live(65_536, threshold);
+            eprintln!("tier0 class retained heap: threshold={threshold} small={small} large={large}");
+            deltas.push(large.saturating_sub(small));
+        }
+        assert!(deltas[1] <= 4096, "interpreter retained unused class buffers: {}", deltas[1]);
+        // The native tier currently retains unused root lexical class cells.
+        // Promotion must not retain more than the matched eager control.
+        assert!(deltas[2] <= deltas[0] + 4096, "tier-up increased native retention");
+    }
+
+    #[test]
+    fn interpreted_factory_can_keep_its_child_native() {
+        let source = include_str!("../tests/js/tier0-factory-native-child.js");
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            let policy = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 1, "factory selected, unsupported child stays native");
+            let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-native-child.stdout"));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(3));
+        }
+    }
+
+    #[test]
+    fn one_shot_backedges_wait_for_another_entry_without_osr() {
+        let source = include_str!("../tests/js/tier0-once-loop.js");
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            let policy = LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-once-loop.stdout"));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(1));
+            assert_eq!(store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
+                "a single invocation cannot use its compiled body without OSR");
+        }
+    }
+
+    #[test]
+    fn tier_boundaries_execute_and_tier_up() {
+        // Test the JS regression sources through real units, asserting guest
+        // entry counts and actual host compilation rather than fallback output.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            for threshold in [0, u32::MAX, 2] {
+                for source in [
+                    include_str!("../tests/js/tier0-boundaries.js"),
+                    include_str!("../tests/js/tier0-class-super.js"),
+                    include_str!("../tests/js/tier0-class-constructors.js"),
+                    include_str!("../tests/js/tier0-class-context.js"),
+                    include_str!("../tests/js/tier0-class-body-context.js"),
+                    include_str!("../tests/js/tier0-fallback.js"),
+                    include_str!("../tests/js/tier0-control.js"),
+                    include_str!("../tests/js/tier0-objects.js"),
+                    include_str!("../tests/js/tier0-arguments.js"),
+                    include_str!("../tests/js/tier0-shared-tail.js"),
+                    include_str!("../tests/js/tier0-arrows.js"),
+                    include_str!("../tests/js/tier0-factories.js"),
+                    include_str!("../tests/js/tier0-lexical.js"),
+                    include_str!("../tests/js/tier0-pattern-bindings.js"),
+                    include_str!("../tests/js/tier0-native-islands.js"),
+                    include_str!("../tests/js/tier0-statement-islands.js"),
+                    include_str!("../tests/js/tier0-outer-scope.js"),
+                    include_str!("../tests/js/tier0-syntax.js"),
+                    include_str!("../tests/js/tier0-iteration-handlers.js"),
+                    include_str!("../tests/js/tier0-spread-patterns.js"),
+                    include_str!("../tests/js/tier0-parameter-tdz.js"),
+                    include_str!("../tests/js/tier0-template-context.js"),
+                    include_str!("../tests/js/tier0-factory-template-sites.js"),
+                ] {
+                    eprintln!(
+                        "tier0 focused: optimize={} threshold={threshold}",
+                        options.optimize_bindings
+                    );
+                    let policy = LazyOptions {
+                        tier_threshold: Some(threshold),
+                        batch_bytes: 1,
+                        ..Default::default()
+                    };
+                    // A concurrent corpus/replay run must not prewarm this
+                    // focused cold-compilation proof's native body cache.
+                    let source = format!("// focused tier0 {nonce}\n{source}");
+                    let artifact = units::on_compiler_thread(|| {
+                        units::runtime(Variant::Script, options)?
+                            .compile_lazy_program(&[&source, "__fsDrain();"], &policy)
+                    })
+                    .unwrap();
+                    let program = artifact.lazy_program.as_ref().unwrap();
+                    if threshold != 0 {
+                        assert!(program.functions() > 0, "non-vacuous selection");
+                        if source.contains("tier0 class context ok") {
+                            assert!((0..program.functions()).filter(|&id| program.function(id).unwrap().candidate.initializers).count() >= 4, "constructors with field hooks selected");
+                        }
+                        if source.contains("tier0 class body context ok") {
+                            for snippet in ["operations(o)", "#method(v)", "outer()", "constructor(n) {\n    var self", "() => super(...[n])"] {
+                                assert!((0..program.functions()).any(|id| {
+                                    let candidate = &program.function(id).unwrap().candidate;
+                                    source[candidate.start as usize..candidate.end as usize].starts_with(snippet)
+                                }), "body selected: {snippet}");
+                            }
+                            assert!((0..program.functions()).any(|id| program.contexts.get(&(id as u32)).is_some_and(|c| c.lexical_cell)), "lexical cells recorded");
+                            assert!((0..program.functions()).any(|id| program.contexts.get(&(id as u32)).is_some_and(|c| !c.private_names.is_empty())), "private layouts recorded");
+                            let bytes = crate::lazy::encode(program);
+                            let decoded = crate::lazy::decode(&bytes).expect("context descriptors round trip");
+                            assert_eq!(crate::lazy::encode(&decoded), bytes);
+                        }
+                        if source.contains("class Twice extends Base") {
+                            assert!((0..program.functions()).any(|id| program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor), "derived constructors selected");
+                            assert!((0..program.functions()).any(|id| program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::BaseConstructor), "base constructors selected");
+                        }
+                    }
+                    let (mut store, instance, result) =
+                        testing::start(options, &artifact.wasm, true);
+                    assert_eq!(
+                        result.unwrap_or_else(|error| panic!("{error:#}; stdout: {}", String::from_utf8_lossy(&store.data().stdout))),
+                        0,
+                        "{}",
+                        String::from_utf8_lossy(&store.data().stdout)
+                    );
+                    let read = |store: &mut wasmtime::Store<crate::host::Host>, name| {
+                        instance
+                            .get_global(&mut *store, name)
+                            .unwrap()
+                            .get(store)
+                            .i32()
+                            .unwrap()
+                    };
+                    let entries = read(&mut store, "global/fs_tier0_entries");
+                    assert_eq!(
+                        read(&mut store, "global/fs_tier0_top"),
+                        0,
+                        "all frames popped"
+                    );
+                    if threshold == 0 {
+                        assert_eq!(entries, 0);
+                    } else {
+                        assert!(entries > 0, "actual interpreter entries: {entries}");
+                    }
+                    let attempts = store
+                        .data()
+                        .embedded
+                        .dynamic
+                        .as_ref()
+                        .unwrap()
+                        .lazy_translation_attempts;
+                    if threshold == 2 {
+                        assert!(attempts > 0, "actual tier-1 compilation: {attempts}");
+                    } else {
+                        assert_eq!(attempts, 0, "no unexpected compilation");
+                    }
+                    eprintln!("tier0 focused evidence: entries={entries} compilations={attempts}");
+                    if source.contains("tier0 pattern bindings ok") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-pattern-bindings.stdout"));
+                    }
+                    if source.contains("tier0 lexical ok") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-lexical.stdout"));
+                    }
+                    for (marker, expected) in [
+                        ("tier0 class super ok", include_str!("../tests/js/tier0-class-super.stdout")),
+                        ("tier0 class constructors ok", include_str!("../tests/js/tier0-class-constructors.stdout")),
+                        ("tier0 class context ok", include_str!("../tests/js/tier0-class-context.stdout")),
+                        ("tier0 class body context ok", include_str!("../tests/js/tier0-class-body-context.stdout")),
+                        ("tier0 native islands ok", include_str!("../tests/js/tier0-native-islands.stdout")),
+                        ("tier0 statement islands ok", include_str!("../tests/js/tier0-statement-islands.stdout")),
+                        ("tier0 outer scope ok", include_str!("../tests/js/tier0-outer-scope.stdout")),
+                    ] {
+                        if source.contains(marker) { assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected); }
+                    }
+                    if source.contains("tier0 syntax ok") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-syntax.stdout"));
+                    }
+                    if source.contains("head${x}tail") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-template-sites.stdout"));
+                    } else {
+                        assert!(store.data().stdout.ends_with(b" ok\n"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suspension_boundaries_keep_old_frames_interpreted() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            for threshold in [0, u32::MAX, 2] {
+                for (source, expected) in [
+                    (include_str!("../tests/js/tier0-suspension.js"), include_str!("../tests/js/tier0-suspension.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-control.js"), include_str!("../tests/js/tier0-suspension-control.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-async.js"), include_str!("../tests/js/tier0-suspension-async.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-pattern-close.js"), include_str!("../tests/js/tier0-suspension-pattern-close.stdout")),
+                ] {
+                    let source = format!("// suspension boundary {nonce}\n{source}");
+                    let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                    let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+                    let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+                    assert_eq!(result.unwrap(), 0);
+                    assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
+                    let read = |store: &mut wasmtime::Store<crate::host::Host>, name| instance.get_global(&mut *store, name).unwrap().get(store).i32().unwrap();
+                    let entries = read(&mut store, "global/fs_tier0_entries");
+                    assert_eq!(read(&mut store, "global/fs_tier0_top"), 0);
+                    assert_eq!(entries == 0, threshold == 0);
+                    let attempts = store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts;
+                    assert_eq!(attempts == 0, threshold != 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suspension_unstarted_async_generators_release_parameters() {
+        let live = |size, threshold| {
+            let source = include_str!("../tests/js/tier0-suspension-retention.js").replace("var allocationSize = 1;", &format!("var allocationSize = {size};"));
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, Default::default())?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-suspension-retention.stdout"));
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        for threshold in [0, u32::MAX, 2] {
+            let small = live(1, threshold);
+            let large = live(65_536, threshold);
+            eprintln!("unstarted async generator retained: threshold={threshold} small={small} large={large}");
+            assert!(large <= small + 4096, "completed parameter buffers retained: {small} -> {large}");
+        }
+    }
+
+    /// Exercise the existing corpus through linked units, where both tiers
+    /// share a runtime. The ordinary js_regressions target uses whole modules
+    /// and cannot establish interpreter coverage just by setting an env var.
+    #[test]
+    #[ignore = "full threshold-mode JS corpus; run explicitly for tier0 changes"]
+    fn tier0_js_corpus() {
+        let threshold = threshold()
+            .unwrap()
+            .expect("set FERROSCRIPT_TIER_THRESHOLD");
+        let mut paths: Vec<_> = std::fs::read_dir("tests/js")
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "js"))
+            .collect();
+        paths.sort();
+        if let Ok(filters) = std::env::var("FERROSCRIPT_TIER0_CORPUS_FILTER") {
+            paths.retain(|path| {
+                filters
+                    .split(',')
+                    .any(|filter| path.to_string_lossy().contains(filter))
+            });
+            assert!(!paths.is_empty(), "empty corpus filter");
+        }
+        let mut cases = 0;
+        let mut total_entries = 0;
+        let mut total_compiles = 0;
+        let mut failures = Vec::new();
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            for path in &paths {
+                let source = std::fs::read_to_string(path).unwrap();
+                let policy = LazyOptions {
+                    tier_threshold: Some(threshold),
+                    batch_bytes: 1,
+                    ..Default::default()
+                };
+                let artifact = units::on_compiler_thread(|| {
+                    units::runtime(Variant::Script, options)?
+                        .compile_lazy_program(&[&source, "__fsDrain();"], &policy)
+                });
+                let artifact = match artifact {
+                    Ok(artifact) => artifact,
+                    Err(error) => {
+                        failures.push(format!("{} compile: {error:#}", path.display()));
+                        continue;
+                    }
+                };
+                let linked = testing::linked(Variant::Script, options);
+                let module = wasmtime::Module::new(testing::engine(), &artifact.wasm).unwrap();
+                let linker = crate::host::linker(testing::engine()).unwrap();
+                let mut store =
+                    wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+                let (instance, unit) =
+                    units::instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+                crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                crate::shared_memory::enable(&mut store, &instance).unwrap();
+                let run = unit
+                    .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                    .unwrap();
+                let result = run.call(&mut store, ());
+                let output = String::from_utf8_lossy(&store.data().stdout);
+                if !matches!(result, Ok(0)) {
+                    failures.push(format!(
+                        "{} optimize={} run: {result:?}; {output}",
+                        path.display(),
+                        options.optimize_bindings
+                    ));
+                } else if let Ok(expected) = std::fs::read_to_string(path.with_extension("stdout"))
+                {
+                    if output != expected {
+                        failures.push(format!(
+                            "{} optimize={} stdout: {output:?} != {expected:?}",
+                            path.display(),
+                            options.optimize_bindings
+                        ));
+                    }
+                }
+                total_entries += i64::from(
+                    instance
+                        .get_global(&mut store, "global/fs_tier0_entries")
+                        .unwrap()
+                        .get(&mut store)
+                        .i32()
+                        .unwrap(),
+                );
+                let top = instance
+                    .get_global(&mut store, "global/fs_tier0_top")
+                    .unwrap()
+                    .get(&mut store)
+                    .i32()
+                    .unwrap();
+                if top != 0 {
+                    failures.push(format!("{} leaked {top} registers", path.display()));
+                }
+                total_compiles += store
+                    .data()
+                    .embedded
+                    .dynamic
+                    .as_ref()
+                    .unwrap()
+                    .lazy_translation_attempts;
+                cases += 1;
+            }
+        }
+        eprintln!(
+            "tier0 corpus: threshold={threshold} cases={cases} interpreter_entries={total_entries} compilations={total_compiles} failures={}",
+            failures.len()
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
+
+fn wasm_counts(wasm: &[u8]) -> Result<(usize, usize, usize)> {
+    let (mut code_bytes, mut code_functions, mut data_bytes) = (0, 0, 0);
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                code_bytes += body.get_binary_reader().bytes_remaining();
+                code_functions += 1;
+            }
+            wasmparser::Payload::DataSection(data) => {
+                for segment in data {
+                    data_bytes += segment?.data.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((code_bytes, code_functions, data_bytes))
+}
+pub(crate) fn report_wasm(wasm: &[u8], coverage: &[Coverage]) -> Result<()> {
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_none() {
+        return Ok(());
+    }
+    let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
+    eprintln!(
+        "ferroscript-tier0-coverage: {}",
+        serde_json::json!({"scripts":coverage,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
+    );
+    Ok(())
+}
+pub(crate) fn report_tierup(wasm: &[u8], spans: &[(u32, u32, u32)]) -> Result<()> {
+    let (code_bytes, code_functions, data_bytes) = wasm_counts(wasm)?;
+    eprintln!(
+        "ferroscript-tier0-tierup: {}",
+        serde_json::json!({"sources":spans,"wasm_bytes":wasm.len(),"code_bytes":code_bytes,"code_functions":code_functions,"data_bytes":data_bytes})
+    );
+    Ok(())
+}

@@ -1,0 +1,88 @@
+//! Optional measurement-only counters, injected after normal compilation.
+//! No guest allocation, host call or cache publication occurs per helper entry.
+use anyhow::{Context, Result, ensure};
+use std::{collections::BTreeMap, convert::Infallible};
+use wasm_encoder::{Instruction as I, reencode::{self, Reencode}};
+
+pub struct Counted {
+    pub wasm: Vec<u8>,
+    names: Vec<String>,
+}
+impl Counted {
+    pub fn report<T>(&self, store: &mut wasmtime::Store<T>, unit: &wasmtime::Instance) -> Result<serde_json::Value> {
+        let rows = self.names.iter().enumerate().map(|(slot, name)| {
+            let entries = unit.get_global(&mut *store, &format!("probe-helper-{slot}"))
+                .context("helper counter export")?.get(&mut *store).i64().context("helper counter type")?;
+            Ok(serde_json::json!({"name":name, "entries":entries}))
+        }).collect::<Result<Vec<_>>>()?;
+        Ok(serde_json::json!({"rows":rows, "counter_bytes":self.names.len() * 8,
+            "note":"Instrumented initial unit only; use uninstrumented artifacts for native bytes and timings."}))
+    }
+}
+
+pub fn instrument(wasm: &[u8]) -> Result<Counted> {
+    let mut imports = 0;
+    let mut globals = 0;
+    let mut named = BTreeMap::new();
+    let (mut has_globals, mut has_exports) = (false, false);
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            wasmparser::Payload::ImportSection(section) => for import in section.into_imports() {
+                match import?.ty {
+                    wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_) => imports += 1,
+                    wasmparser::TypeRef::Global(_) => globals += 1,
+                    _ => {}
+                }
+            },
+            wasmparser::Payload::GlobalSection(section) => { globals += section.count(); has_globals = true; }
+            wasmparser::Payload::ExportSection(_) => has_exports = true,
+            wasmparser::Payload::CustomSection(section) if section.name() == "name" => {
+                for subsection in wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(section.data(), section.data_offset())) {
+                    if let wasmparser::Name::Function(functions) = subsection? {
+                        for entry in functions {
+                            let entry = entry?;
+                            if entry.name.starts_with("tier0_island-") { named.insert(entry.index, entry.name.to_owned()); }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ensure!(has_globals && has_exports && !named.is_empty(), "helper counter input needs globals, exports and named islands");
+    let names = named.values().cloned().collect();
+    let slots = named.keys().enumerate().map(|(slot, &index)| (index, slot as u32)).collect();
+    let mut counter = Counters { slots, global_base: globals, function: imports };
+    let mut module = wasm_encoder::Module::new();
+    counter.parse_core_module(&mut module, wasmparser::Parser::new(0), wasm)?;
+    Ok(Counted { wasm: module.finish(), names })
+}
+
+struct Counters { slots: BTreeMap<u32, u32>, global_base: u32, function: u32 }
+impl Reencode for Counters {
+    type Error = Infallible;
+    fn parse_global_section(&mut self, globals: &mut wasm_encoder::GlobalSection, section: wasmparser::GlobalSectionReader<'_>) -> Result<(), reencode::Error<Self::Error>> {
+        reencode::utils::parse_global_section(self, globals, section)?;
+        for _ in &self.slots {
+            globals.global(wasm_encoder::GlobalType { val_type: wasm_encoder::ValType::I64, mutable: true, shared: false }, &wasm_encoder::ConstExpr::i64_const(0));
+        }
+        Ok(())
+    }
+    fn parse_export_section(&mut self, exports: &mut wasm_encoder::ExportSection, section: wasmparser::ExportSectionReader<'_>) -> Result<(), reencode::Error<Self::Error>> {
+        reencode::utils::parse_export_section(self, exports, section)?;
+        for &slot in self.slots.values() { exports.export(&format!("probe-helper-{slot}"), wasm_encoder::ExportKind::Global, self.global_base + slot); }
+        Ok(())
+    }
+    fn parse_function_body(&mut self, code: &mut wasm_encoder::CodeSection, body: wasmparser::FunctionBody<'_>) -> Result<(), reencode::Error<Self::Error>> {
+        let slot = self.slots.get(&self.function).copied();
+        self.function += 1;
+        let Some(slot) = slot else { return reencode::utils::parse_function_body(self, code, body); };
+        let mut function = self.new_function_with_parsed_locals(&body)?;
+        function.instruction(&I::GlobalGet(self.global_base + slot)).instruction(&I::I64Const(1))
+            .instruction(&I::I64Add).instruction(&I::GlobalSet(self.global_base + slot));
+        let mut reader = body.get_operators_reader()?;
+        while !reader.eof() { function.instruction(&self.parse_instruction(&mut reader)?); }
+        code.function(&function);
+        Ok(())
+    }
+}

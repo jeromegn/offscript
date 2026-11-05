@@ -1,0 +1,4 @@
+language/statements/class
+language/expressions/class
+language/expressions/super
+language/computed-property-names

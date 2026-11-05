@@ -435,15 +435,24 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
             ),
             ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
                 try_break!(self.visit_property_name_mut(&mut field.name));
+                // The collector gave the initializer a function scope. Enter
+                // it during escape analysis too: instance fields execute on
+                // later construction and retain their enclosing lexical cells.
+                std::mem::swap(&mut self.scope, &mut field.scope);
                 if let Some(e) = &mut field.field {
                     try_break!(self.visit_expression_mut(e));
                 }
+                std::mem::swap(&mut self.scope, &mut field.scope);
+                field.scope.reorder_binding_indices();
                 ControlFlow::Continue(())
             }
             ClassElement::PrivateFieldDefinition(field) => {
+                std::mem::swap(&mut self.scope, &mut field.scope);
                 if let Some(e) = &mut field.field {
                     try_break!(self.visit_expression_mut(e));
                 }
+                std::mem::swap(&mut self.scope, &mut field.scope);
+                field.scope.reorder_binding_indices();
                 ControlFlow::Continue(())
             }
             ClassElement::PrivateStaticFieldDefinition(_, e) => {

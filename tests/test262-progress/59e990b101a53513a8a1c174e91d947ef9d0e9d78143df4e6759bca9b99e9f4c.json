@@ -1,0 +1,33 @@
+{
+  "id": "59e990b101a53513a8a1c174e91d947ef9d0e9d78143df4e6759bca9b99e9f4c",
+  "label": "tier0 continuation ES5 directories plus sample: threshold inf",
+  "reference_only": false,
+  "source_revision": "8dfd19b2319036bc21ea0dd113bd9eae7178459c",
+  "recorded_utc": "2026-11-04T19:32:25.627272+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "4c422d01ef0ece81ae0be22f9ef733e919ffd7f123c74410dbfa70c2676712b8",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/checkpoint2/final-inf",
+  "binary_sha256": "1e13a1ef4a302e9b179964dcbac2126fde92bff969299a714fff8eaf4481bbf2",
+  "result_integrity": "sha256",
+  "files": 22000,
+  "variants": 41963,
+  "statuses": {
+    "pass": 41906,
+    "runtime-failure": 45,
+    "unsupported-compiler": 8,
+    "timeout": 4
+  },
+  "positive": {
+    "pass": 35295,
+    "runtime-failure": 45,
+    "timeout": 4,
+    "unsupported-compiler": 8
+  },
+  "files_all_variants_pass": 21966
+}
