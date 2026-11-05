@@ -68,3 +68,6 @@ check((new metaIsland()).constructed && (new metaIsland()).constructed);
 
 function parameterFunction(a = 1, read = () => a) { function a() {} return read(); }
 check(parameterFunction() === 1 && parameterFunction() === 1 && parameterFunction() === 1);
+function unicodeTag() { var prefix = '😀'; return (function(t) { return t; })`é😀${prefix}tail`; }
+var unicodeSite = unicodeTag();
+check(unicodeSite === unicodeTag() && unicodeSite === unicodeTag());
