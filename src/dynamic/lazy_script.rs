@@ -41,7 +41,7 @@ impl LazyScriptSnapshot {
     pub fn cache_key_material(&self) -> Result<Vec<u8>> {
         let snapshot = &self.snapshot;
         let identity = crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy);
-        let version = if self.lazy.tier_threshold.is_some_and(|n| n != 0) { b"tier0-script-v3".as_slice() } else { b"lazy-script-v1".as_slice() };
+        let version = if self.lazy.tier_threshold.is_some_and(|n| n != 0) { b"tier0-script-v4".as_slice() } else { b"lazy-script-v1".as_slice() };
         Ok(postcard::to_allocvec(&(version, identity.bytes(), self.script_index,
             snapshot.position_independent, if snapshot.position_independent { [0;32] } else { snapshot.names_digest },
             if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?)
@@ -186,6 +186,7 @@ pub(super) fn patch_sites<T: crate::embedding::Host>(
 pub(super) fn pin<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data=T>, program: Arc<crate::lazy::Program>, base: u32, script_index: usize,
 ) {
+    store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tiered |= program.tiered;
     if program.functions() == 0 { return; }
     let mut context = store.as_context_mut();
     let host = context.data_mut().ferroscript_mut();

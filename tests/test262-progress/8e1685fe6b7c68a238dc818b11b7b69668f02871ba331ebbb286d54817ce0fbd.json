@@ -1,0 +1,27 @@
+{
+  "id": "8e1685fe6b7c68a238dc818b11b7b69668f02871ba331ebbb286d54817ce0fbd",
+  "label": "tier0 lazy parse guarded shipping 2",
+  "reference_only": false,
+  "source_revision": "d2a6702a56e3a62d71c2565dbca72fc69d6a91ec",
+  "recorded_utc": "2026-11-05T19:37:03.902076+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "e7bed310e51abd88b04a3a466c58f1343e5dc372da6d65505d1e2cf97ca54ac6",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/tier0-lazy-parse/guarded-test262-2",
+  "binary_sha256": "510c0cffa213d2adfabd15e073a15a2e3d2f42d5072c6228634bec435bcab1ce",
+  "result_integrity": "sha256",
+  "files": 1701,
+  "variants": 3013,
+  "statuses": {
+    "pass": 3013
+  },
+  "positive": {
+    "pass": 2538
+  },
+  "files_all_variants_pass": 1701
+}

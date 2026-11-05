@@ -9,6 +9,8 @@ pub(crate) struct Catalog {
     rows: Vec<Row>,
     by_end: HashMap<u32, Vec<usize>>,
     pub coverage: Coverage,
+    summaries: Vec<super::prepare::Summary>,
+    pub predeclared: Vec<boa_interner::Sym>,
 }
 struct Row {
     start: u32,
@@ -24,6 +26,9 @@ pub(crate) struct Coverage {
     pub symbols: usize,
     pub references: usize,
     pub diagnostics: usize,
+    pub boa_elided_functions: usize,
+    pub boa_elided_source_bytes: usize,
+    pub boa_summary_bytes: usize,
     pub interpreted: usize,
     pub eager: usize,
     pub reasons: BTreeMap<&'static str, usize>,
@@ -46,6 +51,12 @@ struct CensusRow {
 }
 impl Catalog {
     pub fn parse(source: &str) -> Self {
+        Self::parse_with_summaries(source, false)
+    }
+    pub fn prepare(source: &str) -> Self {
+        Self::parse_with_summaries(source, true)
+    }
+    fn parse_with_summaries(source: &str, summarize: bool) -> Self {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = crate::timings::time("oxc parse", ||
             oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse());
@@ -53,6 +64,8 @@ impl Catalog {
             rows: Vec::new(),
             by_end: HashMap::new(),
             coverage: Coverage::default(),
+            summaries: Vec::new(),
+            predeclared: Vec::new(),
         };
         if !parsed.diagnostics.is_empty() {
             result.coverage.diagnostics = parsed.diagnostics.len();
@@ -72,10 +85,13 @@ impl Catalog {
             field_captures: &'s super::islands::Captures,
             census: bool,
             constructors: HashMap<u32, u8>,
+            blocked: usize,
+            summarize: bool,
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
+                    AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_) => { self.blocked += 1; }
                     AstKind::Class(class) => {
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
@@ -94,6 +110,9 @@ impl Catalog {
                                 Err(reason) => (None, reason),
                             };
                         let index = self.catalog.rows.len();
+                        if let Some(summary) = body.as_ref().filter(|_| self.summarize && self.blocked == 0).and_then(|body| super::prepare::Summary::function(function, body, self.scopes)) {
+                            self.catalog.summaries.push(summary);
+                        }
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
                             start: function.span.start,
@@ -121,6 +140,9 @@ impl Catalog {
                     _ => {}
                 }
             }
+            fn leave_node(&mut self, node: AstKind<'a>) {
+                if matches!(node, AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_)) { self.blocked -= 1; }
+            }
         }
         let mut collect = Collect {
             catalog: &mut result,
@@ -128,6 +150,8 @@ impl Catalog {
             field_captures: &field_captures,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
             constructors: HashMap::new(),
+            blocked: 0,
+            summarize,
         };
         crate::timings::time("oxc bytecode", || collect.visit_program(&parsed.program));
         drop(collect);
@@ -135,12 +159,46 @@ impl Catalog {
         // Semantic diagnostics never replace Boa's existing early errors.
         // If the parsers disagree, retain the eager general fallback.
         if result.coverage.diagnostics != 0 {
+            result.summaries.clear();
             for row in &mut result.rows {
                 row.body = None;
                 row.reason = "oxc semantic diagnostic";
             }
         }
         result
+    }
+    pub fn prepare_shell(&mut self, source: &str, options: &crate::lazy::LazyOptions, script: usize) -> Option<String> {
+        if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|set| set.contains(&script))
+            || options.eager.is_some() || options.eager_profile.is_some()
+            || std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some()
+        { self.summaries = Vec::new(); }
+        self.summaries.retain(|summary| (summary.end - summary.start) as usize >= options.min_bytes);
+        if self.summaries.is_empty() { return None; }
+        // Building a shell and its position index scans the complete source.
+        // A large JSON payload with a few tiny callbacks cannot repay that
+        // fixed work. Keep the original parse when bodies cover under 1/8 of
+        // the source; selection/emission still use the existing oxc catalog.
+        let omitted = self.summaries.iter().map(super::prepare::Summary::bytes).sum::<usize>();
+        if omitted < source.len() / 8 {
+            self.summaries = Vec::new();
+            return None;
+        }
+        self.summaries.sort_unstable_by_key(|summary| summary.start);
+        self.coverage.boa_summary_bytes = self.summaries.capacity() * std::mem::size_of::<super::prepare::Summary>()
+            + self.summaries.iter().map(super::prepare::Summary::buffers).sum::<usize>();
+        let summaries: Vec<_> = self.summaries.iter().collect();
+        Some(super::prepare::shell(source, &summaries))
+    }
+    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, source: &str, interner: &mut boa_interner::Interner) -> HashSet<usize> {
+        if self.summaries.is_empty() { return HashSet::new(); }
+        let summaries: Vec<_> = self.summaries.iter().collect();
+        let (bodies, names) = super::prepare::restore(script, source, &summaries, interner);
+        self.coverage.boa_elided_functions = bodies.len();
+        self.coverage.boa_elided_source_bytes = self.summaries.iter().map(super::prepare::Summary::bytes).sum();
+        self.predeclared = names;
+        // All name strings and summary vectors are preparation-only metadata.
+        self.summaries = Vec::new();
+        bodies
     }
     pub fn take(&mut self, start: u32, end: u32) -> Option<Body> {
         let index = self.by_end.get(&end)?.iter().copied()

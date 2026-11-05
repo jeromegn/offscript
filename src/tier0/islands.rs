@@ -115,11 +115,11 @@ pub(super) fn safe<'a>(expression: &'a Expression<'a>) -> bool {
     scan.0
 }
 
-pub(super) fn statement_kind(s: &Statement<'_>) -> Option<u8> {
-    match s {
-        Statement::ForInStatement(_) => Some(11),
-        _ => None,
-    }
+pub(super) fn statement_kind(_: &Statement<'_>) -> Option<u8> {
+    // The bytecode emitter already handles for-in, including abrupt exits and
+    // per-iteration lexical environments. Do not compile a whole native loop
+    // merely because it would also fit the borrowed-frame island ABI.
+    None
 }
 
 pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {

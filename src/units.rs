@@ -394,6 +394,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::dynamic::install(&mut translator.module)?;
     crate::tier0::install(&mut translator.module, call_options(variant, options).1, options.optimize_function_tables)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
+    crate::tier0::install_recipes(&mut translator.module, options.optimize_function_tables)?;
     if variant == Variant::Browser { crate::browser::page::install(translator)?; }
     if variant == Variant::Test262 {
         crate::conformance::instrument(&mut translator.module)?;
@@ -531,6 +532,17 @@ struct Lookups {
 }
 
 impl Runtime {
+    pub(crate) fn place_eval_expression(&self, body: crate::tier0::Body,
+        start: u32, names_key: (u64, u64), names: &[(u32, Vec<u8>)],
+    ) -> Result<crate::tier0::expressions::Unit> {
+        // Expressions need only canonical names and data, not a cloned view
+        // of the runtime's functions, types, globals or compiler state.
+        let mut module = WatModule::new();
+        module.shared_data_offsets.push(store_names(names_key, names));
+        module.data_offset = start as usize;
+        crate::tier0::expressions::place(body, &mut module, start,
+            |bytes| self.baseline.module.data_offset_of(bytes))
+    }
     fn arities(&self) -> &crate::numeric_locals::RuntimeArities {
         self.lookups.arities.get_or_init(|| crate::numeric_locals::RuntimeArities::new(&self.baseline.module))
     }
@@ -909,15 +921,31 @@ fn compile_unit(
     page: bool,
     lazy: Option<&crate::lazy::LazyOptions>,
 ) -> Result<crate::Artifact> {
+    compile_unit_inner(runtime, sources, &mut hook, page, lazy, true)
+}
+
+fn compile_unit_inner(
+    runtime: &Runtime,
+    sources: &[&str],
+    hook: &mut impl FnMut(&mut WasmTranslator, usize),
+    page: bool,
+    lazy: Option<&crate::lazy::LazyOptions>,
+    shell: bool,
+) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     ensure!(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
-    let tier0_catalogs = if lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
-        crate::timings::time("tier0 whole-script parse/scopes/emission", || sources.iter().map(|source| crate::tier0::Catalog::parse(source)).collect())
+    let mut tier0_catalogs = if lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
+        crate::timings::time("tier0 whole-script parse/scopes/emission", || sources.iter().map(|source| if shell { crate::tier0::Catalog::prepare(source) } else { crate::tier0::Catalog::parse(source) }).collect())
     } else { Vec::new() };
-    let (mut scripts, mut interner) = crate::script_frontend::parse_scripts(sources)?;
+    let (mut scripts, mut interner, elided) = if shell && !tier0_catalogs.is_empty() {
+        crate::script_frontend::parse_tiered_scripts(sources, &mut tier0_catalogs, lazy.unwrap())?
+    } else {
+        let (scripts, interner) = crate::script_frontend::parse_scripts(sources)?;
+        (scripts, interner, std::collections::HashSet::new())
+    };
     crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
         scripts
@@ -935,6 +963,19 @@ fn compile_unit(
             .collect();
         (selection, scripts, options)
     });
+    let expected = if let Some((selection, _, options)) = &lazy {
+        let expected: Option<std::collections::HashSet<_>> = elided.iter().map(|key| selection.candidates.get(key).map(|candidate| candidate.candidate)).collect();
+        let Some(expected) = expected else {
+            let options = *options;
+            drop(scripts);
+            drop(elided);
+            drop(interner);
+            drop(lazy);
+            return crate::timings::time("tier0 Boa fallback", || compile_unit_inner(runtime, sources, hook, page, Some(options), false));
+        };
+        expected
+    } else { std::collections::HashSet::new() };
+    drop(elided);
     let forking = crate::timings::phase("fork runtime view");
     let mut translator = runtime.baseline.fork_unit(interner);
     translator.direct_eval = true;
@@ -991,6 +1032,15 @@ fn compile_unit(
         }
     }
     drop(lowering);
+    if !expected.is_empty() && (!translator.lazy_blocked.is_empty()
+        || !expected.is_subset(&translator.lazy_stubs.iter().map(|stub| stub.candidate).collect())) {
+        let options = lazy.as_ref().unwrap().options;
+        drop(scripts);
+        drop(expected);
+        drop(translator);
+        drop(lazy);
+        return crate::timings::time("tier0 Boa fallback", || compile_unit_inner(runtime, sources, hook, page, Some(options), false));
+    }
     translator.lazy_candidates = HashMap::new();
     crate::timings::time("drop parsed scripts", || drop(scripts));
     finish_unit(translator, runtime, &runtime.baseline_globals, page.then(|| sources.len() - 1), lazy, sources)
@@ -1514,7 +1564,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-class-recipe-code-roots-v39\0");
+        digest.update(b" tier0-oxc-leaf-facts-setup-programs-v41\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3220,6 +3270,9 @@ impl Runtime {
     }
     pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true,None)}
     fn compile_dynamic_tracked(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>)->std::result::Result<CompiledLazyUnit,DynamicError> {
+        self.compile_dynamic_tracked_inner(request, track, relocatable, lazy, true)
+    }
+    fn compile_dynamic_tracked_inner(&self,request:&DynamicRequest,track:bool,relocatable:bool,lazy:Option<&crate::lazy::LazyOptions>,shell:bool)->std::result::Result<CompiledLazyUnit,DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
@@ -3305,8 +3358,18 @@ impl Runtime {
                 source.into()
             }
         };
-        let mut interner = Interner::default();
-        let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
+        let prepared = if shell && request.kind == DynamicKind::Script
+            && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
+            let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![crate::tier0::Catalog::prepare(&source)]);
+            let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
+                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            Some((scripts.remove(0), interner, catalogs, elided))
+        } else { None };
+        let (script, interner, catalogs, elided) = if let Some(prepared) = prepared { prepared } else {
+            let mut interner = Interner::default();
+            let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
+            (script, interner, Vec::new(), Default::default())
+        };
         crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
         // CreateDynamicFunction's source text names the function
         // `anonymous`, but the parsed function must not bind that name.
@@ -3326,9 +3389,13 @@ impl Runtime {
                 inserted: "anonymous".len() as u32,
             }),
         };
-        let result = compile_dynamic_unit(self, request, Unit::Script(&script), text, interner, track, relocatable, lazy).map_err(unsupported);
+        let unit = if catalogs.is_empty() { Unit::Script(&script) } else { Unit::PreparedScript(&script, catalogs, elided) };
+        let result = compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy);
         crate::timings::time("drop parsed source", || drop(script));
-        result
+        match result {
+            Err(error) if shell && error.is::<RetryBoa>() => crate::timings::time("tier0 Boa fallback", || self.compile_dynamic_tracked_inner(request, track, relocatable, lazy, false)),
+            result => result.map_err(unsupported),
+        }
     }
 }
 
@@ -3347,8 +3414,16 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
     Script(&'a boa_ast::Script),
+    PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<usize>),
     Module(&'a boa_ast::Module),
 }
+
+#[derive(Debug)]
+struct RetryBoa;
+impl std::fmt::Display for RetryBoa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("tier0 native shell needs original Boa body") }
+}
+impl std::error::Error for RetryBoa {}
 
 /// The data offsets of a store's canonical names (a request's `names`), kept
 /// on the compiler thread for its next requests: a store's list only grows
@@ -3420,8 +3495,15 @@ fn compile_dynamic_unit(
     // A module's names are data of this unit too, so lower it once the
     // unit's data region and the canonical names are known.
     let lowered;
+    let mut catalogs = None;
+    let mut elided = std::collections::HashSet::new();
     let script = match unit {
         Unit::Script(script) => script,
+        Unit::PreparedScript(script, prepared, omitted) => {
+            catalogs = Some(prepared);
+            elided = omitted;
+            script
+        }
         Unit::Module(module) => {
             lowered = crate::module_units::script(&mut translator, module, &request.parameters)?;
             &lowered
@@ -3440,19 +3522,30 @@ fn compile_dynamic_unit(
     }
     if track && request.kind==DynamicKind::Script {
         time("static name prefix",|| {
-            for name in crate::lazy::script_static_names(script,&translator.interner) {
+            let mut names = crate::lazy::script_static_names(script,&translator.interner);
+            if let Some(catalogs) = &catalogs && catalogs.iter().any(|catalog| !catalog.predeclared.is_empty()) {
+                names.extend(catalogs.iter().flat_map(|catalog| catalog.predeclared.iter().copied()));
+                names.sort_unstable_by(|a, b| translator.interner.resolve_expect(*a).utf16().cmp(translator.interner.resolve_expect(*b).utf16()));
+                names.dedup();
+            }
+            for name in names {
                 translator.add_identifier(&boa_ast::expression::Identifier::new(name));
             }
         });
     }
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
-        let mut selection = time("lazy selection", || crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options));
+        let mut selection = time("lazy selection", || match catalogs.take() {
+            Some(catalogs) => crate::lazy::select_catalogs(std::slice::from_ref(script), &[text.parsed], &translator.interner, options, catalogs),
+            None => crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options),
+        });
         let facts = (jawsm::lazy::undefined_is_constant(script, &translator.interner), selection.nested[0]);
         translator.lazy_candidates = std::mem::take(&mut selection.candidates);
         // The static-name prefix above includes deferred bodies too.
         LazyUnit { selection, scripts: vec![facts], options, identities: vec![None] }
     });
+    let expected: std::collections::HashSet<_> = elided.iter().map(|key| translator.lazy_candidates.get(key).map(|candidate| candidate.candidate))
+        .collect::<Option<_>>().ok_or(RetryBoa)?;
     translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (0, None));
     translator.completion = Some(COMPLETION.into());
     // A scoped function's source is one function expression, evaluated
@@ -3487,6 +3580,10 @@ fn compile_dynamic_unit(
     let (lowered, sources) = crate::script_sources::transient(|| {
         time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))
     });
+    if !expected.is_empty() && (lowered.is_err() || !translator.lazy_blocked.is_empty()
+        || !expected.is_subset(&translator.lazy_stubs.iter().map(|stub| stub.candidate).collect())) {
+        return Err(RetryBoa.into());
+    }
     lowered?;
     let options = runtime.options;
     translator.lazy_candidates.clear();

@@ -268,7 +268,7 @@ pub(crate) struct Selection {
 
 /// Byte and UTF-16 offsets of the parser's positions (line, column in code
 /// points; lines end at `\n`, `\r`, `\r\n`, U+2028 and U+2029).
-struct SourceIndex<'a> {
+pub(crate) struct SourceIndex<'a> {
     source: &'a str,
     /// Each line's start: byte offset and UTF-16 offset.
     lines: Vec<(usize, usize)>,
@@ -276,7 +276,7 @@ struct SourceIndex<'a> {
 }
 
 impl<'a> SourceIndex<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         let ascii = source.is_ascii();
         let mut lines = vec![(0, 0)];
         let mut units = 0;
@@ -300,7 +300,7 @@ impl<'a> SourceIndex<'a> {
     }
 
     /// (byte, UTF-16 unit) of a position.
-    fn offsets(&self, position: boa_ast::Position) -> (usize, usize) {
+    pub(crate) fn offsets(&self, position: boa_ast::Position) -> (usize, usize) {
         let line = (position.line_number() as usize).saturating_sub(1).min(self.lines.len() - 1);
         let (byte, unit) = self.lines[line];
         let column = position.column_number().saturating_sub(1) as usize;
@@ -794,8 +794,9 @@ pub(crate) fn select(scripts: &[Script], sources: &[&str], interner: &Interner, 
 }
 
 pub(crate) fn select_catalogs(scripts: &[Script], sources: &[&str], interner: &Interner, options: &LazyOptions, catalogs: Vec<crate::tier0::Catalog>) -> Selection {
+    let names = catalogs.iter().flat_map(|catalog| catalog.predeclared.iter().copied()).collect();
     let mut catalogs = catalogs.into_iter();
-    let mut selection = Selection::default();
+    let mut selection = Selection { names, ..Default::default() };
     for (index, (script, source)) in scripts.iter().zip(sources).enumerate() {
         let mut catalog = catalogs.next();
         let nested = jawsm::global_names::nested_bindings(script);

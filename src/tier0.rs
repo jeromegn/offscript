@@ -6,14 +6,17 @@ use std::collections::HashMap;
 use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
 mod catalog;
+mod prepare;
 mod census;
 mod creators;
 mod class_methods;
 mod class_recipes;
+mod recipes;
 mod islands;
 mod runtime;
 pub(crate) mod linked;
 mod suspension;
+pub(crate) mod expressions;
 pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.
@@ -181,6 +184,10 @@ enum Op {
     PrivateGet,
     PrivatePut,
     PrivateIn,
+    RecipeClosure,
+    RecipePattern,
+    DerivedRecipeClosure,
+    DerivedRecipePattern,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -2040,6 +2047,7 @@ struct FunctionInput<'a> {
     arrow: bool,
     suspension: u8,
     constructor: u8,
+    completion: bool,
 }
 fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, constructor: u8) -> std::result::Result<Body, &'static str> {
     let mut reason = "parameters/binding";
@@ -2047,7 +2055,7 @@ fn emit_function<'a>(f: &'a Function<'a>, expression: bool, scopes: &oxc_semanti
         params: &f.params, body: f.body.as_deref(), expression: None,
         span: f.span, scope_id: f.scope_id.get(),
         private_name: if expression { f.id.as_ref().map(|id| id.name.as_str()) } else { None },
-        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor,
+        arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, completion: false,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
 fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures) -> std::result::Result<Body, &'static str> {
@@ -2058,11 +2066,11 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
     };
     emit_body(FunctionInput {
         params: &f.params, body, expression, span: f.span, scope_id: f.scope_id.get(),
-        private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0,
+        private_name: None, arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, completion: false,
     }, scopes, fields, &mut reason).ok_or(reason)
 }
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
-    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor } = input;
+    let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor, completion } = input;
     // Three slots suffice for lexical this/new.target. Only an arrow that
     // calls super() must retain the running constructor, entry receiver and
     // metadata as well. Decide once, before any arrow can share the cell.
@@ -2378,7 +2386,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     if let Some(expression) = expression {
-        if emitter.returned(expression).is_none() {
+        let emitted = if completion {
+            // Eval returns a completion without a function identity. It must
+            // not tail-transfer through the lazy-function entry protocol.
+            emitter.expr(expression).map(|()| emitter.op(Op::Return))
+        } else { emitter.returned(expression) };
+        if emitted.is_none() {
             *reason = emitter.failure.unwrap_or("parameters/binding");
             return None;
         }
@@ -2663,11 +2676,15 @@ pub(crate) fn place(
     Ok(Some((at, stubs.len(), patches)))
 }
 
-pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
+pub(crate) fn share_creators(module: &mut WatModule, patches: &mut Vec<(u32, String)>, creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
     class_methods::share_implicit(module, implicit_constructors)?;
-    class_methods::outline(module, creators)?;
-    class_recipes::outline(module, creators)?;
-    creators::share(module, patches, creators)
+    let removed = recipes::lower(module, patches, creators)?;
+    // Removed names make WatModule's rename-compatible lookup scan every
+    // remaining function. Reuse the removal set across the native passes.
+    let native = || creators.iter().filter(|creator| !removed.contains(&creator.helper));
+    class_methods::outline(module, native())?;
+    class_recipes::outline(module, native())?;
+    creators::share(module, patches, native())
 }
 
 pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], function_tables: bool) {
@@ -2698,6 +2715,10 @@ pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], 
 
 pub(crate) fn place_creator_codes(module: &mut WatModule) -> Result<()> {
     creators::place_codes(module)
+}
+
+pub(crate) fn install_recipes(module: &mut WatModule, function_tables: bool) -> Result<()> {
+    recipes::install(module, function_tables)
 }
 
 pub(crate) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
@@ -2798,6 +2819,7 @@ mod tests {
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             for threshold in [0, u32::MAX, 2] {
                 for source in [
+                    include_str!("../tests/js/tier0-lazy-parse.js"),
                     include_str!("../tests/js/tier0-boundaries.js"),
                     include_str!("../tests/js/tier0-class-super.js"),
                     include_str!("../tests/js/tier0-class-constructors.js"),
