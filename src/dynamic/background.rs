@@ -529,7 +529,8 @@ mod tests {
                     (c.script, c.start, c.end)
                 })
                 .collect();
-            for (id, function) in request.request.program.functions_iter().enumerate() {
+            for id in 0..request.request.program.functions() {
+                let function = request.request.program.function(id).unwrap();
                 let c = &function.candidate;
                 if spans.contains(&(c.script, c.start, c.end)) {
                     assert!(
