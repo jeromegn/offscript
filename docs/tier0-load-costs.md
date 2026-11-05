@@ -272,3 +272,40 @@ compile-local Vec (24 bytes in WasmTranslator), not a Program/Function field or
 Store cache, and avoids collecting it in hot-body compilation. Shape maps and
 reference replacements die after the pass. Earlier lowering/body passes still
 process all synthetic constructors; this primarily avoids repeated Wasmtime work.
+
+
+## Third-session checkpoint outcome
+
+Source `229d914d` merges integration `03b353d1`. Immediate combined Full CLI /
+quick-host medians are 23.160 G / 2.533 s and 19.979 G / 2.153 s; the corrected
+recipes/constructors checkpoint reaches **21.348 G / 2.336 s** and **18.430 G /
+2.033 s**. Both targets remain above two seconds. The merge's contextual-creator
+traps were fixed before final gates. The cold bundle saves 7.83% / 7.75% instructions;
+its changes are not attributed independently by feature.
+
+All 15,451 base.js source functions start interpreted, with one source tier-up.
+Combined initial/hot native bodies occupy 1,358,733 bytes (25.08% below the
+immediate merge), including two shared implicit constructors / 662 bytes instead
+of 250 / 109,328. Named-method outlining replaces 6,468 static creation sequences
+with 1,070 records / 81,896 bytes. Class islands remain 1,199 bodies / 908,396 bytes,
+and all enter during load. The shared runtime adds 641 body bytes but keeps the
+same 8,384,512-byte text segment. Unit data grows 75,848 bytes; full code/data/
+serialized footprints are separated in tiered-execution.md. No peak-RSS reduction
+is measured: final tiered peaks are 351.4–366.6 MiB. Temporary IR/capacity and eager
+Boa still dominate compiler memory; no steady guest-heap measurement is claimed.
+
+Full linked JS passes 680 cases at infinity and 2 in both compiler variants; four
+new cases pass at 0 and in ordinary whole-module variants. The expanded Test262
+selection has 19,337 / 19,365 identical passing variants at optimized off/2 and
+unoptimized 2. Its 28 nonpassing variants belong to the same 14 known class paths.
+Seven default-off outputs are byte-identical, invoking the user's release-perf
+waiver; Zoo's worst instruction delta is Richards +4.4081%. The full expanded
+threshold matrix/samples remain deferred under the lighter rule.
+
+Boa syntax/scopes still cost 3.4565 G; their metadata/validation contracts remain
+required. Full RegExp/Intl first-use compilation costs 6.2356 G (quick-host 4.7215 G).
+A two-Store / one-Engine check confirms four engine loads but only two compiles:
+code is cached per Engine and on disk; per-page instantiation remains. Neither
+fixed compilation is silently excluded from the cold gate. See the final section
+of tiered-execution.md and its tier0-load-costs-recipes-2026-11-05.json receipt for
+measurements, provenance, remaining costs and the checkpoint boundary.
