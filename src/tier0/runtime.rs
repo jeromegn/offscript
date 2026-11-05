@@ -585,6 +585,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} local.get $scope local.get $pc i32.load offset=3 call $fs_private_environment_at local.get $pc i32.load offset=7 call $fs_get_private_field local.set $acc", get(1)));
     handlers.push(format!("{} local.get $scope local.get $pc i32.load offset=3 call $fs_private_environment_at local.get $pc i32.load offset=7 local.get $acc call $fs_set_private_field local.set $acc", get(1)));
     handlers.push("local.get $acc local.get $scope local.get $pc i32.load offset=1 call $fs_private_environment_at local.get $pc i32.load offset=5 call $fs_private_field_in ref.i31 local.set $acc".into());
+    handlers.push("local.get $scope local.get $this local.get $original_arguments local.get $meta local.get $pc i32.load offset=1 call $fs_tier0_recipe local.set $acc".into());
+    handlers.push("local.get $scope local.get $this local.get $original_arguments local.get $function_scope local.get $pc i32.load offset=1 call $fs_tier0_recipe local.set $acc".into());
+    handlers.push(derived_creator.replace(creator_call, "call $fs_tier0_recipe"));
+    handlers.push(derived_creator.replace("local.get $original_arguments local.get $meta local.get $pc", "local.get $original_arguments local.get $function_scope local.get $pc").replace(creator_call, "call $fs_tier0_recipe"));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -595,6 +599,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
+        5, 5, 5, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(

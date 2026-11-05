@@ -4483,3 +4483,26 @@ checks pass. No protected runner, adapter, gate, agent script or aggregate
 campaign/progress file changes are made. This closes the deferred full shipping
 threshold matrix; it does not implement lazy Boa parsing or change the opt-in
 policy.
+
+## No-native preparation lane: setup-data checkpoint (2026-11-05)
+
+The first no-native checkpoint interprets 8,881 borrowed-frame setup helpers as
+732,724 data bytes and routes ordinary for-in through its existing bytecode
+emitter. Frozen release `1d7f7fe6` reduces initial combined native bodies
+**1,285,222 → 252,757 bytes**, functions **2,233 → 390**. Source-cold/shared-runtime
+instruction medians fall **14.763 → 9.589 G Full** and **13.508 → 9.465 G quick**.
+QuickJS-NG compile-only for the same shim/base/marker source is **1.563 G / 0.139 s**.
+This is a partial checkpoint: roughly 8 G frontend instructions remain, Boa is
+unchanged, field hooks and several helper categories stay native, and data-only
+units are not implemented. Actual-small-script Ferroscript/API phase measurements
+remain open; the independent replay here uses shim, base and a synthetic inline.
+
+Both linked JS corpus thresholds pass 694/694 cases; shipping off/2 preserve the
+same 19,385/19,413 selected Test262 passing set; embedding/background tests and the
+separate Zoo instruction gate pass (worst +4.4081%). Seven default-off portable
+outputs remain byte-identical. Compiler-only audit follow-ups through `4806c382`
+retain exactly the measured page Wasm, with separately documented focused checks
+and a 23.6% reduction in the setup/outlining compiler phase in its diagnostic
+profile. See [the lane report](tier0-no-native.md) and its
+[receipt](benchmarks/tier0-no-native-2026-11-05.json) for provenance, noisy wall-time
+repeats, memory accounting, remaining native census and next-checkpoint work.

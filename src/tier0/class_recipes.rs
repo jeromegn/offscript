@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::{HashMap, HashSet}, fmt::Write};
 use tarnik_ast::{Global, WatFunction, WatInstruction as W, WatModule, WasmType as T};
 
-pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
+pub(super) fn outline<'a>(module: &mut WatModule, creators: impl Iterator<Item = &'a jawsm::lazy::Tier0Creator>) -> Result<()> {
     struct Site { name: String, constants: Vec<(i32, bool)>, kinds: Vec<u32> }
     let mut groups = HashMap::<String, Vec<Site>>::new();
     let mut seen = HashSet::new();
