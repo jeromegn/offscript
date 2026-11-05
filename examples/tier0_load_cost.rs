@@ -8,7 +8,7 @@ use ferroscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}}
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use support::{Host, error, linker};
-use wasmtime::{Engine, Store};
+use wasmtime::{Engine, Module, Store};
 fn main() -> Result<()> {
     ferroscript::target::on_compiler_thread("tier0-load-cost", |_| run())
 }
@@ -47,7 +47,9 @@ fn run() -> Result<()> {
     let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
     let (artifact, frontend) = timings::capture(|| timings::time("frontend", || runtime.compile_lazy_program(&[&source, "__fsDrain();"], &policy)));
     let artifact = artifact?;
-    let module = timings::time("native", || units::quick_module(&engine, &artifact.wasm))?;
+    // Match the CLI's default lazy bootstrap: Full is independent of
+    // FERROSCRIPT_QUICK_UNITS, which applies to ordinary program units.
+    let module = timings::time("native", || Module::new(&engine, &artifact.wasm).map_err(error))?;
     let (mut store, instance, unit) = timings::time("instantiate", || -> Result<_> {
         let mut host = Host::default();
         host.state.enable_lazy_profiling(true);
