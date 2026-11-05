@@ -89,9 +89,17 @@ pub struct SourceTable {
     /// Measurement-only attribution, populated when FERROSCRIPT_TIER_CENSUS is set.
     functions: Vec<(String, usize)>,
     record_origins: bool,
+    // Only constructors with class-side initialization need this extension.
+    // Compiler-owned metadata dies after placement; guest descriptors retain
+    // a direct record address, independent of the currently linked program.
+    tier0_initializers: HashMap<u32, u32>,
 }
 
 impl SourceTable {
+    pub fn record_tier0_initializer(&mut self, lazy_id: u32, record: u32) {
+        self.tier0_initializers.insert(lazy_id, record);
+    }
+    pub fn has_tier0_initializers(&self) -> bool { !self.tier0_initializers.is_empty() }
     pub(crate) fn records_origins(&self) -> bool { self.record_origins }
 
     pub(crate) fn record_function(&mut self, name: &str, placeholder: i32) {
@@ -373,6 +381,9 @@ fn resolve_kind(module: &mut WatModule, table: &SourceTable, shared: bool) -> Re
             blob.extend_from_slice(&site.arity.to_le_bytes());
             if let Some(id) = site.lazy.filter(|_| shared) {
                 blob.extend_from_slice(&(id.get() - 1).to_le_bytes());
+                if let Some(record) = table.tier0_initializers.get(&(id.get() - 1)) {
+                    blob.extend_from_slice(&record.to_le_bytes());
+                }
             }
         }
     }

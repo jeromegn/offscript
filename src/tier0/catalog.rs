@@ -164,7 +164,7 @@ impl Catalog {
         for row in self.rows {
             self.coverage.emitted.push((row.start, row.end, row.reason));
             if let Some(mut details) = row.details {
-                if matches!(row.reason, "native template-site identity" | "pattern context" | "special lexical binding" | "native island tail call" | "parameter environment" | "class named pattern context") { details.blockers.insert(row.reason, 1); }
+                if matches!(row.reason, "native template-site identity" | "pattern context" | "special lexical binding" | "native island tail call" | "parameter environment" | "class named pattern context" | "constructor island context") { details.blockers.insert(row.reason, 1); }
                 self.coverage.census.push(CensusRow { start: row.start, end: row.end, interpreted: false, reason: row.reason, details });
             }
         }

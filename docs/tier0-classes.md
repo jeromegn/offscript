@@ -111,3 +111,100 @@ result temporaries on caught JS exceptions, alongside the existing temporary
 argument-array clear. Initialized-this state and the actual receiver remain live;
 abandoned superclass-call temporaries no longer remain roots until the frame
 returns. This is a code-level lifetime correction, not a measured RSS claim.
+
+## Constructor closures and initializer hooks (continuation)
+
+The continuation removes the blanket constructor-creation guard. Ordinary
+closures use the existing creator ABI and lexical layouts. A derived constructor
+allocates the existing native context cell only when it first creates
+an arrow that borrows lexical this/super/new.target. Three slots suffice for
+lexical reads; six are used only when an arrow in the constructor calls super(). Such arrows keep native
+bodies for now; their creation borrows the cell, including its uninitialized-this
+state. Interpreter this/super/return operations refresh from it, and direct
+super calls publish the binding before initializing fields. No cell is allocated
+for field-free constructors without contextual arrows.
+
+Explicit constructors with instance elements keep one native initializer helper
+per source constructor. It uses the class-side scope, preserves computed keys,
+private environments, method brands and field order, and is shared by interpreted
+and promoted bodies. The immutable creator index occupies a new four-byte
+header word (36 bytes total). Creator metadata reserves kind 255 for these hooks,
+separate from expression-island ordinals. A constructor-only descriptor flag
+reuses packed bit 2, otherwise used only by globally named declarations; Function
+strict bit 6 marks closures with extended initializer descriptors. An extra descriptor word on initializer-bearing constructors points directly
+to the original bytecode record, so later unit linking cannot retarget their
+hooks. Both flags survive
+promotion without enlarging Function or introducing another Function wrapper.
+The empty JSArgs singleton is reused. Native inline fields create a class-side Scope only when their code accesses
+that environment. Borrowed initializer helpers also establish their own scope only when their
+code accesses it. Private definitions/brands resolve directly from the class-side
+parent, so literal public/private fields need no extra field Scope. Immutable
+empty binding metadata is shared. No persistent AST or new unbounded cache is introduced.
+
+The boundary fixture covers constructor closures retained across promotion,
+lexical-this TDZ and post-super reads, nested arrows, lexical new.target and
+super methods, arrow super calls without instance elements, escaped arrow super,
+public/computed/private fields, private methods/brands, static private fields
+and static blocks. It also exposed native base-field ordering and field-name
+shadowing bugs: base fields now precede parameter defaults; field initializer
+scope accesses resolve against a class-side environment rather than constructor
+parameters/vars. Literal field initialization retains the shape-installation fast
+path. These fixes apply with tiering off as well.
+
+Private-name **accesses in function bodies** still use native fallback, as do
+contextual native islands inside derived constructors. This continuation does
+not add private-property opcodes, interpret field initializer expressions or
+static blocks, change Scope storage, or expand general island granularity.
+Arrow-super classes with instance elements retain the existing syntax-support
+restriction in every mode. The positive-tier cache identity is v31. Final gate
+and measurement receipts are recorded in tiered-execution.md at checkpoint.
+
+A duplicate lowering of an initializer-bearing parsed constructor keeps its
+second body native: computed-field hidden keys include the native constructor
+name, so sharing the first initializer record would be incorrect. Its selection
+entry is consumed on first use; ordinary duplicate bodies still share bytecode.
+This guard adds no map, cache or recurring per-entry check.
+
+Field compilation also shields constructor/derived-arrow frames from the
+class-definition caller. A nested class instantiated before its enclosing
+derived constructor calls super() has its own initialized field receiver;
+field arrows must capture that receiver and lexical undefined new.target.
+The boundary fixture covers this case with public/private fields.
+
+The linked corpus found a field-environment integration regression in
+with-statement.js. Inline fields now mark their class-side environment boundary
+for the existing object-environment rewriter, which preserves that actual scope
+operand and ignores constructor-only parameter shadows inside the boundary.
+Static fields/blocks also shield the enclosing constructor's lexical-this frame.
+These changes preserve the ordinary no-with fast path.
+
+Initializer helpers expose a compiler-only ref.func/drop edge from their
+constructor stub. This reuses the existing capture fixed point, including
+children's precise free names, so delayed field references retain outer cells
+without treating constructor parameters as field bindings or copying a lexical
+layout. Shared stubs discard the edge after analysis; generic native code
+eliminates its no-op pair.
+
+The final integration merge includes template and suspension checkpoint
+409f0490. Constructor-only flags moved to header bits 10/11; suspension keeps
+8/9. Suspended-frame initialization remains inside its existing handler, while
+base field initialization precedes parameter binding and uses the same cleanup
+path. Every interpreter entry starts after the 36-byte header.
+
+Final continuation checkpoint: semantic head 5fbebb94 incorporates integration
+409f0490. The optimized class/with selection passes the off-vs2 equality gate
+(6,378 / 6,406 variants, no lost prior passes); 308 library, 672 ordinary JS and
+56 integration tests pass. The linked corpus passes 672 cases at each of
+infinity and 2. Boundaries run both compiler variants at 0/infinity/2.
+Default-off minimal/six Zoo outputs match 409f0490 byte for byte.
+
+Repeated full-bootstrap cold load is 34.48G instructions / 3.67 s, still above
+two seconds. Base.js compiles 511 source functions initially and one on tier-up,
+with 2,972,647 native body bytes through load. Only five constructor contexts
+remain blocked (69,951 overlapping native bytes), alongside 506 selection/
+derived-arrow contexts (392,894 bytes). Creation/expression helpers are the next
+large native compilation cost (9,262 bodies / 2,397,753 bytes). Zoo's worst
+instruction increase is 4.408%, within 5%. Exact protocols, measurements,
+remaining native boundaries and memory accounting are in the final class-context
+section of tiered-execution.md and its linked JSON receipt. The full expanded
+threshold matrix remains integration work under the lighter checkpoint rule.

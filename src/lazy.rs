@@ -234,6 +234,7 @@ pub(crate) struct Candidate {
     /// A declaration whose name the script binds globally (at its top
     /// level), which its body therefore reads globally too.
     pub global_name: bool,
+    pub initializers: bool,
 }
 
 #[derive(Default, Debug)]
@@ -417,6 +418,7 @@ struct Select<'a> {
     invoked: HashSet<usize>,
     /// Inside a `with` body, a class field initializer or a static block.
     blocked: usize,
+    constructor_initializers: bool,
     selection: &'a mut Selection,
     tier0: Option<&'a mut crate::tier0::Catalog>,
 }
@@ -533,8 +535,9 @@ impl Select<'_> {
             start_unit: start_unit as u32,
             kind,
             global_name,
+            initializers: self.constructor_initializers,
         });
-        self.selection.candidates.insert(key, LazyCandidate { kind, candidate, free, tier0: self.options.tier_threshold.is_some(), islands });
+        self.selection.candidates.insert(key, LazyCandidate { kind, candidate, free, tier0: self.options.tier_threshold.is_some(), islands, initializers: self.constructor_initializers });
         self.selection.stats.deferred += 1;
         self.selection.stats.deferred_bytes += end_byte - start_byte;
         true
@@ -592,16 +595,17 @@ impl SelectVisitor<'_, '_> {
     fn class_parts(&mut self, heritage: Option<&Expression>, constructor: Option<&FunctionExpression>, elements: &[ClassElement]) -> ControlFlow<()> {
         if let Some(heritage) = heritage { let _ = self.visit_expression(heritage); }
         if let Some(constructor) = constructor {
-            // Instance initialization and private environments remain attached
-            // to native constructors until tier 0 can carry those hooks.
-            let fields = elements.iter().any(|e| match e {
-                ClassElement::MethodDefinition(method) => matches!(method.name(), ClassElementName::PrivateName(_)),
-                ClassElement::StaticBlock(_) | ClassElement::StaticFieldDefinition(_) => false,
-                _ => true,
-            });
-            if self.select.options.tier_threshold.is_some_and(|n| n != 0) && !fields {
+            // Class creation keeps initializer code and private environments;
+            // interpreted bodies invoke that same hook before/after super().
+            if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
                 let kind = if heritage.is_some() { LazyKind::DerivedConstructor } else { LazyKind::BaseConstructor };
+                self.select.constructor_initializers = elements.iter().any(|element| match element {
+                    ClassElement::FieldDefinition(_) | ClassElement::PrivateFieldDefinition(_) => true,
+                    ClassElement::MethodDefinition(m) => !m.is_static() && matches!(m.name(), ClassElementName::PrivateName(_)),
+                    _ => false,
+                });
                 self.select.consider(kind, None, constructor.parameters(), constructor.body());
+                self.select.constructor_initializers = false;
                 let _ = constructor.visit_with(self);
             } else { let _ = self.visit_function_expression(constructor); }
         }
@@ -810,6 +814,7 @@ pub(crate) fn select_catalogs(scripts: &[Script], sources: &[&str], interner: &I
                 nested,
                 invoked: HashSet::new(),
                 blocked: 0,
+                constructor_initializers: false,
                 selection: &mut selection,
                 tier0: catalog.as_mut(),
             },
@@ -994,7 +999,7 @@ impl EncodedTables {
         let kind = decode_kind(flags, self.bytes.get(..8) == Some(TIERED_MAGIC));
         Some(Function {
             candidate: Candidate { script: word_at(bytes, 0)?, start: word_at(bytes, 4)?,
-                end: word_at(bytes, 8)?, start_unit: word_at(bytes, 12)?, kind, global_name: flags & 4 != 0 },
+                end: word_at(bytes, 8)?, start_unit: word_at(bytes, 12)?, kind, global_name: flags & 4 != 0 && !matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor), initializers: flags & 4 != 0 && matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) },
             enclosing_strict: flags & 8 != 0, strict: flags & 16 != 0,
             expected_arguments: word_at(bytes, 17)? as i32,
             free: (word_at(bytes, 21)?, word_at(bytes, 25)?), batch: word_at(bytes, 29)?,
@@ -1442,7 +1447,7 @@ pub(crate) fn encode(program: &Program) -> Vec<u8> {
             LazyKind::DerivedConstructor => 67,
         };
         u32s(&mut out, &[candidate.script, candidate.start, candidate.end, candidate.start_unit]);
-        out.push(kind | (u8::from(candidate.global_name) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4));
+        out.push(kind | (u8::from(candidate.global_name || candidate.initializers) << 2) | (u8::from(function.enclosing_strict) << 3) | (u8::from(function.strict) << 4));
         u32s(&mut out, &[function.expected_arguments as u32, function.free.0, function.free.1, function.batch]);
     }
     u32s(&mut out, &[program.all_free().len() as u32]);
@@ -1508,7 +1513,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         let free = (reader.u32()?, reader.u32()?);
         let batch = reader.u32()?;
         functions.push(Function {
-            candidate: Candidate { script, start, end, start_unit, kind, global_name: flags & 4 != 0 },
+            candidate: Candidate { script, start, end, start_unit, kind, global_name: flags & 4 != 0 && !matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor), initializers: flags & 4 != 0 && matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) },
             enclosing_strict: flags & 8 != 0,
             strict: flags & 16 != 0,
             expected_arguments,
@@ -2267,7 +2272,7 @@ mod tests {
             let end = start + length;
             let function = super::Function {
                 candidate: super::Candidate { script: 0, start, end, start_unit: start,
-                    kind: jawsm::lazy::LazyKind::Declaration, global_name: true },
+                    kind: jawsm::lazy::LazyKind::Declaration, global_name: true, initializers: false },
                 enclosing_strict: false, strict: false, expected_arguments: 0, free: (0, 0), batch: 0,
             };
             start = end;

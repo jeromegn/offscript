@@ -169,6 +169,7 @@ enum Op {
     SuperConstructor,
     SuperCall,
     SuperCallSpread,
+    DerivedClosure,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -194,6 +195,7 @@ pub(crate) struct Body {
     non_simple: bool,
     suspension: u8, // 0 ordinary, 1 generator, 2 async, 3 async generator
     constructor: u8,
+    derived_super_cell: bool,
     strings: Vec<Vec<u16>>,
     string_fixups: Vec<(usize, usize)>,
     jumps: Vec<usize>,
@@ -2015,6 +2017,30 @@ fn emit_arrow<'a>(f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Sco
 }
 fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures, reason: &mut &'static str) -> Option<Body> {
     let FunctionInput { params, body, expression, span, scope_id, private_name, arrow, suspension, constructor } = input;
+    // Three slots suffice for lexical this/new.target. Only an arrow that
+    // calls super() must retain the running constructor, entry receiver and
+    // metadata as well. Decide once, before any arrow can share the cell.
+    struct ArrowSuper { arrow: bool, found: bool }
+    impl<'a> oxc_ast_visit::Visit<'a> for ArrowSuper {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+            let outer = std::mem::replace(&mut self.arrow, true);
+            oxc_ast_visit::walk::walk_arrow_function_expression(self, f);
+            self.arrow = outer;
+        }
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            self.found |= self.arrow && matches!(c.callee, Expression::Super(_));
+            oxc_ast_visit::walk::walk_call_expression(self, c);
+        }
+    }
+    let derived_super_cell = if constructor == 2 {
+        use oxc_ast_visit::Visit;
+        let mut scan = ArrowSuper { arrow: false, found: false };
+        scan.visit_formal_parameters(params);
+        if let Some(body) = body { scan.visit_function_body(body); }
+        scan.found
+    } else { false };
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
     // Closures and observed arguments need shared Scope storage. Leaf
@@ -2088,9 +2114,6 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     parameter_creations.visit_formal_parameters(params);
     let parameter_closures = parameter_creations.closures;
     creations.closures |= parameter_closures;
-    // Borrowed creation helpers do not yet carry a derived-this cell or field
-    // initialization hooks. Keep constructor closures native as a whole.
-    if constructor != 0 && creations.closures { *reason = "constructor creation context"; return None; }
 
     let mut island_plan = islands::Plan::new();
     island_plan.visit_formal_parameters(params);
@@ -2099,11 +2122,15 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // Regexp creation reads no borrowed bindings. Keep a leaf's register
     // locals and avoid allocating a Scope just to create the literal.
     let has_islands = island_plan.sites.values().any(|&(kind, _)| !matches!(kind, 0 | 14));
+    // Regexp/template site helpers borrow no constructor state. Other
+    // contextual expression islands retain the complete native fallback.
+    if constructor == 2 && has_islands { *reason = "constructor island context"; return None; }
     let mut emitter = Emitter {
         body: Body {
             code: {
-                let mut code = Vec::with_capacity(32 + (span.size() as usize).min(4096));
-                code.resize(32, 0);
+                let mut code = Vec::with_capacity(36 + (span.size() as usize).min(4096));
+                code.resize(36, 0);
+                code[32..36].fill(255);
                 code
             },
             creations: Vec::new(),
@@ -2123,6 +2150,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             non_simple,
             suspension,
             constructor,
+            derived_super_cell,
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -2335,6 +2363,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
     let parents: HashMap<u32, tarnik_ast::Name> = stubs.iter().map(|stub| (stub.candidate, stub.function.as_str().into())).collect();
     let mut layouts = HashMap::new();
     let mut lexical_layouts = HashMap::new();
+    let mut initializer_bindings = None;
     let mut creation_environments = HashMap::<_, Vec<_>>::new();
     let mut island_environments = HashMap::new();
     for (&owner, body) in bodies {
@@ -2348,6 +2377,10 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
     for index in 0..translator.tier0_creators.len() {
         let creator = translator.tier0_creators[index].clone();
         if creator.declaration.is_some() { continue; }
+        if creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            owners.insert(creator.helper, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings: initializer_bindings.get_or_insert_with(|| Arc::new(BTreeMap::new())).clone(), private: None, hops: 0, environments: Vec::new() });
+            continue;
+        }
         let body = &bodies[&creator.owner];
         let bindings = layouts.entry(creator.owner).or_insert_with(|| {
             let mut bindings = BTreeMap::new();
@@ -2407,7 +2440,7 @@ pub(crate) fn place(
     let mut patches = Vec::new();
     let mut creators = HashMap::<_, Vec<_>>::new();
     for creator in &translator.tier0_creators {
-        creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone()));
+        creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone(), creator.derived_context));
     }
     let islands: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|c| c.island.map(|(kind, ordinal)| ((c.owner, kind, ordinal), c.helper.clone()))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
@@ -2415,6 +2448,9 @@ pub(crate) fn place(
     let mut placed = HashMap::<u32, u32>::new();
     for stub in stubs {
         if let Some(offset) = placed.get(&stub.candidate) {
+            if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+                translator.source_table.record_tier0_initializer(stub.id, *offset);
+            }
             directory.extend(offset.to_le_bytes());
             continue;
         }
@@ -2449,7 +2485,7 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        let scope_flags = (u32::from(body.suspension) << 8) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+        let scope_flags = (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
@@ -2460,12 +2496,17 @@ pub(crate) fn place(
                 .is_some_and(|end| end <= i32::MAX as usize),
             "tier0 bytecode exceeds address space"
         );
+        if let Some(helper) = islands.get(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            translator.source_table.record_tier0_initializer(stub.id, at as u32);
+            patches.push(((at + 32) as u32, helper.clone()));
+        }
         for creation in body.creations {
             let Creation { at: operand, start, end, .. } = creation;
             let creator = creators.get(&(stub.candidate, end)).into_iter().flatten()
                 .filter(|creator| creator.0 <= start)
                 .min_by_key(|creator| start - creator.0)
                 .with_context(|| format!("missing tier0 creator for {start}..{end}"))?;
+            if creator.2 { body.code[operand - 1] = Op::DerivedClosure as u8; }
             patches.push(((at + operand) as u32, creator.1.clone()));
         }
         for (operand, ordinal) in body.patterns {
@@ -2522,7 +2563,8 @@ pub(crate) fn place(
     }
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         eprintln!("ferroscript-tier0-creators: {} native creation helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_none() && creator.island.is_none()).count());
-        eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some()).count());
+        eprintln!("ferroscript-tier0-islands: {} native expression helpers", translator.tier0_creators.iter().filter(|c| c.island.is_some_and(|(kind, _)| kind != jawsm::lazy::TIER0_FIELD_INITIALIZER)).count());
+        eprintln!("ferroscript-tier0-fields: {} class initializer helpers", translator.tier0_creators.iter().filter(|c| c.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0))).count());
         eprintln!("ferroscript-tier0-patterns: {} native declaration helpers", translator.tier0_creators.iter().filter(|creator| creator.declaration.is_some()).count());
     }
     Ok(Some((at, stubs.len(), patches)))
@@ -2637,6 +2679,7 @@ mod tests {
                     include_str!("../tests/js/tier0-boundaries.js"),
                     include_str!("../tests/js/tier0-class-super.js"),
                     include_str!("../tests/js/tier0-class-constructors.js"),
+                    include_str!("../tests/js/tier0-class-context.js"),
                     include_str!("../tests/js/tier0-fallback.js"),
                     include_str!("../tests/js/tier0-control.js"),
                     include_str!("../tests/js/tier0-objects.js"),
@@ -2676,6 +2719,9 @@ mod tests {
                     let program = artifact.lazy_program.as_ref().unwrap();
                     if threshold != 0 {
                         assert!(program.functions() > 0, "non-vacuous selection");
+                        if source.contains("tier0 class context ok") {
+                            assert!((0..program.functions()).filter(|&id| program.function(id).unwrap().candidate.initializers).count() >= 4, "constructors with field hooks selected");
+                        }
                         if source.contains("class Twice extends Base") {
                             assert!((0..program.functions()).any(|id| program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor), "derived constructors selected");
                             assert!((0..program.functions()).any(|id| program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::BaseConstructor), "base constructors selected");
@@ -2730,6 +2776,7 @@ mod tests {
                     for (marker, expected) in [
                         ("tier0 class super ok", include_str!("../tests/js/tier0-class-super.stdout")),
                         ("tier0 class constructors ok", include_str!("../tests/js/tier0-class-constructors.stdout")),
+                        ("tier0 class context ok", include_str!("../tests/js/tier0-class-context.stdout")),
                         ("tier0 native islands ok", include_str!("../tests/js/tier0-native-islands.stdout")),
                         ("tier0 statement islands ok", include_str!("../tests/js/tier0-statement-islands.stdout")),
                         ("tier0 outer scope ok", include_str!("../tests/js/tier0-outer-scope.stdout")),

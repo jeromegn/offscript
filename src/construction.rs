@@ -55,10 +55,12 @@ const MAX_FIELDS: usize = 16;
 /// prologue: `(start, end, [(name, value)])`, stopping at the first field
 /// whose value is not a literal or whose name repeats.
 fn leading_fields(body: &[W]) -> Option<(usize, usize, Vec<(i32, Vec<W>)>)> {
-    let start = body
-        .iter()
-        .position(|w| matches!(w, W::Call(name) if name == "$arguments_declared"))?
-        + 1;
+    // Base fields precede parameter initialization. Keep their shape fast
+    // path at that position; older/derived layouts use the ordinary marker.
+    let base = body.windows(4).position(|w| w[..3] == [W::local_get("$meta"), W::call("$is_new_target"), W::I32Eqz]
+        && matches!(&w[3], W::If { then, r#else: None } if then.borrow().as_slice() == [W::call("$fs_class_constructor_call_error")]));
+    let start = base.map(|at| at + 4).filter(|&at| matches!(body.get(at), Some(W::LocalGet(name)) if name == "$this"))
+        .or_else(|| body.iter().position(|w| matches!(w, W::Call(name) if name == "$arguments_declared")).map(|at| at + 1))?;
     let mut at = start;
     let mut fields: Vec<(i32, Vec<W>)> = Vec::new();
     'fields: while fields.len() < MAX_FIELDS {

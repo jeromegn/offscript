@@ -506,9 +506,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} local.get $acc local.get $this call $fs_get_property_with_receiver local.set $acc", get(1)));
     handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $this local.get $acc call $fs_set_named_super_property", get(5)));
     handlers.push(format!("{} {} call $ToPropertyKey local.get $this local.get $acc call $fs_set_super_property", get(1), get(3)));
-    handlers.push("local.get $initialized call $fs_require_derived_this local.get $this local.set $acc".into());
-    handlers.push("local.get $initialized call $fs_require_derived_this call $get_super local.set $acc".into());
-    handlers.push("local.get $acc local.get $this local.get $initialized call $fs_derived_constructor_return return".into());
+    let refresh = "local.get $cell ref.is_null i32.eqz if
+      local.get $cell ref.as_non_null local.get $this call $fs_derived_cell_this local.set $this
+      local.get $cell ref.as_non_null local.get $initialized call $fs_derived_cell_initialized local.set $initialized end";
+    handlers.push(format!("{refresh} local.get $initialized call $fs_require_derived_this local.get $this local.set $acc"));
+    handlers.push(format!("{refresh} local.get $initialized call $fs_require_derived_this call $get_super local.set $acc"));
+    handlers.push(format!("{refresh} local.get $acc local.get $this local.get $initialized call $fs_derived_constructor_return return"));
     handlers.push("local.get $meta call $fs_current_constructor call $get_own_prototype local.set $acc".into());
     let super_call = format!("{} call $fs_require_constructor local.set $super_constructor
         local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
@@ -516,12 +519,40 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $meta local.get $super_constructor ref.as_non_null local.get $super_receiver local.get $args ref.as_non_null
         call $fs_call_super local.set $super_result
         ref.null $JSArgs local.set $args ref.null $Function local.set $super_constructor
-        local.get $initialized if call $fs_derived_super_twice_error end
+        {refresh} local.get $initialized if call $fs_derived_super_twice_error end
         local.get $super_result local.get $super_receiver call $fs_super_constructor_result local.set $this
         ref.null any local.set $super_result ref.null any local.set $super_receiver
-        i32.const 1 local.set $initialized local.get $this local.set $acc", get(1));
+        i32.const 1 local.set $initialized
+        local.get $cell ref.is_null i32.eqz if
+          local.get $cell i32.const 0 local.get $this array.set $JSArgs
+          local.get $cell i32.const 2 global.get $global_this array.set $JSArgs end
+        local.get $this local.get $meta call $fs_tier0_initialize_fields
+        local.get $this local.set $acc", get(1));
     handlers.push(format!("{copy_args} {super_call}"));
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {super_call}", get(5)));
+    crate::ecmascript::raw(module, "fs_tier0_initialize_fields",
+        &[("$this", T::Anyref), ("$meta", T::Anyref)], None,
+        &[("$constructor", T::r#ref("$Function")), ("$code", T::I32)],
+        &format!("local.get $meta call $fs_current_constructor ref.cast (ref $Function) local.set $constructor
+          local.get $constructor struct.get $Function $strict i32.const 64 i32.and i32.eqz if return end
+          local.get $constructor struct.get $Function $source i32.load offset=20
+          i32.load offset=32 local.set $code
+          local.get $constructor struct.get $Function $scope local.get $this
+          global.get $fs_empty_js_args ref.null any local.get $code {creator_call} drop"));
+    handlers.push(format!("local.get $cell ref.is_null if
+        local.get $record i32.load offset=20 i32.const 2048 i32.and
+        if
+          local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.get $meta call $fs_create_derived_super_cell local.set $cell
+        else
+          ref.null any local.get $this local.get $initialized
+          local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target call $fs_ensure_derived_this_cell local.set $cell
+        end
+        local.get $initialized if
+          local.get $cell i32.const 0 local.get $this array.set $JSArgs
+          local.get $cell i32.const 2 global.get $global_this array.set $JSArgs
+        end
+      end
+      local.get $scope local.get $cell local.get $original_arguments local.get $meta local.get $pc i32.load offset=1 {creator_call} local.set $acc"));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -529,7 +560,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         7, 3, 1, 1, 5, 1, 3, 3, 3, 3, 3, 3, 8, 8, 3,
         5, 1, 5, 7, 5, 7, 5, 5, 7, 1, 2, 5, 1, 1, 1, 5, 1, 1, 1, 5, 1, 1, 1, 1, 5,
         3, 3, 5, 1, 1, 3, 5, 11,
-        1, 7, 3, 7, 5, 1, 1, 1, 1, 8, 8,
+        1, 7, 3, 7, 5,
+        1, 1, 1, 1, 8, 8, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
@@ -570,6 +602,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$index", T::I32),
             ("$creator", T::I32),
             ("$initialized", T::I32),
+            ("$cell", T::ref_null("$JSArgs")),
             ("$super_constructor", T::ref_null("$Function")),
             ("$super_receiver", T::Anyref),
             ("$super_result", T::Anyref),
@@ -708,10 +741,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record local.get $scope local.get $arguments local.get $base local.get $size call $fs_tier0_init local.set $scope i32.const 1 local.set $initialized
+        "local.get $record i32.load offset=20 i32.const 1152 i32.and i32.const 128 i32.eq
+         if local.get $this local.get $meta call $fs_tier0_initialize_fields end
+         local.get $record local.get $scope local.get $arguments local.get $base local.get $size call $fs_tier0_init local.set $scope i32.const 1 local.set $initialized
          local.get $record i32.load offset=20 i32.const 768 i32.and
          if local.get $record local.get $scope local.get $this local.get $arguments local.get $identity local.get $meta local.get $promise call $fs_tier0_new_frame local.set $frame end
-         local.get $record i32.const 32 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope local.get $frame ref.null any call $fs_tier0_loop local.set $result",
+         local.get $record i32.const 36 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope local.get $frame ref.null any call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
