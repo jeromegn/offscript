@@ -71,3 +71,18 @@ async function suspendedAsyncParameterScope(read = () => 41) {
 for (var api = 0; api < 4; api++) {
   suspendedAsyncParameterScope().then(function (v) { check(v, '43'); });
 }
+function asyncSuspensionTemplateSite(strings) { return strings; }
+async function asyncSuspendedTemplateIdentity() {
+  await 0;
+  return asyncSuspensionTemplateSite`same async site`;
+}
+var asyncTemplateIdentity;
+asyncSuspendedTemplateIdentity().then(function (site) {
+  asyncTemplateIdentity = site;
+  return asyncSuspendedTemplateIdentity();
+}).then(function (site) {
+  if (site !== asyncTemplateIdentity) throw new Error('async template identity after promotion');
+  return asyncSuspendedTemplateIdentity();
+}).then(function (site) {
+  if (site !== asyncTemplateIdentity) throw new Error('async native template identity');
+});

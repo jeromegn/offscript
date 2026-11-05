@@ -88,3 +88,15 @@ for (var pi = 0; pi < 3; pi++) {
 }
 check(splitOld.next(), '{"value":2,"done":false}');
 check(splitOld.next(), '{"value":41,"done":true}');
+function suspensionTemplateSite(strings) { return strings; }
+function* suspendedTemplateIdentity() {
+  for (var ti = 0; ti < 2; ti++) yield suspensionTemplateSite`same site`;
+}
+var templateOld = suspendedTemplateIdentity();
+var templateIdentity = templateOld.next().value;
+for (var tci = 0; tci < 3; tci++) {
+  var templateNew = suspendedTemplateIdentity();
+  if (templateNew.next().value !== templateIdentity || templateNew.next().value !== templateIdentity)
+    throw new Error('template identity after promotion');
+}
+if (templateOld.next().value !== templateIdentity) throw new Error('suspended template identity');
