@@ -71,3 +71,9 @@ check(parameterFunction() === 1 && parameterFunction() === 1 && parameterFunctio
 function unicodeTag() { var prefix = '😀'; return (function(t) { return t; })`é😀${prefix}tail`; }
 var unicodeSite = unicodeTag();
 check(unicodeSite === unicodeTag() && unicodeSite === unicodeTag());
+function taggedTail(t, n) { 'use strict'; if (n === 0) return t.raw[0] === 'next'; return taggedTail`next${n - 1}`; }
+check(taggedTail(null, 1500));
+var constructorSite;
+function constructorTag(t) { if (constructorSite) check(constructorSite === t); else constructorSite = t; return 4; }
+class TemplateConstructor { constructor() { this.value = constructorTag`constructor`; } }
+check(new TemplateConstructor().value === 4 && new TemplateConstructor().value === 4 && new TemplateConstructor().value === 4);

@@ -471,6 +471,27 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} call $fs_for_in_iterator_next local.set $acc", get(1)));
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 call $fs_tier0_parameter_body_scope local.tee $scope local.set $function_scope {save_scope}"));
     handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $pc i32.load offset=7 call $fs_tier0_delete_named local.set $acc", get(5)));
+    handlers.push("call $get_super local.set $acc".into());
+    handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $this call $fs_get_named_property_with_receiver local.set $acc", get(5)));
+    handlers.push(format!("{} local.get $acc local.get $this call $fs_get_property_with_receiver local.set $acc", get(1)));
+    handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $this local.get $acc call $fs_set_named_super_property", get(5)));
+    handlers.push(format!("{} {} call $ToPropertyKey local.get $this local.get $acc call $fs_set_super_property", get(1), get(3)));
+    handlers.push("local.get $initialized call $fs_require_derived_this local.get $this local.set $acc".into());
+    handlers.push("local.get $initialized call $fs_require_derived_this call $get_super local.set $acc".into());
+    handlers.push("local.get $acc local.get $this local.get $initialized call $fs_derived_constructor_return return".into());
+    handlers.push("local.get $meta call $fs_current_constructor call $get_own_prototype local.set $acc".into());
+    let super_call = format!("{} call $fs_require_constructor local.set $super_constructor
+        local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
+        local.get $super_constructor call $fs_prepare_derived_super_receiver local.set $super_receiver
+        local.get $meta local.get $super_constructor ref.as_non_null local.get $super_receiver local.get $args ref.as_non_null
+        call $fs_call_super local.set $super_result
+        ref.null $JSArgs local.set $args ref.null $Function local.set $super_constructor
+        local.get $initialized if call $fs_derived_super_twice_error end
+        local.get $super_result local.get $super_receiver call $fs_super_constructor_result local.set $this
+        ref.null any local.set $super_result ref.null any local.set $super_receiver
+        i32.const 1 local.set $initialized local.get $this local.set $acc", get(1));
+    handlers.push(format!("{copy_args} {super_call}"));
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {super_call}", get(5)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -478,6 +499,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         7, 3, 1, 1, 5, 1, 3, 3, 3, 3, 3, 3, 8, 8, 3,
         5, 1, 5, 7, 5, 7, 5, 5, 7,
         3, 3, 5, 1, 1, 3, 5, 11,
+        1, 7, 3, 7, 5,
+        1, 1, 1, 1, 8, 8,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
@@ -514,6 +537,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$args", T::ref_null("$JSArgs")),
             ("$count", T::I32),
             ("$index", T::I32),
+            ("$initialized", T::I32),
+            ("$super_constructor", T::ref_null("$Function")),
+            ("$super_receiver", T::Anyref),
+            ("$super_result", T::Anyref),
             ("$handler", T::I32),
             ("$handler_slot", T::I32),
             ("$restore_scope", T::ref_null("$Scope")),
@@ -527,6 +554,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $scope local.get $restore_scope ref.eq br_if $unwound
            local.get $scope call $fs_tier0_leave_scope local.set $scope br $unwind
          end end ref.null $Scope local.set $restore_scope ref.null $JSArgs local.set $args
+         ref.null $Function local.set $super_constructor
+         ref.null any local.set $super_receiver ref.null any local.set $super_result
          local.get $handler_slot i32.const 3 i32.add ref.null any
          local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
          local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
@@ -569,6 +598,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &format!(
         "global.get $current_function local.set $function
          local.get $scope local.set $parent
+         local.get $record i32.load offset=20 i32.const 128 i32.and
+         if local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end end
          global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
          local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
          local.get $record i32.load offset=20 i32.const 1 i32.and

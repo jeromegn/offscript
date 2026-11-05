@@ -71,21 +71,25 @@ impl Catalog {
             scopes: &'s oxc_semantic::Scoping,
             field_captures: &'s super::islands::Captures,
             census: bool,
+            constructors: HashMap<u32, u8>,
         }
         impl<'a> Visit<'a> for Collect<'_> {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
-                    AstKind::Class(class) if self.census => {
+                    AstKind::Class(class) => {
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
                             _ => None,
                         });
-                        self.catalog.coverage.classes.push((class.span.start, class.span.end, constructor));
+                        if let Some((_, end)) = constructor {
+                            self.constructors.insert(end, if class.heritage.is_some() { 2 } else { 1 });
+                        }
+                        if self.census { self.catalog.coverage.classes.push((class.span.start, class.span.end, constructor)); }
                     }
                     AstKind::Function(function) => {
                         let expression = function.r#type != FunctionType::FunctionDeclaration;
                         let (body, reason) =
-                            match super::emit_function(function, expression, self.scopes, self.field_captures) {
+                            match super::emit_function(function, expression, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0)) {
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
@@ -123,6 +127,7 @@ impl Catalog {
             scopes,
             field_captures: &field_captures,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
+            constructors: HashMap::new(),
         };
         crate::timings::time("oxc bytecode", || collect.visit_program(&parsed.program));
         drop(collect);

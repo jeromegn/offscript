@@ -1,10 +1,9 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: tier 0 remains opt-in. The latest templates/context checkpoint interprets
-the outer IIFE and passes targeted Test262 and Zoo instruction checks. Cold load
-is 82.65G instructions / 8.11 seconds; the 2-second target and the ordinary/
-threshold-2 JS gates remain red because of an existing native class-field
-iteration-capture defect (see the final Phase 2 section). The phase-0 dispatch stop criteria were exceeded; their results
+Status: tier 0 remains opt-in. The templates and class/context lanes are now merged;
+post-merge checkpoint checks are in progress. Earlier measurements below are
+kept with their exact source revisions. The phase-0 dispatch stop criteria were
+exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
 to V8 jitless (2.6x fewer instructions today). Its answer is that both
@@ -2553,3 +2552,158 @@ Remaining work is the native class-field capture fix and integration of the
 other coverage lanes, followed by the deferred broader correctness gate and
 the still-red 2-second cold target. This is an opt-in checkpoint, not completion
 of Phase 1 or a claim that every merge gate passes.
+
+## Phase 2: class and super context checkpoint (2026-11-05 UTC)
+
+This lane starts at `f48a8487`. It interprets named/computed super reads,
+calls (including optional, parenthesized and spread calls), writes and updates,
+and explicit field-free base/derived constructors. Constructor bytecode preserves
+uninitialized-this checks, argument/key evaluation order, new.target, repeated
+super calls and completion validation after finally cleanup. Promotion retains
+the existing closure, home object, class source and constructor metadata.
+Class definitions still use native creation islands, preserving heritage,
+computed keys, accessors, static blocks, private names/brands and field ordering.
+Constructors containing closures or contextual islands, instance fields/private
+context, or derived-arrow cells retain native bodies; regexp literal helpers are
+supported. This is a first class/context checkpoint, not full
+class bytecode coverage. The positive-tier cache identity is v19.
+
+The checkpoint also corrects native field escape analysis: it enters the field
+initializer scope already established by Boa, so delayed instance fields retain
+per-iteration lexical cells. The previous eager path returned `3,3,3` for fields
+capturing a `for (let i ...)` loop; the regression now returns `0,1,2` across
+interpretation and promotion. Constructor identity uses its first translated
+function instead of the last inserted module function, which can be a regexp
+creation helper. Anonymous-class destructuring defaults use the existing naming
+fallback before static initialization. Scope storage and island granularity are
+unchanged. Details and intermediate diagnoses are in [the lane note](tier0-classes.md).
+
+**Targeted correctness passes, with an explicit correction rerun.** The four
+requested directories in [the class selection](../bench/tier0/classes-test262-paths.txt)
+cover **8,542 files / 16,925 variants**. A complete shipping off/2 pair found
+32 class-default name regressions. After correcting that guard, all 60 nonpassing
+variants were rerun in both modes: **32 passes, 24 runtime failures and 4
+unsupported variants**, identically. Replacing those rows yields the same
+**16,897 passing variants** in both modes, with passing-set SHA-256
+`195937d6cc8b4a18faf125e12ba320fbb0b16fb85611dd5cf29a7cbc73139a80`.
+This is a full frozen-binary comparison plus a failure-only correction rerun,
+not a claim that one final binary reran all 16,925 variants. Four shipping
+measurements were recorded with `scripts/test262-progress.py record`.
+The expanded integration matrix is the union of the existing syntax-b manifest
+and this class manifest (including `language/computed-property-names`). Its full
+off/0/infinity/2 run remains deferred under the user's lighter checkpoint rule.
+
+The final library run passes **305 tests / 16 ignored**; all **56** selected
+integration tests pass. The default JS run passes **654 cases**, followed by
+**8 passing class cases** covering the new/changed fixtures in both compiler
+variants (the final union is 656 cases). The full linked corpus passes **656
+cases** at infinity (**4,752,330 entries / zero compilations**) and 2 (**5,729
+entries / 2,880 compilations**), with empty register windows afterward. A final
+root-lifetime audit clears abandoned superclass constructor/receiver/result
+locals on caught exceptions, alongside the existing argument-array clear; the
+four focused tier tests rerun successfully after it, including boundaries at
+0, infinity and 2 in both compiler modes. No new per-entry context cell,
+Function wrapper, host crossing or unbounded cache is introduced. Ordinary
+loops retain their fast path; escaping fields pay for the required environments.
+
+**Cold-load target remains unmet.** All final measurements follow the prior
+protocol: release-configured agent-wrapper builds, CPU 10, one compiler/Rayon
+thread, quick program units, threshold 1000, three fresh program caches per
+mode containing only the shared runtime. This worktree's other jobs have
+finished for the final series; other host activity remains uncontrolled.
+All six loads print `object,object,object,undefined`.
+
+| Cold load | Median user instructions | Median seconds |
+| --- | ---: | ---: |
+| Matched audited eager | 157,737,952,142 | 15.775 |
+| Prior `f48a8487` checkpoint | 91,216,141,610 | 9.467 |
+| Class/context checkpoint | 75,688,649,021 | 7.538 |
+
+Instructions fall **52.02% versus matched eager** and **17.02% versus f48a8487**.
+The tiered seconds range is 7.429–7.820; the 2-second gate is still red. Earlier
+failed/pre-audit series are diagnostic scratch and are not pooled into these
+medians. These instruction results are stronger evidence than cross-checkpoint
+wall-time comparisons on the shared host.
+
+Initially **13,967 / 15,451 base.js functions are interpreted** and **1,484 are
+native**. Exactly one function tiers up: **1,485 explicit functions (9.61%)**
+compile natively through load, versus 2,760 previously. The base-attributed quick
+native footprint through load is **14,572,098 bytes**, including implicit
+constructors and native helpers, down **16.81%** from 17,517,395. Combined shim/base
+native bodies total **14,704,458 bytes**; base Wasm code totals **2,795,106 bytes**.
+The hot batch contributes **602 Wasm / 4,571 native bytes across 8 machine bodies**.
+The initial combined unit has **10,008 machine bodies**, distinct from source
+function counts, and **250 implicit constructors** remain native.
+
+The initial unit has **2,836,018 Wasm code bytes**, **15,241,216 native text bytes**
+and **30,802,440 serialized native bytes**. Its **1,797 creation helpers** account
+for **58,109 Wasm / 281,575 native bytes**; **261 native islands** account for
+**45,762 Wasm / 239,457 native bytes**. These are components already included in
+source/native totals, not additional bytes. The data section is **8,586,536 bytes**
+(previously 7,862,608); the header/bytecode payload is **6,701,963 bytes** and the
+directory **56,472 bytes**. This is a data-for-code trade, with metadata retained
+for the unit lifetime after promotion.
+
+The separately cached shared runtime is **1,480,903 Wasm bytes**, **8,343,552 native
+text bytes**, **11,965,368 serialized native bytes**, plus **1,180,178 metadata
+bytes**. Serialized files and text are overlapping representations, not additive
+resident-memory measurements. The initially empty register table retains at most
+256 KiB plus metadata at its existing 65,536-root limit. Cold peak RSS is
+**418.4–430.1 MiB tiered**, versus **743.8–748.2 MiB eager**; those peaks combine
+compilation, native mappings and live data, not post-GC guest heap. Captured Scope
+storage, JS argument arrays, coercions and semantic allocations remain costs.
+
+The source-weighted remaining blockers use quick native body bytes; inclusive
+weights overlap and are not additive savings:
+
+| Blocker | Functions | Wasm bytes | Quick native bytes |
+| --- | ---: | ---: | ---: |
+| Suspension | 185 | 785,284 | 5,912,527 |
+| Tagged templates | 3 | 989,886 | 4,389,944 |
+| Constructor context | 260 | 585,330 | 2,225,862 |
+| Super calls in native constructor context | 198 | 534,791 | 2,032,920 |
+| Selection/creation context | 926 | 183,833 | 835,087 |
+| Delete | 80 | 128,358 | 680,517 |
+| Native-island completion/context | 20 | 12,438 | 59,304 |
+| Binary operator | 13 | 11,994 | 51,226 |
+
+One parameter environment adds 308 Wasm / 2,368 native bytes. Ordinary super
+properties and ordinary new.target are no longer direct bytecode blockers.
+**259 constructor bodies / 2,223,606 native bytes** are held by the conservative
+creation-context guard; the remaining constructor has delete. Auditing plain
+nested function creators against the existing Scope ABI is a narrower next step
+than adding derived-arrow cells everywhere. Arrows borrowing constructor state
+and instance/private initialization still require their own validated context
+hooks. The outer IIFE remains native solely for tagged-template identity:
+**6,547 bindings / 6,203 captured**, **988,243 Wasm / 4,382,936 native bytes across
+79 machine bodies**. Suspension and tagged-template work belongs to the parallel
+lanes; this checkpoint does not implement their mechanisms.
+
+**Zoo instruction gate passes.** Two warmups, three fresh-process samples and
+zero-iteration setup subtraction; every measured window has zero interpreter
+entries and zero compilations.
+
+| Zoo | Eager instructions | Tiered instructions | Change |
+| --- | ---: | ---: | ---: |
+| RayTrace | 1,528,022,758 | 1,525,624,466 | -0.157% |
+| Richards | 1,249,196,215 | 1,304,260,062 | +4.408% |
+| Navier-Stokes | 2,139,172,585 | 2,134,922,713 | -0.199% |
+| DeltaBlue | 1,444,108,124 | 1,479,021,609 | +2.418% |
+| Splay | 1,980,461,893 | 2,000,722,388 | +1.023% |
+| Crypto | 1,210,844,132 | 1,211,291,008 | +0.037% |
+
+**Default-off output identity passes against f48a8487:** the minimal and all six
+Zoo Wasm hashes match its preserved receipt exactly. The full release perf gate
+is skipped under the user's byte-identity waiver. The cloned target's initial
+binary was an older seed (the historical 63-byte difference); it was not used
+as a matched performance reference. The current audited CLI supplies both cold
+controls. `agent/tier0-phase1` (`f48a8487`) was merged before checkpoint gates and
+its ancestry is checked again at handoff; test262/trunk is not merged here.
+
+The [checkpoint receipt](benchmarks/tier0-classes-2026-11-05.json) contains all
+cold samples, the passing-set composition and hashes, source-weighted census,
+fixed/unit footprint breakdown and every Zoo window. Scratch, caches, logs and
+full per-function attribution remain inside this worktree. No runner, adapter,
+gate or protected aggregate ledger is changed. This checkpoint leaves full class
+coverage and the full expanded threshold matrix for continuation, and does not
+claim the cold 2-second goal.
