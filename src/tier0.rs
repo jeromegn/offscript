@@ -2307,7 +2307,7 @@ mod tests {
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             let policy = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
             let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
-            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 1, "factory selected, handler child stays native");
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 1, "factory selected, unsupported child stays native");
             let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
             assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-native-child.stdout"));

@@ -71,3 +71,17 @@ cost. The focused linked corpus (class fixtures plus statement islands) passes
 An initial development Test262 run is not a checkpoint receipt: the off run
 rejected a binary hash change during iteration and its paired 2 run was stopped.
 Final runs must use a frozen binary snapshot and fresh reports.
+
+The default library gate found one stale fallback assertion from before syntax-b:
+`tier0-factory-native-child.js` used only handlers and regexp to force its child
+native, and those are already supported at `f48a8487`. The fixture now includes
+an unused-property delete to retain its intended native-child boundary; its exact
+stdout is unchanged. The 304 other library tests passed, including the expanded
+class boundary test. The corrected assertion will be rerun directly.
+
+Default-off minimal and all six Zoo Wasm hashes match the **recorded f48a8487
+integration hashes** exactly. The cloned target's initial binary is an older seed
+whose hashes match the historical lexical reference (63 bytes smaller), so it is
+not a matched f48a8487 reference compiler. This checkpoint uses the preserved
+integration output hashes for the explicit byte-identity/perf-waiver rule and
+uses its own release-configured CLI for both eager and tiered timing controls.
