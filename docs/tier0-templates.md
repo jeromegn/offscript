@@ -72,3 +72,20 @@ native promotion. A dedicated regression verifies 20,000 loop iterations,
 exact output, one interpreter entry and zero host compilations at threshold 2.
 This is a tier policy correction, not OSR or a default-policy change. Positive
 cache identity is v19.
+
+The first shipping targeted selection is 1,390 files / 2,376 variants, including
+all requested syntax directories, delete, exponentiation/compound assignment,
+new.target, for-in, method definitions, function-code and default-parameter
+fixtures. Off/0/infinity/2 each pass all 2,376 variants. This first matrix
+precedes the final no-OSR policy correction; the final receipt identifies its
+reruns explicitly.
+
+The complete ordinary JS run has 649 passes / 1 failure across 325 scripts in
+both configurations. The optimized variant of tier0-statement-islands.js has
+an existing native field-capture defect: loopFields creates three classes whose
+fields all read the final loop value 3, rather than distinct 0/1/2 cells.
+The saved earlier compiler reproduces those exact three differing output rows
+with --link whole. This file has no tagged template and its native compiler
+path is unchanged by this lane. The failure is retained, not removed from the
+corpus or rebaselined. It prevents a claim that default-off gates are green;
+class/iteration storage is outside this lane's requested changes.
