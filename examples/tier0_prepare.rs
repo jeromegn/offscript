@@ -1,0 +1,81 @@
+//! Source-cold independent-unit preparation, with fixed runtime/engines excluded.
+#[path = "../bench/tier0/counters.rs"]
+mod counters;
+#[path = "tier0/support.rs"]
+mod support;
+use anyhow::{Context, Result, ensure};
+use ferroscript::{embedding, lazy::LazyOptions, timings, units::{self, Variant}};
+use std::{sync::{Arc, Mutex}, time::Instant};
+use support::{Host, error, linker};
+use wasmtime::{Engine, Module, Store};
+
+fn native(engine: &Engine, wasm: &[u8], quick: bool) -> Result<Module> {
+    if quick { units::quick_module(engine, wasm) } else { Module::new(engine, wasm).map_err(error) }
+}
+fn start(engine: &Engine, base: &Module, module: &Module) -> Result<Store<Host>> {
+    let mut store = Store::new(engine, Host::default());
+    store.set_epoch_deadline(1);
+    ferroscript::configure_gc_heap(&mut store);
+    let (instance, unit) = units::instantiate(&mut store, &linker(engine)?, base, module).map_err(error)?;
+    embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
+    ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "shell failed");
+    Ok(store)
+}
+fn main() -> Result<()> {
+    ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
+}
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    let source = std::fs::read_to_string(args.get(1).context("source.js PHASE")?)?;
+    let source_bytes = source.len();
+    let phase = args.get(2).context("phase")?.clone();
+    let quick = std::env::var("PROBE_CONFIG").as_deref() == Ok("bowser");
+    ferroscript::set_wat_text(false);
+    let mut config = ferroscript::runtime_config();
+    config.gc_heap_initial_size(8 << 20);
+    if quick {
+        config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No)
+            .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
+            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+    }
+    let engine = Engine::new(&config).map_err(error)?;
+    let runtime = units::runtime(Variant::Script, Default::default())?;
+    let base = units::runtime_module(&engine, Variant::Script, Default::default(), &runtime.manifest.id, || Ok(runtime.wasm.clone()))?;
+    let policy = LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() };
+    let seed = runtime.compile_lazy_program(&["/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize();", "__fsDrain();"], &policy)?;
+    drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
+    let empty = runtime.compile_lazy_program(&["", "__fsDrain();"], &policy)?;
+    let mut store = start(&engine, &base, &native(&engine, &empty.wasm, quick)?)?;
+    let counters = Arc::new(Mutex::new(counters::Counters::open()?));
+    let samples = Arc::new(Mutex::new(Vec::new()));
+    let active = Arc::new(Mutex::new(Vec::new()));
+    let (c, a, p) = (counters.clone(), active.clone(), phase.clone());
+    timings::set_phase_observer(Some(Arc::new(move |name| {
+        if name == p { c.lock().unwrap().set(true).unwrap(); a.lock().unwrap().push(Instant::now()); }
+    })));
+    let (c, a, p, s) = (counters, active, phase.clone(), samples.clone());
+    timings::set_phase_completion_observer(Some(Arc::new(move |name| {
+        if name == p {
+            let elapsed = a.lock().unwrap().pop().unwrap().elapsed().as_secs_f64();
+            c.lock().unwrap().set(false).unwrap(); s.lock().unwrap().push(elapsed);
+        }
+    })));
+    let total = timings::phase("total");
+    let (unit, frontend) = timings::capture(|| timings::time("frontend", || -> Result<_> {
+        let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0, policy);
+        let key = snapshot.cache_key_material()?;
+        ensure!(!key.is_empty(), "cache key missing");
+        embedding::compile_lazy_script_snapshot(&snapshot)
+    }));
+    let unit = unit?;
+    let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
+    let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
+    drop(total);
+    timings::set_phase_observer(None);
+    timings::set_phase_completion_observer(None);
+    let _ = entry;
+    println!("{}", serde_json::json!({"phase":phase, "configuration":if quick {"bowser"} else {"cli"}, "source_bytes":source_bytes,
+        "seconds":*samples.lock().unwrap(), "compile_only":true, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
+        "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
+    Ok(())
+}

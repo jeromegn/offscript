@@ -1,0 +1,12 @@
+[package]
+name = "tier0-qjs-compile"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Exactly the QuickJS-NG fork linked by Ferroscript's differential tooling.
+rquickjs-sys = { path = "../../../vendor/rquickjs-sys" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

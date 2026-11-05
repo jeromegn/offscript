@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
 mod catalog;
+mod prepare;
 mod census;
 mod creators;
 mod class_methods;
@@ -2798,6 +2799,7 @@ mod tests {
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             for threshold in [0, u32::MAX, 2] {
                 for source in [
+                    include_str!("../tests/js/tier0-lazy-parse.js"),
                     include_str!("../tests/js/tier0-boundaries.js"),
                     include_str!("../tests/js/tier0-class-super.js"),
                     include_str!("../tests/js/tier0-class-constructors.js"),
