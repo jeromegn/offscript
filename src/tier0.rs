@@ -348,19 +348,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn variables(&mut self, v: &'a VariableDeclaration<'a>) -> Option<()> {
         if v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_))) {
-            use oxc_ast_visit::Visit;
-            struct Safe(bool);
-            impl<'a> Visit<'a> for Safe {
-                fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.0 = false; }
-                fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.0 = false; }
-                fn visit_class(&mut self, _: &Class<'a>) { self.0 = false; }
-                fn visit_expression(&mut self, e: &Expression<'a>) {
-                    if matches!(e, Expression::NewTarget(_) | Expression::ImportMeta(_) | Expression::Super(_) | Expression::AwaitExpression(_) | Expression::YieldExpression(_)) { self.0 = false; }
-                    oxc_ast_visit::walk::walk_expression(self, e);
-                }
-            }
-            let mut safe = Safe(true); safe.visit_variable_declaration(v);
-            if !safe.0 { return self.unsupported("pattern context"); }
+            if !pattern_island_safe(v) { return self.unsupported("pattern context"); }
             self.op(Op::Pattern);
             self.body.patterns.push((self.body.code.len(), *self.declaration_ordinals.get(&v.span.start)?));
             self.body.code.extend(0u32.to_le_bytes());
@@ -1026,6 +1014,23 @@ fn statement_reason(statement: &Statement<'_>) -> &'static str {
     }
 }
 
+// A declaration island borrows lexical state; it cannot introduce a child
+// with its own context or observe constructor/suspension metadata.
+fn pattern_island_safe(v: &VariableDeclaration<'_>) -> bool {
+    use oxc_ast_visit::Visit;
+    struct Safe(bool);
+    impl<'a> Visit<'a> for Safe {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.0 = false; }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.0 = false; }
+        fn visit_class(&mut self, _: &Class<'a>) { self.0 = false; }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if matches!(e, Expression::NewTarget(_) | Expression::ImportMeta(_) | Expression::Super(_) | Expression::AwaitExpression(_) | Expression::YieldExpression(_)) { self.0 = false; }
+            oxc_ast_visit::walk::walk_expression(self, e);
+        }
+    }
+    let mut safe = Safe(true); safe.visit_variable_declaration(v); safe.0
+}
+
 fn pattern_names<'a, 'p>(pattern: &'p BindingPattern<'a>) -> Vec<&'p BindingIdentifier<'a>> {
     fn collect<'a, 'p>(pattern: &'p BindingPattern<'a>, names: &mut Vec<&'p BindingIdentifier<'a>>) {
         match pattern {
@@ -1596,6 +1601,12 @@ mod tests {
                         assert_eq!(attempts, 0, "no unexpected compilation");
                     }
                     eprintln!("tier0 focused evidence: entries={entries} compilations={attempts}");
+                    if source.contains("tier0 pattern bindings ok") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-pattern-bindings.stdout"));
+                    }
+                    if source.contains("tier0 lexical ok") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-lexical.stdout"));
+                    }
                     assert!(store.data().stdout.ends_with(b" ok\n"));
                 }
             }

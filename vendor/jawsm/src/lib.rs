@@ -3050,6 +3050,24 @@ impl WasmTranslator {
         }
     }
 
+    // Keep conditional var-pattern values outside declaration arguments so
+    // hoisting sees their canonical four-argument form, even without binding
+    // optimization. This applies to computed keys as well as defaults.
+    fn append_pattern_binding(&mut self, result: &mut InstructionsList, key: i32, mut value: InstructionsList, kind: Option<&VarType>) {
+        let saved = if kind.is_some_and(|kind| matches!(kind, VarType::Var)) && value.iter().any(W::is_block_type) {
+            let saved = self.current_function().add_local("$pattern_var_initializer", WasmType::Anyref);
+            result.append(&mut value);
+            result.push(W::local_set(&saved));
+            value.push(W::local_get(&saved));
+            Some(saved)
+        } else { None };
+        result.extend([W::local_get("$scope"), self.module.data_address(key)]);
+        result.extend(value);
+        if let Some(kind) = kind { result.extend([W::I32Const(kind.to_i32()), W::call("$declare_variable")]); }
+        else { result.push(W::call("$assign_variable")); }
+        if let Some(saved) = saved { result.extend([W::ref_null_any(), W::local_set(saved)]); }
+    }
+
     fn translate_pattern(
         &mut self,
         var_instructions: InstructionsList,
@@ -3245,36 +3263,17 @@ impl WasmTranslator {
                                 };
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                                 let value = self.translate_pattern_default(value, default_init.as_ref(), Some(&inferred_name));
-                                result.extend([W::local_get("$scope"), self.module.data_address(var_name_offset)]);
-                                result.extend(value);
-                                if let Some(var_type) = &var_type {
-                                    result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
-                                } else {
-                                    result.push(W::call("$assign_variable"));
-                                }
+                                self.append_pattern_binding(&mut result, var_name_offset, value, var_type.as_ref());
                                 continue;
                             }
                             if let Some(init) = default_init {
                                 let value = make_value(self, name);
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                                 let value = self.translate_pattern_default(value, Some(init), Some(&inferred_name));
-                                result.extend([W::local_get("$scope"), self.module.data_address(var_name_offset)]);
-                                result.extend(value);
-                                if let Some(var_type) = &var_type {
-                                    result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
-                                } else {
-                                    result.push(W::call("$assign_variable"));
-                                }
+                                self.append_pattern_binding(&mut result, var_name_offset, value, var_type.as_ref());
                             } else {
-                                let var_type_index = var_type.as_ref().map_or(-1, |kind| kind.to_i32());
                                 let value = make_value(self, name);
-                                result.extend([W::local_get("$scope"), self.module.data_address(var_name_offset)]);
-                                result.extend(value);
-                                if var_type_index == -1 {
-                                    result.push(W::call("$assign_variable"));
-                                } else {
-                                    result.extend([W::I32Const(var_type_index), W::call("$declare_variable")]);
-                                }
+                                self.append_pattern_binding(&mut result, var_name_offset, value, var_type.as_ref());
                                 }
                             if let Some(selected_value) = &object_selected_value { result.extend([W::ref_null_any(), W::local_set(selected_value)]); }
                         }

@@ -1,7 +1,6 @@
 function patterns(input) {
     let {x, missing = x + 1, ...rest} = input;
     const [first, , third = missing, ...tail] = [x, 99, undefined, 8, 9];
-    var old;
     { const x = 40; var {value: old = x + 2} = {}; }
     return function () { try { return [x, missing, rest.z, first, third, tail.join('-'), old].join('|'); } finally {} };
 }

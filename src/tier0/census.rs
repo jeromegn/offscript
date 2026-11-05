@@ -40,6 +40,10 @@ impl<'a> Visit<'a> for Scan {
     }
     fn visit_variable_declaration(&mut self, node: &VariableDeclaration<'a>) {
         if !matches!(node.kind, VariableDeclarationKind::Var | VariableDeclarationKind::Let | VariableDeclarationKind::Const) { self.block("resource binding"); }
+        else if node.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_))) {
+            if super::pattern_island_safe(node) { return; }
+            self.block("pattern context");
+        }
         walk::walk_variable_declaration(self, node);
     }
     fn visit_expression(&mut self, node: &Expression<'a>) {
