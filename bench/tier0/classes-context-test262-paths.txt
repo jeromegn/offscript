@@ -81,3 +81,4 @@ language/statements/class/subclass/default-constructor-2.js
 language/statements/class/subclass/default-constructor-spread-override.js
 language/statements/class/subclass/private-class-field-on-nonextensible-return-override.js
 language/statements/class/super/in-constructor-superproperty-evaluation.js
+language/statements/with
