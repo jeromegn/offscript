@@ -49,6 +49,19 @@ has become bytecode.
 Validation and measured coverage are recorded in docs/tiered-execution.md when
 this checkpoint is gated.
 
+Integration with syntax-b (`086952d8`) replaces spread, for-of, handlers and
+destructuring islands with that lane's bytecode. Creation walkers visit
+interpreted patterns and parameter defaults in the same order. Remaining
+islands cover class naming/definitions, methods/accessors, regexp, suspending
+child creation and safe self-contained for-in statements. The merge retains
+syntax-b's handler cleanup, parameter TDZ metadata and catch-var writes; the
+bytecode-size bound also applies before island dispatch. Positive-tier cache
+identity is v16. The shared iterator-elision helper from syntax-b changes
+default-off whole-module output by 63 bytes in each of the minimal/six Zoo
+programs; byte identity against the lexical checkpoint is therefore false.
+The user explicitly deferred the merged correctness matrix and suites and
+requested cold-load and Zoo instruction measurements only.
+
 Returned native spread calls use ordinary return emission in non-strict code.
 Strict returned spread calls retain the native enclosing function because a
 helper cannot tail-transfer its interpreted caller. The regression compares strict spread recursion through native fallback and

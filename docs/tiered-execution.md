@@ -2164,7 +2164,7 @@ cells across parent tier-up. The frontend proof checks 6,548 Scope slots includi
 its parameter and fewer than 16 temporary registers. The implementation keeps
 the bounded register table and shares immutable layouts across native children.
 
-Native islands now cover class definitions, object methods/accessors, spread,
+Before syntax-b integration, native islands cover class definitions, object methods/accessors, spread,
 regexp literals, creation of suspending children, and self-contained try,
 for-of and for-in statements. Anonymous class naming contexts are outlined as
 complete declarations, assignments or object literals so native lowering sets
@@ -2179,7 +2179,7 @@ binding helper now distinguishes those operations and also fixes that distinctio
 for declaration-pattern islands. The shared runtime is unchanged. Strict returned spread calls, returns,
 branches leaving a statement island, catch/var shadowing, constructor metadata,
 with, for-await and block function declarations retain whole-function fallback.
-Tagged-template identity keeps its prior conservative guard. Positive-tier cache
+Tagged-template identity keeps its prior conservative guard. This initial positive-tier cache
 identity is v15; tiering off and zero retain the existing compiler path.
 
 The cost audit keeps Scope layouts shared, indexes creation-site lookup rather
@@ -2189,8 +2189,8 @@ per-call bridge object, argument copy, host transition or unbounded cache is
 introduced. Native constructs still have their ordinary semantic allocations.
 See [the lane note](tier0-native-islands.md) for the fallback boundaries.
 
-Checkpoint measurements and final gate results follow after integration-branch
-merge and validation.
+The measurement-only integrated checkpoint below supersedes these initial
+island boundaries. The user deferred the remaining correctness runs.
 
 The integration audit additionally models delayed instance-field references as
 captures, including block and per-iteration cells. Class declarations' private
@@ -2199,3 +2199,146 @@ an oxc symbol. The initial class-lifetime probe retained **340,384 versus
 1,388,832 guest-heap bytes** for 1-byte versus 64-KiB buffers at infinity,
 revealing that unused outer class bindings kept their private static data alive.
 The correction and final repeated measurements are included in this checkpoint.
+
+### Outer + syntax-b measurement checkpoint (2026-11-05 UTC)
+
+The user stopped the pending suites and explicitly deferred correctness runs to
+measure the merged implementation. Merge `67d3b319` incorporates syntax-b
+`086952d8`; `23b5c211` restores the safe for-in island dispatch omitted during
+conflict resolution. `agent/tier0-phase1` (`28abd984`) is already an ancestor.
+No Test262, JS corpus, library or integration suite was run for this measurement
+checkpoint. Earlier interrupted matrices are not a merged correctness gate.
+
+Syntax-b now emits iteration, handlers, spread and patterns directly as bytecode.
+Both creation collectors walk interpreted patterns and parameter defaults.
+The merge preserves cleanup/iterator closing, catch-var initialization, parameter
+TDZ guards and bounded finalizer expansion. Class naming/definitions, methods,
+regexp, suspending-child creation and safe self-contained for-in remain native
+islands. The positive-tier cache identity is v16. These are the current boundaries;
+the initial outer-lane island description above records the pre-integration design.
+
+Builds use `scripts/agent-cargo.sh build --bin ferroscript --example tier0_steady
+--example native_probe`. Because that wrapper fixes the profile name to `test262`,
+the measurement overrides that profile to inherit release, opt-level 3, thin LTO,
+debug assertions and overflow checks off, and opt-level 3 for all dependencies
+including Jawsm. The CLI/probes are under `target/test262`, built with release
+settings. All logs, caches and intermediates remain under this worktree's `target/`.
+
+**Cold-load target remains unmet.** `bench/tier0/e2e.py` uses the same merged CLI
+for eager and tiered modes, CPU 10, one compiler thread, `RAYON_NUM_THREADS=1`,
+`FERROSCRIPT_QUICK_UNITS=1`, threshold 1000 and three fresh program caches per
+mode containing only the shared runtime. Census/native attribution runs separately,
+outside the timed windows. The shim, base and workload hashes match the previous
+checkpoint. All six loads print exactly `object,object,object,undefined`.
+
+| Cold load | Median user instructions | Median seconds |
+| --- | ---: | ---: |
+| Matched merged eager | 157,941,522,311 | 15.947 |
+| Previous syntax-a checkpoint | 130,423,086,649 | 18.202 |
+| Merged outer + syntax-b (`23b5c211`) | 91,216,141,610 | 9.467 |
+
+Instructions fall **42.25% versus matched eager** and **30.06% versus the previous
+130.4G checkpoint**. Seconds fall 40.63% versus matched eager and 47.99% versus the
+prior series, but shared-host wall times vary: the immediately preceding merge
+series measured 8.743 s / 91.660G before the for-in dispatch correction. The final
+series above is the reported checkpoint; the earlier scratch series is not pooled
+into its three-sample median. This does not meet the 2-second goal.
+
+At load, **12,692 of 15,451 base.js functions start interpreted**, with **2,759
+native**. Exactly **one function tiers up**, so **2,760 explicit source functions
+(17.86%)** compile natively through load, versus eager's 15,451. The combined unit
+has **11,329 native code bodies initially**, plus **8 in the hot batch**; these
+machine-body counts include entry adapters, helpers and implicit constructors
+and must not be confused with source function counts.
+
+| Native footprint through load | Eager | Merged tiered |
+| --- | ---: | ---: |
+| Base-attributed native body bytes, actual quick settings | 39,655,450 | 17,517,395 |
+| Combined shim/base native body bytes, actual quick settings | 39,824,541 | 17,655,467 |
+| Base-attributed Wasm code bytes | 8,765,168 | 3,575,895 |
+| Base-attributed native body bytes, historical speed settings | 34,279,293 | 14,651,684 |
+
+The tiered totals include the hot batch's **602 Wasm / 4,571 quick native /
+3,792 speed native bytes**. Source attribution includes 250 implicit constructors;
+native helper costs remain visible in the census and are not added twice.
+The initial unit's **1,761 creation helpers** cost **57,213 Wasm / 275,347 quick
+native bytes**; **257 native islands** cost **45,280 Wasm / 237,029 quick native
+bytes**. There are zero declaration-pattern helpers after syntax-b integration.
+
+The initial tiered unit has **3,617,678 Wasm code bytes**, **18,288,640 native text
+bytes** and **34,736,272 serialized native artifact bytes**. The latter two are
+whole-artifact costs, separate from per-function body sizes and the cached runtime.
+Its data section is **7,862,608 bytes** versus eager's **1,684,980 bytes**: bytecode,
+directories and metadata trade data space for less native compilation. The reported
+header/bytecode payload is 5,989,897 bytes and directory 51,372 bytes; these are
+components of representations already reported, not independent totals to add.
+Cold process peak RSS is **466.1–480.5 MiB tiered** versus **735.0–750.3 MiB eager**.
+These peaks combine compilation, live data and native mappings, and are not a
+post-GC guest-heap measurement. The standalone class-lifetime control in the
+[lane note](tier0-native-islands.md) remains separate evidence.
+
+**Outer IIFE specifically:** 6,547 bindings / 6,203 captured remain independent
+of the 512-temporary budget. The real IIFE is still native, now solely because
+of **one tagged-template site**. Its attributed native code is **993,127 Wasm /
+4,385,432 quick native bytes across 80 machine bodies**. It no longer has joint
+class, regexp, iteration, spread or handler blockers. Supporting tagged templates
+requires preserving the template object's identity across interpreter/native
+promotion; the conservative identity guard remains. The large Scope fixture
+proves capacity, but the actual outer IIFE is not yet interpreted.
+
+Remaining blockers in descending **inclusive quick native body bytes** are below.
+Weights overlap (especially super/constructors); they are gross opportunities,
+not additive savings or predicted wall-time improvements. `selection context`
+means a body emitter succeeded but selection/creation context retained native code.
+
+| Blocker | Functions | Wasm bytes | Quick native bytes | Alone functions / Wasm bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Suspension | 185 | 785,288 | 5,911,980 | 182 / 753,500 |
+| Super | 1,114 | 1,173,547 | 4,513,407 | 476 / 250,330 |
+| Tagged templates | 3 | 994,770 | 4,392,440 | 3 / 994,770 |
+| Class constructor context | 1,095 | 1,118,032 | 4,310,626 | 460 / 196,180 |
+| Selection/creation context | 890 | 177,968 | 809,893 | 890 / 177,968 |
+| Delete | 80 | 128,445 | 680,749 | 72 / 94,186 |
+| Native-island completion/context | 20 | 12,444 | 59,424 | 20 / 12,444 |
+| Binary operator | 13 | 12,013 | 51,290 | 13 / 12,013 |
+
+Meta-property contexts add 6 overlapping functions / 14,272 native bytes;
+one separate parameter environment adds 308 Wasm / 2,368 native bytes. The
+for-of, handler, spread, regexp and parameter-initializer categories from the
+previous census no longer remain as broad native blockers. For this lane's
+outer-IIFE objective, tagged-template identity is the direct next step even
+though suspension ranks first in total native bytes.
+
+**Zoo instruction gate passes.** `bench/tier0/steady.py` runs the existing Zoo
+instruction drivers at eager and threshold 2, two warmups, three fresh-process
+samples and zero-iteration setup subtraction. No wall-score jobs run. All measured
+windows have zero interpreter entries and zero compilations.
+
+| Zoo | Eager instructions | Tiered instructions | Change |
+| --- | ---: | ---: | ---: |
+| RayTrace | 1,528,022,443 | 1,525,625,670 | -0.157% |
+| Richards | 1,249,196,222 | 1,304,260,055 | +4.408% |
+| Navier-Stokes | 2,139,172,650 | 2,134,922,717 | -0.199% |
+| DeltaBlue | 1,444,107,143 | 1,479,020,431 | +2.418% |
+| Splay | 1,980,425,886 | 2,000,718,808 | +1.025% |
+| Crypto | 1,210,780,977 | 1,211,222,855 | +0.036% |
+
+**Default-off byte identity fails.** The minimal program and all six original
+Zoo programs each grow by exactly **63 bytes** versus the preserved lexical
+checkpoint hashes. Syntax-b adds the shared `fs_iterator_elision_step` helper
+and uses it in native elisions so user result `value` getters are not read.
+That semantic correction is retained; this checkpoint cannot claim default-off
+output byte identity or invoke its release-perf waiver. The user requested only
+the instruction gate and deferred suites; the full release perf gate is also
+not run in this measurement-only handoff. Default-off semantic correctness and
+the full off/0/infinity/2 matrix remain pending integration validation.
+
+The [merged measurement receipt](benchmarks/tier0-outer-merged-2026-11-05.json)
+contains every cold sample, Zoo window, output hash, native configurations,
+source-weighted blockers and the outer row. `scripts/agents.py check --path .`,
+`git diff --check` and the integration ancestry check pass. No runner, adapter,
+gate or protected aggregate ledger changes are included. This is a measurement
+checkpoint with correctness explicitly deferred, not a merge-ready correctness
+claim. Remaining work is tagged-template identity for the outer IIFE, then the
+weighted context/suspension paths, followed by the deferred expanded matrix and
+JS corpus at infinity/2 and default-off merge gates.
