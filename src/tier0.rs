@@ -2452,6 +2452,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn suspension_boundaries_keep_old_frames_interpreted() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+            for threshold in [0, u32::MAX, 2] {
+                for (source, expected) in [
+                    (include_str!("../tests/js/tier0-suspension.js"), include_str!("../tests/js/tier0-suspension.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-control.js"), include_str!("../tests/js/tier0-suspension-control.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-async.js"), include_str!("../tests/js/tier0-suspension-async.stdout")),
+                ] {
+                    let source = format!("// suspension boundary {nonce}\n{source}");
+                    let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                    let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+                    let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
+                    assert_eq!(result.unwrap(), 0);
+                    assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
+                    let read = |store: &mut wasmtime::Store<crate::host::Host>, name| instance.get_global(&mut *store, name).unwrap().get(store).i32().unwrap();
+                    let entries = read(&mut store, "global/fs_tier0_entries");
+                    assert_eq!(read(&mut store, "global/fs_tier0_top"), 0);
+                    assert_eq!(entries == 0, threshold == 0);
+                    let attempts = store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts;
+                    assert_eq!(attempts == 0, threshold != 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suspension_unstarted_async_generators_release_parameters() {
+        let live = |size, threshold| {
+            let source = include_str!("../tests/js/tier0-suspension-retention.js").replace("var allocationSize = 1;", &format!("var allocationSize = {size};"));
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, Default::default())?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+            let (mut store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-suspension-retention.stdout"));
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        for threshold in [0, u32::MAX, 2] {
+            let small = live(1, threshold);
+            let large = live(65_536, threshold);
+            eprintln!("unstarted async generator retained: threshold={threshold} small={small} large={large}");
+            assert!(large <= small + 4096, "completed parameter buffers retained: {small} -> {large}");
+        }
+    }
+
     /// Exercise the existing corpus through linked units, where both tiers
     /// share a runtime. The ordinary js_regressions target uses whole modules
     /// and cannot establish interpreter coverage just by setting an env var.

@@ -16,9 +16,6 @@ fn main() -> Result<()> {
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--corpus") {
-        return corpus(&args);
-    }
     let source = std::fs::read_to_string(args.get(1).context("source.js eager|2 repetitions")?)?;
     let policy = match args.get(2).map(String::as_str) {
         Some("eager") => None,
@@ -91,98 +88,5 @@ fn run() -> Result<()> {
             "guest_object_statistics":statistics, "interpreter_entries":entries, "compiles":compiles,
             "output":String::from_utf8(store.data().output.clone())?})
     );
-    Ok(())
-}
-
-/// The corpus needs exact source bytes (including CRLF) and unbounded per-case
-/// stdout. The conformance batch adapter deliberately caps its retained output.
-fn corpus(args: &[String]) -> Result<()> {
-    let threshold = match args.get(2).map(String::as_str) {
-        Some("inf") => u32::MAX,
-        Some(value) => value.parse()?,
-        None => anyhow::bail!("--corpus inf|2 default|unoptimized [filter]"),
-    };
-    let options = match args.get(3).map(String::as_str) {
-        Some("unoptimized") => JavascriptOptions::UNOPTIMIZED,
-        _ => Default::default(),
-    };
-    let mut files: Vec<_> = std::fs::read_dir("tests/js")?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<_>>()?;
-    files.retain(|path| {
-        path.extension().is_some_and(|ext| ext == "js")
-            && args
-                .get(4)
-                .is_none_or(|filter| path.file_name().unwrap().to_string_lossy().contains(filter))
-    });
-    files.sort();
-    ferroscript::set_wat_text(false);
-    let mut config = ferroscript::runtime_config();
-    config.compiler_inlining(wasmtime::Inlining::No);
-    let engine = Engine::new(&config).map_err(error)?;
-    let runtime = units::runtime(Variant::Script, options)?;
-    let base = units::runtime_module(
-        &engine,
-        Variant::Script,
-        options,
-        &runtime.manifest.id,
-        || Ok(runtime.wasm.clone()),
-    )?;
-    let policy = LazyOptions {
-        tier_threshold: Some(threshold),
-        batch_bytes: 1,
-        ..Default::default()
-    };
-    let mut failures = Vec::new();
-    let mut entries = 0u64;
-    let mut compiles = 0;
-    for path in &files {
-        let result = (|| -> Result<()> {
-            let source = std::fs::read_to_string(path)?;
-            let artifact = runtime.compile_lazy_program(&[&source, "__fsDrain();"], &policy)?;
-            let module = Module::new(&engine, &artifact.wasm).map_err(error)?;
-            let mut host = Host::default();
-            host.state.enable_lazy_profiling(true);
-            let mut store = Store::new(&engine, host);
-            store.set_epoch_deadline(1);
-            ferroscript::configure_gc_heap(&mut store);
-            let (instance, unit) =
-                units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
-            embedding::enable_dynamic(&mut store, instance, Variant::Script, options)?;
-            let entry = unit
-                .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-                .map_err(error)?;
-            let code = entry.call(&mut store, ()).map_err(error)?;
-            entries += instance
-                .get_global(&mut store, "global/fs_tier0_entries")
-                .unwrap()
-                .get(&mut store)
-                .i32()
-                .unwrap() as u64;
-            compiles += store.data_mut().state.take_lazy_profiles().len();
-            let output = String::from_utf8(store.data().output.clone())?;
-            ensure!(code == 0, "exit {code}: {output}");
-            if path.with_extension("stdout").exists() {
-                let expected = std::fs::read_to_string(path.with_extension("stdout"))?;
-                ensure!(output == expected, "output mismatch: {output:?}");
-            }
-            let top = instance
-                .get_global(&mut store, "global/fs_tier0_top")
-                .unwrap()
-                .get(&mut store)
-                .i32()
-                .unwrap();
-            ensure!(top == 0, "register stack leaked: {top}");
-            Ok(())
-        })();
-        if let Err(error) = result {
-            failures.push(serde_json::json!({"file":path, "error":format!("{error:#}")}));
-        }
-    }
-    println!(
-        "{}",
-        serde_json::json!({"cases":files.len(), "passed":files.len()-failures.len(), "failures":failures, "interpreter_entries":entries,"compiles":compiles})
-    );
-    ensure!(failures.is_empty(), "corpus failures");
     Ok(())
 }
