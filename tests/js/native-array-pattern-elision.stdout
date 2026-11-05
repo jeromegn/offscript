@@ -1,0 +1,6 @@
+11 12 11 11 11 12 99
+let:iterator|let:next:0|let:done:0|let:next:1|let:done:1|let:value:1|let:return|const:iterator|const:next:0|const:done:0|const:next:1|const:done:1|const:next:2|const:done:2|const:value:2|const:return|var:iterator|var:next:0|var:done:0|var:next:1|var:done:1|var:value:1|var:return|assign:iterator|assign:next:0|assign:done:0|assign:next:1|assign:done:1|assign:value:1|assign:return|param:iterator|param:next:0|param:done:0|param:next:1|param:done:1|param:value:1|param:return|arrow:iterator|arrow:next:0|arrow:done:0|arrow:next:1|arrow:done:1|arrow:next:2|arrow:done:2|arrow:value:2|arrow:return|exhausted:iterator|exhausted:next:0|exhausted:done:0|holes:iterator|holes:next:0|holes:done:0|holes:next:1|holes:done:1|holes:return
+poison 0 3 0
+array 1
+next next|next
+done next|done|done
