@@ -25,7 +25,19 @@ pub(super) fn variable_island(v: &VariableDeclaration<'_>) -> bool {
 pub(super) fn safe_variable<'a>(v: &'a VariableDeclaration<'a>) -> bool {
     v.declarations
         .iter()
-        .all(|d| d.init.as_ref().is_none_or(safe))
+        .all(|d| d.init.as_ref().is_none_or(|e| safe(e) && !has_new_target(e)))
+}
+
+fn has_new_target<'a>(e: &'a Expression<'a>) -> bool {
+    struct Scan(bool);
+    impl<'a> Visit<'a> for Scan {
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if matches!(e, Expression::NewTarget(_)) { self.0 = true; }
+            walk::walk_expression(self, e);
+        }
+    }
+    let mut scan = Scan(false); scan.visit_expression(e); scan.0
 }
 
 pub(super) fn expression_kind(e: &Expression<'_>) -> Option<u8> {
@@ -168,7 +180,8 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
         fn visit_expression(&mut self, e: &Expression<'a>) {
             if matches!(
                 e,
-                Expression::ImportMeta(_)
+                Expression::NewTarget(_)
+                    | Expression::ImportMeta(_)
                     | Expression::Super(_)
                     | Expression::AwaitExpression(_)
                     | Expression::YieldExpression(_)

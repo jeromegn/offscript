@@ -355,7 +355,9 @@ impl<'a> Emitter<'a, '_> {
     }
     fn island(&mut self, start: u32) -> Option<()> {
         let &(kind, ordinal) = self.island_sites.get(&start)?;
-        self.op(Op::Pattern); // same borrowed lexical/function-Scope ABI
+        // Statement/declaration initializers borrow the function var Scope in
+        // the fourth argument. Expression helpers borrow constructor metadata.
+        self.op(if matches!(kind, 11 | 12) { Op::Pattern } else { Op::Closure });
         self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone()));
         self.body.code.extend(0u32.to_le_bytes());
         Some(())
