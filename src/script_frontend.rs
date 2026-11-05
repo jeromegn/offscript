@@ -41,16 +41,28 @@ fn parse_syntax(source: &str, interner: &mut Interner) -> Result<Script> {
 /// Parse only the native shell. oxc has already validated complete source and
 /// emitted each omitted body. Summaries preserve escape/binding facts for the
 /// native shell; its caller must prove every summary became a lazy stub.
-pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier0::Catalog], options: &crate::lazy::LazyOptions) -> Result<(Vec<Script>, Interner, std::collections::HashSet<usize>)> {
+pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier0::Catalog], options: &crate::lazy::LazyOptions) -> Result<(Vec<Script>, Interner, std::collections::HashSet<jawsm::lazy::BodyKey>)> {
     let _phase = crate::timings::phase("parse");
     let mut interner = Interner::default();
     let mut scripts = Vec::with_capacity(sources.len());
     let mut elided = std::collections::HashSet::new();
     for (index, (source, catalog)) in sources.iter().zip(catalogs).enumerate() {
         let shell = crate::timings::time("tier0 native shell", || catalog.prepare_shell(source, options, index));
-        let mut script = parse_syntax(shell.as_deref().unwrap_or(source), &mut interner)?;
+        let mut script = if let Some(shell) = &shell {
+            match parse_syntax(&shell.text, &mut interner) {
+                Ok(mut script) => {
+                    crate::timings::time("tier0 source positions", || shell.restore_positions(&mut script, source));
+                    script
+                }
+                Err(_) => {
+                    // Preserve original diagnostics, including their positions.
+                    catalog.discard_summaries();
+                    parse_syntax(source, &mut interner)?
+                }
+            }
+        } else { parse_syntax(source, &mut interner)? };
         drop(shell);
-        elided.extend(crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source, &mut interner)));
+        elided.extend(crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source, &mut interner, index as u32)));
         crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner))?;
         scripts.push(script);
     }

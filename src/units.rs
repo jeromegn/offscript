@@ -1001,6 +1001,7 @@ fn compile_unit_inner(
     let lowering = crate::timings::phase("lower");
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
+        translator.lazy_script = index as u32;
         translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (index as u32, None));
         // Every script of a unit is the program's: none is runtime source.
         let identity = crate::backend::translate_user_script(&mut translator, script, sources[index])?;
@@ -1552,7 +1553,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-leaf-facts-v40\0");
+        digest.update(b" tier0-oxc-context-facts-v41\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3402,7 +3403,7 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
     Script(&'a boa_ast::Script),
-    PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<usize>),
+    PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
     Module(&'a boa_ast::Module),
 }
 

@@ -85,6 +85,7 @@ impl Catalog {
             field_captures: &'s super::islands::Captures,
             census: bool,
             constructors: HashMap<u32, u8>,
+            methods: HashMap<u32, u32>,
             blocked: usize,
             summarize: bool,
         }
@@ -92,6 +93,10 @@ impl Catalog {
             fn enter_node(&mut self, node: AstKind<'a>) {
                 match node {
                     AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_) => { self.blocked += 1; }
+                    AstKind::MethodDefinition(method) => { self.methods.insert(method.value.span.end, method.span.start); }
+                    AstKind::ObjectProperty(property) if property.method || property.kind != PropertyKind::Init => {
+                        if let Expression::FunctionExpression(function) = &property.value { self.methods.insert(function.span.end, property.span.start); }
+                    }
                     AstKind::Class(class) => {
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
@@ -110,7 +115,7 @@ impl Catalog {
                                 Err(reason) => (None, reason),
                             };
                         let index = self.catalog.rows.len();
-                        if let Some(summary) = body.as_ref().filter(|_| self.summarize && self.blocked == 0).and_then(|body| super::prepare::Summary::function(function, body, self.scopes)) {
+                        if let Some(summary) = body.as_ref().filter(|_| self.summarize && self.blocked == 0).and_then(|body| super::prepare::Summary::function(function, body, self.scopes, self.methods.get(&function.span.end).copied())) {
                             self.catalog.summaries.push(summary);
                         }
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
@@ -128,6 +133,9 @@ impl Catalog {
                             Err(reason) => (None, reason),
                         };
                         let index = self.catalog.rows.len();
+                        if let Some(summary) = body.as_ref().filter(|_| self.summarize && self.blocked == 0).and_then(|body| super::prepare::Summary::arrow(function, body, self.scopes)) {
+                            self.catalog.summaries.push(summary);
+                        }
                         self.catalog.by_end.entry(function.span.end).or_default().push(index);
                         self.catalog.rows.push(Row {
                             start: function.span.start,
@@ -150,6 +158,7 @@ impl Catalog {
             field_captures: &field_captures,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
             constructors: HashMap::new(),
+            methods: HashMap::new(),
             blocked: 0,
             summarize,
         };
@@ -167,18 +176,30 @@ impl Catalog {
         }
         result
     }
-    pub fn prepare_shell(&mut self, source: &str, options: &crate::lazy::LazyOptions, script: usize) -> Option<String> {
+    pub fn prepare_shell(&mut self, source: &str, options: &crate::lazy::LazyOptions, script: usize) -> Option<super::prepare::Shell> {
         if script < options.eager_prefix || options.eager_scripts.as_ref().is_some_and(|set| set.contains(&script))
             || options.eager.is_some() || options.eager_profile.is_some()
             || std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some()
         { self.summaries = Vec::new(); }
         self.summaries.retain(|summary| (summary.end - summary.start) as usize >= options.min_bytes);
+        // A factory can be reconstructed only when every creation child has a
+        // complete oxc header/body plan under this policy. Native children keep
+        // their enclosing source range until the native-island plan owns it.
+        self.summaries.sort_unstable_by_key(|summary| summary.end - summary.start);
+        let mut valid = HashSet::new();
+        self.summaries.retain(|summary| {
+            let complete = summary.children().iter().all(|range| valid.contains(range));
+            if complete && summary.synthesizable() { valid.insert((summary.start, summary.end)); }
+            complete
+        });
         if self.summaries.is_empty() { return None; }
         // Building a shell and its position index scans the complete source.
         // A large JSON payload with a few tiny callbacks cannot repay that
         // fixed work. Keep the original parse when bodies cover under 1/8 of
         // the source; selection/emission still use the existing oxc catalog.
-        let omitted = self.summaries.iter().map(super::prepare::Summary::bytes).sum::<usize>();
+        self.summaries.sort_unstable_by_key(|summary| summary.start);
+        let summaries: Vec<_> = self.summaries.iter().collect();
+        let omitted = super::prepare::outer(&summaries).iter().map(|summary| summary.bytes()).sum::<usize>();
         if omitted < source.len() / 8 {
             self.summaries = Vec::new();
             return None;
@@ -189,12 +210,13 @@ impl Catalog {
         let summaries: Vec<_> = self.summaries.iter().collect();
         Some(super::prepare::shell(source, &summaries))
     }
-    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, source: &str, interner: &mut boa_interner::Interner) -> HashSet<usize> {
+    pub fn discard_summaries(&mut self) { self.summaries = Vec::new(); }
+    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, source: &str, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
         if self.summaries.is_empty() { return HashSet::new(); }
         let summaries: Vec<_> = self.summaries.iter().collect();
-        let (bodies, names) = super::prepare::restore(script, source, &summaries, interner);
+        let (bodies, names) = super::prepare::restore(script, source, &summaries, interner, script_index);
         self.coverage.boa_elided_functions = bodies.len();
-        self.coverage.boa_elided_source_bytes = self.summaries.iter().map(super::prepare::Summary::bytes).sum();
+        self.coverage.boa_elided_source_bytes = super::prepare::outer(&summaries).iter().map(|summary| summary.bytes()).sum();
         self.predeclared = names;
         // All name strings and summary vectors are preparation-only metadata.
         self.summaries = Vec::new();

@@ -1653,9 +1653,9 @@ pub struct WasmTranslator {
     /// The descriptors handed out to functions so far, placed by
     /// `resolve_function_sources` when the module's data is final.
     pub source_table: SourceTable,
-    /// Functions to defer (lazy.rs), keyed by the address of their parsed
-    /// body, and the stubs emitted for them.
-    pub lazy_candidates: HashMap<usize, lazy::LazyCandidate>,
+    /// Functions to defer, keyed by script and original source range.
+    pub lazy_candidates: HashMap<lazy::BodyKey, lazy::LazyCandidate>,
+    pub lazy_script: u32,
     pub lazy_stubs: Vec<lazy::LazyStub>,
     pub tier0_creators: Vec<lazy::Tier0Creator>,
     /// Synthetic constructors created while lowering an opt-in tier-0 unit.
@@ -1776,6 +1776,7 @@ impl WasmTranslator {
             source_override: None,
             source_table,
             lazy_candidates: HashMap::new(),
+            lazy_script: 0,
             lazy_stubs: Vec::new(),
             tier0_creators: Vec::new(),
             tier0_implicit_constructors: Vec::new(),
