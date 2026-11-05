@@ -2488,7 +2488,9 @@ pub(crate) fn place(
     threshold: u32,
 ) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
-        return Ok(None);
+        // A script with no source functions can still have a data setup
+        // program. Its empty directory reserves no guest bytes.
+        return Ok((threshold != 0).then(|| (translator.module.data_offset, 0, Vec::new())));
     }
     let mut directory = Vec::with_capacity(stubs.len() * 4);
     let mut patches = Vec::new();
@@ -2678,6 +2680,15 @@ pub(crate) fn share_creators(module: &mut WatModule, patches: &mut Vec<(u32, Str
     class_methods::outline(module, native())?;
     class_recipes::outline(module, native())?;
     creators::share(module, patches, native())
+}
+
+pub(crate) fn prepare_creators(module: &mut WatModule, patches: &mut Vec<(u32, String)>, creators: &mut Vec<jawsm::lazy::Tier0Creator>, implicit_constructors: &mut Vec<String>) -> Result<()> {
+    class_methods::share_implicit(module, implicit_constructors)?;
+    let removed = recipes::lower(module, patches, creators)?;
+    creators.retain(|creator| !removed.contains(&creator.helper));
+    let live: std::collections::HashSet<_> = module.functions().into_iter().map(|function| function.name.as_str()).collect();
+    implicit_constructors.retain(|name| live.contains(name.as_str()));
+    Ok(())
 }
 
 pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], function_tables: bool) {

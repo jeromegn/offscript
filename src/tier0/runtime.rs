@@ -2,6 +2,17 @@ use anyhow::Result;
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    let constructor_params = &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
+    let construct_only = "local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end";
+    crate::ecmascript::raw(module, "fs_tier0_default_base", constructor_params, Some(T::Anyref), &[],
+        &format!("{construct_only} ref.null any"));
+    crate::ecmascript::raw(module, "fs_tier0_default_derived", constructor_params, Some(T::Anyref), &[("$super", T::r#ref("$Function"))],
+        &format!("{construct_only}
+          local.get $meta call $fs_current_constructor call $get_own_prototype call $fs_require_constructor local.set $super
+          local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
+          local.get $super call $fs_prepare_derived_super_receiver local.set $this
+          local.get $meta local.get $super local.get $this local.get $arguments call $fs_call_super
+          local.get $this call $fs_super_constructor_result"));
     if function_tables {
         // Site records hold count + (key, strict flags, source descriptor).
         // Reuse the ordinary factory/definition helpers in source order. The
@@ -558,7 +569,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $constructor struct.get $Function $source i32.load offset=20
           i32.load offset=32 local.set $code
           local.get $constructor struct.get $Function $scope local.get $this
-          global.get $fs_empty_js_args ref.null any local.get $code {creator_call} drop"));
+          global.get $fs_empty_js_args ref.null any
+          local.get $code i32.const 0 i32.lt_s
+          if (param (ref $Scope) anyref (ref $JSArgs) anyref) (result anyref)
+            local.get $code i32.const 2147483647 i32.and call $fs_tier0_recipe
+          else local.get $code {creator_call} end drop"));
     let derived_creator = format!("local.get $cell ref.is_null if
         local.get $record i32.load offset=20 i32.const 2048 i32.and
         if
