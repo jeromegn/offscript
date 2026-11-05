@@ -20,16 +20,17 @@ p.add_argument('--repetitions', type=int, default=3)
 p.add_argument('--phases', nargs='+', help='select independent phase windows')
 p.add_argument('--config', choices=['cli','bowser'], default='cli')
 p.add_argument('--host', choices=['embedding','cli'], default='embedding')
+p.add_argument('--shared-engines', action='store_true', help='seed fixed engine native artifacts alongside the shared runtime; program caches stay cold')
 a = p.parse_args()
 a.work.mkdir(parents=True, exist_ok=True)
 (a.work / 'tmp').mkdir(exist_ok=True)
 env = dict(os.environ, TMPDIR=str((a.work/'tmp').resolve()), FERROSCRIPT_CACHE_DIR=str((a.work/'runtime-cache').resolve()), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1', PROBE_CONFIG=a.config, PROBE_HOST=a.host)
 command = [str(a.probe.resolve()), str(a.source.resolve())]
 warm = a.work / 'warm.js'
-warm.write_text('print(0);\n')
+warm.write_text("/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize(); print(0);\n" if a.shared_engines else 'print(0);\n')
 subprocess.run(['taskset', '-c', a.cpu, command[0], str(warm.resolve()), 'seed'], env=env, capture_output=True, text=True, check=True)
 seed = a.work / 'runtime-cache' / 'runtimes'
-receipt = {'cpu':a.cpu, 'configuration':a.config, 'host':a.host, 'rows':{}}
+receipt = {'cpu':a.cpu, 'configuration':a.config, 'host':a.host, 'shared_engines':a.shared_engines, 'seed_artifacts':sorted(path.name for path in seed.glob('runtime-*')), 'rows':{}}
 for phase in a.phases or ['total','runtime','engine regex compile','engine intl compile','oxc parse','oxc scopes','oxc bytecode','tier0 whole-script parse/scopes/emission','parse syntax','parse scopes','frontend','native','instantiate','execute']:
     counts, runs = [], []
     for index in range(a.repetitions):
