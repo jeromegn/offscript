@@ -57,6 +57,8 @@ fn run() -> Result<()> {
     let (instance, unit) =
         units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
+    let background = std::env::var("TIER0_STEADY_BACKGROUND").as_deref() == Ok("1");
+    if background { embedding::enable_background_tier_up(&mut store, 64)?; }
     let entry = unit
         .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
         .map_err(error)?;
@@ -72,8 +74,17 @@ fn run() -> Result<()> {
     ensure!((2..=8).contains(&warmups), "warmups must be 2..=8");
     for _ in 0..warmups {
         entry.call(&mut store, &[], &mut results).map_err(error)?;
+        if background {
+            for request in embedding::take_tier_up_requests(&mut store)? {
+                let engine = engine.clone();
+                let compiled = std::thread::spawn(move || request.compile(&engine,
+                    |engine, wasm, _| Module::new(engine, wasm).map_err(error))).join().unwrap()?;
+                ensure!(embedding::install_tier_up(&mut store, compiled)?, "stale tier-up");
+            }
+        }
     }
-    let warm_compiles = store.data_mut().state.take_lazy_profiles().len();
+    let warm_compiles = store.data_mut().state.take_lazy_profiles().len()
+        + embedding::take_tier_up_totals(&mut store).requests as usize;
     let entries = instance
         .get_global(&mut store, "global/fs_tier0_entries")
         .unwrap();
@@ -86,7 +97,8 @@ fn run() -> Result<()> {
     }
     let elapsed = start.elapsed().as_secs_f64();
     counters.set(false)?;
-    let cold_compiles = store.data_mut().state.take_lazy_profiles().len();
+    let cold_compiles = store.data_mut().state.take_lazy_profiles().len()
+        + embedding::take_tier_up_totals(&mut store).requests as usize;
     let cold_entries = entries.get(&mut store).i32().unwrap() - before;
     ensure!(
         cold_compiles == 0,

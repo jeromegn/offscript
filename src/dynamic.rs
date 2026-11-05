@@ -9,6 +9,8 @@
 //! places the unit's data, makes its names canonical, instantiates it in the
 //! same store and returns its entry, which the runtime calls.
 mod lazy_script;
+mod background;
+pub use background::*;
 pub use lazy_script::*;
 use crate::embedding::Host as _;
 use anyhow::{Context, Result, bail, ensure};
@@ -1252,6 +1254,7 @@ pub(crate) struct State {
     /// Stable runtime exports and temporary import storage belong to this
     /// store, never a cached Module or another runtime instance.
     imports: RuntimeImports,
+    background: Option<background::Queue>,
     variant: Variant,
     options: crate::JavascriptOptions,
     /// Entries of units already linked, by the SHA-256 of their kind and
@@ -1318,6 +1321,7 @@ impl State {
         Self {
             runtime,
             imports: RuntimeImports::default(),
+            background: None,
             variant,
             options,
             linked: Default::default(),
@@ -2056,6 +2060,9 @@ fn compile_lazy<T: crate::embedding::Host>(
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
         return Err(Failure::Report(UNSUPPORTED));
     };
+    if let Some(entry) = background::enqueue(caller, runtime, memory, id, id_base, &program, batch, started)? {
+        return Ok(entry);
+    }
     let ids = program.batch(batch as usize).expect("validated lazy batch");
     let text: usize = ids.iter().map(|id| {
         let (start, end) = program.function_span(id as usize).expect("validated lazy span");

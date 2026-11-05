@@ -3465,7 +3465,15 @@ impl FuncEnvironment<'_> {
                         .translate_read_gc_reference(self, builder, ref_ty, src, flags)
                 } else {
                     let ty = super::value_type(self.isa, wasm_ty);
-                    let mut flags = ir::MemFlagsData::trusted();
+                    // Immutable scalar imports include relocatable unit site
+                    // addresses. Their values cannot change across helper calls
+                    // or loop iterations, just like the non-moving references
+                    // above. Preserve that fact for GVN and loop hoisting.
+                    let mut flags = if global_ty.mutability {
+                        ir::MemFlagsData::trusted()
+                    } else {
+                        ir::MemFlagsData::trusted().with_readonly().with_can_move()
+                    };
                     // Store vector globals in little-endian format to avoid
                     // byte swaps on big-endian platforms since at-rest vectors
                     // should already be in little-endian format anyway.
