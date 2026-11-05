@@ -155,7 +155,7 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v24. Final gate
+restriction in every mode. The positive-tier cache identity is v25. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.
 
 A duplicate lowering of an initializer-bearing parsed constructor keeps its

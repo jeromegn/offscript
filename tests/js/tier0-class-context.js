@@ -26,6 +26,8 @@ class Fields extends Root {
   field = (events.push('field'), this.#method());
   arrow = () => this.#value;
   ['computed'] = this.n + 2;
+  fromSuper = super.read();
+  superArrow = () => super.read();
   #method() { return this.#value; }
   static #staticValue = 10;
   static publicValue = this.#staticValue;
@@ -73,7 +75,7 @@ for (var i = 0; i < 4; i++) {
   retained.push(c);
   events = []; var f = new Fields(i);
   check(events.join(','), 'root,private,field,body');
-  check(f.field, i + 1); check(f.arrow(), i + 1); check(f.computed, i + 2); check(f.read(), i); check(Fields.publicValue, 11);
+  check(f.field, i + 1); check(f.arrow(), i + 1); check(f.computed, i + 2); check(f.fromSuper, i); check(f.superArrow(), i); check(f.read(), i); check(Fields.publicValue, 11);
   events = []; var b = new BaseFields();
   check(events.join(','), 'base-field,default,base-body'); check(b.read(), 8); check(b.privateValue, 4);
   events = []; var a = new ArrowSuper(i);
@@ -87,7 +89,7 @@ for (var j = 0; j < retained.length; j++) { check(retained[j].self(), retained[j
 // Annex B/native-owner boundaries can lower child creation through more than
 // one control-flow path. Each class keeps its computed key and initializer.
 function nativeOwner(take) {
-  var unused = {}; delete unused.x;
+  with ({}) {}
   if (take) {
     function make(key, value) {
       return class { [key] = value; constructor() { this.get = () => value; } };
