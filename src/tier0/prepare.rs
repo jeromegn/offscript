@@ -311,9 +311,9 @@ pub(super) fn shell(source: &str, summaries: &[&Summary]) -> Shell {
 }
 
 impl Shell {
-    pub fn restore_positions(&self, script: &mut boa_ast::Script, source: &str) {
+    pub fn restore_positions<'s>(&self, script: &mut boa_ast::Script, source: &'s str) -> crate::lazy::SourceIndex<'s> {
         struct Positions<'a> {
-            original: crate::lazy::SourceIndex<'a>,
+            original: &'a crate::lazy::SourceIndex<'a>,
             compact: crate::lazy::SourceIndex<'a>,
             anchors: &'a [(usize, usize)],
         }
@@ -347,18 +347,19 @@ impl Shell {
                 template.visit_with_mut(self)
             }
         }
-        let mut positions = Positions { original: crate::lazy::SourceIndex::new(source), compact: crate::lazy::SourceIndex::new(&self.text), anchors: &self.anchors };
+        let original = crate::lazy::SourceIndex::new(source);
+        let mut positions = Positions { original: &original, compact: crate::lazy::SourceIndex::new(&self.text), anchors: &self.anchors };
         let _ = script.visit_with_mut(&mut positions);
+        original
     }
 }
 
-pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&Summary], interner: &mut Interner, script_index: u32) -> (HashSet<jawsm::lazy::BodyKey>, Vec<Sym>) {
-    let index = crate::lazy::SourceIndex::new(source);
+pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceIndex<'_>, summaries: &[&Summary], interner: &mut Interner, script_index: u32) -> (HashSet<jawsm::lazy::BodyKey>, Vec<Sym>) {
     let mut by_end: std::collections::HashMap<u32, Vec<&Summary>> = std::collections::HashMap::new();
     for &summary in summaries { by_end.entry(summary.end).or_default().push(summary); }
     let by_span = summaries.iter().map(|&summary| ((summary.start, summary.end), summary)).collect();
     struct Restore<'a> {
-        index: crate::lazy::SourceIndex<'a>,
+        index: &'a crate::lazy::SourceIndex<'a>,
         by_end: std::collections::HashMap<u32, Vec<&'a Summary>>,
         by_span: std::collections::HashMap<(u32, u32), &'a Summary>,
         interner: &'a mut Interner,

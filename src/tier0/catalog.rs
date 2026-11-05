@@ -216,10 +216,10 @@ impl Catalog {
         self.coverage.boa_elided_source_bytes = 0;
         self.coverage.boa_elided_functions = 0;
     }
-    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, source: &str, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
+    pub fn restore_shell(&mut self, script: &mut boa_ast::Script, index: Option<&crate::lazy::SourceIndex<'_>>, interner: &mut boa_interner::Interner, script_index: u32) -> HashSet<jawsm::lazy::BodyKey> {
         if self.summaries.is_empty() { return HashSet::new(); }
         let summaries: Vec<_> = self.summaries.iter().collect();
-        let (bodies, names) = super::prepare::restore(script, source, &summaries, interner, script_index);
+        let (bodies, names) = super::prepare::restore(script, index.expect("prepared source index"), &summaries, interner, script_index);
         self.coverage.boa_elided_functions = bodies.len();
         self.predeclared = names;
         // All name strings and summary vectors are preparation-only metadata.

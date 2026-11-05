@@ -48,10 +48,11 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
     let mut elided = std::collections::HashSet::new();
     for (index, (source, catalog)) in sources.iter().zip(catalogs).enumerate() {
         let shell = crate::timings::time("tier0 native shell", || catalog.prepare_shell(source, options, index));
+        let mut source_index = None;
         let mut script = if let Some(shell) = &shell {
             match parse_syntax(&shell.text, &mut interner) {
                 Ok(mut script) => {
-                    crate::timings::time("tier0 source positions", || shell.restore_positions(&mut script, source));
+                    source_index = Some(crate::timings::time("tier0 source positions", || shell.restore_positions(&mut script, source)));
                     script
                 }
                 Err(_) => {
@@ -62,7 +63,7 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
             }
         } else { parse_syntax(source, &mut interner)? };
         drop(shell);
-        let omitted = crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source, &mut interner, index as u32));
+        let omitted = crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source_index.as_ref(), &mut interner, index as u32));
         match crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner)) {
             Ok(()) => elided.extend(omitted),
             Err(_) if !omitted.is_empty() => {
