@@ -1,0 +1,8 @@
+language/function-code
+language/statements/function
+language/expressions/function
+language/arguments-object
+language/statements/let
+language/statements/const
+language/block-scope
+built-ins/Function/prototype/toString
