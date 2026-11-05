@@ -1878,7 +1878,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             for (slot, &index) in body.scope_keys.iter().enumerate() {
                 let id = translator.name_key(&body.names[index as usize]);
                 let flags = body.binding_flags[slot] as i32;
-                bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 }, fixed: true });
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: true });
             }
             if body.arguments {
                 let id = translator.name_key("arguments");
@@ -2111,6 +2111,7 @@ mod tests {
                     include_str!("../tests/js/tier0-syntax.js"),
                     include_str!("../tests/js/tier0-iteration-handlers.js"),
                     include_str!("../tests/js/tier0-spread-patterns.js"),
+                    include_str!("../tests/js/tier0-parameter-tdz.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",

@@ -90,3 +90,11 @@ The final cost audit also gives named object-pattern fields without rest the
 existing named-property site path. This avoids materializing a static string
 wrapper and repeating ToPropertyKey on each destructure. Computed keys and rest
 exclusions retain the general path and observable key conversion order.
+
+The final cross-tier audit also caught a parameter metadata error: a native
+child created during default initialization was told its captured parameter
+slots did not need TDZ checks. Fixed owner metadata now retains the checks for
+non-simple parameter lists. A dedicated fixture exercises native and
+interpreted default-created children before a later parameter initializes,
+at every boundary. Cache policy is v15. The preliminary v14 tiered matrix is
+not a final passing gate; its native off/zero reports are retained separately.
