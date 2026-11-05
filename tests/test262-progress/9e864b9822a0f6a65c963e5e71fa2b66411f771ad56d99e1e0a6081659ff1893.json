@@ -1,0 +1,29 @@
+{
+  "id": "9e864b9822a0f6a65c963e5e71fa2b66411f771ad56d99e1e0a6081659ff1893",
+  "label": "Background tier-up lane: synchronous-path shipping threshold 2",
+  "reference_only": false,
+  "source_revision": "e0147b5d713dc5db20fc84dc9787246f0e6d277d",
+  "recorded_utc": "2026-11-05T16:40:41.911110+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "0a58c40f3408217eaa43e7bc986752a27d6a657657534b8cb91af17ad915ee14",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/bg-tierup/final/frozen-test262-2",
+  "binary_sha256": "956666e54aa0078513c90b13f955fb475ece80272a4db58bec8f6ae56740ed53",
+  "result_integrity": "sha256",
+  "files": 3457,
+  "variants": 6386,
+  "statuses": {
+    "pass": 6384,
+    "runtime-failure": 2
+  },
+  "positive": {
+    "pass": 5449,
+    "runtime-failure": 2
+  },
+  "files_all_variants_pass": 3456
+}

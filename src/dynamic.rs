@@ -9,6 +9,8 @@
 //! places the unit's data, makes its names canonical, instantiates it in the
 //! same store and returns its entry, which the runtime calls.
 mod lazy_script;
+mod background;
+pub use background::*;
 pub use lazy_script::*;
 use crate::embedding::Host as _;
 use anyhow::{Context, Result, bail, ensure};
@@ -1252,6 +1254,7 @@ pub(crate) struct State {
     /// Stable runtime exports and temporary import storage belong to this
     /// store, never a cached Module or another runtime instance.
     imports: RuntimeImports,
+    background: Option<background::Queue>,
     variant: Variant,
     options: crate::JavascriptOptions,
     /// Entries of units already linked, by the SHA-256 of their kind and
@@ -1286,6 +1289,8 @@ pub(crate) struct State {
     /// and pinned at instantiation, before its first lazy call.
     pub(crate) lazy: Option<std::sync::Arc<crate::lazy::Program>>,
     pub(crate) lazy_scripts: Vec<lazy_script::Linked>,
+    /// Capacity of the host-grown interpreter directory; zero borrows the initial unit.
+    tier0_capacity: u32,
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
@@ -1316,6 +1321,7 @@ impl State {
         Self {
             runtime,
             imports: RuntimeImports::default(),
+            background: None,
             variant,
             options,
             linked: Default::default(),
@@ -1331,6 +1337,7 @@ impl State {
             modules: Default::default(),
             lazy: None,
             lazy_scripts: Vec::new(),
+            tier0_capacity: 0,
             releasable: Vec::new(),
             release_pending: 0,
             release_kept: 0,
@@ -2053,6 +2060,9 @@ fn compile_lazy<T: crate::embedding::Host>(
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
         return Err(Failure::Report(UNSUPPORTED));
     };
+    if let Some(entry) = background::enqueue(caller, runtime, memory, id, id_base, &program, batch, started)? {
+        return Ok(entry);
+    }
     let ids = program.batch(batch as usize).expect("validated lazy batch");
     let text: usize = ids.iter().map(|id| {
         let (start, end) = program.function_span(id as usize).expect("validated lazy span");
@@ -2441,13 +2451,23 @@ impl ScriptSnapshot {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
 }
+/// Postcard encodes a byte sequence and serialize_bytes identically. Use its
+/// bulk path for multi-megabyte script data and borrow it while decoding.
+struct MetadataBytes<'a>(&'a [u8]);
+impl serde::Serialize for MetadataBytes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
 impl ScriptUnit {
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies,self.position_independent))?)
+        Ok(postcard::to_allocvec(&(MetadataBytes(&self.data), &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies,self.position_independent))?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
-        let (data, names, data_start, table_length, names_digest, dependencies, position_independent) = postcard::from_bytes(metadata)?;
-        Ok(Self { wasm, data, names, data_start, table_length, names_digest, dependencies, position_independent })
+        let (data, names, data_start, table_length, names_digest, dependencies, position_independent):
+            (&[u8], Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(metadata)?;
+        Ok(Self { wasm, data: data.to_vec(), names, data_start, table_length, names_digest, dependencies, position_independent })
     }
 }
 
@@ -2591,6 +2611,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     let entry = instance.get_func(&mut *store, "ferroscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
         let (lazy, base) = lazy.unwrap();
+        lazy_script::register_tier0(store, runtime, memory, data_start, lazy, base)?;
         lazy_script::pin(store, program, base, lazy.script_index);
     }
     Ok(entry)
@@ -2690,7 +2711,12 @@ fn link_independent_script<T:crate::embedding::Host>(
         let table=memory.data_mut(&mut *store).get_mut(data_end as usize..table_end as usize).context("unit key table out of bounds")?;
         for (word,key) in table.chunks_exact_mut(4).zip(&keys) {word.copy_from_slice(&key.to_le_bytes());}
     }
-    if let Some((lazy, base)) = lazy { lazy_script::patch_sites(store, memory, data_start, lazy, base)?; }
+    if let Some((lazy, base)) = lazy {
+        lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
+        if let Some(tier0) = &lazy.tier0 {
+            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, address)?;
+        }
+    }
     set_arena(store,runtime,table_end,end)?;
     register_names(store,runtime,memory,added.iter().copied())?;
     drop(data_phase);
@@ -2702,6 +2728,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     let entry = instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
         let (lazy, base) = lazy.unwrap();
+        lazy_script::register_tier0(store, runtime, memory, data_start, lazy, base)?;
         lazy_script::pin(store, program, base, lazy.script_index);
     }
     Ok(entry)

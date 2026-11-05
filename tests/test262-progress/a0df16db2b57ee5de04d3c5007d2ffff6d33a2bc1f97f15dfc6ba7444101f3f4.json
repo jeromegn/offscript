@@ -1,0 +1,27 @@
+{
+  "id": "a0df16db2b57ee5de04d3c5007d2ffff6d33a2bc1f97f15dfc6ba7444101f3f4",
+  "label": "Tier0 script units shipping off",
+  "reference_only": false,
+  "source_revision": "c2626fffd1ab49b27eb4fe47bb3cf7bd69016674",
+  "recorded_utc": "2026-11-05T15:37:50.245582+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "a1653359a28d2d380104bc444ac5dd9be32d9c495f5c3dc3008635ad734530f6",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261105T153452.741146091Z",
+  "binary_sha256": "cb961a2f920cb1b419c0f23d3d3e6d50c424794af7de2914be310bddb72f7371",
+  "result_integrity": "sha256",
+  "files": 1031,
+  "variants": 1767,
+  "statuses": {
+    "pass": 1767
+  },
+  "positive": {
+    "pass": 1507
+  },
+  "files_all_variants_pass": 1031
+}
