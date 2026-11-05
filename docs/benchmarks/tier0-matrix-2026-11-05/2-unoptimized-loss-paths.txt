@@ -1,0 +1,13 @@
+annexB/built-ins/String/prototype/anchor/B.2.3.2.js
+built-ins/Array/prototype/every/15.4.4.16-7-c-i-27.js
+built-ins/Array/prototype/filter/15.4.4.20-9-c-i-27.js
+built-ins/Array/prototype/map/15.4.4.19-8-c-i-27.js
+built-ins/Array/prototype/reduce/15.4.4.21-9-c-i-27.js
+built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-25.js
+built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-26.js
+built-ins/Array/prototype/reduceRight/15.4.4.22-8-b-iii-1-27.js
+built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-25.js
+built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-26.js
+built-ins/Array/prototype/reduceRight/15.4.4.22-9-c-i-27.js
+built-ins/Array/prototype/some/15.4.4.17-7-c-i-27.js
+built-ins/JSON/stringify/value-string-escape-ascii.js
