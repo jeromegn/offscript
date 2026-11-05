@@ -156,7 +156,7 @@ contextual native islands inside derived constructors. This continuation does
 not add private-property opcodes, interpret field initializer expressions or
 static blocks, change Scope storage, or expand general island granularity.
 Arrow-super classes with instance elements retain the existing syntax-support
-restriction in every mode. The positive-tier cache identity is v30. Final gate
+restriction in every mode. The positive-tier cache identity is v31. Final gate
 and measurement receipts are recorded in tiered-execution.md at checkpoint.
 
 A duplicate lowering of an initializer-bearing parsed constructor keeps its
@@ -184,3 +184,9 @@ children's precise free names, so delayed field references retain outer cells
 without treating constructor parameters as field bindings or copying a lexical
 layout. Shared stubs discard the edge after analysis; generic native code
 eliminates its no-op pair.
+
+The final integration merge includes template and suspension checkpoint
+409f0490. Constructor-only flags moved to header bits 10/11; suspension keeps
+8/9. Suspended-frame initialization remains inside its existing handler, while
+base field initialization precedes parameter binding and uses the same cleanup
+path. Every interpreter entry starts after the 36-byte header.
