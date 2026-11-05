@@ -541,13 +541,13 @@ impl Select<'_> {
             // Interned sets are already sorted/unique. Reuse their allocation
             // for the final captures rather than allocate three hash tables
             // and sort a second vector for every interpreted function.
-            self.selection.names.extend(plan.identifiers.iter().chain(&plan.parameters).copied());
+            self.selection.names.extend(plan.identifiers.iter().copied());
             let global_name = kind == LazyKind::Declaration && name.is_some_and(|name| {
                 self.nested.as_ref().is_some_and(|nested| !nested.contains(&name))
-                    && plan.parameters.binary_search(&name).is_err() && plan.declared.binary_search(&name).is_err()
+                    && plan.declared.binary_search(&name).is_err()
             });
-            let arguments = kind == LazyKind::Arrow && (plan.arguments || plan.parameters.contains(&Sym::ARGUMENTS));
-            plan.identifiers.retain(|name| plan.parameters.binary_search(name).is_err() && plan.declared.binary_search(name).is_err()
+            let arguments = kind == LazyKind::Arrow && plan.arguments;
+            plan.identifiers.retain(|name| plan.declared.binary_search(name).is_err()
                 && (*name != Sym::ARGUMENTS || arguments)
                 && self.nested.as_ref().is_none_or(|nested| nested.contains(name) || *name == Sym::ARGUMENTS));
             // A broad factory can discard almost all identifier evidence.

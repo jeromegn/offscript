@@ -43,7 +43,6 @@ struct Header { kind: u8, name: Option<String> }
 /// This packet dies at selection; the Body remains the sole Scope-layout owner.
 pub(crate) struct SelectionPlan {
     pub identifiers: Vec<Sym>,
-    pub parameters: Vec<Sym>,
     pub declared: Vec<Sym>,
     pub arguments: bool,
 }
@@ -201,11 +200,16 @@ impl Summary {
             if !locals.contains(name) { locals.insert(name.to_owned()); }
             if !canonical.contains(name) { canonical.insert(name.to_owned()); }
         }
+        let parameters = parameter_names(params);
+        // A simple parameter belongs to this function's own binding set.
+        // Retain the general parser if the semantic scope ever differs. The
+        // selection plan can then use one declaration set for both facts.
+        if parameters.iter().any(|name| !locals.contains(name)) { return None; }
         facts.fragments.sort_unstable_by_key(|fragment| fragment.start);
         Some(Self {
             fragments: facts.fragments, direct: body.islands.is_empty(),
             start: span.start, end: span.end, interior,
-            header: None, parameters: parameter_names(params), children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
+            header: None, parameters, children: body.creations.iter().map(|child| (child.start, child.end)).collect(),
             method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().map(str::to_owned).collect(),
             strict: scopes.scope_flags(root).is_strict_mode(),
             root: locals.into_iter().collect(), nested: facts.nested.into_iter().map(str::to_owned).collect(),
@@ -430,30 +434,28 @@ pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceI
                         let own_names = summary.root.len() + summary.nested.len() + summary.references.len();
                         let child_names = summary.children.iter().map(|child| {
                             let plan = &self.plans[&self.keys[child]];
-                            plan.identifiers.len() + plan.parameters.len() + 1
+                            plan.identifiers.len() + 1
                         }).sum::<usize>();
                         let mut identifiers = Vec::with_capacity(own_names + child_names);
                         identifiers.extend(summary.root.iter().chain(&summary.nested).chain(&summary.references).map(intern));
-                        let mut parameters: Vec<_> = summary.parameters.iter().map(intern).collect();
-                        parameters.sort_unstable(); parameters.dedup();
                         let mut declared: Vec<_> = summary.root.iter().map(intern).collect();
                         let mut arguments = identifiers.contains(&Sym::ARGUMENTS);
                         for child in &summary.children {
                             let child_summary = self.by_span[child];
                             let header = child_summary.header.as_ref().expect("direct child header");
                             let child_plan = &self.plans[&self.keys[child]];
-                            identifiers.extend(child_plan.identifiers.iter().chain(&child_plan.parameters).copied());
+                            identifiers.extend(child_plan.identifiers.iter().copied());
                             if let Some(name) = &header.name {
                                 let name = intern(name);
                                 identifiers.push(name);
                                 if header.kind == 0 { declared.push(name); }
                             }
-                            if header.kind == 2 { arguments |= child_plan.arguments || child_plan.parameters.contains(&Sym::ARGUMENTS); }
+                            if header.kind == 2 { arguments |= child_plan.arguments; }
                         }
                         identifiers.sort_unstable(); identifiers.dedup();
                         declared.sort_unstable(); declared.dedup();
                         self.keys.insert((summary.start, summary.end), key);
-                        self.plans.insert(key, SelectionPlan { identifiers, parameters, declared, arguments });
+                        self.plans.insert(key, SelectionPlan { identifiers, declared, arguments });
                     }
                     return result;
                 }
