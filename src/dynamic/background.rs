@@ -29,7 +29,7 @@ struct Pending {
 pub(super) struct Queue {
     limit: usize,
     serial: u64,
-    noop: wasmtime::Func,
+    acknowledge: wasmtime::Func,
     pending: Vec<Pending>,
     totals: TierUpTotals,
 }
@@ -111,10 +111,11 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         "background tier-up already enabled"
     );
     let runtime = state.runtime;
-    let noop = wasmtime::Func::wrap(
-        &mut *store,
-        || -> Option<wasmtime::Rooted<wasmtime::AnyRef>> { None },
-    );
+    // The asynchronous caller discards the protocol's funcref result. Reuse
+    // a runtime handle instead of allocating and calling a second host thunk.
+    let acknowledge = runtime
+        .get_func(&mut *store, "func/fs_lazy_compile")
+        .context("lazy compiler entry")?;
     set_global_i32(store, runtime, "fs_tier0_background", 1)?;
     store
         .data_mut()
@@ -125,7 +126,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         .background = Some(Queue {
         limit,
         serial: 0,
-        noop,
+        acknowledge,
         pending: Vec::new(),
         totals: TierUpTotals::default(),
     });
@@ -176,7 +177,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         .unwrap();
     let store_id = state.id;
     let queue = state.background.as_mut().unwrap();
-    let noop = queue.noop;
+    let acknowledge = queue.acknowledge;
     // Coalesce queued requests from one namespace, bounded by the batch limit.
     let total: usize = queue
         .pending
@@ -212,7 +213,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     } else {
         // Do not keep an overflow list or cross the host on every hot entry.
         memory.write(&mut *caller, record as usize + 8, &0u32.to_le_bytes())?;
-        return Ok(Some(noop));
+        return Ok(Some(acknowledge));
     }
     // Infinity is the existing allocation-free interpreter-only fast path.
     // Calls and recursion do not cross the host again while outstanding.
@@ -231,7 +232,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         totals.requests += 1;
         totals.enqueue_ms += started.elapsed().as_secs_f64() * 1e3;
     }
-    Ok(Some(noop))
+    Ok(Some(acknowledge))
 }
 
 /// Drain queued batches, grouped by namespace into one frontend/native module.

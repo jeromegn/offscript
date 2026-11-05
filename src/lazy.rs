@@ -2115,7 +2115,10 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                    if
                      global.get $fs_tier0_background
                      local.get $record i32.load offset=12 i32.const 0 i32.ne i32.and
-                     if local.get $id call $fs_lazy_compile
+                     if
+                       i32.const {LAZY_KIND} local.get $id i32.const 0 i32.const 0
+                       global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+                       call_ref $fs_dynamic_compile_type drop
                      else i32.const 0 local.set $record end
                    end
                    local.get $record
