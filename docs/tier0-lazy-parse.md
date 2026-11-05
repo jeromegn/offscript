@@ -33,6 +33,10 @@ The shell is used only when omitted interiors cover at least one eighth of
 the source. Per-script profiling found that a handful of small callbacks in
 large JSON payloads cannot repay the shell and position-index source scans.
 Units without hidden names also keep the original single static-name sort.
+Bodies whose emitted code is less than one eighth of their interior source
+also retain the original parse: bulk string literals parse more cheaply than
+source-sized whitespace. The existing bytecode supplies this decision without
+another literal-payload scan. Both guards preserve bytecode selection.
 The retry is conservative across the complete unit; shrinking such retries to
 the relevant source range is remaining work. Native hooks may run again on a
 late preparation retry, so callers should keep compiler hooks repeatable.

@@ -43,6 +43,11 @@ impl Summary {
         let source_body = function.body.as_ref()?;
         let interior = source_body.span.start as usize + 1..source_body.span.end as usize - 1;
         if interior.len() < 32 { return None; }
+        // Bulk string literals are cheap for Boa and become expensive trivia
+        // if replaced by one space per source character. Reuse emitted code
+        // density as a conservative proxy for syntax work, without scanning
+        // those literal payloads again just to make an elision decision.
+        if body.code.len() < interior.len() / 8 { return None; }
         let root = function.scope_id.get()?;
         struct Facts<'s> {
             scopes: &'s Scoping,
@@ -163,6 +168,23 @@ pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn literal_payloads_and_sparse_callbacks_keep_the_original_parse() {
+        let payload = "x".repeat(64 * 1024);
+        let sources = [
+            format!("(function() {{ return '{payload}'; }})();"),
+            format!("var data = '{payload}'; function callback(value) {{ return value + data.length + 1; }}"),
+        ];
+        let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        for source in &sources {
+            let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
+            let (scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[source], &mut catalogs, &options).unwrap();
+            assert!(elided.is_empty(), "do not replace a cheap literal parse with source-sized whitespace");
+            let selection = crate::lazy::select_catalogs(&scripts, &[source], &interner, &options, catalogs);
+            assert_eq!(selection.found.len(), 1, "the original parse still selects bytecode");
+        }
+    }
+
     #[test]
     fn native_shell_executes_leaf_summaries_without_whole_source_retry() {
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
