@@ -418,11 +418,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("local.get $acc call $is_null_or_undefined i32.eqz if {branch} end"));
     handlers.push("local.get $acc call $ToString local.set $acc".into());
     handlers.push(format!("{} local.get $handler ref.i31 table.set $fs_tier0_registers
-        {} i32.const 1 i32.add local.get $handler_slot ref.i31 table.set $fs_tier0_registers
+        {} i32.const 1 i32.add local.get $handler_slot local.get $base i32.sub ref.i31 table.set $fs_tier0_registers
         {} i32.const 2 i32.add local.get $scope table.set $fs_tier0_registers
         {} local.set $handler_slot local.get $pc i32.load offset=3 local.set $handler", rd(1), rd(1), rd(1), rd(1)));
     handlers.push(format!("{} ref.cast (ref i31) i31.get_u local.set $handler
-        {} i32.const 1 i32.add table.get $fs_tier0_registers ref.cast (ref i31) i31.get_u local.set $handler_slot
+        {} i32.const 1 i32.add table.get $fs_tier0_registers ref.cast (ref i31) i31.get_s local.get $base i32.add local.set $handler_slot
         {} ref.null any i32.const 3 table.fill $fs_tier0_registers", get(1), rd(1), rd(1)));
     handlers.push("local.get $acc call $get_iterator local.set $acc".into());
     handlers.push("local.get $acc call $get_iterator_next_method local.set $acc".into());
@@ -463,6 +463,27 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           if ref.null any local.set $acc
           else {} i32.const 0 ref.i31 table.set $fs_tier0_registers end
         end", get(5), rd(5), get(1), get(3), rd(5)));
+    // Suspension snapshots only this invocation. Promotion affects new calls;
+    // no saved callback enters the function's mutable lazy/tier entry.
+    handlers.push("local.get $frame ref.as_non_null local.get $pc i32.const 1 i32.add local.get $base local.get $scope local.get $function_scope local.get $handler local.get $handler_slot i32.const 5 call $fs_tier0_save ref.null any return".into());
+    handlers.push("local.get $frame ref.as_non_null local.get $pc i32.const 2 i32.add local.get $base local.get $scope local.get $function_scope local.get $handler local.get $handler_slot local.get $pc i32.load8_u offset=1 call $fs_tier0_save local.get $acc return".into());
+    handlers.push(format!("local.get $frame struct.get $fs_tier0_frame $resume_kind local.set $count
+        local.get $frame i32.const 0 struct.set $fs_tier0_frame $resume_kind
+        local.get $count i32.const 2 i32.eq if local.get $acc throw $JSException end
+        local.get $count i32.const 1 i32.eq if {branch} end"));
+    handlers.push("local.get $frame struct.get $fs_tier0_frame $resume_kind f64.convert_i32_s call $new_number local.set $acc local.get $frame i32.const 0 struct.set $fs_tier0_frame $resume_kind".into());
+    handlers.push("local.get $acc call $fs_get_iterator_throw_method local.set $acc".into());
+    handlers.push("local.get $acc call $fs_get_iterator_return_method local.set $acc".into());
+    handlers.push(format!("{} {} local.get $acc call $fs_iterator_call_with_value local.set $acc", get(1), get(3)));
+    handlers.push("local.get $acc call $get_iterator_result_value local.set $acc".into());
+    handlers.push("call $fs_yield_star_missing_throw".into());
+    handlers.push("local.get $acc call $fs_get_async_iterator local.set $acc".into());
+    handlers.push(format!("{} {} local.get $acc call $create_arguments_1 call $fs_async_iterator_call local.set $acc", get(1), get(3)));
+    handlers.push("local.get $acc call $fs_async_iterator_result local.set $acc".into());
+    handlers.push("local.get $acc call $fs_async_iterator_return local.set $acc".into());
+    handlers.push("local.get $acc call $fs_async_iterator_has_result ref.i31 local.set $acc".into());
+    handlers.push("local.get $acc call $is_iterator_done ref.i31 local.set $acc".into());
+    handlers.push(format!("{} {} global.get $fs_empty_js_args call $fs_async_iterator_call local.set $acc", get(1), get(3)));
     handlers.push(format!("{} local.get $acc call $exp local.set $acc", get(1)));
     handlers.push(format!("{} local.get $acc call $fs_delete_property_value local.set $acc", get(1)));
     handlers.push("local.get $scope local.get $pc i32.load offset=1 call $fs_delete_identifier local.set $acc".into());
@@ -510,7 +531,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $constructor struct.get $Function $scope local.get $this
           global.get $fs_empty_js_args ref.null any local.get $code {creator_call} drop"));
     handlers.push(format!("local.get $cell ref.is_null if
-        local.get $record i32.load offset=20 i32.const 512 i32.and
+        local.get $record i32.load offset=20 i32.const 2048 i32.and
         if
           local.get $this local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.get $meta call $fs_create_derived_super_cell local.set $cell
         else
@@ -528,7 +549,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
         3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5, 5, 5, 1,
         7, 3, 1, 1, 5, 1, 3, 3, 3, 3, 3, 3, 8, 8, 3,
-        5, 1, 5, 7, 5, 7, 5, 5, 7,
+        5, 1, 5, 7, 5, 7, 5, 5, 7, 1, 2, 5, 1, 1, 1, 5, 1, 1, 1, 5, 1, 1, 1, 1, 5,
         3, 3, 5, 1, 1, 3, 5, 11,
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
@@ -561,6 +582,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$original_arguments", T::r#ref("$JSArgs")),
             ("$meta", T::Anyref),
             ("$function_scope", T::r#ref("$Scope")),
+            ("$frame", T::ref_null("$fs_tier0_frame")),
+            ("$resume_value", T::Anyref),
         ],
         Some(T::Anyref),
         &[
@@ -592,6 +615,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
          local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
          local.get $handler local.set $pc br $dispatch"));
+    module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $resume_value local.set $acc
+         local.get $frame ref.is_null i32.eqz if
+           local.get $frame struct.get $fs_tier0_frame $handler local.set $handler
+           local.get $frame struct.get $fs_tier0_frame $handler_slot local.get $base i32.add local.set $handler_slot
+         end")));
     module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
         W::r#loop("$dispatch", vec![W::r#try(
             vec![W::Identifier(crate::allocator::flat_body(&dispatch))],
@@ -623,20 +652,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $count i32.const 1 i32.shl i32.const 1 i32.add
            ref.null any array.set $EntriesArray
          end");
-    let cleanup = "local.get $record i32.load offset=20 i32.const 32 i32.and if local.get $base local.get $size i32.add i32.const 1 i32.sub table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $current_scope block $done loop $unwind local.get $current_scope local.get $scope ref.eq br_if $done local.get $current_scope call $fs_tier0_leave_scope local.set $current_scope br $unwind end end end local.get $record i32.load offset=20 i32.const 24 i32.and if local.get $scope local.get $record call $fs_tier0_release end local.get $base local.get $size call $fs_tier0_pop";
-    crate::ecmascript::raw(module, "fs_tier0_run",
-        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32), ("$meta", T::Anyref)], Some(T::Anyref),
-        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref), ("$current_scope", T::r#ref("$Scope")), ("$binding", T::I32), ("$flags", T::I32)],
-        &format!(
-        "global.get $current_function local.set $function
-         local.get $scope local.set $parent
-         local.get $record i32.load offset=20 i32.const 128 i32.and
-         if local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end end
-         local.get $record i32.load offset=20 i32.const 384 i32.and i32.const 128 i32.eq
-         if local.get $this local.get $meta call $fs_tier0_initialize_fields end
-         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
-         local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
-         local.get $record i32.load offset=20 i32.const 1 i32.and
+    crate::ecmascript::raw(module, "fs_tier0_init",
+        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$arguments", T::r#ref("$JSArgs")), ("$base", T::I32), ("$size", T::I32)], Some(T::r#ref("$Scope")),
+        &[("$index", T::I32), ("$count", T::I32), ("$binding", T::I32), ("$flags", T::I32)],
+        &format!("         local.get $record i32.load offset=20 i32.const 1 i32.and
          if
            local.get $scope call $new_scope local.set $scope
            local.get $arguments array.len local.set $count
@@ -693,16 +712,38 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end
          local.get $record i32.load offset=20 i32.const 32 i32.and
          if local.get $base local.get $size i32.add i32.const 1 i32.sub local.get $scope table.set $fs_tier0_registers end
+ local.get $scope"));
+    let cleanup = "local.get $record i32.load offset=20 i32.const 32 i32.and if local.get $base local.get $size i32.add i32.const 1 i32.sub table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $current_scope block $done loop $unwind local.get $current_scope local.get $scope ref.eq br_if $done local.get $current_scope call $fs_tier0_leave_scope local.set $current_scope br $unwind end end end local.get $record i32.load offset=20 i32.const 24 i32.and if local.get $scope local.get $record call $fs_tier0_release end local.get $base local.get $size call $fs_tier0_pop";
+    crate::ecmascript::raw(module, "fs_tier0_run",
+        &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32), ("$meta", T::Anyref)], Some(T::Anyref),
+        &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref), ("$current_scope", T::r#ref("$Scope")), ("$binding", T::I32), ("$flags", T::I32), ("$frame", T::ref_null("$fs_tier0_frame")), ("$promise", T::Anyref), ("$initialized", T::I32)],
+        &format!(
+        "global.get $current_function local.set $function
+         local.get $scope local.set $parent
+         local.get $record i32.load offset=20 i32.const 128 i32.and
+         if local.get $meta call $is_new_target i32.eqz if call $fs_class_constructor_call_error end end
+         local.get $record i32.load offset=20 i32.const 8 i32.shr_u i32.const 3 i32.and i32.const 2 i32.eq
+         if local.get $meta call $is_new_target call $fs_async_start local.set $promise end
+         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+         local.get $record i32.load local.tee $size call $fs_tier0_push local.set $base
         "));
     // Structured EH lets the normal landing-pad pass restore the call budget,
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
     let invoke = W::Identifier(crate::allocator::flat_body(
-        "local.get $record i32.const 36 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope call $fs_tier0_loop local.set $result",
+        "local.get $record i32.load offset=20 i32.const 1152 i32.and i32.const 128 i32.eq
+         if local.get $this local.get $meta call $fs_tier0_initialize_fields end
+         local.get $record local.get $scope local.get $arguments local.get $base local.get $size call $fs_tier0_init local.set $scope i32.const 1 local.set $initialized
+         local.get $record i32.load offset=20 i32.const 768 i32.and
+         if local.get $record local.get $scope local.get $this local.get $arguments local.get $identity local.get $meta local.get $promise call $fs_tier0_new_frame local.set $frame end
+         local.get $record i32.const 36 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope local.get $frame ref.null any call $fs_tier0_loop local.set $result",
     ));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
-            "local.set $result {cleanup} local.get $result throw {tag}"
+            "local.set $result local.get $initialized if {cleanup} else local.get $base local.get $size call $fs_tier0_pop end
+             local.get $frame ref.is_null i32.eqz if local.get $frame ref.as_non_null call $fs_tier0_dispose end
+             local.get $promise ref.is_null i32.eqz if local.get $promise i32.const 0 local.get $result call $fs_async_settle local.get $promise return end
+             local.get $result throw {tag}"
         )))]
     };
     run.add_instruction(W::r#try(
@@ -714,7 +755,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         None,
     ));
     run.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "{cleanup}
+        "local.get $frame ref.is_null i32.eqz
+         if
+           local.get $frame struct.get $fs_tier0_frame $pc
+           if local.get $base local.get $size call $fs_tier0_pop
+           else {cleanup} end
+           local.get $frame ref.as_non_null local.get $result call $fs_tier0_started return
+         end
+         {cleanup}
          global.get $fs_tier0_tail_args ref.is_null i32.eqz
          if
            global.get $fs_tier0_tail_args local.set $tail_args
@@ -727,5 +775,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end
          local.get $result"
     ))));
+    super::suspension::install(module)?;
     Ok(())
 }

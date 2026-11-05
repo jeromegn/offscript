@@ -672,6 +672,55 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
         function.visit_with(self)
     }
 
+    fn visit_generator_declaration(&mut self, function: &'ast boa_ast::function::GeneratorDeclaration) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Declaration, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_generator_expression(&mut self, function: &'ast boa_ast::function::GeneratorExpression) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Expression, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_async_function_declaration(&mut self, function: &'ast boa_ast::function::AsyncFunctionDeclaration) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Declaration, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_async_function_expression(&mut self, function: &'ast boa_ast::function::AsyncFunctionExpression) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Expression, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_async_generator_declaration(&mut self, function: &'ast boa_ast::function::AsyncGeneratorDeclaration) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Declaration, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_async_generator_expression(&mut self, function: &'ast boa_ast::function::AsyncGeneratorExpression) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Expression, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
+    fn visit_async_arrow_function(&mut self, function: &'ast boa_ast::function::AsyncArrowFunction) -> ControlFlow<()> {
+        if self.select.options.tier_threshold.is_some_and(|n| n != 0) {
+            self.select.consider(LazyKind::Arrow, None, function.parameters(), function.body());
+        }
+        function.visit_with(self)
+    }
+
     fn visit_arrow_function(&mut self, function: &'ast ArrowFunction) -> ControlFlow<()> {
         if self.select.consider(LazyKind::Arrow, None, function.parameters(), function.body()) {
             if self.select.options.tier_threshold.is_none() { return ControlFlow::Continue(()); }
@@ -683,10 +732,12 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
         &mut self,
         method: &'ast boa_ast::expression::literal::ObjectMethodDefinition,
     ) -> ControlFlow<()> {
-        let plain = matches!(
+        let plain = (matches!(
             method.kind(),
             MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set
-        ) && match method.name() {
+        ) || self.select.options.tier_threshold.is_some_and(|n| n != 0) && matches!(method.kind(),
+            MethodDefinitionKind::Generator | MethodDefinitionKind::Async | MethodDefinitionKind::AsyncGenerator
+        )) && match method.name() {
             boa_ast::property::PropertyName::Computed(name) => computed_name_stands_alone(name),
             boa_ast::property::PropertyName::Literal(_) => true,
         };
@@ -706,6 +757,8 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
                 let plain = matches!(
                     method.kind(),
                     MethodDefinitionKind::Ordinary | MethodDefinitionKind::Get | MethodDefinitionKind::Set
+        ) || self.select.options.tier_threshold.is_some_and(|n| n != 0) && matches!(method.kind(),
+            MethodDefinitionKind::Generator | MethodDefinitionKind::Async | MethodDefinitionKind::AsyncGenerator
                 );
                 let named = match method.name() {
                     ClassElementName::PropertyName(boa_ast::property::PropertyName::Computed(name)) => {

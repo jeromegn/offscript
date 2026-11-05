@@ -28,7 +28,6 @@ impl<'a> Visit<'a> for Scan {
         if super::islands::statement_kind(node).is_some() && super::islands::safe_statement(node) { return; }
         match node {
             Statement::ClassDeclaration(c) if !super::islands::safe_class(c) => self.block("native island context"),
-            Statement::ForOfStatement(f) if f.r#await => self.block("suspension"),
             Statement::WithStatement(_) => self.block("with"),
             _ => {}
         }
@@ -52,7 +51,6 @@ impl<'a> Visit<'a> for Scan {
             Expression::ArrowFunctionExpression(f) if f.r#async => self.block("suspending function creation"),
             Expression::ClassExpression(_) => self.block("class"),
             Expression::RegExpLiteral(_) => self.block("regexp"),
-            Expression::AwaitExpression(_) | Expression::YieldExpression(_) => self.block("suspension"),
             Expression::PrivateFieldExpression(_) => self.block("private property"),
             // Property super is executable in method bytecode; direct calls
             // still need the native derived-constructor context.
@@ -105,7 +103,6 @@ fn params<'a>(scan: &mut Scan, params: &FormalParameters<'a>) {
 }
 pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default(), arrow: false };
-    if f.generator || f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     if let Some(body) = &f.body { scan.visit_function_body(body); }
     bindings(&mut scan.details, f.scope_id.get(), scopes, fields);
@@ -113,7 +110,6 @@ pub(super) fn function<'a>(f: &Function<'a>, scopes: &oxc_semantic::Scoping, fie
 }
 pub(super) fn arrow<'a>(f: &ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &super::islands::Captures) -> Details {
     let mut scan = Scan { details: Details::default(), arrow: true };
-    if f.r#async { scan.block("suspension"); }
     params(&mut scan, &f.params);
     scan.visit_arrow_function_body(&f.body);
     bindings(&mut scan.details, f.scope_id.get(), scopes, fields);
