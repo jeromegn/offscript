@@ -1,0 +1,5939 @@
+{
+  "recorded_utc": "2026-11-05T01:48:29.430548+00:00",
+  "production_revision": "0f4a2d2e9637d9d66f68ad402ce6ae1b597bb54a",
+  "implementation_commits": [
+    "a5299523a6dd58c63dfb82613eb9c24f45b854f0",
+    "0f4a2d2e9637d9d66f68ad402ce6ae1b597bb54a"
+  ],
+  "reference_revision": "41f1317c61a3a58c482c0167b89ac3fe639a6bb8",
+  "reference_production_revision": "c58582526c3783e9bb569ac0cc4fc24bd1fa4d42",
+  "merged_trunk": "2b9cca968af9d5509491dc954d5f2f5f669653db",
+  "binaries": {
+    "target/test262/ferroscript": "32c9ddfbbbe4b21c0065afb7a54c551321f5bef697c3de55ddac7a7fa5330de0",
+    "target/tier0-candidate/release/ferroscript": "6f55aa0ac6ed1af3bf9d496ff2f7b19def3e4eecef73fc49b25240e298b9f671",
+    "target/tier0-lexical-reference/release/ferroscript": "60da8b198c77fb96f2a87f9d3d914aa96f6e8f952aa1d9e04466bed3e23e961f"
+  },
+  "cold_load": {
+    "cpu": "10",
+    "sources": {
+      "/data/ferro-agents/bench/youtube/dom-shim.js": "8edb868578e4e5ffa2f072cde87e4dde750005c576e42fe507313e4a7ca6ad89",
+      "/data/ferro-agents/bench/youtube/base.js": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3",
+      "/data/ferro-agents/agents/tier0-phase1/bench/workloads/page-youtube-base/bench.js": "3aaadcb78da69b7a21ffe6e6b317a5fb10975782602a859dbb0496251838adb3"
+    },
+    "rows": {
+      "eager": [
+        {
+          "seconds": 19.52719928789884,
+          "instructions": 157254987880,
+          "peak_rss_kib": 757604,
+          "exit": 0,
+          "stdout": "object,object,object,undefined\n",
+          "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+        },
+        {
+          "seconds": 19.527520583942533,
+          "instructions": 157110340679,
+          "peak_rss_kib": 758816,
+          "exit": 0,
+          "stdout": "object,object,object,undefined\n",
+          "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+        },
+        {
+          "seconds": 19.49724700395018,
+          "instructions": 156836416232,
+          "peak_rss_kib": 730508,
+          "exit": 0,
+          "stdout": "object,object,object,undefined\n",
+          "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+        }
+      ],
+      "tiered": [
+        {
+          "seconds": 18.55489266081713,
+          "instructions": 147406640576,
+          "peak_rss_kib": 600260,
+          "exit": 0,
+          "stdout": "object,object,object,undefined\n",
+          "stderr": "ferroscript-lazy: predeclared 7332 static names (88254 UTF-16 bytes)\nferroscript-tier0: 10251 interpreted bodies, 2929745 header/bytecode bytes, 41004 directory bytes\nferroscript-tier0-creators: 1184 native creation helpers\nferroscript-tier0-patterns: 26 native declaration helpers\nferroscript-lazy: 15178 functions considered; deferred 10251 (993894 of 2668385 bytes) in 10251 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {\"derived arrow context\": 474}\nferroscript-lazy: 12940 free names (12940 placed by the binding optimizer); descriptors 852348 bytes\nferroscript-tier0-coverage: {\"code_bytes\":6272069,\"code_functions\":13305,\"data_bytes\":4777652,\"scripts\":[{\"diagnostics\":0,\"eager\":5351,\"functions\":15451,\"interpreted\":10100,\"reasons\":{\"abrupt branch\":67,\"array spread\":41,\"binary operator\":6,\"class\":1,\"closure creation\":40,\"destructured parameter\":22,\"expression control flow\":131,\"iteration\":510,\"object method/accessor\":9,\"object spread\":60,\"optional chain\":822,\"parameter initializer\":606,\"parameters/binding\":47,\"pattern context\":2,\"regexp\":83,\"rest parameter\":64,\"selection context\":1060,\"super\":997,\"suspension\":185,\"template\":326,\"try/catch/finally\":230,\"unary operator\":42},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11895735}\nferroscript-lazy-state: store 0 program 26292fefed1f08df batch 1191 data 8060928 table 8527 native Bd75d61e6b5998c3f44f1c9e4a35b7a4d73371c1336c4d94ea10c8fd0ef49f2b3\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1191 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1191 (1 functions, 46 bytes) for function 1191: compile 7.0 ms, Wasmtime and link 4.4 ms, total 11.7 ms; unit 3144 bytes; native cache miss, lookup 0.105 ms, native 4.168 ms, link 0.211 ms, persist 0.318 ms, data 64 bytes, names 1, compiler attempts 1\n"
+        },
+        {
+          "seconds": 18.888325458858162,
+          "instructions": 147401697147,
+          "peak_rss_kib": 605416,
+          "exit": 0,
+          "stdout": "object,object,object,undefined\n",
+          "stderr": "ferroscript-lazy: predeclared 7332 static names (88254 UTF-16 bytes)\nferroscript-tier0: 10251 interpreted bodies, 2929745 header/bytecode bytes, 41004 directory bytes\nferroscript-tier0-creators: 1184 native creation helpers\nferroscript-tier0-patterns: 26 native declaration helpers\nferroscript-lazy: 15178 functions considered; deferred 10251 (993894 of 2668385 bytes) in 10251 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {\"derived arrow context\": 474}\nferroscript-lazy: 12940 free names (12940 placed by the binding optimizer); descriptors 852348 bytes\nferroscript-tier0-coverage: {\"code_bytes\":6272069,\"code_functions\":13305,\"data_bytes\":4777652,\"scripts\":[{\"diagnostics\":0,\"eager\":5351,\"functions\":15451,\"interpreted\":10100,\"reasons\":{\"abrupt branch\":67,\"array spread\":41,\"binary operator\":6,\"class\":1,\"closure creation\":40,\"destructured parameter\":22,\"expression control flow\":131,\"iteration\":510,\"object method/accessor\":9,\"object spread\":60,\"optional chain\":822,\"parameter initializer\":606,\"parameters/binding\":47,\"pattern context\":2,\"regexp\":83,\"rest parameter\":64,\"selection context\":1060,\"super\":997,\"suspension\":185,\"template\":326,\"try/catch/finally\":230,\"unary operator\":42},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11895735}\nferroscript-lazy-state: store 0 program 26292fefed1f08df batch 1191 data 8060928 table 8527 native Bd75d61e6b5998c3f44f1c9e4a35b7a4d73371c1336c4d94ea10c8fd0ef49f2b3\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1191 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1191 (1 functions, 46 bytes) for function 1191: compile 8.3 ms, Wasmtime and link 5.6 ms, total 14.3 ms; unit 3144 bytes; native cache miss, lookup 0.111 ms, native 5.386 ms, link 0.249 ms, persist 0.316 ms, data 64 bytes, names 1, compiler attempts 1\n"
+        },
+        {
+          "seconds": 18.93721839482896,
+          "instructions": 147696862316,
+          "peak_rss_kib": 588040,
+          "exit": 0,
+          "stdout": "object,object,object,undefined\n",
+          "stderr": "ferroscript-lazy: predeclared 7332 static names (88254 UTF-16 bytes)\nferroscript-tier0: 10251 interpreted bodies, 2929745 header/bytecode bytes, 41004 directory bytes\nferroscript-tier0-creators: 1184 native creation helpers\nferroscript-tier0-patterns: 26 native declaration helpers\nferroscript-lazy: 15178 functions considered; deferred 10251 (993894 of 2668385 bytes) in 10251 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {\"derived arrow context\": 474}\nferroscript-lazy: 12940 free names (12940 placed by the binding optimizer); descriptors 852348 bytes\nferroscript-tier0-coverage: {\"code_bytes\":6272069,\"code_functions\":13305,\"data_bytes\":4777652,\"scripts\":[{\"diagnostics\":0,\"eager\":5351,\"functions\":15451,\"interpreted\":10100,\"reasons\":{\"abrupt branch\":67,\"array spread\":41,\"binary operator\":6,\"class\":1,\"closure creation\":40,\"destructured parameter\":22,\"expression control flow\":131,\"iteration\":510,\"object method/accessor\":9,\"object spread\":60,\"optional chain\":822,\"parameter initializer\":606,\"parameters/binding\":47,\"pattern context\":2,\"regexp\":83,\"rest parameter\":64,\"selection context\":1060,\"super\":997,\"suspension\":185,\"template\":326,\"try/catch/finally\":230,\"unary operator\":42},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11895735}\nferroscript-lazy-state: store 0 program 26292fefed1f08df batch 1191 data 8060928 table 8527 native Bd75d61e6b5998c3f44f1c9e4a35b7a4d73371c1336c4d94ea10c8fd0ef49f2b3\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1191 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1191 (1 functions, 46 bytes) for function 1191: compile 6.0 ms, Wasmtime and link 3.9 ms, total 10.2 ms; unit 3144 bytes; native cache miss, lookup 0.089 ms, native 3.728 ms, link 0.176 ms, persist 0.269 ms, data 64 bytes, names 1, compiler attempts 1\n"
+        }
+      ]
+    }
+  },
+  "cold_summary": {
+    "eager": {
+      "median_seconds": 19.52719928789884,
+      "median_instructions": 157110340679,
+      "peak_rss_kib": [
+        757604,
+        758816,
+        730508
+      ],
+      "tierups_per_load": [
+        0,
+        0,
+        0
+      ]
+    },
+    "tiered": {
+      "median_seconds": 18.888325458858162,
+      "median_instructions": 147406640576,
+      "peak_rss_kib": [
+        600260,
+        605416,
+        588040
+      ],
+      "tierups_per_load": [
+        1,
+        1,
+        1
+      ]
+    }
+  },
+  "coverage": {
+    "eager": {
+      "code_bytes": 8804173,
+      "code_functions": 22500,
+      "data_bytes": 1684980,
+      "scripts": [],
+      "wasm_bytes": 11852065
+    },
+    "tiered": {
+      "code_bytes": 6272069,
+      "code_functions": 13305,
+      "data_bytes": 4777652,
+      "scripts": [
+        {
+          "diagnostics": 0,
+          "eager": 5351,
+          "functions": 15451,
+          "interpreted": 10100,
+          "reasons": {
+            "abrupt branch": 67,
+            "array spread": 41,
+            "binary operator": 6,
+            "class": 1,
+            "closure creation": 40,
+            "destructured parameter": 22,
+            "expression control flow": 131,
+            "iteration": 510,
+            "object method/accessor": 9,
+            "object spread": 60,
+            "optional chain": 822,
+            "parameter initializer": 606,
+            "parameters/binding": 47,
+            "pattern context": 2,
+            "regexp": 83,
+            "rest parameter": 64,
+            "selection context": 1060,
+            "super": 997,
+            "suspension": 185,
+            "template": 326,
+            "try/catch/finally": 230,
+            "unary operator": 42
+          },
+          "references": 152956,
+          "scopes": 23387,
+          "symbols": 35937
+        },
+        {
+          "diagnostics": 0,
+          "eager": 0,
+          "functions": 0,
+          "interpreted": 0,
+          "reasons": {},
+          "references": 1,
+          "scopes": 1,
+          "symbols": 0
+        }
+      ],
+      "wasm_bytes": 11895735
+    }
+  },
+  "census": {
+    "total": {
+      "functions": 13305,
+      "wasm_bytes": 6272069,
+      "native_bytes": 25414304
+    },
+    "creation_helpers": {
+      "functions": 1184,
+      "wasm_bytes": 38409,
+      "native_bytes": 179846
+    },
+    "pattern_helpers": {
+      "functions": 26,
+      "wasm_bytes": 5541,
+      "native_bytes": 22030
+    },
+    "base": {
+      "functions": 15451,
+      "wasm_bytes": 6205463,
+      "native_bytes": 25175366
+    },
+    "base_with_synthetic": {
+      "source_functions": 15451,
+      "synthetic_native_functions": 250,
+      "wasm_bytes": 6231363,
+      "native_bytes": 25284694
+    },
+    "captured_owners": {
+      "functions": 354,
+      "wasm_bytes": 1802339,
+      "native_bytes": 7316092,
+      "bindings": 6997
+    },
+    "eager_base": {
+      "functions": 5351,
+      "wasm_bytes": 6161870,
+      "native_bytes": 24974561
+    },
+    "interpreted_base": {
+      "functions": 10100,
+      "wasm_bytes": 43593,
+      "native_bytes": 200805
+    },
+    "unattributed": {
+      "functions": 236,
+      "wasm_bytes": 40349,
+      "native_bytes": 128539
+    },
+    "outside": {
+      "functions": 17,
+      "wasm_bytes": 357,
+      "native_bytes": 1071
+    },
+    "synthetic_constructors": {
+      "functions": 250,
+      "wasm_bytes": 25900,
+      "native_bytes": 109328
+    },
+    "categories": {
+      "optional chain": {
+        "functions": 1212,
+        "wasm_bytes": 3064807,
+        "native_bytes": 11735833,
+        "alone_functions": 663,
+        "alone_wasm_bytes": 522686,
+        "alone_native_bytes": 1559691
+      },
+      "for-of": {
+        "functions": 638,
+        "wasm_bytes": 2120074,
+        "native_bytes": 8617398,
+        "alone_functions": 322,
+        "alone_wasm_bytes": 259990,
+        "alone_native_bytes": 1239451
+      },
+      "template": {
+        "functions": 557,
+        "wasm_bytes": 2076714,
+        "native_bytes": 8519670,
+        "alone_functions": 260,
+        "alone_wasm_bytes": 166626,
+        "alone_native_bytes": 712265
+      },
+      "try/catch/finally": {
+        "functions": 366,
+        "wasm_bytes": 1863011,
+        "native_bytes": 8272395,
+        "alone_functions": 167,
+        "alone_wasm_bytes": 118383,
+        "alone_native_bytes": 647711
+      },
+      "spread": {
+        "functions": 274,
+        "wasm_bytes": 1539465,
+        "native_bytes": 5948418,
+        "alone_functions": 111,
+        "alone_wasm_bytes": 94102,
+        "alone_native_bytes": 409354
+      },
+      "nullish coalescing": {
+        "functions": 230,
+        "wasm_bytes": 1472877,
+        "native_bytes": 5368129,
+        "alone_functions": 64,
+        "alone_wasm_bytes": 36403,
+        "alone_native_bytes": 125985
+      },
+      "labelled branch": {
+        "functions": 116,
+        "wasm_bytes": 1392819,
+        "native_bytes": 5093154,
+        "alone_functions": 19,
+        "alone_wasm_bytes": 38870,
+        "alone_native_bytes": 164903
+      },
+      "suspension": {
+        "functions": 185,
+        "wasm_bytes": 787197,
+        "native_bytes": 4901312,
+        "alone_functions": 91,
+        "alone_wasm_bytes": 160632,
+        "alone_native_bytes": 958436
+      },
+      "regexp": {
+        "functions": 122,
+        "wasm_bytes": 1178277,
+        "native_bytes": 4131212,
+        "alone_functions": 65,
+        "alone_wasm_bytes": 39936,
+        "alone_native_bytes": 146323
+      },
+      "super": {
+        "functions": 1114,
+        "wasm_bytes": 1175978,
+        "native_bytes": 3955294,
+        "alone_functions": 368,
+        "alone_wasm_bytes": 135392,
+        "alone_native_bytes": 423435
+      },
+      "class constructor context": {
+        "functions": 1095,
+        "wasm_bytes": 1119781,
+        "native_bytes": 3753426,
+        "alone_functions": 386,
+        "alone_wasm_bytes": 116107,
+        "alone_native_bytes": 368421
+      },
+      "suspending function creation": {
+        "functions": 48,
+        "wasm_bytes": 1027462,
+        "native_bytes": 3509661,
+        "alone_functions": 36,
+        "alone_wasm_bytes": 6112,
+        "alone_native_bytes": 30572
+      },
+      "object method/accessor": {
+        "functions": 13,
+        "wasm_bytes": 1018233,
+        "native_bytes": 3445512,
+        "alone_functions": 9,
+        "alone_wasm_bytes": 4645,
+        "alone_native_bytes": 18125
+      },
+      "class": {
+        "functions": 2,
+        "wasm_bytes": 1002299,
+        "native_bytes": 3388361,
+        "alone_functions": 1,
+        "alone_wasm_bytes": 149,
+        "alone_native_bytes": 651
+      },
+      "parameter initializer": {
+        "functions": 617,
+        "wasm_bytes": 639552,
+        "native_bytes": 2529008,
+        "alone_functions": 330,
+        "alone_wasm_bytes": 149334,
+        "alone_native_bytes": 523910
+      },
+      "delete": {
+        "functions": 84,
+        "wasm_bytes": 132710,
+        "native_bytes": 593984,
+        "alone_functions": 34,
+        "alone_wasm_bytes": 10693,
+        "alone_native_bytes": 39877
+      },
+      "for-in": {
+        "functions": 83,
+        "wasm_bytes": 104986,
+        "native_bytes": 503172,
+        "alone_functions": 53,
+        "alone_wasm_bytes": 38438,
+        "alone_native_bytes": 192532
+      },
+      "selection context": {
+        "functions": 674,
+        "wasm_bytes": 111259,
+        "native_bytes": 437808,
+        "alone_functions": 674,
+        "alone_wasm_bytes": 111259,
+        "alone_native_bytes": 437808
+      },
+      "destructuring": {
+        "functions": 19,
+        "wasm_bytes": 34173,
+        "native_bytes": 183212,
+        "alone_functions": 6,
+        "alone_wasm_bytes": 8565,
+        "alone_native_bytes": 36397
+      },
+      "pattern context": {
+        "functions": 6,
+        "wasm_bytes": 29225,
+        "native_bytes": 176506,
+        "alone_functions": 1,
+        "alone_wasm_bytes": 504,
+        "alone_native_bytes": 2500
+      },
+      "rest parameter": {
+        "functions": 66,
+        "wasm_bytes": 31241,
+        "native_bytes": 157730,
+        "alone_functions": 21,
+        "alone_wasm_bytes": 5853,
+        "alone_native_bytes": 26784
+      },
+      "destructured parameter": {
+        "functions": 33,
+        "wasm_bytes": 39140,
+        "native_bytes": 153830,
+        "alone_functions": 13,
+        "alone_wasm_bytes": 11257,
+        "alone_native_bytes": 47863
+      },
+      "binary operator": {
+        "functions": 13,
+        "wasm_bytes": 12006,
+        "native_bytes": 48104,
+        "alone_functions": 6,
+        "alone_wasm_bytes": 1206,
+        "alone_native_bytes": 7507
+      },
+      "meta property": {
+        "functions": 6,
+        "wasm_bytes": 2547,
+        "native_bytes": 11842,
+        "alone_functions": 0,
+        "alone_wasm_bytes": 0,
+        "alone_native_bytes": 0
+      }
+    },
+    "bundles": {
+      "class, for-of, labelled branch, nullish coalescing, object method/accessor, optional chain, regexp, spread, suspending function creation, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1002150,
+        "native_bytes": 3387710
+      },
+      "class constructor context, super": {
+        "functions": 518,
+        "wasm_bytes": 614488,
+        "native_bytes": 2092239
+      },
+      "optional chain": {
+        "functions": 663,
+        "wasm_bytes": 522686,
+        "native_bytes": 1559691
+      },
+      "for-of": {
+        "functions": 322,
+        "wasm_bytes": 259990,
+        "native_bytes": 1239451
+      },
+      "suspension": {
+        "functions": 91,
+        "wasm_bytes": 160632,
+        "native_bytes": 958436
+      },
+      "template": {
+        "functions": 260,
+        "wasm_bytes": 166626,
+        "native_bytes": 712265
+      },
+      "try/catch/finally": {
+        "functions": 167,
+        "wasm_bytes": 118383,
+        "native_bytes": 647711
+      },
+      "suspension, try/catch/finally": {
+        "functions": 22,
+        "wasm_bytes": 99084,
+        "native_bytes": 580030
+      },
+      "parameter initializer": {
+        "functions": 330,
+        "wasm_bytes": 149334,
+        "native_bytes": 523910
+      },
+      "selection context": {
+        "functions": 674,
+        "wasm_bytes": 111259,
+        "native_bytes": 437808
+      },
+      "optional chain, suspension, template, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 55162,
+        "native_bytes": 425672
+      },
+      "super": {
+        "functions": 368,
+        "wasm_bytes": 135392,
+        "native_bytes": 423435
+      },
+      "optional chain, suspension": {
+        "functions": 13,
+        "wasm_bytes": 78935,
+        "native_bytes": 412601
+      },
+      "spread": {
+        "functions": 111,
+        "wasm_bytes": 94102,
+        "native_bytes": 409354
+      },
+      "class constructor context": {
+        "functions": 386,
+        "wasm_bytes": 116107,
+        "native_bytes": 368421
+      },
+      "optional chain, spread, suspension, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 41265,
+        "native_bytes": 351248
+      },
+      "for-of, optional chain": {
+        "functions": 54,
+        "wasm_bytes": 87126,
+        "native_bytes": 350072
+      },
+      "optional chain, suspension, try/catch/finally": {
+        "functions": 9,
+        "wasm_bytes": 49282,
+        "native_bytes": 335892
+      },
+      "class constructor context, parameter initializer, super": {
+        "functions": 45,
+        "wasm_bytes": 75212,
+        "native_bytes": 241415
+      },
+      "optional chain, template": {
+        "functions": 49,
+        "wasm_bytes": 65242,
+        "native_bytes": 241330
+      },
+      "class constructor context, optional chain, super": {
+        "functions": 14,
+        "wasm_bytes": 76126,
+        "native_bytes": 220414
+      },
+      "suspension, template": {
+        "functions": 4,
+        "wasm_bytes": 31012,
+        "native_bytes": 216899
+      },
+      "for-of, template": {
+        "functions": 27,
+        "wasm_bytes": 43023,
+        "native_bytes": 204095
+      },
+      "for-in": {
+        "functions": 53,
+        "wasm_bytes": 38438,
+        "native_bytes": 192532
+      },
+      "for-of, optional chain, spread": {
+        "functions": 11,
+        "wasm_bytes": 49031,
+        "native_bytes": 184613
+      },
+      "template, try/catch/finally": {
+        "functions": 17,
+        "wasm_bytes": 27926,
+        "native_bytes": 174749
+      },
+      "suspension, template, try/catch/finally": {
+        "functions": 3,
+        "wasm_bytes": 33899,
+        "native_bytes": 170421
+      },
+      "labelled branch": {
+        "functions": 19,
+        "wasm_bytes": 38870,
+        "native_bytes": 164903
+      },
+      "for-of, optional chain, template, try/catch/finally": {
+        "functions": 5,
+        "wasm_bytes": 30496,
+        "native_bytes": 160926
+      },
+      "parameter initializer, suspension": {
+        "functions": 6,
+        "wasm_bytes": 21056,
+        "native_bytes": 148710
+      },
+      "regexp": {
+        "functions": 65,
+        "wasm_bytes": 39936,
+        "native_bytes": 146323
+      },
+      "optional chain, parameter initializer": {
+        "functions": 38,
+        "wasm_bytes": 48473,
+        "native_bytes": 144225
+      },
+      "nullish coalescing, optional chain": {
+        "functions": 54,
+        "wasm_bytes": 44775,
+        "native_bytes": 138659
+      },
+      "delete, for-of, nullish coalescing, optional chain, parameter initializer, spread, suspension": {
+        "functions": 1,
+        "wasm_bytes": 20852,
+        "native_bytes": 132878
+      },
+      "optional chain, super": {
+        "functions": 41,
+        "wasm_bytes": 44579,
+        "native_bytes": 129576
+      },
+      "nullish coalescing": {
+        "functions": 64,
+        "wasm_bytes": 36403,
+        "native_bytes": 125985
+      },
+      "for-of, nullish coalescing, optional chain, spread, template": {
+        "functions": 2,
+        "wasm_bytes": 27819,
+        "native_bytes": 114153
+      },
+      "for-of, labelled branch, spread": {
+        "functions": 2,
+        "wasm_bytes": 21495,
+        "native_bytes": 113602
+      },
+      "for-of, optional chain, suspension": {
+        "functions": 4,
+        "wasm_bytes": 15638,
+        "native_bytes": 100926
+      },
+      "for-of, nullish coalescing, optional chain, regexp, suspension, template": {
+        "functions": 1,
+        "wasm_bytes": 16417,
+        "native_bytes": 98642
+      },
+      "labelled branch, optional chain": {
+        "functions": 10,
+        "wasm_bytes": 33703,
+        "native_bytes": 97090
+      },
+      "for-of, labelled branch, optional chain, template": {
+        "functions": 3,
+        "wasm_bytes": 28645,
+        "native_bytes": 95527
+      },
+      "optional chain, try/catch/finally": {
+        "functions": 16,
+        "wasm_bytes": 19806,
+        "native_bytes": 92742
+      },
+      "super, template": {
+        "functions": 15,
+        "wasm_bytes": 27383,
+        "native_bytes": 91191
+      },
+      "labelled branch, optional chain, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 14671,
+        "native_bytes": 90332
+      },
+      "for-of, labelled branch, optional chain": {
+        "functions": 8,
+        "wasm_bytes": 22275,
+        "native_bytes": 89650
+      },
+      "for-of, spread": {
+        "functions": 10,
+        "wasm_bytes": 18066,
+        "native_bytes": 89520
+      },
+      "for-of, nullish coalescing, spread, suspension, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 13359,
+        "native_bytes": 89068
+      },
+      "optional chain, parameter initializer, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 14419,
+        "native_bytes": 87277
+      },
+      "class constructor context, for-of, super": {
+        "functions": 4,
+        "wasm_bytes": 24328,
+        "native_bytes": 84556
+      },
+      "optional chain, pattern context, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 14980,
+        "native_bytes": 81776
+      },
+      "optional chain, spread": {
+        "functions": 13,
+        "wasm_bytes": 21577,
+        "native_bytes": 80759
+      },
+      "for-of, labelled branch": {
+        "functions": 13,
+        "wasm_bytes": 19639,
+        "native_bytes": 79743
+      },
+      "for-of, optional chain, template": {
+        "functions": 8,
+        "wasm_bytes": 17556,
+        "native_bytes": 78017
+      },
+      "for-of, parameter initializer": {
+        "functions": 16,
+        "wasm_bytes": 16410,
+        "native_bytes": 77400
+      },
+      "class constructor context, nullish coalescing, optional chain, super, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 22713,
+        "native_bytes": 76767
+      },
+      "for-of, nullish coalescing, optional chain, regexp, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 14803,
+        "native_bytes": 72365
+      },
+      "for-of, optional chain, suspension, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 10068,
+        "native_bytes": 71355
+      },
+      "parameter initializer, template": {
+        "functions": 23,
+        "wasm_bytes": 16959,
+        "native_bytes": 69364
+      },
+      "nullish coalescing, optional chain, spread": {
+        "functions": 3,
+        "wasm_bytes": 25269,
+        "native_bytes": 69173
+      },
+      "for-of, nullish coalescing, optional chain, template": {
+        "functions": 3,
+        "wasm_bytes": 17745,
+        "native_bytes": 68621
+      },
+      "for-of, labelled branch, template, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 9626,
+        "native_bytes": 67901
+      },
+      "for-of, labelled branch, nullish coalescing, optional chain, spread": {
+        "functions": 1,
+        "wasm_bytes": 12966,
+        "native_bytes": 65655
+      },
+      "optional chain, suspension, template": {
+        "functions": 1,
+        "wasm_bytes": 8582,
+        "native_bytes": 64341
+      },
+      "for-of, regexp": {
+        "functions": 5,
+        "wasm_bytes": 10178,
+        "native_bytes": 63632
+      },
+      "for-of, nullish coalescing, optional chain": {
+        "functions": 8,
+        "wasm_bytes": 13758,
+        "native_bytes": 61240
+      },
+      "labelled branch, optional chain, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 11734,
+        "native_bytes": 60704
+      },
+      "nullish coalescing, spread": {
+        "functions": 8,
+        "wasm_bytes": 13526,
+        "native_bytes": 60544
+      },
+      "nullish coalescing, optional chain, template": {
+        "functions": 5,
+        "wasm_bytes": 21776,
+        "native_bytes": 60053
+      },
+      "delete, for-in, for-of, optional chain, spread": {
+        "functions": 1,
+        "wasm_bytes": 12153,
+        "native_bytes": 59705
+      },
+      "for-of, labelled branch, nullish coalescing, optional chain, template": {
+        "functions": 2,
+        "wasm_bytes": 12308,
+        "native_bytes": 58742
+      },
+      "for-of, labelled branch, optional chain, spread": {
+        "functions": 1,
+        "wasm_bytes": 7682,
+        "native_bytes": 58288
+      },
+      "parameter initializer, try/catch/finally": {
+        "functions": 12,
+        "wasm_bytes": 11359,
+        "native_bytes": 56609
+      },
+      "class constructor context, optional chain": {
+        "functions": 9,
+        "wasm_bytes": 24252,
+        "native_bytes": 56290
+      },
+      "for-of, nullish coalescing, optional chain, parameter initializer, template": {
+        "functions": 3,
+        "wasm_bytes": 13384,
+        "native_bytes": 55214
+      },
+      "for-of, optional chain, parameter initializer": {
+        "functions": 6,
+        "wasm_bytes": 13920,
+        "native_bytes": 53656
+      },
+      "regexp, template": {
+        "functions": 13,
+        "wasm_bytes": 12610,
+        "native_bytes": 52526
+      },
+      "destructuring, for-of, labelled branch, nullish coalescing, optional chain, template": {
+        "functions": 1,
+        "wasm_bytes": 6333,
+        "native_bytes": 52079
+      },
+      "for-of, labelled branch, template": {
+        "functions": 4,
+        "wasm_bytes": 12759,
+        "native_bytes": 51279
+      },
+      "labelled branch, try/catch/finally": {
+        "functions": 4,
+        "wasm_bytes": 7894,
+        "native_bytes": 50908
+      },
+      "for-of, template, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 10241,
+        "native_bytes": 50154
+      },
+      "rest parameter, spread": {
+        "functions": 30,
+        "wasm_bytes": 10202,
+        "native_bytes": 48818
+      },
+      "optional chain, parameter initializer, suspension": {
+        "functions": 1,
+        "wasm_bytes": 7086,
+        "native_bytes": 48801
+      },
+      "nullish coalescing, optional chain, pattern context, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 7507,
+        "native_bytes": 48690
+      },
+      "class constructor context, spread, super": {
+        "functions": 14,
+        "wasm_bytes": 11955,
+        "native_bytes": 48640
+      },
+      "for-of, super": {
+        "functions": 22,
+        "wasm_bytes": 10303,
+        "native_bytes": 48547
+      },
+      "destructured parameter": {
+        "functions": 13,
+        "wasm_bytes": 11257,
+        "native_bytes": 47863
+      },
+      "optional chain, spread, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 9445,
+        "native_bytes": 46850
+      },
+      "class constructor context, parameter initializer": {
+        "functions": 33,
+        "wasm_bytes": 15389,
+        "native_bytes": 45961
+      },
+      "class constructor context, for-of, nullish coalescing, optional chain, super, template": {
+        "functions": 1,
+        "wasm_bytes": 9534,
+        "native_bytes": 45522
+      },
+      "class constructor context, optional chain, parameter initializer, super": {
+        "functions": 2,
+        "wasm_bytes": 14720,
+        "native_bytes": 44525
+      },
+      "optional chain, template, try/catch/finally": {
+        "functions": 7,
+        "wasm_bytes": 8846,
+        "native_bytes": 42534
+      },
+      "for-in, for-of, labelled branch, optional chain, parameter initializer, spread, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 8032,
+        "native_bytes": 42083
+      },
+      "optional chain, parameter initializer, try/catch/finally": {
+        "functions": 4,
+        "wasm_bytes": 9916,
+        "native_bytes": 41867
+      },
+      "delete": {
+        "functions": 34,
+        "wasm_bytes": 10693,
+        "native_bytes": 39877
+      },
+      "delete, for-of, nullish coalescing, optional chain, suspension, template": {
+        "functions": 1,
+        "wasm_bytes": 9940,
+        "native_bytes": 39603
+      },
+      "labelled branch, parameter initializer": {
+        "functions": 3,
+        "wasm_bytes": 14457,
+        "native_bytes": 39295
+      },
+      "delete, for-of, labelled branch, optional chain, parameter initializer, spread, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 10119,
+        "native_bytes": 37026
+      },
+      "destructuring": {
+        "functions": 6,
+        "wasm_bytes": 8565,
+        "native_bytes": 36397
+      },
+      "class constructor context, object method/accessor, super": {
+        "functions": 2,
+        "wasm_bytes": 11047,
+        "native_bytes": 36343
+      },
+      "destructured parameter, optional chain, parameter initializer": {
+        "functions": 2,
+        "wasm_bytes": 10702,
+        "native_bytes": 35294
+      },
+      "for-in, for-of, template": {
+        "functions": 2,
+        "wasm_bytes": 6410,
+        "native_bytes": 34816
+      },
+      "optional chain, spread, suspension": {
+        "functions": 2,
+        "wasm_bytes": 6531,
+        "native_bytes": 34758
+      },
+      "optional chain, regexp": {
+        "functions": 3,
+        "wasm_bytes": 11833,
+        "native_bytes": 33059
+      },
+      "pattern context, suspension": {
+        "functions": 1,
+        "wasm_bytes": 4580,
+        "native_bytes": 32589
+      },
+      "for-of, optional chain, super": {
+        "functions": 5,
+        "wasm_bytes": 6822,
+        "native_bytes": 31574
+      },
+      "nullish coalescing, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 5314,
+        "native_bytes": 31552
+      },
+      "delete, labelled branch, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 7145,
+        "native_bytes": 30779
+      },
+      "suspending function creation": {
+        "functions": 36,
+        "wasm_bytes": 6112,
+        "native_bytes": 30572
+      },
+      "for-of, labelled branch, optional chain, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 4390,
+        "native_bytes": 30432
+      },
+      "optional chain, super, template": {
+        "functions": 5,
+        "wasm_bytes": 9779,
+        "native_bytes": 30323
+      },
+      "class constructor context, destructured parameter, optional chain, parameter initializer, super, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 7304,
+        "native_bytes": 29985
+      },
+      "nullish coalescing, template": {
+        "functions": 9,
+        "wasm_bytes": 7875,
+        "native_bytes": 29458
+      },
+      "labelled branch, spread, template": {
+        "functions": 1,
+        "wasm_bytes": 8204,
+        "native_bytes": 28957
+      },
+      "for-of, labelled branch, optional chain, parameter initializer, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 8015,
+        "native_bytes": 28704
+      },
+      "parameter initializer, suspending function creation, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 5043,
+        "native_bytes": 27662
+      },
+      "for-of, optional chain, try/catch/finally": {
+        "functions": 3,
+        "wasm_bytes": 8548,
+        "native_bytes": 27036
+      },
+      "for-of, spread, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 8409,
+        "native_bytes": 27000
+      },
+      "delete, optional chain": {
+        "functions": 8,
+        "wasm_bytes": 10106,
+        "native_bytes": 26933
+      },
+      "nullish coalescing, suspension, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 4726,
+        "native_bytes": 26890
+      },
+      "nullish coalescing, optional chain, parameter initializer": {
+        "functions": 5,
+        "wasm_bytes": 8939,
+        "native_bytes": 26862
+      },
+      "nullish coalescing, suspension, template": {
+        "functions": 1,
+        "wasm_bytes": 3836,
+        "native_bytes": 26849
+      },
+      "rest parameter": {
+        "functions": 21,
+        "wasm_bytes": 5853,
+        "native_bytes": 26784
+      },
+      "class constructor context, optional chain, super, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 7122,
+        "native_bytes": 26200
+      },
+      "for-in, for-of": {
+        "functions": 3,
+        "wasm_bytes": 6921,
+        "native_bytes": 25139
+      },
+      "spread, template": {
+        "functions": 3,
+        "wasm_bytes": 5808,
+        "native_bytes": 25001
+      },
+      "destructuring, optional chain": {
+        "functions": 4,
+        "wasm_bytes": 5689,
+        "native_bytes": 24355
+      },
+      "delete, for-of, template": {
+        "functions": 2,
+        "wasm_bytes": 7281,
+        "native_bytes": 23623
+      },
+      "delete, for-of": {
+        "functions": 5,
+        "wasm_bytes": 4460,
+        "native_bytes": 23610
+      },
+      "class constructor context, try/catch/finally": {
+        "functions": 6,
+        "wasm_bytes": 4117,
+        "native_bytes": 23065
+      },
+      "destructuring, for-of, parameter initializer, template": {
+        "functions": 2,
+        "wasm_bytes": 4161,
+        "native_bytes": 23028
+      },
+      "for-of, try/catch/finally": {
+        "functions": 4,
+        "wasm_bytes": 4280,
+        "native_bytes": 22987
+      },
+      "delete, for-of, parameter initializer, spread, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 3350,
+        "native_bytes": 22418
+      },
+      "class constructor context, optional chain, template": {
+        "functions": 2,
+        "wasm_bytes": 9327,
+        "native_bytes": 22399
+      },
+      "labelled branch, optional chain, spread, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 6212,
+        "native_bytes": 22080
+      },
+      "class constructor context, super, template": {
+        "functions": 5,
+        "wasm_bytes": 6126,
+        "native_bytes": 21370
+      },
+      "labelled branch, optional chain, try/catch/finally": {
+        "functions": 3,
+        "wasm_bytes": 4789,
+        "native_bytes": 21059
+      },
+      "optional chain, parameter initializer, template": {
+        "functions": 3,
+        "wasm_bytes": 7098,
+        "native_bytes": 20116
+      },
+      "for-of, nullish coalescing": {
+        "functions": 6,
+        "wasm_bytes": 4178,
+        "native_bytes": 20043
+      },
+      "class constructor context, for-of, optional chain": {
+        "functions": 3,
+        "wasm_bytes": 4074,
+        "native_bytes": 19954
+      },
+      "regexp, template, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 3806,
+        "native_bytes": 19915
+      },
+      "class constructor context, destructuring, super, suspending function creation, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 4144,
+        "native_bytes": 19565
+      },
+      "delete, for-of, nullish coalescing, optional chain, parameter initializer, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 5264,
+        "native_bytes": 18938
+      },
+      "regexp, try/catch/finally": {
+        "functions": 4,
+        "wasm_bytes": 3855,
+        "native_bytes": 18808
+      },
+      "optional chain, regexp, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 3174,
+        "native_bytes": 18549
+      },
+      "optional chain, parameter initializer, spread": {
+        "functions": 2,
+        "wasm_bytes": 5992,
+        "native_bytes": 18314
+      },
+      "for-of, labelled branch, nullish coalescing, optional chain": {
+        "functions": 2,
+        "wasm_bytes": 4747,
+        "native_bytes": 18186
+      },
+      "object method/accessor": {
+        "functions": 9,
+        "wasm_bytes": 4645,
+        "native_bytes": 18125
+      },
+      "for-of, rest parameter, suspension": {
+        "functions": 1,
+        "wasm_bytes": 3367,
+        "native_bytes": 17156
+      },
+      "delete, for-of, parameter initializer, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2534,
+        "native_bytes": 17153
+      },
+      "for-in, for-of, nullish coalescing, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 4084,
+        "native_bytes": 17105
+      },
+      "optional chain, regexp, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 6033,
+        "native_bytes": 17104
+      },
+      "parameter initializer, template, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 2968,
+        "native_bytes": 17078
+      },
+      "binary operator, regexp": {
+        "functions": 2,
+        "wasm_bytes": 5435,
+        "native_bytes": 17047
+      },
+      "class constructor context, nullish coalescing, spread, super": {
+        "functions": 3,
+        "wasm_bytes": 3545,
+        "native_bytes": 16705
+      },
+      "spread, suspension": {
+        "functions": 3,
+        "wasm_bytes": 3400,
+        "native_bytes": 16536
+      },
+      "parameter initializer, suspension, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2892,
+        "native_bytes": 16245
+      },
+      "optional chain, regexp, suspension": {
+        "functions": 1,
+        "wasm_bytes": 2412,
+        "native_bytes": 16204
+      },
+      "class constructor context, optional chain, super, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 4094,
+        "native_bytes": 15917
+      },
+      "delete, for-of, parameter initializer": {
+        "functions": 2,
+        "wasm_bytes": 3135,
+        "native_bytes": 15901
+      },
+      "parameter initializer, spread": {
+        "functions": 5,
+        "wasm_bytes": 4160,
+        "native_bytes": 15891
+      },
+      "optional chain, suspending function creation, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 2566,
+        "native_bytes": 15147
+      },
+      "for-of, nullish coalescing, optional chain, parameter initializer": {
+        "functions": 1,
+        "wasm_bytes": 2713,
+        "native_bytes": 14788
+      },
+      "for-of, optional chain, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 5202,
+        "native_bytes": 14776
+      },
+      "class constructor context, labelled branch, parameter initializer, super": {
+        "functions": 1,
+        "wasm_bytes": 5194,
+        "native_bytes": 14561
+      },
+      "for-of, parameter initializer, template": {
+        "functions": 1,
+        "wasm_bytes": 3478,
+        "native_bytes": 14494
+      },
+      "for-of, labelled branch, optional chain, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 4284,
+        "native_bytes": 14161
+      },
+      "class constructor context, for-in, super, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2930,
+        "native_bytes": 14076
+      },
+      "nullish coalescing, optional chain, suspension": {
+        "functions": 1,
+        "wasm_bytes": 3807,
+        "native_bytes": 14026
+      },
+      "for-of, labelled branch, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2395,
+        "native_bytes": 13520
+      },
+      "labelled branch, parameter initializer, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2517,
+        "native_bytes": 13506
+      },
+      "for-of, parameter initializer, regexp": {
+        "functions": 1,
+        "wasm_bytes": 2095,
+        "native_bytes": 13309
+      },
+      "rest parameter, spread, suspension": {
+        "functions": 1,
+        "wasm_bytes": 1965,
+        "native_bytes": 13291
+      },
+      "nullish coalescing, rest parameter, spread, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2744,
+        "native_bytes": 13056
+      },
+      "for-of, spread, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1785,
+        "native_bytes": 12968
+      },
+      "nullish coalescing, optional chain, spread, suspension": {
+        "functions": 1,
+        "wasm_bytes": 3965,
+        "native_bytes": 12866
+      },
+      "destructured parameter, parameter initializer": {
+        "functions": 5,
+        "wasm_bytes": 3136,
+        "native_bytes": 12853
+      },
+      "nullish coalescing, optional chain, parameter initializer, spread": {
+        "functions": 1,
+        "wasm_bytes": 4311,
+        "native_bytes": 12816
+      },
+      "for-in, optional chain": {
+        "functions": 3,
+        "wasm_bytes": 3128,
+        "native_bytes": 12803
+      },
+      "delete, template": {
+        "functions": 5,
+        "wasm_bytes": 3383,
+        "native_bytes": 12179
+      },
+      "spread, super": {
+        "functions": 2,
+        "wasm_bytes": 3501,
+        "native_bytes": 12075
+      },
+      "class constructor context, regexp, super, template": {
+        "functions": 1,
+        "wasm_bytes": 4458,
+        "native_bytes": 11954
+      },
+      "destructuring, for-of, labelled branch": {
+        "functions": 1,
+        "wasm_bytes": 2057,
+        "native_bytes": 11951
+      },
+      "optional chain, spread, template": {
+        "functions": 2,
+        "wasm_bytes": 2811,
+        "native_bytes": 11586
+      },
+      "labelled branch, optional chain, template": {
+        "functions": 2,
+        "wasm_bytes": 3019,
+        "native_bytes": 11517
+      },
+      "for-in, optional chain, parameter initializer": {
+        "functions": 2,
+        "wasm_bytes": 2486,
+        "native_bytes": 11370
+      },
+      "delete, optional chain, spread": {
+        "functions": 2,
+        "wasm_bytes": 3247,
+        "native_bytes": 11234
+      },
+      "class constructor context, for-of, parameter initializer": {
+        "functions": 2,
+        "wasm_bytes": 2765,
+        "native_bytes": 11160
+      },
+      "parameter initializer, super": {
+        "functions": 6,
+        "wasm_bytes": 3188,
+        "native_bytes": 10920
+      },
+      "class constructor context, parameter initializer, spread, super": {
+        "functions": 3,
+        "wasm_bytes": 1996,
+        "native_bytes": 10666
+      },
+      "labelled branch, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 3548,
+        "native_bytes": 10410
+      },
+      "labelled branch, nullish coalescing, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1748,
+        "native_bytes": 10368
+      },
+      "delete, for-of, spread": {
+        "functions": 1,
+        "wasm_bytes": 1319,
+        "native_bytes": 10279
+      },
+      "for-of, parameter initializer, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2094,
+        "native_bytes": 10204
+      },
+      "class constructor context, for-of, super, template": {
+        "functions": 1,
+        "wasm_bytes": 3379,
+        "native_bytes": 10119
+      },
+      "parameter initializer, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 3278,
+        "native_bytes": 10029
+      },
+      "for-in, labelled branch": {
+        "functions": 2,
+        "wasm_bytes": 1986,
+        "native_bytes": 10017
+      },
+      "for-in, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 2747,
+        "native_bytes": 9635
+      },
+      "delete, nullish coalescing, optional chain, spread": {
+        "functions": 1,
+        "wasm_bytes": 3185,
+        "native_bytes": 9632
+      },
+      "for-of, rest parameter, template": {
+        "functions": 1,
+        "wasm_bytes": 1608,
+        "native_bytes": 9616
+      },
+      "for-of, optional chain, regexp": {
+        "functions": 1,
+        "wasm_bytes": 1864,
+        "native_bytes": 9402
+      },
+      "class constructor context, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1643,
+        "native_bytes": 9376
+      },
+      "delete, parameter initializer": {
+        "functions": 2,
+        "wasm_bytes": 2605,
+        "native_bytes": 9205
+      },
+      "nullish coalescing, optional chain, regexp, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1095,
+        "native_bytes": 9200
+      },
+      "parameter initializer, spread, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1549,
+        "native_bytes": 9138
+      },
+      "class constructor context, nullish coalescing": {
+        "functions": 3,
+        "wasm_bytes": 3303,
+        "native_bytes": 9057
+      },
+      "nullish coalescing, optional chain, regexp": {
+        "functions": 2,
+        "wasm_bytes": 2768,
+        "native_bytes": 9043
+      },
+      "parameter initializer, suspending function creation": {
+        "functions": 2,
+        "wasm_bytes": 1856,
+        "native_bytes": 8958
+      },
+      "class constructor context, nullish coalescing, super": {
+        "functions": 2,
+        "wasm_bytes": 2235,
+        "native_bytes": 8839
+      },
+      "for-in, template": {
+        "functions": 2,
+        "wasm_bytes": 1317,
+        "native_bytes": 8835
+      },
+      "nullish coalescing, optional chain, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 1469,
+        "native_bytes": 8775
+      },
+      "delete, for-in, parameter initializer, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1972,
+        "native_bytes": 8769
+      },
+      "destructuring, for-of, optional chain, template": {
+        "functions": 1,
+        "wasm_bytes": 1380,
+        "native_bytes": 8724
+      },
+      "for-in, parameter initializer, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1802,
+        "native_bytes": 8709
+      },
+      "binary operator, for-of": {
+        "functions": 1,
+        "wasm_bytes": 1262,
+        "native_bytes": 8686
+      },
+      "delete, for-in, labelled branch, parameter initializer": {
+        "functions": 1,
+        "wasm_bytes": 1643,
+        "native_bytes": 8674
+      },
+      "spread, try/catch/finally": {
+        "functions": 2,
+        "wasm_bytes": 1731,
+        "native_bytes": 8591
+      },
+      "labelled branch, optional chain, spread, template": {
+        "functions": 1,
+        "wasm_bytes": 3014,
+        "native_bytes": 8506
+      },
+      "for-of, labelled branch, regexp": {
+        "functions": 1,
+        "wasm_bytes": 2094,
+        "native_bytes": 8384
+      },
+      "optional chain, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 2775,
+        "native_bytes": 8360
+      },
+      "for-in, nullish coalescing": {
+        "functions": 1,
+        "wasm_bytes": 2272,
+        "native_bytes": 8304
+      },
+      "delete, for-in": {
+        "functions": 3,
+        "wasm_bytes": 1615,
+        "native_bytes": 8281
+      },
+      "super, try/catch/finally": {
+        "functions": 4,
+        "wasm_bytes": 1464,
+        "native_bytes": 8271
+      },
+      "for-in, labelled branch, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 1437,
+        "native_bytes": 8085
+      },
+      "class constructor context, regexp, super": {
+        "functions": 1,
+        "wasm_bytes": 2564,
+        "native_bytes": 8058
+      },
+      "for-of, labelled branch, super": {
+        "functions": 1,
+        "wasm_bytes": 1381,
+        "native_bytes": 7789
+      },
+      "rest parameter, try/catch/finally": {
+        "functions": 3,
+        "wasm_bytes": 1232,
+        "native_bytes": 7770
+      },
+      "for-of, labelled branch, parameter initializer": {
+        "functions": 1,
+        "wasm_bytes": 2443,
+        "native_bytes": 7720
+      },
+      "optional chain, super, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1834,
+        "native_bytes": 7674
+      },
+      "binary operator, nullish coalescing, optional chain": {
+        "functions": 1,
+        "wasm_bytes": 2721,
+        "native_bytes": 7632
+      },
+      "nullish coalescing, parameter initializer, template": {
+        "functions": 1,
+        "wasm_bytes": 2640,
+        "native_bytes": 7548
+      },
+      "class constructor context, for-in": {
+        "functions": 1,
+        "wasm_bytes": 1979,
+        "native_bytes": 7520
+      },
+      "binary operator": {
+        "functions": 6,
+        "wasm_bytes": 1206,
+        "native_bytes": 7507
+      },
+      "optional chain, suspending function creation": {
+        "functions": 2,
+        "wasm_bytes": 1736,
+        "native_bytes": 7364
+      },
+      "binary operator, parameter initializer": {
+        "functions": 3,
+        "wasm_bytes": 1382,
+        "native_bytes": 7232
+      },
+      "optional chain, spread, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1257,
+        "native_bytes": 7184
+      },
+      "delete, for-of, spread, suspension": {
+        "functions": 1,
+        "wasm_bytes": 1032,
+        "native_bytes": 7145
+      },
+      "optional chain, pattern context, suspension": {
+        "functions": 1,
+        "wasm_bytes": 1036,
+        "native_bytes": 7095
+      },
+      "class constructor context, nullish coalescing, spread": {
+        "functions": 1,
+        "wasm_bytes": 1088,
+        "native_bytes": 6892
+      },
+      "for-of, parameter initializer, spread, template": {
+        "functions": 1,
+        "wasm_bytes": 1252,
+        "native_bytes": 6657
+      },
+      "delete, for-of, labelled branch, optional chain": {
+        "functions": 1,
+        "wasm_bytes": 1767,
+        "native_bytes": 6513
+      },
+      "destructured parameter, optional chain": {
+        "functions": 6,
+        "wasm_bytes": 1647,
+        "native_bytes": 6446
+      },
+      "labelled branch, nullish coalescing, optional chain, parameter initializer, super": {
+        "functions": 1,
+        "wasm_bytes": 2286,
+        "native_bytes": 6199
+      },
+      "class constructor context, template": {
+        "functions": 1,
+        "wasm_bytes": 1654,
+        "native_bytes": 6194
+      },
+      "labelled branch, optional chain, spread": {
+        "functions": 1,
+        "wasm_bytes": 2307,
+        "native_bytes": 6036
+      },
+      "class constructor context, for-of": {
+        "functions": 2,
+        "wasm_bytes": 1587,
+        "native_bytes": 5907
+      },
+      "class constructor context, super, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1195,
+        "native_bytes": 5840
+      },
+      "class constructor context, nullish coalescing, parameter initializer, super": {
+        "functions": 1,
+        "wasm_bytes": 1797,
+        "native_bytes": 5695
+      },
+      "for-of, regexp, template": {
+        "functions": 1,
+        "wasm_bytes": 818,
+        "native_bytes": 5661
+      },
+      "nullish coalescing, regexp": {
+        "functions": 1,
+        "wasm_bytes": 1333,
+        "native_bytes": 5618
+      },
+      "labelled branch, template": {
+        "functions": 1,
+        "wasm_bytes": 1735,
+        "native_bytes": 5360
+      },
+      "for-of, nullish coalescing, optional chain, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1030,
+        "native_bytes": 5178
+      },
+      "optional chain, parameter initializer, suspending function creation": {
+        "functions": 1,
+        "wasm_bytes": 1199,
+        "native_bytes": 5064
+      },
+      "class constructor context, nullish coalescing, suspending function creation": {
+        "functions": 1,
+        "wasm_bytes": 1837,
+        "native_bytes": 4938
+      },
+      "labelled branch, regexp, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 1004,
+        "native_bytes": 4832
+      },
+      "labelled branch, nullish coalescing, optional chain": {
+        "functions": 1,
+        "wasm_bytes": 1448,
+        "native_bytes": 4816
+      },
+      "nullish coalescing, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 735,
+        "native_bytes": 4793
+      },
+      "destructured parameter, optional chain, template": {
+        "functions": 1,
+        "wasm_bytes": 1236,
+        "native_bytes": 4638
+      },
+      "labelled branch, template, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 814,
+        "native_bytes": 4434
+      },
+      "labelled branch, parameter initializer, regexp": {
+        "functions": 1,
+        "wasm_bytes": 1427,
+        "native_bytes": 4432
+      },
+      "for-in, labelled branch, optional chain": {
+        "functions": 1,
+        "wasm_bytes": 1115,
+        "native_bytes": 4396
+      },
+      "class constructor context, meta property, parameter initializer, super": {
+        "functions": 2,
+        "wasm_bytes": 1021,
+        "native_bytes": 4381
+      },
+      "destructured parameter, spread": {
+        "functions": 1,
+        "wasm_bytes": 801,
+        "native_bytes": 4372
+      },
+      "class constructor context, destructured parameter, parameter initializer": {
+        "functions": 2,
+        "wasm_bytes": 1013,
+        "native_bytes": 4343
+      },
+      "optional chain, rest parameter, spread, template": {
+        "functions": 1,
+        "wasm_bytes": 799,
+        "native_bytes": 4325
+      },
+      "class constructor context, destructured parameter, parameter initializer, super": {
+        "functions": 1,
+        "wasm_bytes": 1265,
+        "native_bytes": 4324
+      },
+      "class constructor context, nullish coalescing, parameter initializer": {
+        "functions": 1,
+        "wasm_bytes": 1540,
+        "native_bytes": 4304
+      },
+      "rest parameter, spread, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 810,
+        "native_bytes": 4256
+      },
+      "optional chain, parameter initializer, super": {
+        "functions": 1,
+        "wasm_bytes": 1050,
+        "native_bytes": 3968
+      },
+      "delete, super": {
+        "functions": 3,
+        "wasm_bytes": 1394,
+        "native_bytes": 3916
+      },
+      "pattern context, spread": {
+        "functions": 1,
+        "wasm_bytes": 618,
+        "native_bytes": 3856
+      },
+      "for-of, optional chain, parameter initializer, spread": {
+        "functions": 1,
+        "wasm_bytes": 980,
+        "native_bytes": 3716
+      },
+      "class constructor context, destructured parameter, regexp": {
+        "functions": 1,
+        "wasm_bytes": 779,
+        "native_bytes": 3712
+      },
+      "nullish coalescing, parameter initializer": {
+        "functions": 5,
+        "wasm_bytes": 1052,
+        "native_bytes": 3611
+      },
+      "nullish coalescing, optional chain, super": {
+        "functions": 2,
+        "wasm_bytes": 1091,
+        "native_bytes": 3503
+      },
+      "class constructor context, labelled branch": {
+        "functions": 1,
+        "wasm_bytes": 892,
+        "native_bytes": 3344
+      },
+      "object method/accessor, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 391,
+        "native_bytes": 3334
+      },
+      "class constructor context, parameter initializer, template": {
+        "functions": 1,
+        "wasm_bytes": 1156,
+        "native_bytes": 3216
+      },
+      "destructuring, template": {
+        "functions": 1,
+        "wasm_bytes": 703,
+        "native_bytes": 3119
+      },
+      "delete, parameter initializer, spread, template": {
+        "functions": 1,
+        "wasm_bytes": 931,
+        "native_bytes": 3106
+      },
+      "rest parameter, spread, super, try/catch/finally": {
+        "functions": 1,
+        "wasm_bytes": 641,
+        "native_bytes": 2975
+      },
+      "class constructor context, destructuring, parameter initializer": {
+        "functions": 1,
+        "wasm_bytes": 748,
+        "native_bytes": 2864
+      },
+      "parameter initializer, regexp": {
+        "functions": 1,
+        "wasm_bytes": 1038,
+        "native_bytes": 2694
+      },
+      "class constructor context, nullish coalescing, optional chain, super, suspending function creation": {
+        "functions": 1,
+        "wasm_bytes": 819,
+        "native_bytes": 2681
+      },
+      "class constructor context, spread": {
+        "functions": 1,
+        "wasm_bytes": 748,
+        "native_bytes": 2592
+      },
+      "pattern context": {
+        "functions": 1,
+        "wasm_bytes": 504,
+        "native_bytes": 2500
+      },
+      "delete, spread": {
+        "functions": 1,
+        "wasm_bytes": 498,
+        "native_bytes": 2416
+      },
+      "class constructor context, meta property, spread, super": {
+        "functions": 1,
+        "wasm_bytes": 472,
+        "native_bytes": 2386
+      },
+      "for-of, rest parameter, spread": {
+        "functions": 1,
+        "wasm_bytes": 483,
+        "native_bytes": 2332
+      },
+      "for-in, super": {
+        "functions": 1,
+        "wasm_bytes": 519,
+        "native_bytes": 2318
+      },
+      "delete, for-of, optional chain, super": {
+        "functions": 1,
+        "wasm_bytes": 534,
+        "native_bytes": 2222
+      },
+      "class constructor context, meta property, rest parameter, spread, super": {
+        "functions": 1,
+        "wasm_bytes": 396,
+        "native_bytes": 2152
+      },
+      "for-of, rest parameter": {
+        "functions": 1,
+        "wasm_bytes": 396,
+        "native_bytes": 1998
+      },
+      "class constructor context, delete, optional chain, spread": {
+        "functions": 1,
+        "wasm_bytes": 553,
+        "native_bytes": 1969
+      },
+      "class constructor context, meta property, rest parameter, super": {
+        "functions": 1,
+        "wasm_bytes": 355,
+        "native_bytes": 1679
+      },
+      "regexp, rest parameter": {
+        "functions": 1,
+        "wasm_bytes": 390,
+        "native_bytes": 1522
+      },
+      "class constructor context, meta property, super": {
+        "functions": 1,
+        "wasm_bytes": 303,
+        "native_bytes": 1244
+      },
+      "class constructor context, destructuring": {
+        "functions": 1,
+        "wasm_bytes": 393,
+        "native_bytes": 1130
+      },
+      "labelled branch, regexp": {
+        "functions": 1,
+        "wasm_bytes": 404,
+        "native_bytes": 909
+      },
+      "class": {
+        "functions": 1,
+        "wasm_bytes": 149,
+        "native_bytes": 651
+      }
+    },
+    "largest": [
+      {
+        "details": {
+          "bindings": 6547,
+          "blockers": {
+            "class": 1344,
+            "for-of": 1,
+            "labelled branch": 6,
+            "nullish coalescing": 1,
+            "object method/accessor": 4,
+            "optional chain": 4,
+            "regexp": 72,
+            "spread": 3,
+            "suspending function creation": 103,
+            "template": 3,
+            "try/catch/finally": 2
+          },
+          "captured_bindings": 6203
+        },
+        "end": 2668087,
+        "interpreted": false,
+        "reason": "closure creation",
+        "start": 9415,
+        "wasm_bytes": 1002150,
+        "native_bytes": 3387710,
+        "native_functions": 82,
+        "blockers": [
+          "class",
+          "for-of",
+          "labelled branch",
+          "nullish coalescing",
+          "object method/accessor",
+          "optional chain",
+          "regexp",
+          "spread",
+          "suspending function creation",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 10,
+          "blockers": {
+            "optional chain": 4,
+            "spread": 7,
+            "suspension": 3,
+            "template": 1,
+            "try/catch/finally": 2
+          },
+          "captured_bindings": 6
+        },
+        "end": 1440912,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 1439112,
+        "wasm_bytes": 41265,
+        "native_bytes": 351248,
+        "native_functions": 23,
+        "blockers": [
+          "optional chain",
+          "spread",
+          "suspension",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 3,
+          "blockers": {
+            "optional chain": 5,
+            "suspension": 3,
+            "template": 3,
+            "try/catch/finally": 2
+          },
+          "captured_bindings": 0
+        },
+        "end": 614666,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 614148,
+        "wasm_bytes": 30270,
+        "native_bytes": 267857,
+        "native_functions": 19,
+        "blockers": [
+          "optional chain",
+          "suspension",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 7,
+          "blockers": {
+            "optional chain": 10,
+            "suspension": 4,
+            "template": 1,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 1
+        },
+        "end": 1948743,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 1946225,
+        "wasm_bytes": 24892,
+        "native_bytes": 157815,
+        "native_functions": 223,
+        "blockers": [
+          "optional chain",
+          "suspension",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 6,
+          "blockers": {
+            "delete": 1,
+            "for-of": 1,
+            "nullish coalescing": 1,
+            "optional chain": 10,
+            "parameter initializer": 1,
+            "spread": 5,
+            "suspension": 7
+          },
+          "captured_bindings": 2
+        },
+        "end": 338941,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 337937,
+        "wasm_bytes": 20852,
+        "native_bytes": 132878,
+        "native_functions": 180,
+        "blockers": [
+          "delete",
+          "for-of",
+          "nullish coalescing",
+          "optional chain",
+          "parameter initializer",
+          "spread",
+          "suspension"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 4,
+          "blockers": {
+            "optional chain": 1,
+            "suspension": 5
+          },
+          "captured_bindings": 3
+        },
+        "end": 1438762,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 1437907,
+        "wasm_bytes": 22691,
+        "native_bytes": 107100,
+        "native_functions": 26,
+        "blockers": [
+          "optional chain",
+          "suspension"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 6,
+          "blockers": {
+            "for-of": 2,
+            "nullish coalescing": 2,
+            "optional chain": 3,
+            "regexp": 1,
+            "suspension": 2,
+            "template": 2
+          },
+          "captured_bindings": 0
+        },
+        "end": 891095,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 890035,
+        "wasm_bytes": 16417,
+        "native_bytes": 98642,
+        "native_functions": 166,
+        "blockers": [
+          "for-of",
+          "nullish coalescing",
+          "optional chain",
+          "regexp",
+          "suspension",
+          "template"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 4,
+          "blockers": {
+            "suspension": 5,
+            "template": 2,
+            "try/catch/finally": 4
+          },
+          "captured_bindings": 1
+        },
+        "end": 615351,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 614933,
+        "wasm_bytes": 22609,
+        "native_bytes": 96277,
+        "native_functions": 28,
+        "blockers": [
+          "suspension",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 12,
+          "blockers": {
+            "suspension": 3,
+            "template": 2
+          },
+          "captured_bindings": 1
+        },
+        "end": 893236,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 891678,
+        "wasm_bytes": 14146,
+        "native_bytes": 94709,
+        "native_functions": 125,
+        "blockers": [
+          "suspension",
+          "template"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 20,
+          "blockers": {
+            "for-of": 1,
+            "labelled branch": 16,
+            "spread": 51
+          },
+          "captured_bindings": 0
+        },
+        "end": 502410,
+        "interpreted": false,
+        "reason": "abrupt branch",
+        "start": 498481,
+        "wasm_bytes": 17223,
+        "native_bytes": 91100,
+        "native_functions": 1,
+        "blockers": [
+          "for-of",
+          "labelled branch",
+          "spread"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 5,
+          "blockers": {
+            "labelled branch": 2,
+            "optional chain": 2,
+            "suspension": 4,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 2
+        },
+        "end": 151603,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 150548,
+        "wasm_bytes": 14671,
+        "native_bytes": 90332,
+        "native_functions": 151,
+        "blockers": [
+          "labelled branch",
+          "optional chain",
+          "suspension",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 3,
+          "blockers": {
+            "for-of": 1,
+            "nullish coalescing": 2,
+            "spread": 1,
+            "suspension": 4,
+            "template": 1,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 1322455,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 1321072,
+        "wasm_bytes": 13359,
+        "native_bytes": 89068,
+        "native_functions": 120,
+        "blockers": [
+          "for-of",
+          "nullish coalescing",
+          "spread",
+          "suspension",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 11,
+          "blockers": {
+            "optional chain": 3,
+            "suspension": 2,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 959150,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 957779,
+        "wasm_bytes": 12672,
+        "native_bytes": 88939,
+        "native_functions": 123,
+        "blockers": [
+          "optional chain",
+          "suspension",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 4,
+          "blockers": {
+            "parameter initializer": 2,
+            "suspension": 2
+          },
+          "captured_bindings": 0
+        },
+        "end": 2065442,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 2063824,
+        "wasm_bytes": 10903,
+        "native_bytes": 88892,
+        "native_functions": 100,
+        "blockers": [
+          "parameter initializer",
+          "suspension"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 7,
+          "blockers": {
+            "optional chain": 1,
+            "parameter initializer": 2,
+            "suspension": 9,
+            "try/catch/finally": 2
+          },
+          "captured_bindings": 0
+        },
+        "end": 146597,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 145625,
+        "wasm_bytes": 14419,
+        "native_bytes": 87277,
+        "native_functions": 156,
+        "blockers": [
+          "optional chain",
+          "parameter initializer",
+          "suspension",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 14,
+          "blockers": {
+            "optional chain": 3,
+            "pattern context": 1,
+            "suspension": 2,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 4
+        },
+        "end": 363291,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 362191,
+        "wasm_bytes": 14980,
+        "native_bytes": 81776,
+        "native_functions": 172,
+        "blockers": [
+          "optional chain",
+          "pattern context",
+          "suspension",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 22,
+          "blockers": {
+            "class constructor context": 1,
+            "super": 1
+          },
+          "captured_bindings": 17
+        },
+        "end": 2571491,
+        "interpreted": false,
+        "reason": "super",
+        "start": 2564080,
+        "wasm_bytes": 24054,
+        "native_bytes": 80927,
+        "native_functions": 2,
+        "blockers": [
+          "class constructor context",
+          "super"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 12,
+          "blockers": {
+            "class constructor context": 1,
+            "nullish coalescing": 3,
+            "optional chain": 5,
+            "super": 1,
+            "template": 1,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 1726793,
+        "interpreted": false,
+        "reason": "super",
+        "start": 1716034,
+        "wasm_bytes": 22713,
+        "native_bytes": 76767,
+        "native_functions": 1,
+        "blockers": [
+          "class constructor context",
+          "nullish coalescing",
+          "optional chain",
+          "super",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 10,
+          "blockers": {
+            "for-of": 2,
+            "nullish coalescing": 47,
+            "optional chain": 9,
+            "regexp": 1,
+            "template": 3,
+            "try/catch/finally": 5
+          },
+          "captured_bindings": 0
+        },
+        "end": 766013,
+        "interpreted": false,
+        "reason": "try/catch/finally",
+        "start": 762585,
+        "wasm_bytes": 14803,
+        "native_bytes": 72365,
+        "native_functions": 1,
+        "blockers": [
+          "for-of",
+          "nullish coalescing",
+          "optional chain",
+          "regexp",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 4,
+          "blockers": {
+            "for-of": 1,
+            "optional chain": 2,
+            "suspension": 3,
+            "template": 6,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 2095031,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 2093963,
+        "wasm_bytes": 10068,
+        "native_bytes": 71355,
+        "native_functions": 101,
+        "blockers": [
+          "for-of",
+          "optional chain",
+          "suspension",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 20,
+          "blockers": {
+            "for-of": 1,
+            "nullish coalescing": 1,
+            "optional chain": 1,
+            "spread": 9,
+            "template": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 468864,
+        "interpreted": false,
+        "reason": "iteration",
+        "start": 465124,
+        "wasm_bytes": 11616,
+        "native_bytes": 70519,
+        "native_functions": 1,
+        "blockers": [
+          "for-of",
+          "nullish coalescing",
+          "optional chain",
+          "spread",
+          "template"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 6,
+          "blockers": {
+            "template": 1,
+            "try/catch/finally": 5
+          },
+          "captured_bindings": 1
+        },
+        "end": 164184,
+        "interpreted": false,
+        "reason": "template",
+        "start": 161372,
+        "wasm_bytes": 10595,
+        "native_bytes": 68569,
+        "native_functions": 1,
+        "blockers": [
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 22,
+          "blockers": {
+            "for-of": 2,
+            "labelled branch": 8,
+            "nullish coalescing": 2,
+            "optional chain": 5,
+            "spread": 3
+          },
+          "captured_bindings": 0
+        },
+        "end": 483210,
+        "interpreted": false,
+        "reason": "abrupt branch",
+        "start": 480146,
+        "wasm_bytes": 12966,
+        "native_bytes": 65655,
+        "native_functions": 1,
+        "blockers": [
+          "for-of",
+          "labelled branch",
+          "nullish coalescing",
+          "optional chain",
+          "spread"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 20,
+          "blockers": {
+            "class constructor context": 1,
+            "super": 1
+          },
+          "captured_bindings": 17
+        },
+        "end": 2577000,
+        "interpreted": false,
+        "reason": "super",
+        "start": 2571531,
+        "wasm_bytes": 19275,
+        "native_bytes": 64715,
+        "native_functions": 2,
+        "blockers": [
+          "class constructor context",
+          "super"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 7,
+          "blockers": {
+            "optional chain": 1,
+            "suspension": 2,
+            "template": 2
+          },
+          "captured_bindings": 0
+        },
+        "end": 2449839,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 2448215,
+        "wasm_bytes": 8582,
+        "native_bytes": 64341,
+        "native_functions": 60,
+        "blockers": [
+          "optional chain",
+          "suspension",
+          "template"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 20,
+          "blockers": {
+            "class constructor context": 1,
+            "super": 1
+          },
+          "captured_bindings": 17
+        },
+        "end": 2591021,
+        "interpreted": false,
+        "reason": "super",
+        "start": 2585735,
+        "wasm_bytes": 18412,
+        "native_bytes": 62080,
+        "native_functions": 2,
+        "blockers": [
+          "class constructor context",
+          "super"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 6,
+          "blockers": {
+            "optional chain": 5,
+            "suspension": 6
+          },
+          "captured_bindings": 0
+        },
+        "end": 267762,
+        "interpreted": false,
+        "reason": "suspension",
+        "start": 267220,
+        "wasm_bytes": 10379,
+        "native_bytes": 62026,
+        "native_functions": 101,
+        "blockers": [
+          "optional chain",
+          "suspension"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 4,
+          "blockers": {
+            "nullish coalescing": 6,
+            "optional chain": 11,
+            "spread": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 1761496,
+        "interpreted": false,
+        "reason": "object spread",
+        "start": 1748950,
+        "wasm_bytes": 23617,
+        "native_bytes": 61855,
+        "native_functions": 1,
+        "blockers": [
+          "nullish coalescing",
+          "optional chain",
+          "spread"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 22,
+          "blockers": {
+            "labelled branch": 2,
+            "optional chain": 1,
+            "template": 3,
+            "try/catch/finally": 1
+          },
+          "captured_bindings": 0
+        },
+        "end": 779153,
+        "interpreted": false,
+        "reason": "try/catch/finally",
+        "start": 775691,
+        "wasm_bytes": 11734,
+        "native_bytes": 60704,
+        "native_functions": 1,
+        "blockers": [
+          "labelled branch",
+          "optional chain",
+          "template",
+          "try/catch/finally"
+        ]
+      },
+      {
+        "details": {
+          "bindings": 1,
+          "blockers": {
+            "labelled branch": 2
+          },
+          "captured_bindings": 0
+        },
+        "end": 1252585,
+        "interpreted": false,
+        "reason": "abrupt branch",
+        "start": 1250669,
+        "wasm_bytes": 8216,
+        "native_bytes": 60464,
+        "native_functions": 1,
+        "blockers": [
+          "labelled branch"
+        ]
+      }
+    ],
+    "unattributed_largest": [
+      {
+        "index": 2503,
+        "name": "init",
+        "native_bytes": 32635,
+        "wasm_bytes": 10867
+      },
+      {
+        "index": 8375,
+        "name": "fs_tier0_patch_creators",
+        "native_bytes": 12116,
+        "wasm_bytes": 13647
+      },
+      {
+        "index": 13816,
+        "name": "fs_unit_run",
+        "native_bytes": 2291,
+        "wasm_bytes": 404
+      },
+      {
+        "index": 8362,
+        "name": "fs_local_fs_unboxed_fs_bit_shl_9",
+        "native_bytes": 644,
+        "wasm_bytes": 102
+      },
+      {
+        "index": 8357,
+        "name": "fs_local_fs_unboxed_fs_bit_xor_9",
+        "native_bytes": 641,
+        "wasm_bytes": 102
+      },
+      {
+        "index": 8359,
+        "name": "fs_local_fs_unboxed_fs_bit_ushr_6",
+        "native_bytes": 618,
+        "wasm_bytes": 102
+      },
+      {
+        "index": 8365,
+        "name": "fs_local_fs_unboxed_fs_bit_or_6",
+        "native_bytes": 614,
+        "wasm_bytes": 102
+      },
+      {
+        "index": 8368,
+        "name": "fs_local_fs_unboxed_fs_bit_and_6",
+        "native_bytes": 614,
+        "wasm_bytes": 102
+      },
+      {
+        "index": 8360,
+        "name": "fs_local_fs_unboxed_fs_bit_ushr_2",
+        "native_bytes": 606,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8361,
+        "name": "fs_local_fs_unboxed_fs_bit_shr_2",
+        "native_bytes": 605,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8363,
+        "name": "fs_local_fs_unboxed_fs_bit_shl_2",
+        "native_bytes": 605,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8358,
+        "name": "fs_local_fs_unboxed_fs_bit_xor_2",
+        "native_bytes": 602,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8366,
+        "name": "fs_local_fs_unboxed_fs_bit_or_2",
+        "native_bytes": 602,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8369,
+        "name": "fs_local_fs_unboxed_fs_bit_and_2",
+        "native_bytes": 602,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8364,
+        "name": "fs_local_fs_unboxed_fs_bit_shl_1",
+        "native_bytes": 596,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8367,
+        "name": "fs_local_fs_unboxed_fs_bit_or_1",
+        "native_bytes": 593,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8370,
+        "name": "fs_local_fs_unboxed_fs_bit_and_1",
+        "native_bytes": 593,
+        "wasm_bytes": 107
+      },
+      {
+        "index": 8275,
+        "name": "fs_pair_add_ll_split",
+        "native_bytes": 493,
+        "wasm_bytes": 106
+      },
+      {
+        "index": 8327,
+        "name": "fs_pair_sub_lr_split",
+        "native_bytes": 472,
+        "wasm_bytes": 93
+      },
+      {
+        "index": 13815,
+        "name": "fs_args_entry_6_63",
+        "native_bytes": 472,
+        "wasm_bytes": 65
+      },
+      {
+        "index": 8321,
+        "name": "fs_pair_sub_re_split",
+        "native_bytes": 429,
+        "wasm_bytes": 93
+      },
+      {
+        "index": 8273,
+        "name": "fs_pair_add_le_split",
+        "native_bytes": 426,
+        "wasm_bytes": 106
+      },
+      {
+        "index": 13814,
+        "name": "fs_args_entry_6_31",
+        "native_bytes": 425,
+        "wasm_bytes": 60
+      },
+      {
+        "index": 2529,
+        "name": "fs_pair_sub_er_split",
+        "native_bytes": 423,
+        "wasm_bytes": 93
+      },
+      {
+        "index": 8336,
+        "name": "fs_unboxed_fs_bit_ushr_6",
+        "native_bytes": 415,
+        "wasm_bytes": 40
+      },
+      {
+        "index": 8331,
+        "name": "fs_unboxed_fs_bit_and_6",
+        "native_bytes": 411,
+        "wasm_bytes": 40
+      },
+      {
+        "index": 8333,
+        "name": "fs_unboxed_fs_bit_or_6",
+        "native_bytes": 411,
+        "wasm_bytes": 40
+      },
+      {
+        "index": 8334,
+        "name": "fs_unboxed_fs_bit_shl_9",
+        "native_bytes": 406,
+        "wasm_bytes": 40
+      },
+      {
+        "index": 8269,
+        "name": "fs_pair_add_sl_split",
+        "native_bytes": 402,
+        "wasm_bytes": 104
+      },
+      {
+        "index": 8338,
+        "name": "fs_unboxed_fs_bit_xor_9",
+        "native_bytes": 402,
+        "wasm_bytes": 40
+      }
+    ],
+    "outside_largest": [
+      {
+        "index": 512,
+        "name": "tier0_create-1",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          2874,
+          2960
+        ]
+      },
+      {
+        "index": 513,
+        "name": "tier0_create-2",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          2874,
+          2960
+        ]
+      },
+      {
+        "index": 514,
+        "name": "tier0_create-3",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          5162,
+          5250
+        ]
+      },
+      {
+        "index": 515,
+        "name": "tier0_create-4",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          5251,
+          5398
+        ]
+      },
+      {
+        "index": 516,
+        "name": "tier0_create-5",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          5251,
+          5398
+        ]
+      },
+      {
+        "index": 517,
+        "name": "tier0_create-6",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          5251,
+          5398
+        ]
+      },
+      {
+        "index": 518,
+        "name": "tier0_create-7",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          6844,
+          6900
+        ]
+      },
+      {
+        "index": 519,
+        "name": "tier0_create-8",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          6943,
+          7064
+        ]
+      },
+      {
+        "index": 520,
+        "name": "tier0_create-9",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          6943,
+          7064
+        ]
+      },
+      {
+        "index": 521,
+        "name": "tier0_create-10",
+        "native_bytes": 63,
+        "wasm_bytes": 21,
+        "origin": [
+          7701,
+          7913
+        ]
+      }
+    ]
+  },
+  "native_footprint": {
+    "initial_machine_body_bytes": 25414304,
+    "initial_text_bytes": 26169344,
+    "initial_serialized_bytes": 44206216,
+    "hot_machine_body_bytes": 3792,
+    "hot_text_bytes": 8192,
+    "hot_wasm_body_bytes": 615,
+    "hot_serialized_bytes": 21656,
+    "eager_machine_body_bytes": 34922138,
+    "eager_text_bytes": 36409344
+  },
+  "scope_lifetime": {
+    "unit_test": "tier0::tests::returned_closures_release_uncaptured_scope_values",
+    "previous_factory_checkpoint": {
+      "inf": 326240,
+      "2": 325728
+    },
+    "lexical_return_throw_mapped_arguments_probe": {
+      "inf": {
+        "small": 328800,
+        "large": 328800
+      },
+      "2": {
+        "small": 325888,
+        "large": 325888
+      }
+    },
+    "buffer_sizes": [
+      1,
+      65536
+    ],
+    "remaining_cost": "Captured Scopes retain binding metadata and slot capacity; observed arguments preserve parameter aliases."
+  },
+  "steady": {
+    "cpu": "10",
+    "rows": {
+      "raytrace": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.088764596,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1528649582
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.093913293,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1528643285
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.163114285,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1528642849
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 3.256e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 5984
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 3.176e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 2.544e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              }
+            ]
+          },
+          "run_instructions": 1528643285,
+          "setup_instructions": 6342,
+          "instructions": 1528636943,
+          "seconds": 0.093910117
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.167439536,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 47,
+                "warm_interpreter_entries": 51,
+                "instructions": 1528729102
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.169324844,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 47,
+                "warm_interpreter_entries": 51,
+                "instructions": 1528729893
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.171406669,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 47,
+                "warm_interpreter_entries": 51,
+                "instructions": 1528724217
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.088e-05,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 10,
+                "instructions": 6021
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.1572e-05,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 10,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.102e-05,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 10,
+                "instructions": 6379
+              }
+            ]
+          },
+          "run_instructions": 1528729102,
+          "setup_instructions": 6379,
+          "instructions": 1528722723,
+          "seconds": 0.169313824
+        },
+        "change_percent": 0.005611535191052397,
+        "wall_speed_change_percent": -44.5348792075005,
+        "zoo_scores": {
+          "eager": {
+            "label": "RayTrace",
+            "score": 2467.0,
+            "stdout": "RayTrace: 2467\n"
+          },
+          "2": {
+            "label": "RayTrace",
+            "score": 2331.0,
+            "stdout": "RayTrace: 2331\n"
+          }
+        }
+      },
+      "richards": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.069307341,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1249261453
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.06848677,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1249261721
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.096079666,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1249261022
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 4.459e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 5.891e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 5.029e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              }
+            ]
+          },
+          "run_instructions": 1249261453,
+          "setup_instructions": 6342,
+          "instructions": 1249255111,
+          "seconds": 0.06930231199999999
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.06636454,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "instructions": 1304321243
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.077389151,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "instructions": 1304321579
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.094754302,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 36,
+                "warm_interpreter_entries": 40,
+                "instructions": 1304321446
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.0811e-05,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.548e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.2463e-05,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 4,
+                "warm_interpreter_entries": 8,
+                "instructions": 6379
+              }
+            ]
+          },
+          "run_instructions": 1304321446,
+          "setup_instructions": 6379,
+          "instructions": 1304315067,
+          "seconds": 0.07737834
+        },
+        "change_percent": 4.407422912676795,
+        "wall_speed_change_percent": -10.437065463022355,
+        "zoo_scores": {
+          "eager": {
+            "label": "Richards",
+            "score": 1392.0,
+            "stdout": "Richards: 1392\n"
+          },
+          "2": {
+            "label": "Richards",
+            "score": 1277.0,
+            "stdout": "Richards: 1277\n"
+          }
+        }
+      },
+      "navier-stokes": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.095077736,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 2192209835
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.095302275,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 2192209720
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.094610625,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 2192209817
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002089088,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 52850871
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002117832,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 52850871
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002095851,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 52850872
+              }
+            ]
+          },
+          "run_instructions": 2192209817,
+          "setup_instructions": 52850871,
+          "instructions": 2139358946,
+          "seconds": 0.092981885
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.093945433,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "instructions": 2190493104
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.099023027,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "instructions": 2190491477
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.150877283,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 26,
+                "warm_interpreter_entries": 33,
+                "instructions": 2190496012
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002685351,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "instructions": 53935234
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.002741195,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "instructions": 53935232
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.00274928,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 7,
+                "warm_interpreter_entries": 14,
+                "instructions": 53935232
+              }
+            ]
+          },
+          "run_instructions": 2190493104,
+          "setup_instructions": 53935232,
+          "instructions": 2136557872,
+          "seconds": 0.096281832
+        },
+        "change_percent": -0.13093052969148644,
+        "wall_speed_change_percent": -3.427382852457561,
+        "zoo_scores": {
+          "eager": {
+            "label": "NavierStokes",
+            "score": 4669.0,
+            "stdout": "NavierStokes: 4669\n"
+          },
+          "2": {
+            "label": "NavierStokes",
+            "score": 4568.0,
+            "stdout": "NavierStokes: 4568\n"
+          }
+        }
+      },
+      "deltablue": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.07018035,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1442920961
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.072620212,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1442920818
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.068586366,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1442920829
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.593e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.272e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.074e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 6342
+              }
+            ]
+          },
+          "run_instructions": 1442920829,
+          "setup_instructions": 6342,
+          "instructions": 1442914487,
+          "seconds": 0.07017875700000001
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.074754474,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "instructions": 1477988509
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.107001625,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "instructions": 1477993929
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.078937951,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 74,
+                "warm_interpreter_entries": 79,
+                "instructions": 1477988428
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 9.357e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.845e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "instructions": 6379
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.774e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 6,
+                "warm_interpreter_entries": 11,
+                "instructions": 6379
+              }
+            ]
+          },
+          "run_instructions": 1477988509,
+          "setup_instructions": 6379,
+          "instructions": 1477982130,
+          "seconds": 0.078930106
+        },
+        "change_percent": 2.430334113070698,
+        "wall_speed_change_percent": -11.08746642250803,
+        "zoo_scores": {
+          "eager": {
+            "label": "DeltaBlue",
+            "score": 1808.0,
+            "stdout": "DeltaBlue: 1808\n"
+          },
+          "2": {
+            "label": "DeltaBlue",
+            "score": 1547.0,
+            "stdout": "DeltaBlue: 1547\n"
+          }
+        }
+      },
+      "splay": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.274164925,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 3374671513
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.242023723,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 3374671477
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.270883663,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 3374671188
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.111481674,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1685510041
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.109760883,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1685510485
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.113200561,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1685510481
+              }
+            ]
+          },
+          "run_instructions": 3374671477,
+          "setup_instructions": 1685510481,
+          "instructions": 1689160996,
+          "seconds": 0.159401989
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.297837386,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "instructions": 3413030643
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.311101405,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "instructions": 3413028776
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.31838149,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 22,
+                "warm_interpreter_entries": 26,
+                "instructions": 3413028803
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.10900899,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "instructions": 1705455772
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.10783475,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "instructions": 1705455537
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.103179353,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 18,
+                "warm_interpreter_entries": 22,
+                "instructions": 1705456051
+              }
+            ]
+          },
+          "run_instructions": 3413028803,
+          "setup_instructions": 1705455772,
+          "instructions": 1707573031,
+          "seconds": 0.20326665500000002
+        },
+        "change_percent": 1.0900106646791086,
+        "wall_speed_change_percent": -21.579863160536593,
+        "zoo_scores": {
+          "eager": {
+            "label": "Splay",
+            "score": 4376.0,
+            "stdout": "Splay: 4376\nSplayLatency: 3130\n"
+          },
+          "2": {
+            "label": "Splay",
+            "score": 3851.0,
+            "stdout": "Splay: 3851\nSplayLatency: 2960\n"
+          }
+        }
+      },
+      "crypto": {
+        "eager": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.059175385,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1211743014
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.059972633,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1211730019
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.058495176,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 1211821819
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.683e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 7126
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 2.535e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 7126
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.864e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 0,
+                "warm_interpreter_entries": 0,
+                "instructions": 7126
+              }
+            ]
+          },
+          "run_instructions": 1211743014,
+          "setup_instructions": 7126,
+          "instructions": 1211735888,
+          "seconds": 0.059173521
+        },
+        "2": {
+          "samples": {
+            "run": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.059523284,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 64,
+                "warm_interpreter_entries": 70,
+                "instructions": 1212133723
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.065424636,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 64,
+                "warm_interpreter_entries": 70,
+                "instructions": 1211989910
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 0.060202061,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 64,
+                "warm_interpreter_entries": 70,
+                "instructions": 1212085038
+              }
+            ],
+            "setup": [
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 7.304e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "instructions": 7163
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 8.917e-06,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "instructions": 7163
+              },
+              {
+                "output": "",
+                "repetitions": 1,
+                "seconds": 1.05e-05,
+                "steady_compiles": 0,
+                "steady_interpreter_entries": 0,
+                "warm_compiles": 9,
+                "warm_interpreter_entries": 15,
+                "instructions": 7163
+              }
+            ]
+          },
+          "run_instructions": 1212085038,
+          "setup_instructions": 7163,
+          "instructions": 1212077875,
+          "seconds": 0.060193144000000004
+        },
+        "change_percent": 0.028222899345209385,
+        "wall_speed_change_percent": -1.693918829028107,
+        "zoo_scores": {
+          "eager": {
+            "label": "Crypto",
+            "score": 2136.0,
+            "stdout": "Crypto: 2136\n"
+          },
+          "2": {
+            "label": "Crypto",
+            "score": 2145.0,
+            "stdout": "Crypto: 2145\n"
+          }
+        }
+      }
+    }
+  },
+  "ordinary_perf": {
+    "recorded_utc": "2026-11-05T01:48:09.220827+00:00",
+    "ferro_sha256": "6f55aa0ac6ed1af3bf9d496ff2f7b19def3e4eecef73fc49b25240e298b9f671",
+    "repetitions": 3,
+    "instruction_repetitions": 2,
+    "cpus": "10,11",
+    "metrics": {
+      "minimal": {
+        "compile_seconds": 0.2378579999999998,
+        "compile_seconds_median": 0.24139,
+        "compile_instructions": 2258090850,
+        "wasm_bytes": 968954,
+        "wasm_sha256": "243d01060f69dd93208f3349985e651db9480a63ee8746d56b69b51d5333290e"
+      },
+      "raytrace": {
+        "compile_seconds": 0.26975599999999966,
+        "compile_seconds_median": 0.2726179999999998,
+        "compile_instructions": 2598067569,
+        "wasm_bytes": 1512550,
+        "wasm_sha256": "dd6c98f56e8f4874ffc3d623b7d043df6e36ba2eb573f1a074ece6509e902c2b",
+        "label": "RayTrace",
+        "scores": [
+          4229.0,
+          4283.0,
+          4275.0
+        ],
+        "iterations": 4,
+        "setup_instructions": 33161175,
+        "instruction_samples": [
+          1461291691,
+          1461313401
+        ],
+        "first_setup_instructions": 41750080267,
+        "score": 4283.0,
+        "score_median": 4275.0,
+        "instructions": 1428141371.0,
+        "native_compile_instructions": 41716919092
+      },
+      "richards": {
+        "compile_seconds": 0.25821600000000045,
+        "compile_seconds_median": 0.26053000000000015,
+        "compile_instructions": 2479217625,
+        "wasm_bytes": 1483937,
+        "wasm_sha256": "81eac534c24e11d1167b6aa41ce4a930fe7a160b4d1fa9d76b5014d78fb3eeeb",
+        "label": "Richards",
+        "scores": [
+          2175.0,
+          2217.0,
+          2220.0
+        ],
+        "iterations": 30,
+        "setup_instructions": 32826571,
+        "instruction_samples": [
+          1080233304,
+          1080237896
+        ],
+        "first_setup_instructions": 41045381014,
+        "score": 2220.0,
+        "score_median": 2217.0,
+        "instructions": 1047409029.0,
+        "native_compile_instructions": 41012554443
+      },
+      "navier-stokes": {
+        "compile_seconds": 0.26341700000000134,
+        "compile_seconds_median": 0.26428200000000057,
+        "compile_instructions": 2523548605,
+        "wasm_bytes": 1488750,
+        "wasm_sha256": "4ed45ec818a3bc9e59a21a643b53871d1e3bc6cebc1af086e58957e1d0f28db5",
+        "label": "NavierStokes",
+        "scores": [
+          5202.0,
+          5194.0,
+          5197.0
+        ],
+        "iterations": 3,
+        "setup_instructions": 87912083,
+        "instruction_samples": [
+          2358777842,
+          2358782128
+        ],
+        "first_setup_instructions": 41211366821,
+        "score": 5202.0,
+        "score_median": 5197.0,
+        "instructions": 2270867902.0,
+        "native_compile_instructions": 41123454738
+      },
+      "deltablue": {
+        "compile_seconds": 0.2649140000000001,
+        "compile_seconds_median": 0.2662519999999997,
+        "compile_instructions": 2550440517,
+        "wasm_bytes": 1501962,
+        "wasm_sha256": "e76060dd4c0e8dc17a4210e30271c0a59474d249639a2e4490627c5afc291ff8",
+        "label": "DeltaBlue",
+        "scores": [
+          2343.0,
+          2336.0,
+          2250.0
+        ],
+        "iterations": 20,
+        "setup_instructions": 33139311,
+        "instruction_samples": [
+          1271972530,
+          1271975313
+        ],
+        "first_setup_instructions": 41510931431,
+        "score": 2343.0,
+        "score_median": 2336.0,
+        "instructions": 1238834610.5,
+        "native_compile_instructions": 41477792120
+      },
+      "splay": {
+        "compile_seconds": 0.25003900000000057,
+        "compile_seconds_median": 0.2520349999999998,
+        "compile_instructions": 2386781142,
+        "wasm_bytes": 1008020,
+        "wasm_sha256": "2f24950e0635d0a7cfb3b263cb1934864f936c31c6bdab80e0d841e72414e41c",
+        "label": "Splay",
+        "scores": [
+          5492.0,
+          5550.0,
+          5582.0
+        ],
+        "iterations": 60,
+        "setup_instructions": 2811325820,
+        "instruction_samples": [
+          3872036453,
+          3872039287
+        ],
+        "first_setup_instructions": 43690333346,
+        "score": 5582.0,
+        "score_median": 5550.0,
+        "instructions": 1060712050.0,
+        "native_compile_instructions": 40879007526
+      },
+      "crypto": {
+        "compile_seconds": 0.2983349999999998,
+        "compile_seconds_median": 0.299253000000002,
+        "compile_instructions": 2895135883,
+        "wasm_bytes": 1596032,
+        "wasm_sha256": "7e1ac16d73c96966a957891d299e3d62abeaa31491b7b3a76661fa0077df104e",
+        "label": "Crypto",
+        "scores": [
+          2373.0,
+          2375.0,
+          2378.0
+        ],
+        "iterations": 1,
+        "setup_instructions": 35135389,
+        "instruction_samples": [
+          1345784837,
+          1345792204
+        ],
+        "first_setup_instructions": 43462255234,
+        "score": 2378.0,
+        "score_median": 2375.0,
+        "instructions": 1310653131.5,
+        "native_compile_instructions": 43427119845
+      },
+      "string-append": {
+        "append_count": 250000,
+        "instructions_n": 126900087.0,
+        "instructions_4n": 507514963.5,
+        "scaling": 3.999327151761527
+      }
+    },
+    "reference": {
+      "ferro_sha256": "60da8b198c77fb96f2a87f9d3d914aa96f6e8f952aa1d9e04466bed3e23e961f",
+      "metrics": {
+        "minimal": {
+          "compile_seconds": 0.239626,
+          "compile_seconds_median": 0.242018,
+          "compile_instructions": 2248072514,
+          "wasm_bytes": 968954,
+          "wasm_sha256": "243d01060f69dd93208f3349985e651db9480a63ee8746d56b69b51d5333290e"
+        },
+        "raytrace": {
+          "compile_seconds": 0.26977600000000024,
+          "compile_seconds_median": 0.27247399999999966,
+          "compile_instructions": 2588008187,
+          "wasm_bytes": 1512550,
+          "wasm_sha256": "dd6c98f56e8f4874ffc3d623b7d043df6e36ba2eb573f1a074ece6509e902c2b",
+          "label": "RayTrace",
+          "scores": [
+            4205.0,
+            4218.0,
+            4218.0
+          ],
+          "iterations": 4,
+          "setup_instructions": 33157132,
+          "instruction_samples": [
+            1461294925,
+            1461290981
+          ],
+          "first_setup_instructions": 41749587347,
+          "score": 4218.0,
+          "score_median": 4218.0,
+          "instructions": 1428135821.0,
+          "native_compile_instructions": 41716430215
+        },
+        "richards": {
+          "compile_seconds": 0.2560530000000001,
+          "compile_seconds_median": 0.25967899999999977,
+          "compile_instructions": 2469695678,
+          "wasm_bytes": 1483937,
+          "wasm_sha256": "81eac534c24e11d1167b6aa41ce4a930fe7a160b4d1fa9d76b5014d78fb3eeeb",
+          "label": "Richards",
+          "scores": [
+            2208.0,
+            2217.0,
+            2217.0
+          ],
+          "iterations": 30,
+          "setup_instructions": 32817609,
+          "instruction_samples": [
+            1080232378,
+            1080226278
+          ],
+          "first_setup_instructions": 41043930134,
+          "score": 2217.0,
+          "score_median": 2217.0,
+          "instructions": 1047411719.0,
+          "native_compile_instructions": 41011112525
+        },
+        "navier-stokes": {
+          "compile_seconds": 0.26196200000000003,
+          "compile_seconds_median": 0.2626700000000004,
+          "compile_instructions": 2513859911,
+          "wasm_bytes": 1488750,
+          "wasm_sha256": "4ed45ec818a3bc9e59a21a643b53871d1e3bc6cebc1af086e58957e1d0f28db5",
+          "label": "NavierStokes",
+          "scores": [
+            5173.0,
+            5173.0,
+            5184.0
+          ],
+          "iterations": 3,
+          "setup_instructions": 87911532,
+          "instruction_samples": [
+            2358778988,
+            2358779965
+          ],
+          "first_setup_instructions": 41213885915,
+          "score": 5184.0,
+          "score_median": 5173.0,
+          "instructions": 2270867944.5,
+          "native_compile_instructions": 41125974383
+        },
+        "deltablue": {
+          "compile_seconds": 0.26462499999999833,
+          "compile_seconds_median": 0.2667320000000011,
+          "compile_instructions": 2540656839,
+          "wasm_bytes": 1501962,
+          "wasm_sha256": "e76060dd4c0e8dc17a4210e30271c0a59474d249639a2e4490627c5afc291ff8",
+          "label": "DeltaBlue",
+          "scores": [
+            2358.0,
+            2362.0,
+            2351.0
+          ],
+          "iterations": 20,
+          "setup_instructions": 33142588,
+          "instruction_samples": [
+            1271969919,
+            1271987991
+          ],
+          "first_setup_instructions": 41511299053,
+          "score": 2362.0,
+          "score_median": 2358.0,
+          "instructions": 1238836367.0,
+          "native_compile_instructions": 41478156465
+        },
+        "splay": {
+          "compile_seconds": 0.2502590000000007,
+          "compile_seconds_median": 0.2525120000000012,
+          "compile_instructions": 2376123185,
+          "wasm_bytes": 1008020,
+          "wasm_sha256": "2f24950e0635d0a7cfb3b263cb1934864f936c31c6bdab80e0d841e72414e41c",
+          "label": "Splay",
+          "scores": [
+            5501.0,
+            5550.0,
+            5541.0
+          ],
+          "iterations": 60,
+          "setup_instructions": 2811332430,
+          "instruction_samples": [
+            3872044936,
+            3872031424
+          ],
+          "first_setup_instructions": 43691384981,
+          "score": 5550.0,
+          "score_median": 5541.0,
+          "instructions": 1060705750.0,
+          "native_compile_instructions": 40880052551
+        },
+        "crypto": {
+          "compile_seconds": 0.30036999999999825,
+          "compile_seconds_median": 0.3012469999999974,
+          "compile_instructions": 2884279891,
+          "wasm_bytes": 1596032,
+          "wasm_sha256": "7e1ac16d73c96966a957891d299e3d62abeaa31491b7b3a76661fa0077df104e",
+          "label": "Crypto",
+          "scores": [
+            2365.0,
+            2380.0,
+            2374.0
+          ],
+          "iterations": 1,
+          "setup_instructions": 35139464,
+          "instruction_samples": [
+            1345755749,
+            1345981894
+          ],
+          "first_setup_instructions": 43463156591,
+          "score": 2380.0,
+          "score_median": 2374.0,
+          "instructions": 1310729357.5,
+          "native_compile_instructions": 43428017127
+        }
+      }
+    },
+    "comparison": [
+      {
+        "metric": "string-append.scaling",
+        "baseline": 4.0,
+        "candidate": 3.999327151761527,
+        "change": -0.0001682120596182557,
+        "failed": false
+      },
+      {
+        "metric": "minimal.compile_seconds",
+        "baseline": 0.239626,
+        "candidate": 0.2378579999999998,
+        "change": -0.007378164306044432,
+        "failed": false
+      },
+      {
+        "metric": "minimal.compile_instructions",
+        "baseline": 2248072514,
+        "candidate": 2258090850,
+        "change": 0.004456411409156091,
+        "failed": false
+      },
+      {
+        "metric": "minimal.wasm_bytes",
+        "baseline": 968954,
+        "candidate": 968954,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.instructions",
+        "baseline": 1428135821.0,
+        "candidate": 1428141371.0,
+        "change": 3.886184996026998e-06,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.score",
+        "baseline": 4218.0,
+        "candidate": 4283.0,
+        "change": 0.015410146989094375,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.compile_seconds",
+        "baseline": 0.26977600000000024,
+        "candidate": 0.26975599999999966,
+        "change": -7.413557914925928e-05,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.compile_instructions",
+        "baseline": 2588008187,
+        "candidate": 2598067569,
+        "change": 0.003886920470549393,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.wasm_bytes",
+        "baseline": 1512550,
+        "candidate": 1512550,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "richards.instructions",
+        "baseline": 1047411719.0,
+        "candidate": 1047409029.0,
+        "change": -2.5682355383471744e-06,
+        "failed": false
+      },
+      {
+        "metric": "richards.score",
+        "baseline": 2217.0,
+        "candidate": 2220.0,
+        "change": 0.0013531799729364913,
+        "failed": false
+      },
+      {
+        "metric": "richards.compile_seconds",
+        "baseline": 0.2560530000000001,
+        "candidate": 0.25821600000000045,
+        "change": 0.008447469859756973,
+        "failed": false
+      },
+      {
+        "metric": "richards.compile_instructions",
+        "baseline": 2469695678,
+        "candidate": 2479217625,
+        "change": 0.0038555142987135582,
+        "failed": false
+      },
+      {
+        "metric": "richards.wasm_bytes",
+        "baseline": 1483937,
+        "candidate": 1483937,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.instructions",
+        "baseline": 2270867944.5,
+        "candidate": 2270867902.0,
+        "change": -1.871531107866531e-08,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.score",
+        "baseline": 5184.0,
+        "candidate": 5202.0,
+        "change": 0.003472222222222321,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.compile_seconds",
+        "baseline": 0.26196200000000003,
+        "candidate": 0.26341700000000134,
+        "change": 0.0055542406914030895,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.compile_instructions",
+        "baseline": 2513859911,
+        "candidate": 2523548605,
+        "change": 0.003854110548326517,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.wasm_bytes",
+        "baseline": 1488750,
+        "candidate": 1488750,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.instructions",
+        "baseline": 1238836367.0,
+        "candidate": 1238834610.5,
+        "change": -1.4178627999461568e-06,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.score",
+        "baseline": 2362.0,
+        "candidate": 2343.0,
+        "change": -0.008044030482641795,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.compile_seconds",
+        "baseline": 0.26462499999999833,
+        "candidate": 0.2649140000000001,
+        "change": 0.0010921114785140684,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.compile_instructions",
+        "baseline": 2540656839,
+        "candidate": 2550440517,
+        "change": 0.003850845911111289,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.wasm_bytes",
+        "baseline": 1501962,
+        "candidate": 1501962,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "splay.instructions",
+        "baseline": 1060705750.0,
+        "candidate": 1060712050.0,
+        "change": 5.939441734881257e-06,
+        "failed": false
+      },
+      {
+        "metric": "splay.score",
+        "baseline": 5550.0,
+        "candidate": 5582.0,
+        "change": 0.005765765765765707,
+        "failed": false
+      },
+      {
+        "metric": "splay.compile_seconds",
+        "baseline": 0.2502590000000007,
+        "candidate": 0.25003900000000057,
+        "change": -0.0008790892635234249,
+        "failed": false
+      },
+      {
+        "metric": "splay.compile_instructions",
+        "baseline": 2376123185,
+        "candidate": 2386781142,
+        "change": 0.004485439588015394,
+        "failed": false
+      },
+      {
+        "metric": "splay.wasm_bytes",
+        "baseline": 1008020,
+        "candidate": 1008020,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "crypto.instructions",
+        "baseline": 1310729357.5,
+        "candidate": 1310653131.5,
+        "change": -5.815540757048154e-05,
+        "failed": false
+      },
+      {
+        "metric": "crypto.score",
+        "baseline": 2380.0,
+        "candidate": 2378.0,
+        "change": -0.0008403361344537785,
+        "failed": false
+      },
+      {
+        "metric": "crypto.compile_seconds",
+        "baseline": 0.30036999999999825,
+        "candidate": 0.2983349999999998,
+        "change": -0.006774977527710724,
+        "failed": false
+      },
+      {
+        "metric": "crypto.compile_instructions",
+        "baseline": 2884279891,
+        "candidate": 2895135883,
+        "change": 0.0037638483123203503,
+        "failed": false
+      },
+      {
+        "metric": "crypto.wasm_bytes",
+        "baseline": 1596032,
+        "candidate": 1596032,
+        "change": 0.0,
+        "failed": false
+      }
+    ]
+  },
+  "perf_summary": {
+    "score": {
+      "min_change_percent": -0.8044030482641795,
+      "max_change_percent": 1.5410146989094375,
+      "failures": 0
+    },
+    "compile_seconds": {
+      "min_change_percent": -0.7378164306044432,
+      "max_change_percent": 0.8447469859756973,
+      "failures": 0
+    },
+    "compile_instructions": {
+      "min_change_percent": 0.37638483123203503,
+      "max_change_percent": 0.4485439588015394,
+      "failures": 0
+    },
+    "instructions": {
+      "min_change_percent": -0.005815540757048154,
+      "max_change_percent": 0.0005939441734881257,
+      "failures": 0
+    },
+    "wasm_bytes": {
+      "min_change_percent": 0.0,
+      "max_change_percent": 0.0,
+      "failures": 0
+    }
+  },
+  "test262": {
+    "off": {
+      "variants": 41989,
+      "statuses": {
+        "pass": 41932,
+        "runtime-failure": 45,
+        "unsupported-compiler": 8,
+        "timeout": 4
+      },
+      "passing_set_identical_to_off": true,
+      "report": "target/phase2-lexical/final-off/report.json",
+      "jobs": 4
+    },
+    "0": {
+      "variants": 41989,
+      "statuses": {
+        "pass": 41932,
+        "runtime-failure": 45,
+        "unsupported-compiler": 8,
+        "timeout": 4
+      },
+      "passing_set_identical_to_off": true,
+      "report": "target/phase2-lexical/final-0/report.json",
+      "jobs": 4
+    },
+    "inf": {
+      "variants": 41989,
+      "statuses": {
+        "pass": 41932,
+        "runtime-failure": 45,
+        "unsupported-compiler": 8,
+        "timeout": 4
+      },
+      "passing_set_identical_to_off": true,
+      "report": "target/phase2-lexical/final-inf/report.json",
+      "jobs": 4
+    },
+    "2": {
+      "variants": 41989,
+      "statuses": {
+        "pass": 41932,
+        "runtime-failure": 45,
+        "unsupported-compiler": 8,
+        "timeout": 4
+      },
+      "passing_set_identical_to_off": true,
+      "report": "target/phase2-lexical/final-2/report.json",
+      "jobs": 8
+    }
+  },
+  "previous_default_passing_set_identical_on_41963_shared_variants": true,
+  "samples": {
+    "shipping": {
+      "variants": 3962,
+      "statuses": {
+        "pass": 3955,
+        "runtime-failure": 3,
+        "timeout": 4
+      },
+      "report": "target/phase2-lexical/final-sample-shipping/report.json",
+      "batch_size": 1,
+      "jobs": 8,
+      "timeout_seconds": 90
+    },
+    "unoptimized": {
+      "variants": 3962,
+      "statuses": {
+        "pass": 3955,
+        "runtime-failure": 3,
+        "runtime-crash": 4
+      },
+      "report": "target/phase2-lexical/final-sample-unoptimized/report.json",
+      "batch_size": 1,
+      "jobs": 8,
+      "timeout_seconds": 90
+    }
+  },
+  "corpus": {
+    "inf": {
+      "threshold": 4294967295,
+      "cases": 632,
+      "interpreter_entries": 4673202,
+      "compilations": 0,
+      "failures": 0
+    },
+    "2": {
+      "threshold": 2,
+      "cases": 632,
+      "interpreter_entries": 4822,
+      "compilations": 2768,
+      "failures": 0
+    }
+  },
+  "merge_gate": {
+    "lib_pass": 303,
+    "lib_ignored": 16,
+    "js_cases_pass": 632,
+    "js_scripts": 316,
+    "integration_pass": 56,
+    "failures": 0
+  },
+  "checks": {
+    "agents_check": true,
+    "diff_check": true,
+    "shipping_binary_frozen": true
+  },
+  "gate_summary": {
+    "correctness": true,
+    "cold_load_2_seconds": false,
+    "zoo_instructions_5_percent": true,
+    "default_off_merge_gate": true,
+    "default_off_perf_gate": true
+  },
+  "intermediate_measurements": {
+    "before_native_fixes": {
+      "revision": "a5299523",
+      "cold_load": {
+        "cpu": "10",
+        "sources": {
+          "/data/ferro-agents/bench/youtube/dom-shim.js": "8edb868578e4e5ffa2f072cde87e4dde750005c576e42fe507313e4a7ca6ad89",
+          "/data/ferro-agents/bench/youtube/base.js": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3",
+          "/data/ferro-agents/agents/tier0-phase1/bench/workloads/page-youtube-base/bench.js": "3aaadcb78da69b7a21ffe6e6b317a5fb10975782602a859dbb0496251838adb3"
+        },
+        "rows": {
+          "eager": [
+            {
+              "seconds": 18.955420318059623,
+              "instructions": 156658859725,
+              "peak_rss_kib": 764996,
+              "exit": 0,
+              "stdout": "object,object,object,undefined\n",
+              "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+            },
+            {
+              "seconds": 18.855395620921627,
+              "instructions": 156672623923,
+              "peak_rss_kib": 754984,
+              "exit": 0,
+              "stdout": "object,object,object,undefined\n",
+              "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+            },
+            {
+              "seconds": 19.022948344936594,
+              "instructions": 156660855510,
+              "peak_rss_kib": 766488,
+              "exit": 0,
+              "stdout": "object,object,object,undefined\n",
+              "stderr": "ferroscript-tier0-coverage: {\"code_bytes\":8804173,\"code_functions\":22500,\"data_bytes\":1684980,\"scripts\":[],\"wasm_bytes\":11852065}\n"
+            }
+          ],
+          "tiered": [
+            {
+              "seconds": 18.89662901009433,
+              "instructions": 147382729810,
+              "peak_rss_kib": 603224,
+              "exit": 0,
+              "stdout": "object,object,object,undefined\n",
+              "stderr": "ferroscript-lazy: predeclared 7332 static names (88254 UTF-16 bytes)\nferroscript-tier0: 10251 interpreted bodies, 2929745 header/bytecode bytes, 41004 directory bytes\nferroscript-tier0-creators: 1184 native creation helpers\nferroscript-tier0-patterns: 26 native declaration helpers\nferroscript-lazy: 15178 functions considered; deferred 10251 (993894 of 2668385 bytes) in 10251 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {\"derived arrow context\": 474}\nferroscript-lazy: 12940 free names (12940 placed by the binding optimizer); descriptors 852348 bytes\nferroscript-tier0-coverage: {\"code_bytes\":6271890,\"code_functions\":13305,\"data_bytes\":4777652,\"scripts\":[{\"diagnostics\":0,\"eager\":5351,\"functions\":15451,\"interpreted\":10100,\"reasons\":{\"abrupt branch\":67,\"array spread\":41,\"binary operator\":6,\"class\":1,\"closure creation\":40,\"destructured parameter\":22,\"expression control flow\":131,\"iteration\":510,\"object method/accessor\":9,\"object spread\":60,\"optional chain\":822,\"parameter initializer\":606,\"parameters/binding\":47,\"pattern context\":2,\"regexp\":83,\"rest parameter\":64,\"selection context\":1060,\"super\":997,\"suspension\":185,\"template\":326,\"try/catch/finally\":230,\"unary operator\":42},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11895555}\nferroscript-lazy-state: store 0 program 26292fefed1f08df batch 1191 data 8060928 table 8527 native Bd75d61e6b5998c3f44f1c9e4a35b7a4d73371c1336c4d94ea10c8fd0ef49f2b3\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1191 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1191 (1 functions, 46 bytes) for function 1191: compile 5.6 ms, Wasmtime and link 4.0 ms, total 9.8 ms; unit 3144 bytes; native cache miss, lookup 0.087 ms, native 3.853 ms, link 0.152 ms, persist 0.222 ms, data 64 bytes, names 1, compiler attempts 1\n"
+            },
+            {
+              "seconds": 18.245285308919847,
+              "instructions": 147680446268,
+              "peak_rss_kib": 603732,
+              "exit": 0,
+              "stdout": "object,object,object,undefined\n",
+              "stderr": "ferroscript-lazy: predeclared 7332 static names (88254 UTF-16 bytes)\nferroscript-tier0: 10251 interpreted bodies, 2929745 header/bytecode bytes, 41004 directory bytes\nferroscript-tier0-creators: 1184 native creation helpers\nferroscript-tier0-patterns: 26 native declaration helpers\nferroscript-lazy: 15178 functions considered; deferred 10251 (993894 of 2668385 bytes) in 10251 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {\"derived arrow context\": 474}\nferroscript-lazy: 12940 free names (12940 placed by the binding optimizer); descriptors 852348 bytes\nferroscript-tier0-coverage: {\"code_bytes\":6271890,\"code_functions\":13305,\"data_bytes\":4777652,\"scripts\":[{\"diagnostics\":0,\"eager\":5351,\"functions\":15451,\"interpreted\":10100,\"reasons\":{\"abrupt branch\":67,\"array spread\":41,\"binary operator\":6,\"class\":1,\"closure creation\":40,\"destructured parameter\":22,\"expression control flow\":131,\"iteration\":510,\"object method/accessor\":9,\"object spread\":60,\"optional chain\":822,\"parameter initializer\":606,\"parameters/binding\":47,\"pattern context\":2,\"regexp\":83,\"rest parameter\":64,\"selection context\":1060,\"super\":997,\"suspension\":185,\"template\":326,\"try/catch/finally\":230,\"unary operator\":42},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11895555}\nferroscript-lazy-state: store 0 program 26292fefed1f08df batch 1191 data 8060928 table 8527 native Bd75d61e6b5998c3f44f1c9e4a35b7a4d73371c1336c4d94ea10c8fd0ef49f2b3\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1191 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1191 (1 functions, 46 bytes) for function 1191: compile 11.3 ms, Wasmtime and link 9.8 ms, total 21.3 ms; unit 3144 bytes; native cache miss, lookup 0.092 ms, native 9.646 ms, link 0.164 ms, persist 0.239 ms, data 64 bytes, names 1, compiler attempts 1\n"
+            },
+            {
+              "seconds": 18.20713901007548,
+              "instructions": 147393698989,
+              "peak_rss_kib": 608220,
+              "exit": 0,
+              "stdout": "object,object,object,undefined\n",
+              "stderr": "ferroscript-lazy: predeclared 7332 static names (88254 UTF-16 bytes)\nferroscript-tier0: 10251 interpreted bodies, 2929745 header/bytecode bytes, 41004 directory bytes\nferroscript-tier0-creators: 1184 native creation helpers\nferroscript-tier0-patterns: 26 native declaration helpers\nferroscript-lazy: 15178 functions considered; deferred 10251 (993894 of 2668385 bytes) in 10251 batches; eager: 0 invoked where created, 0 from the profile, 0 small, 480 unsupported, kept by the translator {\"derived arrow context\": 474}\nferroscript-lazy: 12940 free names (12940 placed by the binding optimizer); descriptors 852348 bytes\nferroscript-tier0-coverage: {\"code_bytes\":6271890,\"code_functions\":13305,\"data_bytes\":4777652,\"scripts\":[{\"diagnostics\":0,\"eager\":5351,\"functions\":15451,\"interpreted\":10100,\"reasons\":{\"abrupt branch\":67,\"array spread\":41,\"binary operator\":6,\"class\":1,\"closure creation\":40,\"destructured parameter\":22,\"expression control flow\":131,\"iteration\":510,\"object method/accessor\":9,\"object spread\":60,\"optional chain\":822,\"parameter initializer\":606,\"parameters/binding\":47,\"pattern context\":2,\"regexp\":83,\"rest parameter\":64,\"selection context\":1060,\"super\":997,\"suspension\":185,\"template\":326,\"try/catch/finally\":230,\"unary operator\":42},\"references\":152956,\"scopes\":23387,\"symbols\":35937},{\"diagnostics\":0,\"eager\":0,\"functions\":0,\"interpreted\":0,\"reasons\":{},\"references\":1,\"scopes\":1,\"symbols\":0}],\"wasm_bytes\":11895555}\nferroscript-lazy-state: store 0 program 26292fefed1f08df batch 1191 data 8060928 table 8527 native Bd75d61e6b5998c3f44f1c9e4a35b7a4d73371c1336c4d94ea10c8fd0ef49f2b3\nferroscript-tier0-tierup: {\"code_bytes\":615,\"code_functions\":8,\"data_bytes\":0,\"sources\":[[0,176937,176983]],\"wasm_bytes\":3144}\nferroscript-lazy-records: batch 1191 read_names 0 read_sites 0 hot_names 0 optimized_sites 0 reader_helpers 0 record_globals 0 reader_wasm_body_bytes 0\nferroscript-lazy: batch 1191 (1 functions, 46 bytes) for function 1191: compile 7.0 ms, Wasmtime and link 4.7 ms, total 12.0 ms; unit 3144 bytes; native cache miss, lookup 0.098 ms, native 4.540 ms, link 0.200 ms, persist 0.265 ms, data 64 bytes, names 1, compiler attempts 1\n"
+            }
+          ]
+        }
+      },
+      "compiled_base_functions": 5352,
+      "initial_wasm_code_bytes": 6271890,
+      "source_base_wasm_through_load": 6231799,
+      "source_base_machine_through_load": 25289411,
+      "tierups": 1,
+      "correctness_gate_passed": false,
+      "failure": "The new regression exposes native unoptimized var-default hoisting and native optimized var/parameter mapped-cell localization bugs."
+    }
+  },
+  "fixed_regressions": [
+    {
+      "source": "tests/js/tier0-pattern-bindings.js",
+      "cause": "Conditional object-pattern var values hid declarations from hoisting in unoptimized lexical blocks."
+    },
+    {
+      "source": "tests/js/tier0-pattern-bindings.js",
+      "cause": "A hoisted var first declaration caused a mapped parameter cell to be localized in native code."
+    }
+  ],
+  "next_checkpoint": "Outer IIFE Scope storage and safe finer fallback for its joint blockers; then optional chains/nullish coalescing, for-of/iterators and templates, followed by class/constructor context.",
+  "remaining_gaps": [
+    "The 6547-binding/6203-captured outer IIFE still needs joint syntax coverage or sound native islands.",
+    "Destructured assignments and parameters, rest/default parameters, and declaration islands containing nested creation/context metadata remain native.",
+    "Block function declarations and special lexical arguments/eval names remain native.",
+    "Tagged-template factories retain a source-site identity fallback.",
+    "Creation of async/generator children and suspension remain native.",
+    "Random-call tiering differential mode is absent."
+  ],
+  "busy_default_off_perf_attempt": {
+    "recorded_utc": "2026-11-05T01:30:45.755327+00:00",
+    "ferro_sha256": "6f55aa0ac6ed1af3bf9d496ff2f7b19def3e4eecef73fc49b25240e298b9f671",
+    "repetitions": 1,
+    "instruction_repetitions": 2,
+    "cpus": "10,11",
+    "metrics": {
+      "minimal": {
+        "compile_seconds": 0.33338999999999963,
+        "compile_seconds_median": 0.33555300000000027,
+        "compile_instructions": 2258521526,
+        "wasm_bytes": 968954,
+        "wasm_sha256": "243d01060f69dd93208f3349985e651db9480a63ee8746d56b69b51d5333290e"
+      },
+      "raytrace": {
+        "compile_seconds": 0.374792,
+        "compile_seconds_median": 0.3821069999999993,
+        "compile_instructions": 2598350711,
+        "wasm_bytes": 1512550,
+        "wasm_sha256": "dd6c98f56e8f4874ffc3d623b7d043df6e36ba2eb573f1a074ece6509e902c2b",
+        "label": "RayTrace",
+        "scores": [
+          3380.0
+        ],
+        "iterations": 4,
+        "setup_instructions": 33169453,
+        "instruction_samples": [
+          1461289561,
+          1461296644
+        ],
+        "first_setup_instructions": 41754186819,
+        "score": 3380.0,
+        "score_median": 3380.0,
+        "instructions": 1428123649.5,
+        "native_compile_instructions": 41721017366
+      },
+      "richards": {
+        "compile_seconds": 0.3623790000000011,
+        "compile_seconds_median": 0.36829400000000145,
+        "compile_instructions": 2479416866,
+        "wasm_bytes": 1483937,
+        "wasm_sha256": "81eac534c24e11d1167b6aa41ce4a930fe7a160b4d1fa9d76b5014d78fb3eeeb",
+        "label": "Richards",
+        "scores": [
+          1993.0
+        ],
+        "iterations": 30,
+        "setup_instructions": 32843899,
+        "instruction_samples": [
+          1080235298,
+          1080230315
+        ],
+        "first_setup_instructions": 41047976897,
+        "score": 1993.0,
+        "score_median": 1993.0,
+        "instructions": 1047388907.5,
+        "native_compile_instructions": 41015132998
+      },
+      "navier-stokes": {
+        "compile_seconds": 0.3679219999999992,
+        "compile_seconds_median": 0.38156800000000146,
+        "compile_instructions": 2523818502,
+        "wasm_bytes": 1488750,
+        "wasm_sha256": "4ed45ec818a3bc9e59a21a643b53871d1e3bc6cebc1af086e58957e1d0f28db5",
+        "label": "NavierStokes",
+        "scores": [
+          4282.0
+        ],
+        "iterations": 3,
+        "setup_instructions": 87953698,
+        "instruction_samples": [
+          2358783425,
+          2358783804
+        ],
+        "first_setup_instructions": 41214190728,
+        "score": 4282.0,
+        "score_median": 4282.0,
+        "instructions": 2270829916.5,
+        "native_compile_instructions": 41126237030
+      },
+      "deltablue": {
+        "compile_seconds": 0.360656999999998,
+        "compile_seconds_median": 0.3866610000000019,
+        "compile_instructions": 2550631553,
+        "wasm_bytes": 1501962,
+        "wasm_sha256": "e76060dd4c0e8dc17a4210e30271c0a59474d249639a2e4490627c5afc291ff8",
+        "label": "DeltaBlue",
+        "scores": [
+          1900.0
+        ],
+        "iterations": 20,
+        "setup_instructions": 33140366,
+        "instruction_samples": [
+          1271968476,
+          1271975301
+        ],
+        "first_setup_instructions": 41514837691,
+        "score": 1900.0,
+        "score_median": 1900.0,
+        "instructions": 1238831522.5,
+        "native_compile_instructions": 41481697325
+      },
+      "splay": {
+        "compile_seconds": 0.3524579999999995,
+        "compile_seconds_median": 0.36830300000000094,
+        "compile_instructions": 2387143224,
+        "wasm_bytes": 1008020,
+        "wasm_sha256": "2f24950e0635d0a7cfb3b263cb1934864f936c31c6bdab80e0d841e72414e41c",
+        "label": "Splay",
+        "scores": [
+          4075.0
+        ],
+        "iterations": 60,
+        "setup_instructions": 2811337946,
+        "instruction_samples": [
+          3872008730,
+          3872038791
+        ],
+        "first_setup_instructions": 43700835603,
+        "score": 4075.0,
+        "score_median": 4075.0,
+        "instructions": 1060685814.5,
+        "native_compile_instructions": 40889497657
+      },
+      "crypto": {
+        "compile_seconds": 0.4180330000000003,
+        "compile_seconds_median": 0.4334850000000001,
+        "compile_instructions": 2895173445,
+        "wasm_bytes": 1596032,
+        "wasm_sha256": "7e1ac16d73c96966a957891d299e3d62abeaa31491b7b3a76661fa0077df104e",
+        "label": "Crypto",
+        "scores": [
+          2022.0
+        ],
+        "iterations": 1,
+        "setup_instructions": 35134799,
+        "instruction_samples": [
+          1345921982,
+          1345835957
+        ],
+        "first_setup_instructions": 43464585156,
+        "score": 2022.0,
+        "score_median": 2022.0,
+        "instructions": 1310744170.5,
+        "native_compile_instructions": 43429450357
+      },
+      "string-append": {
+        "append_count": 250000,
+        "instructions_n": 126931940.0,
+        "instructions_4n": 507522681.0,
+        "scaling": 3.9983843388827114
+      }
+    },
+    "reference": {
+      "ferro_sha256": "60da8b198c77fb96f2a87f9d3d914aa96f6e8f952aa1d9e04466bed3e23e961f",
+      "metrics": {
+        "minimal": {
+          "compile_seconds": 0.32641999999999993,
+          "compile_seconds_median": 0.33568699999999985,
+          "compile_instructions": 2248260728,
+          "wasm_bytes": 968954,
+          "wasm_sha256": "243d01060f69dd93208f3349985e651db9480a63ee8746d56b69b51d5333290e"
+        },
+        "raytrace": {
+          "compile_seconds": 0.37642399999999954,
+          "compile_seconds_median": 0.38506500000000043,
+          "compile_instructions": 2588321965,
+          "wasm_bytes": 1512550,
+          "wasm_sha256": "dd6c98f56e8f4874ffc3d623b7d043df6e36ba2eb573f1a074ece6509e902c2b",
+          "label": "RayTrace",
+          "scores": [
+            3791.0
+          ],
+          "iterations": 4,
+          "setup_instructions": 33155090,
+          "instruction_samples": [
+            1461289411,
+            1461292417
+          ],
+          "first_setup_instructions": 41752505324,
+          "score": 3791.0,
+          "score_median": 3791.0,
+          "instructions": 1428135824.0,
+          "native_compile_instructions": 41719350234
+        },
+        "richards": {
+          "compile_seconds": 0.35437399999999863,
+          "compile_seconds_median": 0.3592099999999987,
+          "compile_instructions": 2469931204,
+          "wasm_bytes": 1483937,
+          "wasm_sha256": "81eac534c24e11d1167b6aa41ce4a930fe7a160b4d1fa9d76b5014d78fb3eeeb",
+          "label": "Richards",
+          "scores": [
+            1959.0
+          ],
+          "iterations": 30,
+          "setup_instructions": 32825301,
+          "instruction_samples": [
+            1080237189,
+            1080229623
+          ],
+          "first_setup_instructions": 41046661246,
+          "score": 1959.0,
+          "score_median": 1959.0,
+          "instructions": 1047408105.0,
+          "native_compile_instructions": 41013835945
+        },
+        "navier-stokes": {
+          "compile_seconds": 0.3724919999999994,
+          "compile_seconds_median": 0.37696500000000066,
+          "compile_instructions": 2514169859,
+          "wasm_bytes": 1488750,
+          "wasm_sha256": "4ed45ec818a3bc9e59a21a643b53871d1e3bc6cebc1af086e58957e1d0f28db5",
+          "label": "NavierStokes",
+          "scores": [
+            4515.0
+          ],
+          "iterations": 3,
+          "setup_instructions": 87944932,
+          "instruction_samples": [
+            2358776294,
+            2358786279
+          ],
+          "first_setup_instructions": 41214267795,
+          "score": 4515.0,
+          "score_median": 4515.0,
+          "instructions": 2270836354.5,
+          "native_compile_instructions": 41126322863
+        },
+        "deltablue": {
+          "compile_seconds": 0.3748209999999994,
+          "compile_seconds_median": 0.37990099999999716,
+          "compile_instructions": 2541094730,
+          "wasm_bytes": 1501962,
+          "wasm_sha256": "e76060dd4c0e8dc17a4210e30271c0a59474d249639a2e4490627c5afc291ff8",
+          "label": "DeltaBlue",
+          "scores": [
+            2056.0
+          ],
+          "iterations": 20,
+          "setup_instructions": 33141898,
+          "instruction_samples": [
+            1271975393,
+            1271970246
+          ],
+          "first_setup_instructions": 41516702553,
+          "score": 2056.0,
+          "score_median": 2056.0,
+          "instructions": 1238830921.5,
+          "native_compile_instructions": 41483560655
+        },
+        "splay": {
+          "compile_seconds": 0.3584929999999993,
+          "compile_seconds_median": 0.36796900000000043,
+          "compile_instructions": 2376552402,
+          "wasm_bytes": 1008020,
+          "wasm_sha256": "2f24950e0635d0a7cfb3b263cb1934864f936c31c6bdab80e0d841e72414e41c",
+          "label": "Splay",
+          "scores": [
+            4172.0
+          ],
+          "iterations": 60,
+          "setup_instructions": 2811302106,
+          "instruction_samples": [
+            3872010052,
+            3872036645
+          ],
+          "first_setup_instructions": 43697894712,
+          "score": 4172.0,
+          "score_median": 4172.0,
+          "instructions": 1060721242.5,
+          "native_compile_instructions": 40886592606
+        },
+        "crypto": {
+          "compile_seconds": 0.4290339999999979,
+          "compile_seconds_median": 0.43155199999999816,
+          "compile_instructions": 2884514599,
+          "wasm_bytes": 1596032,
+          "wasm_sha256": "7e1ac16d73c96966a957891d299e3d62abeaa31491b7b3a76661fa0077df104e",
+          "label": "Crypto",
+          "scores": [
+            2003.0
+          ],
+          "iterations": 1,
+          "setup_instructions": 35136838,
+          "instruction_samples": [
+            1345944419,
+            1345943204
+          ],
+          "first_setup_instructions": 43463759777,
+          "score": 2003.0,
+          "score_median": 2003.0,
+          "instructions": 1310806973.5,
+          "native_compile_instructions": 43428622939
+        }
+      }
+    },
+    "comparison": [
+      {
+        "metric": "string-append.scaling",
+        "baseline": 4.0,
+        "candidate": 3.9983843388827114,
+        "change": -0.00040391527932215343,
+        "failed": false
+      },
+      {
+        "metric": "minimal.compile_seconds",
+        "baseline": 0.32641999999999993,
+        "candidate": 0.33338999999999963,
+        "change": 0.021352858280741627,
+        "failed": false
+      },
+      {
+        "metric": "minimal.compile_instructions",
+        "baseline": 2248260728,
+        "candidate": 2258521526,
+        "change": 0.004563882592535373,
+        "failed": false
+      },
+      {
+        "metric": "minimal.wasm_bytes",
+        "baseline": 968954,
+        "candidate": 968954,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.instructions",
+        "baseline": 1428135824.0,
+        "candidate": 1428123649.5,
+        "change": -8.524749393834519e-06,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.score",
+        "baseline": 3791.0,
+        "candidate": 3380.0,
+        "change": -0.10841466631495644,
+        "failed": true
+      },
+      {
+        "metric": "raytrace.compile_seconds",
+        "baseline": 0.37642399999999954,
+        "candidate": 0.374792,
+        "change": -0.004335536522643402,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.compile_instructions",
+        "baseline": 2588321965,
+        "candidate": 2598350711,
+        "change": 0.0038746130255862266,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.wasm_bytes",
+        "baseline": 1512550,
+        "candidate": 1512550,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "richards.instructions",
+        "baseline": 1047408105.0,
+        "candidate": 1047388907.5,
+        "change": -1.8328576901760485e-05,
+        "failed": false
+      },
+      {
+        "metric": "richards.score",
+        "baseline": 1959.0,
+        "candidate": 1993.0,
+        "change": 0.01735579377233276,
+        "failed": false
+      },
+      {
+        "metric": "richards.compile_seconds",
+        "baseline": 0.35437399999999863,
+        "candidate": 0.3623790000000011,
+        "change": 0.02258912899931298,
+        "failed": false
+      },
+      {
+        "metric": "richards.compile_instructions",
+        "baseline": 2469931204,
+        "candidate": 2479416866,
+        "change": 0.0038404559546589834,
+        "failed": false
+      },
+      {
+        "metric": "richards.wasm_bytes",
+        "baseline": 1483937,
+        "candidate": 1483937,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.instructions",
+        "baseline": 2270836354.5,
+        "candidate": 2270829916.5,
+        "change": -2.8350787969477764e-06,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.score",
+        "baseline": 4515.0,
+        "candidate": 4282.0,
+        "change": -0.051605758582502714,
+        "failed": true
+      },
+      {
+        "metric": "navier-stokes.compile_seconds",
+        "baseline": 0.3724919999999994,
+        "candidate": 0.3679219999999992,
+        "change": -0.012268719865125122,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.compile_instructions",
+        "baseline": 2514169859,
+        "candidate": 2523818502,
+        "change": 0.003837705302790262,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.wasm_bytes",
+        "baseline": 1488750,
+        "candidate": 1488750,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.instructions",
+        "baseline": 1238830921.5,
+        "candidate": 1238831522.5,
+        "change": 4.851348069934147e-07,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.score",
+        "baseline": 2056.0,
+        "candidate": 1900.0,
+        "change": -0.07587548638132291,
+        "failed": true
+      },
+      {
+        "metric": "deltablue.compile_seconds",
+        "baseline": 0.3748209999999994,
+        "candidate": 0.360656999999998,
+        "change": -0.03778870447493987,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.compile_instructions",
+        "baseline": 2541094730,
+        "candidate": 2550631553,
+        "change": 0.0037530371801606233,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.wasm_bytes",
+        "baseline": 1501962,
+        "candidate": 1501962,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "splay.instructions",
+        "baseline": 1060721242.5,
+        "candidate": 1060685814.5,
+        "change": -3.3399915623899545e-05,
+        "failed": false
+      },
+      {
+        "metric": "splay.score",
+        "baseline": 4172.0,
+        "candidate": 4075.0,
+        "change": -0.02325023969319273,
+        "failed": false
+      },
+      {
+        "metric": "splay.compile_seconds",
+        "baseline": 0.3584929999999993,
+        "candidate": 0.3524579999999995,
+        "change": -0.016834359387769893,
+        "failed": false
+      },
+      {
+        "metric": "splay.compile_instructions",
+        "baseline": 2376552402,
+        "candidate": 2387143224,
+        "change": 0.004456380591939535,
+        "failed": false
+      },
+      {
+        "metric": "splay.wasm_bytes",
+        "baseline": 1008020,
+        "candidate": 1008020,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "crypto.instructions",
+        "baseline": 1310806973.5,
+        "candidate": 1310744170.5,
+        "change": -4.791170726858862e-05,
+        "failed": false
+      },
+      {
+        "metric": "crypto.score",
+        "baseline": 2003.0,
+        "candidate": 2022.0,
+        "change": 0.00948577134298545,
+        "failed": false
+      },
+      {
+        "metric": "crypto.compile_seconds",
+        "baseline": 0.4290339999999979,
+        "candidate": 0.4180330000000003,
+        "change": -0.025641324463789972,
+        "failed": false
+      },
+      {
+        "metric": "crypto.compile_instructions",
+        "baseline": 2884514599,
+        "candidate": 2895173445,
+        "change": 0.0036951957198259056,
+        "failed": false
+      },
+      {
+        "metric": "crypto.wasm_bytes",
+        "baseline": 1596032,
+        "candidate": 1596032,
+        "change": 0.0,
+        "failed": false
+      }
+    ]
+  },
+  "quiet_single_default_off_perf_attempt": {
+    "recorded_utc": "2026-11-05T01:40:54.287858+00:00",
+    "ferro_sha256": "6f55aa0ac6ed1af3bf9d496ff2f7b19def3e4eecef73fc49b25240e298b9f671",
+    "repetitions": 1,
+    "instruction_repetitions": 2,
+    "cpus": "10,11",
+    "metrics": {
+      "minimal": {
+        "compile_seconds": 0.2352920000000004,
+        "compile_seconds_median": 0.23749300000000007,
+        "compile_instructions": 2258083865,
+        "wasm_bytes": 968954,
+        "wasm_sha256": "243d01060f69dd93208f3349985e651db9480a63ee8746d56b69b51d5333290e"
+      },
+      "raytrace": {
+        "compile_seconds": 0.2701690000000001,
+        "compile_seconds_median": 0.27117600000000075,
+        "compile_instructions": 2597756041,
+        "wasm_bytes": 1512550,
+        "wasm_sha256": "dd6c98f56e8f4874ffc3d623b7d043df6e36ba2eb573f1a074ece6509e902c2b",
+        "label": "RayTrace",
+        "scores": [
+          3612.0
+        ],
+        "iterations": 4,
+        "setup_instructions": 33200974,
+        "instruction_samples": [
+          1461314377,
+          1461287776
+        ],
+        "first_setup_instructions": 41751238529,
+        "score": 3612.0,
+        "score_median": 3612.0,
+        "instructions": 1428100102.5,
+        "native_compile_instructions": 41718037555
+      },
+      "richards": {
+        "compile_seconds": 0.25838099999999997,
+        "compile_seconds_median": 0.2588200000000005,
+        "compile_instructions": 2479343992,
+        "wasm_bytes": 1483937,
+        "wasm_sha256": "81eac534c24e11d1167b6aa41ce4a930fe7a160b4d1fa9d76b5014d78fb3eeeb",
+        "label": "Richards",
+        "scores": [
+          2204.0
+        ],
+        "iterations": 30,
+        "setup_instructions": 32850814,
+        "instruction_samples": [
+          1080234711,
+          1080239055
+        ],
+        "first_setup_instructions": 41045880462,
+        "score": 2204.0,
+        "score_median": 2204.0,
+        "instructions": 1047386069.0,
+        "native_compile_instructions": 41013029648
+      },
+      "navier-stokes": {
+        "compile_seconds": 0.2623699999999989,
+        "compile_seconds_median": 0.26383300000000043,
+        "compile_instructions": 2523256531,
+        "wasm_bytes": 1488750,
+        "wasm_sha256": "4ed45ec818a3bc9e59a21a643b53871d1e3bc6cebc1af086e58957e1d0f28db5",
+        "label": "NavierStokes",
+        "scores": [
+          5178.0
+        ],
+        "iterations": 3,
+        "setup_instructions": 87930573,
+        "instruction_samples": [
+          2358780256,
+          2358784302
+        ],
+        "first_setup_instructions": 41210070686,
+        "score": 5178.0,
+        "score_median": 5178.0,
+        "instructions": 2270851706.0,
+        "native_compile_instructions": 41122140113
+      },
+      "deltablue": {
+        "compile_seconds": 0.264708999999999,
+        "compile_seconds_median": 0.2653730000000003,
+        "compile_instructions": 2550688076,
+        "wasm_bytes": 1501962,
+        "wasm_sha256": "e76060dd4c0e8dc17a4210e30271c0a59474d249639a2e4490627c5afc291ff8",
+        "label": "DeltaBlue",
+        "scores": [
+          2354.0
+        ],
+        "iterations": 20,
+        "setup_instructions": 33146887,
+        "instruction_samples": [
+          1271971606,
+          1271967458
+        ],
+        "first_setup_instructions": 41508900600,
+        "score": 2354.0,
+        "score_median": 2354.0,
+        "instructions": 1238822645.0,
+        "native_compile_instructions": 41475753713
+      },
+      "splay": {
+        "compile_seconds": 0.2497899999999995,
+        "compile_seconds_median": 0.252975999999999,
+        "compile_instructions": 2386445393,
+        "wasm_bytes": 1008020,
+        "wasm_sha256": "2f24950e0635d0a7cfb3b263cb1934864f936c31c6bdab80e0d841e72414e41c",
+        "label": "Splay",
+        "scores": [
+          5468.0
+        ],
+        "iterations": 60,
+        "setup_instructions": 2811325602,
+        "instruction_samples": [
+          3872032304,
+          3872043881
+        ],
+        "first_setup_instructions": 43689521654,
+        "score": 5468.0,
+        "score_median": 5468.0,
+        "instructions": 1060712490.5,
+        "native_compile_instructions": 40878196052
+      },
+      "crypto": {
+        "compile_seconds": 0.2990439999999994,
+        "compile_seconds_median": 0.2997659999999973,
+        "compile_instructions": 2895118444,
+        "wasm_bytes": 1596032,
+        "wasm_sha256": "7e1ac16d73c96966a957891d299e3d62abeaa31491b7b3a76661fa0077df104e",
+        "label": "Crypto",
+        "scores": [
+          2381.0
+        ],
+        "iterations": 1,
+        "setup_instructions": 35136134,
+        "instruction_samples": [
+          1345893482,
+          1345999542
+        ],
+        "first_setup_instructions": 43458874979,
+        "score": 2381.0,
+        "score_median": 2381.0,
+        "instructions": 1310810378.0,
+        "native_compile_instructions": 43423738845
+      },
+      "string-append": {
+        "append_count": 250000,
+        "instructions_n": 126902991.0,
+        "instructions_4n": 507520072.0,
+        "scaling": 3.999275887831517
+      }
+    },
+    "reference": {
+      "ferro_sha256": "60da8b198c77fb96f2a87f9d3d914aa96f6e8f952aa1d9e04466bed3e23e961f",
+      "metrics": {
+        "minimal": {
+          "compile_seconds": 0.23567099999999996,
+          "compile_seconds_median": 0.23730300000000004,
+          "compile_instructions": 2248145361,
+          "wasm_bytes": 968954,
+          "wasm_sha256": "243d01060f69dd93208f3349985e651db9480a63ee8746d56b69b51d5333290e"
+        },
+        "raytrace": {
+          "compile_seconds": 0.2700149999999998,
+          "compile_seconds_median": 0.27132599999999996,
+          "compile_instructions": 2587677122,
+          "wasm_bytes": 1512550,
+          "wasm_sha256": "dd6c98f56e8f4874ffc3d623b7d043df6e36ba2eb573f1a074ece6509e902c2b",
+          "label": "RayTrace",
+          "scores": [
+            4218.0
+          ],
+          "iterations": 4,
+          "setup_instructions": 33203242,
+          "instruction_samples": [
+            1461310272,
+            1461292963
+          ],
+          "first_setup_instructions": 41750917461,
+          "score": 4218.0,
+          "score_median": 4218.0,
+          "instructions": 1428098375.5,
+          "native_compile_instructions": 41717714219
+        },
+        "richards": {
+          "compile_seconds": 0.2563449999999998,
+          "compile_seconds_median": 0.25812999999999975,
+          "compile_instructions": 2469706698,
+          "wasm_bytes": 1483937,
+          "wasm_sha256": "81eac534c24e11d1167b6aa41ce4a930fe7a160b4d1fa9d76b5014d78fb3eeeb",
+          "label": "Richards",
+          "scores": [
+            2199.0
+          ],
+          "iterations": 30,
+          "setup_instructions": 32843296,
+          "instruction_samples": [
+            1080238482,
+            1080230669
+          ],
+          "first_setup_instructions": 41047818160,
+          "score": 2199.0,
+          "score_median": 2199.0,
+          "instructions": 1047391279.5,
+          "native_compile_instructions": 41014974864
+        },
+        "navier-stokes": {
+          "compile_seconds": 0.26240799999999975,
+          "compile_seconds_median": 0.2637460000000009,
+          "compile_instructions": 2513644169,
+          "wasm_bytes": 1488750,
+          "wasm_sha256": "4ed45ec818a3bc9e59a21a643b53871d1e3bc6cebc1af086e58957e1d0f28db5",
+          "label": "NavierStokes",
+          "scores": [
+            5184.0
+          ],
+          "iterations": 3,
+          "setup_instructions": 87931970,
+          "instruction_samples": [
+            2358780292,
+            2358787498
+          ],
+          "first_setup_instructions": 41209846631,
+          "score": 5184.0,
+          "score_median": 5184.0,
+          "instructions": 2270851925.0,
+          "native_compile_instructions": 41121914661
+        },
+        "deltablue": {
+          "compile_seconds": 0.26596099999999945,
+          "compile_seconds_median": 0.2672789999999998,
+          "compile_instructions": 2540756370,
+          "wasm_bytes": 1501962,
+          "wasm_sha256": "e76060dd4c0e8dc17a4210e30271c0a59474d249639a2e4490627c5afc291ff8",
+          "label": "DeltaBlue",
+          "scores": [
+            2358.0
+          ],
+          "iterations": 20,
+          "setup_instructions": 33166767,
+          "instruction_samples": [
+            1271976109,
+            1271980213
+          ],
+          "first_setup_instructions": 41509865913,
+          "score": 2358.0,
+          "score_median": 2358.0,
+          "instructions": 1238811394.0,
+          "native_compile_instructions": 41476699146
+        },
+        "splay": {
+          "compile_seconds": 0.2497400000000014,
+          "compile_seconds_median": 0.2525590000000002,
+          "compile_instructions": 2376182548,
+          "wasm_bytes": 1008020,
+          "wasm_sha256": "2f24950e0635d0a7cfb3b263cb1934864f936c31c6bdab80e0d841e72414e41c",
+          "label": "Splay",
+          "scores": [
+            5365.0
+          ],
+          "iterations": 60,
+          "setup_instructions": 2811319043,
+          "instruction_samples": [
+            3872035650,
+            3872027842
+          ],
+          "first_setup_instructions": 43691679926,
+          "score": 5365.0,
+          "score_median": 5365.0,
+          "instructions": 1060712703.0,
+          "native_compile_instructions": 40880360883
+        },
+        "crypto": {
+          "compile_seconds": 0.29965800000000264,
+          "compile_seconds_median": 0.3010270000000004,
+          "compile_instructions": 2884138414,
+          "wasm_bytes": 1596032,
+          "wasm_sha256": "7e1ac16d73c96966a957891d299e3d62abeaa31491b7b3a76661fa0077df104e",
+          "label": "Crypto",
+          "scores": [
+            2347.0
+          ],
+          "iterations": 1,
+          "setup_instructions": 35132080,
+          "instruction_samples": [
+            1345959935,
+            1345962692
+          ],
+          "first_setup_instructions": 43462137049,
+          "score": 2347.0,
+          "score_median": 2347.0,
+          "instructions": 1310829233.5,
+          "native_compile_instructions": 43427004969
+        }
+      }
+    },
+    "comparison": [
+      {
+        "metric": "string-append.scaling",
+        "baseline": 4.0,
+        "candidate": 3.999275887831517,
+        "change": -0.00018102804212072332,
+        "failed": false
+      },
+      {
+        "metric": "minimal.compile_seconds",
+        "baseline": 0.23567099999999996,
+        "candidate": 0.2352920000000004,
+        "change": -0.0016081741071221067,
+        "failed": false
+      },
+      {
+        "metric": "minimal.compile_instructions",
+        "baseline": 2248145361,
+        "candidate": 2258083865,
+        "change": 0.0044207568480265635,
+        "failed": false
+      },
+      {
+        "metric": "minimal.wasm_bytes",
+        "baseline": 968954,
+        "candidate": 968954,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.instructions",
+        "baseline": 1428098375.5,
+        "candidate": 1428100102.5,
+        "change": 1.2093004442270683e-06,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.score",
+        "baseline": 4218.0,
+        "candidate": 3612.0,
+        "change": -0.14366998577524892,
+        "failed": true
+      },
+      {
+        "metric": "raytrace.compile_seconds",
+        "baseline": 0.2700149999999998,
+        "candidate": 0.2701690000000001,
+        "change": 0.0005703386848889824,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.compile_instructions",
+        "baseline": 2587677122,
+        "candidate": 2597756041,
+        "change": 0.003894967774113134,
+        "failed": false
+      },
+      {
+        "metric": "raytrace.wasm_bytes",
+        "baseline": 1512550,
+        "candidate": 1512550,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "richards.instructions",
+        "baseline": 1047391279.5,
+        "candidate": 1047386069.0,
+        "change": -4.974740674290601e-06,
+        "failed": false
+      },
+      {
+        "metric": "richards.score",
+        "baseline": 2199.0,
+        "candidate": 2204.0,
+        "change": 0.002273760800363789,
+        "failed": false
+      },
+      {
+        "metric": "richards.compile_seconds",
+        "baseline": 0.2563449999999998,
+        "candidate": 0.25838099999999997,
+        "change": 0.00794242134623313,
+        "failed": false
+      },
+      {
+        "metric": "richards.compile_instructions",
+        "baseline": 2469706698,
+        "candidate": 2479343992,
+        "change": 0.003902201831417651,
+        "failed": false
+      },
+      {
+        "metric": "richards.wasm_bytes",
+        "baseline": 1483937,
+        "candidate": 1483937,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.instructions",
+        "baseline": 2270851925.0,
+        "candidate": 2270851706.0,
+        "change": -9.643957743499243e-08,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.score",
+        "baseline": 5184.0,
+        "candidate": 5178.0,
+        "change": -0.0011574074074074403,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.compile_seconds",
+        "baseline": 0.26240799999999975,
+        "candidate": 0.2623699999999989,
+        "change": -0.00014481265815402544,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.compile_instructions",
+        "baseline": 2513644169,
+        "candidate": 2523256531,
+        "change": 0.003824074273736322,
+        "failed": false
+      },
+      {
+        "metric": "navier-stokes.wasm_bytes",
+        "baseline": 1488750,
+        "candidate": 1488750,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.instructions",
+        "baseline": 1238811394.0,
+        "candidate": 1238822645.0,
+        "change": 9.082092766066197e-06,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.score",
+        "baseline": 2358.0,
+        "candidate": 2354.0,
+        "change": -0.0016963528413910245,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.compile_seconds",
+        "baseline": 0.26596099999999945,
+        "candidate": 0.264708999999999,
+        "change": -0.004707457108374835,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.compile_instructions",
+        "baseline": 2540756370,
+        "candidate": 2550688076,
+        "change": 0.003908956449846457,
+        "failed": false
+      },
+      {
+        "metric": "deltablue.wasm_bytes",
+        "baseline": 1501962,
+        "candidate": 1501962,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "splay.instructions",
+        "baseline": 1060712703.0,
+        "candidate": 1060712490.5,
+        "change": -2.003369992120696e-07,
+        "failed": false
+      },
+      {
+        "metric": "splay.score",
+        "baseline": 5365.0,
+        "candidate": 5468.0,
+        "change": 0.01919850885368124,
+        "failed": false
+      },
+      {
+        "metric": "splay.compile_seconds",
+        "baseline": 0.2497400000000014,
+        "candidate": 0.2497899999999995,
+        "change": 0.00020020821653754517,
+        "failed": false
+      },
+      {
+        "metric": "splay.compile_instructions",
+        "baseline": 2376182548,
+        "candidate": 2386445393,
+        "change": 0.004319047376489804,
+        "failed": false
+      },
+      {
+        "metric": "splay.wasm_bytes",
+        "baseline": 1008020,
+        "candidate": 1008020,
+        "change": 0.0,
+        "failed": false
+      },
+      {
+        "metric": "crypto.instructions",
+        "baseline": 1310829233.5,
+        "candidate": 1310810378.0,
+        "change": -1.4384406082923462e-05,
+        "failed": false
+      },
+      {
+        "metric": "crypto.score",
+        "baseline": 2347.0,
+        "candidate": 2381.0,
+        "change": 0.014486578610992673,
+        "failed": false
+      },
+      {
+        "metric": "crypto.compile_seconds",
+        "baseline": 0.29965800000000264,
+        "candidate": 0.2990439999999994,
+        "change": -0.0020490025295610836,
+        "failed": false
+      },
+      {
+        "metric": "crypto.compile_instructions",
+        "baseline": 2884138414,
+        "candidate": 2895118444,
+        "change": 0.0038070398933356397,
+        "failed": false
+      },
+      {
+        "metric": "crypto.wasm_bytes",
+        "baseline": 1596032,
+        "candidate": 1596032,
+        "change": 0.0,
+        "failed": false
+      }
+    ]
+  },
+  "raytrace_same_artifact_per_core_controls": [
+    {
+      "cpu": "10",
+      "repetition": 0,
+      "binary": "reference",
+      "score": 4201.0
+    },
+    {
+      "cpu": "10",
+      "repetition": 0,
+      "binary": "candidate",
+      "score": 4237.0
+    },
+    {
+      "cpu": "10",
+      "repetition": 1,
+      "binary": "candidate",
+      "score": 4288.0
+    },
+    {
+      "cpu": "10",
+      "repetition": 1,
+      "binary": "reference",
+      "score": 4237.0
+    },
+    {
+      "cpu": "10",
+      "repetition": 2,
+      "binary": "reference",
+      "score": 4258.0
+    },
+    {
+      "cpu": "10",
+      "repetition": 2,
+      "binary": "candidate",
+      "score": 4283.0
+    },
+    {
+      "cpu": "11",
+      "repetition": 0,
+      "binary": "reference",
+      "score": 4279.0
+    },
+    {
+      "cpu": "11",
+      "repetition": 0,
+      "binary": "candidate",
+      "score": 4297.0
+    },
+    {
+      "cpu": "11",
+      "repetition": 1,
+      "binary": "candidate",
+      "score": 4229.0
+    },
+    {
+      "cpu": "11",
+      "repetition": 1,
+      "binary": "reference",
+      "score": 4292.0
+    },
+    {
+      "cpu": "11",
+      "repetition": 2,
+      "binary": "reference",
+      "score": 4271.0
+    },
+    {
+      "cpu": "11",
+      "repetition": 2,
+      "binary": "candidate",
+      "score": 4283.0
+    }
+  ],
+  "default_off_perf_repeat_reason": "The first run during concurrent matrices failed three wall scores despite identical Wasm for all seven workloads and instruction changes within 0.005%; A quieter single-score repeat still failed RayTrace by 14.367% while per-core paired controls matched; the final repeat uses three rotating score repetitions after the matrices and samples finish, with the same strict 5% score budgets.",
+  "shared_runtime": {
+    "wasm_bytes": 1478847,
+    "serialized_bytes": 11936472,
+    "text_bytes": 8323072
+  },
+  "base_load_footprint": {
+    "explicit_functions": 15451,
+    "initial_interpreted": 10100,
+    "initial_native": 5351,
+    "tierups": 1,
+    "native_through_load": 5352,
+    "initial_wasm_code_with_synthetic_and_islands": 6231363,
+    "initial_machine_body_with_synthetic_and_islands": 25284694,
+    "hot_wasm_code_bytes": 615,
+    "hot_machine_body_bytes": 3792,
+    "wasm_code_through_load": 6231978,
+    "machine_body_through_load": 25288486,
+    "reference_wasm_code": 8764973,
+    "reference_machine_body": 34760339
+  },
+  "bytecode_storage": {
+    "headers_bytecode_initializers_layouts": 2929745,
+    "directory_bytes": 41004,
+    "register_limit": 512,
+    "register_table_initial": 0,
+    "register_table_maximum": 65536
+  },
+  "artifacts": {
+    "final-census.wasm": "e38a9b589e4d38fe128ac5f10229db74e6798e5723c0b60ff76d692dcbe6b574",
+    "final-census.json": "e82ff88a8e6c3f9d992eb257cbc0dc3ea3661b00a71611c182669999d0d136b9",
+    "final-native.json": "065cf6b612b5db4377b82bec799deb4aa715f3ca54fccabfdaa3140cb9f685e2",
+    "final-weighted.json": "dbba3233cafd25636bad771c04fd8f5dbab557eddb17fdbae96c120b7730aa9c",
+    "final-hot-native.json": "0ade626eef73766dbc668c8aa3a2bcc5b1647a9f0ec1f77623c9aa3753d4c8c7",
+    "final-steady.json": "b3f639fde84de1c483311a8f7077dd76f64c8b9ba07228cc77e3ff5470f00a08",
+    "final-off-perf.json": "03c1f46a1373ea4a684d2387c0dc1ea3f18ac457f209dfb3cbc1713d484e670e",
+    "busy-off-perf.json": "f009db22c35d2a1e56f322d4a40bd45b5dda1b2b8ee9130c85f0518517cdf96e",
+    "quiet-single-off-perf.json": "831df75818a9f7124b7a3dc9542c8a12e1108a981c1d0f65e87f46c5522b75f5",
+    "ray-pairs.json": "90804046f539947ac95476ee1a845c12dfc9ca90de489a8ccbb8db633f5202ce",
+    "matrix-paths.txt": "7c8719b7f1c8d68724268d63728e75f00ed0a7cb9499c45c5239b771474a71d1"
+  }
+}

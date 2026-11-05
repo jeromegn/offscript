@@ -1,0 +1,33 @@
+{
+  "id": "932fc46d104755885b72bb8272046acb0bdfe39094f63c438c8858c3e498d0af",
+  "label": "tier0-phase2-lexical-inf",
+  "reference_only": false,
+  "source_revision": "0f4a2d2e9637d9d66f68ad402ce6ae1b597bb54a",
+  "recorded_utc": "2026-11-05T01:38:16.173362+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "27bbebbb6c3d414948c1c021c03aa77103a2d69ab4807ae88c56bfcf1fe9e393",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/phase2-lexical/final-inf",
+  "binary_sha256": "32c9ddfbbbe4b21c0065afb7a54c551321f5bef697c3de55ddac7a7fa5330de0",
+  "result_integrity": "sha256",
+  "files": 22013,
+  "variants": 41989,
+  "statuses": {
+    "pass": 41932,
+    "runtime-failure": 45,
+    "unsupported-compiler": 8,
+    "timeout": 4
+  },
+  "positive": {
+    "pass": 35321,
+    "runtime-failure": 45,
+    "timeout": 4,
+    "unsupported-compiler": 8
+  },
+  "files_all_variants_pass": 21979
+}

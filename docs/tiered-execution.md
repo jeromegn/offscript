@@ -1802,3 +1802,209 @@ windows, wall scores, default-off perf comparisons and correctness counts.
 Five shipping reports were recorded with `scripts/test262-progress.py record`;
 the unoptimized sample is retained in the receipt, since that command accepts
 shipping measurements only. Protected aggregate progress files are unchanged.
+
+## Phase 2: lexical storage, TDZ and destructured declarations
+
+This checkpoint completes the next binding step. Interpreted functions now
+predeclare `let` and `const`, initialize their existing cells, enforce TDZ and
+immutable writes, and create separate block, switch and classic-for lexical
+environments. Function-body lexicals share the function environment with
+simple parameters and vars; no extra scope or lookup hop is needed there.
+Captured classic-for `let` bindings get fresh cells before the first iteration
+and before each update. Uncaptured headers reuse their cells. Break and
+continue unwind the appropriate block scopes; return and exceptions unwind
+all live lexical scopes before releasing the register window.
+
+Native children and later native tier-ups receive the exact lexical slot and
+depth metadata of their interpreted creator. Creation sites share immutable
+layout maps rather than copying a large parent's binding map. Cells outside
+the expression working set live in Scope storage; the bounded table still
+holds only temporaries and one current-scope root. Binding count consequently
+does not consume the 512-register budget. The outer IIFE's remaining syntax,
+not that binding budget, still prevents interpreting it.
+
+Destructured **declarations** use native islands for the complete declaration
+list. This preserves iterator closing, computed keys, defaults, rest, order
+and TDZ through the existing lowering. The island borrows `this`, arguments,
+the current lexical environment and the function var environment. Initializers
+read the lexical environment; `var` writes target the function environment.
+There is no Function wrapper, argument-vector copy, host call or extra
+JavaScript call-budget entry. Destructured assignments and parameters remain
+native. Declaration lists containing nested function/class creation, `super`,
+`new.target` or suspension retain the enclosing-function fallback until those
+contexts can be preserved by islands too. Block function declarations and
+special lexical names `arguments`/`eval` also remain native.
+
+The bytecode ABI/cache identity is v11. Root initialization entries now carry
+both the key/cleanup bit and declaration flags (eight bytes rather than four).
+Lexical layout records are immutable; a block allocates a Scope and binding
+storage only on entry. Per-iteration copying occurs only for captured headers
+and copies the exact entry count; lookup indexes are recreated on demand.
+One extra register-table root tracks the current scope across calls and
+exception unwinding. Cleanup clears uncaptured values in abandoned lexical
+scopes as well as in the function scope; captured slots and argument aliases
+remain live. The expanded return/throw lifetime probe retains **328,800 bytes
+for both buffer sizes at infinity**, and **325,888 bytes for both at threshold
+2**, for 1-byte versus 64-KiB temporary buffers. Scope metadata and capacity
+remain retained through an escaped closure; these figures are guest heap
+after collection, separate from compiler and native-code memory.
+
+The first full threshold-2 corpus exposed two pre-existing native disagreements
+with the new interpreter path. A conditional object-pattern default could hide
+a `var` declaration from hoisting in an unoptimized lexical block. Native
+lowering now materializes only control-flow-bearing var-pattern values before
+the declaration's argument sequence, then clears that temporary immediately.
+A hoisted var sharing a parameter's name could also make binding analysis
+localize a cell observed by mapped arguments: its first declaration carried
+var flags. Analysis now computes the mapped parameter IDs once per affected
+function and preserves their cells regardless of those first flags. The new
+regression compares exact outputs before and after tier-up, including native
+threshold zero, in both optimization configurations. These native fixes also
+apply with tiering off; the full gates are rerun against them.
+
+**Cold-load gate: not met.** The final three-run median, on CPU 10 with one
+compiler thread and only the shared runtime cached, is **18.888 s /
+147,406,640,576 instructions**, versus matched eager **19.527 s /
+157,110,340,679 instructions**. This is 6.176% fewer instructions than matched
+eager and 4.355% fewer than the previous tiered checkpoint's 154.119G. Wall
+times vary across sessions; the 2-second target remains far away. The initial
+coverage piece before the native fixes measured **18.245 s /
+147,393,698,989 instructions**, versus 18.955 s / 156,660,855,510 eager. That
+attempt failed correctness and is retained as intermediate provenance, not as
+a passing checkpoint. Both series reach `object,object,object,undefined`.
+
+The final load compiles **5,352 / 15,451 explicit base.js functions (34.64%)**,
+including **one tier-up**. Initially **10,100 run as bytecode and 5,351 stay
+native**, releasing 371 more functions than the factory checkpoint. The one
+hot source remains the same 46-byte function. Source-attributed base code,
+including 250 implicit constructors and native islands, totals **6,231,978
+Wasm / 25,288,486 machine-code bytes** through load. This leaves **71.10% /
+72.75%** of the preserved eager build's 8,764,973 / 34,760,339 bytes.
+
+The combined dom-shim/base unit initially compiles **6,272,069 Wasm code
+bytes / 25,414,304 machine-body bytes**; the hot batch adds **615 / 3,792
+bytes**. Its **1,184 creation islands cost 38,409 Wasm / 179,846 machine
+bytes**, and **26 declaration islands cost 5,541 / 22,030 bytes**, included
+in the totals. Header/bytecode/initialization/layout storage occupies 2,929,745
+bytes, plus a 41,004-byte directory. Initial unit data is 4,777,652 bytes;
+total Wasm is 11,895,735 bytes, so bytecode/data growth again offsets the
+reduced code size in the portable artifact. Initial native text is 26,169,344
+bytes and serialized native output 44,206,216 bytes, separate from live data.
+
+The outer IIFE still owns **1,002,150 Wasm / 3,387,710 machine bytes across
+82 native bodies**, with **6,547 bindings / 6,203 captured**. Its remaining
+direct blockers jointly include classes, methods/accessors, optional chains,
+for-of, nullish coalescing, templates, handlers, labelled branches, spread,
+regexp and creation of suspending functions. Lexical binding/destructured
+declaration initialization is no longer among its blockers. Interpreting its
+storage therefore also needs safe islands or coverage for those constructs;
+raising the register limit would not release it.
+
+Remaining source-weighted blockers are below. Inclusive weights overlap;
+the last column is the gross current Wasm footprint released when that
+blocker is the only remaining one. These estimates precede new interpreter
+or island overhead. Supported declaration-island contents are excluded from
+blocker scans; their machine code remains charged to their owning source row.
+
+| Blocker | Functions | Inclusive Wasm bytes | Inclusive machine bytes | Alone functions / Wasm bytes |
+| --- | ---: | ---: | ---: | ---: |
+| optional chain | 1,212 | 3,064,807 | 11,735,833 | 663 / 522,686 |
+| for-of | 638 | 2,120,074 | 8,617,398 | 322 / 259,990 |
+| template | 557 | 2,076,714 | 8,519,670 | 260 / 166,626 |
+| try/catch/finally | 366 | 1,863,011 | 8,272,395 | 167 / 118,383 |
+| spread | 274 | 1,539,465 | 5,948,418 | 111 / 94,102 |
+| nullish coalescing | 230 | 1,472,877 | 5,368,129 | 64 / 36,403 |
+| labelled branch | 116 | 1,392,819 | 5,093,154 | 19 / 38,870 |
+| suspension | 185 | 787,197 | 4,901,312 | 91 / 160,632 |
+| regexp | 122 | 1,178,277 | 4,131,212 | 65 / 39,936 |
+| super | 1,114 | 1,175,978 | 3,955,294 | 368 / 135,392 |
+| class constructor context | 1,095 | 1,119,781 | 3,753,426 | 386 / 116,107 |
+| parameter initializer | 617 | 639,552 | 2,529,008 | 330 / 149,334 |
+
+Pattern-context fallback remains in six functions (176,506 inclusive machine
+bytes); destructured assignments in 19 (183,212), destructured parameters in
+33 (153,830), and rest parameters in 66 (157,730). No base functions are held
+by eval/with or the tagged-template-site guard. These categories overlap too.
+
+Cold-process peak RSS is **574.3–591.2 MiB tiered**, versus **713.4–741.0 MiB
+eager**. This includes compilation and execution and is not a steady guest-heap
+measurement. The fixed shared runtime grows to **1,478,847 Wasm bytes /
+11,936,472 serialized native bytes / 8,323,072 native text bytes**: increases
+of 981 / 5,048 / 4,096 bytes from the preceding checkpoint. The register table
+still starts empty, caps at 65,536 roots, and clears popped windows.
+
+**Steady-state instruction gate: passes.** Threshold 2 versus eager, two
+warmups and three fresh-process samples, with zero-iteration setup subtracted.
+All measured windows report zero interpreter entries and zero compilations.
+Wall scores are shown alongside the instruction metric.
+
+| Zoo | Eager instructions | Tiered instructions | Change | Eager / tiered wall score |
+| --- | ---: | ---: | ---: | ---: |
+| raytrace | 1,528,636,943 | 1,528,722,723 | +0.006% | 2467 / 2331 |
+| richards | 1,249,255,111 | 1,304,315,067 | +4.407% | 1392 / 1277 |
+| navier-stokes | 2,139,358,946 | 2,136,557,872 | -0.131% | 4669 / 4568 |
+| deltablue | 1,442,914,487 | 1,477,982,130 | +2.430% | 1808 / 1547 |
+| splay | 1,689,160,996 | 1,707,573,031 | +1.090% | 4376 / 3851 |
+| crypto | 1,211,735,888 | 1,212,077,875 | +0.028% | 2136 / 2145 |
+
+**Correctness gate: passes.** The expanded matrix selects **22,013 files /
+41,989 variants**, adding the complete destructuring and rest-parameter
+directories to the preceding full expressions/statements selection (which
+already includes arrows, let/const, classic-for and switch). Shipping off,
+0, infinity and 2 each finish with **41,932 passes, 45 runtime failures,
+8 unsupported variants and 4 timeouts**, with exactly identical passing sets.
+All 41,963 shared variants have the previous default's passing set, and all
+26 added variants pass. The shipping and unoptimized samples each pass
+**3,955 / 3,962 variants**, retaining the same three runtime failures and four
+timeouts (shipping) or crashes (unoptimized). Sample batches remain size 1,
+jobs 8, timeout 90 seconds; no runner, adapter or gate was changed.
+
+The full JS corpus passes **632 cases / 316 scripts** in both optimization
+configurations at infinity and 2. Infinity executes **4,673,202 interpreter
+entries / zero compilations**; threshold 2 executes **4,822 entries / 2,768
+compilations**. Register windows are empty afterward. The default-off merge
+gate passes **303 library tests, 16 ignored, 632 JS cases and 56 integration
+tests**, across every requested target. The boundary proof now checks exact
+lexical/pattern outputs at zero, infinity and 2 as well as actual interpreter
+entries and compilation counts.
+
+This is a mergeable opt-in lexical/TDZ/declaration checkpoint, with the two
+shared native correctness fixes. It is
+not completion of the outer-IIFE step or the 2-second gate. The next checkpoint
+is the outer IIFE's shared storage with sound finer fallback for its joint
+constructs; optional chaining/nullish coalescing, for-of/iterators and templates
+follow in measured weight order, then class/constructor context. Creation of
+suspending children can use native islands before interpreter suspension is
+implemented. Tagged-template source identity, block functions, parameter
+patterns/defaults/rest and a random-call tiering differential mode remain gaps.
+
+**Default-off release perf gate: passes on the final repeated check.** The
+reference is the preserved `41f1317c` release (production `c5858252`), and the
+candidate production revision is `0f4a2d2e`, in separate in-worktree target
+directories. CPUs are 10/11, compile repetitions seven, and final score
+repetitions three. Both score budgets remain 5%, compile CPU 15%, size 2%,
+and instruction budget 3%. Worst score change is **-0.804%**, worst compile
+CPU change **+0.845%**, compile instructions grow **0.376–0.449%**, and runtime
+instructions range **-0.00582% to +0.000594%**. All seven Wasm outputs are
+byte-identical to the reference.
+
+The two preceding single-score checks failed wall scores: first RayTrace
+-10.841%, Navier-Stokes -5.161%, DeltaBlue -7.588%; after other tests finished,
+RayTrace alone still measured -14.367%. These were not treated as passes.
+Three interleaved same-artifact pairs per individual core did not reproduce
+the RayTrace drop: reference/candidate medians were **4237 / 4283 on CPU 10**
+and **4279 / 4283 on CPU 11**. The final full gate therefore uses three
+rotating score repetitions, with unchanged strict budgets, and passes. Both
+failed attempts, all paired controls and the final result remain in the
+receipt; instruction counts and byte identity support the timing-noise
+interpretation but do not replace the recorded score checks.
+
+`test262/trunk` (`2b9cca96`) was merged/checked during the session and before
+reporting; it was already an ancestor. `scripts/agents.py check --path .`
+and diff checks pass. All build output, caches, logs and measurement scratch
+are inside this worktree. Five shipping reports were recorded with
+`scripts/test262-progress.py record`; protected aggregate progress files are
+unchanged. The [lexical checkpoint receipt](benchmarks/tier0-phase2-lexical-2026-11-05.json)
+contains raw cold samples, source-weighted code counts, native footprints,
+heap measurements, both samples, exact passing-set comparisons and every
+perf attempt.
