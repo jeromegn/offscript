@@ -139,6 +139,7 @@ enum Op {
     ForInIterator,
     ForInNext,
     ParameterBodyScope,
+    DeleteNamed,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1013,8 +1014,9 @@ impl<'a> Emitter<'a, '_> {
         if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
         let receiver = self.temp()?;
         self.reg_op(Op::Store, receiver);
-        self.string(m.property.name.encode_utf16().collect());
-        self.reg_op(Op::DeleteKey, receiver);
+        self.name(Op::DeleteNamed, m.property.name.as_str());
+        self.word(receiver);
+        self.body.code.extend((m.property.name.encode_utf16().count() as u32).to_le_bytes());
         Some(())
     }
     fn delete_computed(&mut self, m: &'a ComputedMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {

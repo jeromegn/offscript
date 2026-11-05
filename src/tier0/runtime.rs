@@ -33,6 +33,36 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &[("$base", T::I32), ("$site", T::I64), ("$value", T::Anyref)], None, &[],
         "local.get $base local.get $site local.get $value global.get $fs_tier0_templates
          struct.new $fs_tier0_template_site global.set $fs_tier0_templates");
+    // Named deletes of ordinary objects need no temporary key string or
+    // descriptor for compact maps. Exotic references keep the general helper.
+    crate::ecmascript::raw(module, "fs_tier0_delete_named",
+        &[("$target", T::Anyref), ("$key", T::I32), ("$length", T::I32)], Some(T::Anyref),
+        &[("$value", T::Anyref), ("$map", T::ref_null("$PropertyMap")), ("$slot", T::I32), ("$flags", T::I32), ("$property", T::ref_null("$Property"))],
+        "block $general
+           local.get $target ref.test (ref $Object) i32.eqz br_if $general
+           local.get $target ref.cast (ref $Object) struct.get $Object $value local.set $value
+           local.get $value ref.test (ref $ProxyRecord) br_if $general
+           local.get $value ref.test (ref $String) br_if $general
+           local.get $value ref.test (ref $StaticString) br_if $general
+           global.get $fs_property_delete_epoch i32.const 1 i32.add global.set $fs_property_delete_epoch
+           local.get $target call $get_propertymap local.tee $map ref.is_null
+           if i32.const 1 ref.i31 return end
+           local.get $map ref.as_non_null struct.get $PropertyMap $shape ref.is_null
+           if
+             local.get $map ref.as_non_null local.get $key call $propertymap_peek local.tee $property ref.is_null
+             if i32.const 1 ref.i31 return end
+             local.get $property ref.as_non_null struct.get $Property $flags local.set $flags
+           else
+             local.get $map ref.as_non_null local.get $key call $fs_compact_slot local.tee $slot i32.const 0 i32.lt_s
+             if i32.const 1 ref.i31 return end
+             local.get $map ref.as_non_null struct.get $PropertyMap $shape ref.as_non_null local.get $slot call $fs_shape_flags local.set $flags
+           end
+           local.get $flags global.get $PROPERTY_CONFIGURABLE i32.and i32.eqz
+           if i32.const 0 call $fs_delete_result return end
+           local.get $target local.get $key call $delete_property
+           i32.const 1 ref.i31 return
+         end
+         local.get $target local.get $key local.get $length call $new_static_string call $fs_delete_property_value");
     if !function_tables {
         // The unoptimized Function ABI retains funcrefs. Share one compact
         // holder per creation site instead of allocating a Function wrapper.
@@ -439,13 +469,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $acc call $is_null_or_undefined if (result anyref) ref.null any else local.get $acc call $ToObject end call $fs_for_in_iterator_new local.set $acc".into());
     handlers.push(format!("{} call $fs_for_in_iterator_next local.set $acc", get(1)));
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 call $fs_tier0_parameter_body_scope local.tee $scope local.set $function_scope {save_scope}"));
+    handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $pc i32.load offset=7 call $fs_tier0_delete_named local.set $acc", get(5)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
         3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5, 5, 5, 1,
         7, 3, 1, 1, 5, 1, 3, 3, 3, 3, 3, 3, 8, 8, 3,
         5, 1, 5, 7, 5, 7, 5, 5, 7,
-        3, 3, 5, 1, 1, 3, 5,
+        3, 3, 5, 1, 1, 3, 5, 11,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
