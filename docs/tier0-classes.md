@@ -209,7 +209,7 @@ remaining native boundaries and memory accounting are in the final class-context
 section of tiered-execution.md and its linked JSON receipt. The full expanded
 threshold matrix remains integration work under the lighter checkpoint rule.
 
-## Remaining body contexts (third session, in progress)
+## Remaining body contexts (third session, completed scope)
 
 This continuation starts at integration 363b49c2. Private get/set/in bytecode
 uses the existing private environment and brand helpers with immutable depth/slot
@@ -244,3 +244,42 @@ are covered by repeated-call fixtures. Promotion emits nested lexical shells in
 one output allocation, and descriptor context JSON streams directly into the
 existing output buffer. These avoid repeated function-text copies and a second
 serialized context buffer. The positive cache family advances to v33.
+
+
+Final semantic head **7ec5b267** merges integration **363b49c2** (already up to
+date) before its checkpoint. All 15,451 base.js source functions interpret
+initially; one tiers up during load. Zero source syntax blocker categories remain.
+Base-attributed native bodies through load are 2,520,381 bytes, including native
+helpers and 250 implicit constructors. Helper generation stays with load-costs.
+
+The frozen release CLI passes the expanded optimized off/2 selection with
+identical 7,235 / 7,263 passing variants, retaining the prior 24 runtime failures
+and four unsupported variants. Both-variant linked corpus passes 674 cases each
+at infinity and 2; 308 library tests, 674 ordinary JS cases and 56 selected
+integrations pass. Boundary assertions cover selected private/constructor/arrow
+spans, exact output, context wire round trips, actual entries/compiles and empty
+register windows at 0/infinity/2. Full expanded threshold matrix remains open
+under the lighter checkpoint rule. Seven default-off outputs match the integration
+reference, so the user's release-perf waiver applies.
+
+One-CPU default-full cold load is 31,627,720,174 instructions / 3.342 s (three
+samples), against same-build eager 158,079,094,942 / 14.572 s. This is 8.284% fewer
+instructions than the previous checkpoint's historical receipt, still above two
+seconds. Zoo's worst instruction increase is 4.408%; every measured window has
+zero interpreter entries and zero compilations. Complete numbers and limitations
+are in [the receipt](benchmarks/tier0-classes-complete-2026-11-05.json) and the final
+class-completion section of tiered-execution.md.
+
+Actual Program size is 176 -> 184 bytes; Function remains 48 and suspended frame
+80 bytes. The 506 base lexical contexts share one immutable layout, with a
+3,073-byte wire tail and an optional immutable host map. Large encoded program
+records retain this tail alongside that decoded map; logical table counts exclude
+spare capacity and source/Script metadata. Existing class retention checks pass.
+Tiered cold process peak spans 334.9–361.5 MiB, overlapping the earlier checkpoint;
+no incremental RSS benefit or new exact steady guest-heap measurement is claimed.
+Private layouts still materialize names before interning, private accesses walk
+Scope/brand storage, and constructors with islands conservatively use six-slot
+cells. These remain costs rather than measured bottlenecks in this workload,
+which contains no private body contexts. Cell allocation is delayed until the
+contextual creation/island executes. No new per-private-access allocation,
+Function wrapper, host crossing, Scope scheme or unbounded context cache.
