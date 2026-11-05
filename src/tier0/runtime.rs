@@ -463,6 +463,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $scope local.get $restore_scope ref.eq br_if $unwound
            local.get $scope call $fs_tier0_leave_scope local.set $scope br $unwind
          end end ref.null $Scope local.set $restore_scope ref.null $JSArgs local.set $args
+         ref.null $Function local.set $super_constructor
+         ref.null any local.set $super_receiver ref.null any local.set $super_result
          local.get $handler_slot i32.const 3 i32.add ref.null any
          local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
          local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end

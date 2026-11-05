@@ -103,3 +103,9 @@ the constructor and panicked at its prologue marker. Constructor lookup now uses
 the first translated function for that constructor, which remains stable when
 helpers are emitted. The constructor regression includes this literal-helper
 case. Failed cold attempts are retained as diagnostic scratch, not gate samples.
+
+The final retention audit clears the new superclass constructor, receiver and
+result temporaries on caught JS exceptions, alongside the existing temporary
+argument-array clear. Initialized-this state and the actual receiver remain live;
+abandoned superclass-call temporaries no longer remain roots until the frame
+returns. This is a code-level lifetime correction, not a measured RSS claim.
