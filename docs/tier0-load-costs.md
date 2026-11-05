@@ -309,3 +309,64 @@ code is cached per Engine and on disk; per-page instantiation remains. Neither
 fixed compilation is silently excluded from the cold gate. See the final section
 of tiered-execution.md and its tier0-load-costs-recipes-2026-11-05.json receipt for
 measurements, provenance, remaining costs and the checkpoint boundary.
+
+## Fourth-session shared-runtime gate and class-shape experiment
+
+The shared-runtime definition now explicitly includes the fixed lazy engines.
+A fresh source-cold Full CLI load measures **15.111 G instructions / 1.836 s**;
+the quick-host probe measures **13.708 G / 1.614 s**. The old engine-cold numbers
+remain **21.348 G / 2.336 s** and **18.430 G / 2.033 s**, respectively. All use
+CPU 10, one compiler thread and three independent processes. The harness adds
+`--shared-engines` without changing its previous default. Its warm script touches
+all four fixed modules; only compatible `runtime-*` artifacts seed each fresh
+cache. No source-specific program cache is seeded. See the shared-runtime receipt
+linked from `tiered-execution.md` for the exact protocol and phase medians.
+
+The class experiment retains every site's original generic frame ABI. Equal
+native setup shapes call one five-argument recipe; the extra i32 points at that
+site's immutable varying constants. A per-site tail-call thunk passes the
+original Scope, this, arguments and metadata unchanged. In particular, declaration
+initialization still receives its original fourth Scope argument, and reentry
+cannot replace a process-global record pointer because there is no such pointer.
+No JavaScript wrapper, argument array or new Store root is introduced. Every
+constructor, prototype and method is still created by the original runtime calls
+in the original order. Source descriptors, method-run addresses and binding keys
+remain site data. Mutations, aliasing and identity therefore stay per evaluation.
+
+Shape matching includes complete parameters, results, locals, all nonvarying
+instructions and recursive If structure. It rejects raw instruction text except
+the exact Scope prologue, named branches/loops/EH, contextual islands and late
+named-property-cache operations. NaN immediates stay native because Debug does
+not distinguish their payloads. General fallback retains every other class shape.
+Grouping, shape keys and constants are compilation-local; only exact varying
+word records survive with the unit. The added native thunks and shared recipe
+bodies must both count in the native census. Smaller bodies alone do not prove
+lower resident memory; AST/native lowering/body-pass work still happens first.
+
+### Boa deferral contracts and staged implementation boundary
+
+The remaining **3.458 G** Boa cost is not a cache miss: every new source unit
+still builds and analyzes its complete Boa AST after Oxc has already parsed,
+analyzed and emitted bytecode. `compile_unit` then uses Boa for capability checks,
+source-bound lazy selection, canonical-name ordering and native translation.
+`lazy::Select::consider` obtains free/static names from the original AST, and
+`jawsm::translate_lazy_stub` may still reject an interpreted candidate because
+of a surrounding lexical/class/eval context. `translate_tier0_children` visits
+Boa-owned class/regexp/iteration islands even when the owner is interpreted.
+Dropping bodies before those decisions loses contracts that hot promotion also
+requires. Caching the complete AST would retain its graph and would not help
+the first source-cold visit.
+
+The supported next step is compact, source-bound per-function summaries from
+the existing Oxc semantic lifetime: exact source/body ranges, parameters and
+strictness, free references/captures, static names, declaration kinds and lexical/
+private context. A leaf with no creation or native island requests can use that
+summary first. Native fallback must parse the original range with its lexical
+context before lowering, and promotion must reuse the established Scope layout.
+The enclosing script must still validate every early error before executing,
+including errors in bodies that never run. The Oxc summary must therefore be
+checked against Boa's current validation and capture contracts before becoming
+the authority. The summary must not retain an Oxc arena or a second source copy;
+its ownership should match Program/Script records and existing bounded caches.
+No production Boa parse/scope skipping is claimed by the shared-runtime cache
+measurement or by class-code sharing.

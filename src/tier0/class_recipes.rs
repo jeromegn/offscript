@@ -1,0 +1,119 @@
+//! Share equal class setup shapes while preserving the complete island ABI.
+//! Site thunks tail-call a five-argument native recipe. The final i32 is a
+//! private immutable record; the original fourth argument remains the binding
+//! initialization Scope, including across reentrant heritage evaluation.
+use anyhow::{Context, Result, ensure};
+use std::{collections::{HashMap, HashSet}, fmt::Write};
+use tarnik_ast::{WatFunction, WatInstruction as W, WatModule, WasmType as T};
+
+pub(super) fn outline(module: &mut WatModule, creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
+    struct Site { name: String, constants: Vec<i32> }
+    let mut groups = HashMap::<String, Vec<Site>>::new();
+    let mut seen = HashSet::new();
+    for creator in creators {
+        if creator.derived_context || !matches!(creator.island, Some((1 | 7 | 12 | 13, _))) { continue; }
+        if !seen.insert(creator.helper.as_str()) { continue; }
+        let Some(function) = module.get_function(&creator.helper) else { continue; };
+        if function.params.len() != 4 { continue; }
+        let mut key = format!("{:?}{:?}{:?}", function.params, function.results, function.locals);
+        let mut constants = Vec::new();
+        if !shape(&function.body.borrow(), &mut key, &mut constants) || constants.is_empty() { continue; }
+        groups.entry(key).or_default().push(Site { name: creator.helper.clone(), constants });
+    }
+    let mut groups: Vec<_> = groups.into_values().filter(|sites| sites.len() > 1).collect();
+    groups.sort_unstable_by(|a,b| a[0].name.cmp(&b[0].name));
+    let mut sites = 0;
+    let mut bytes = 0;
+    for (index, group) in groups.iter().enumerate() {
+        let first = &group[0];
+        let varying: Vec<_> = (0..first.constants.len()).filter(|&at| group.iter().any(|site| site.constants[at] != first.constants[at])).collect();
+        // Trivial helpers are cheaper left native. Each retained site needs a
+        // small tail-call thunk in addition to its immutable varying words.
+        if module.get_function(&first.name).unwrap().body.borrow().len() < 24 { continue; }
+        let name = format!("tier0_class_recipe_{index}");
+        let original = module.get_function(&first.name).context("class recipe")?;
+        let mut recipe = WatFunction::new(&name);
+        recipe.params = original.params.clone();
+        recipe.add_param("$fs_class_record", &T::I32);
+        recipe.results = original.results.clone();
+        recipe.locals = original.locals.clone();
+        let mut constant = 0;
+        recipe.set_body(rewrite(&original.body.borrow(), &varying, &mut constant));
+        let params: Vec<_> = original.params.iter().map(|(name,_)| name.clone().expect("named island parameter")).collect();
+        module.add_function(recipe);
+        for site in group {
+            let address = (module.data_offset + 3) & !3;
+            ensure!(address.checked_add(varying.len()*4).is_some_and(|end| end < i32::MAX as usize), "class recipe data overflow");
+            let mut data = Vec::with_capacity(varying.len()*4);
+            for &at in &varying { data.extend(site.constants[at].to_le_bytes()); }
+            bytes += data.len();
+            module.data_offset = address;
+            // Even equal shapes without varying words use a valid address;
+            // the recipe does not read it in that case.
+            if !data.is_empty() { module.add_raw_data(data); }
+            let function = module.get_function_mut(&site.name).context("class recipe thunk")?;
+            let mut body: Vec<_> = params.iter().cloned().map(W::LocalGet).collect();
+            body.push(W::i32_const(address as i32));
+            body.push(W::ReturnCall(format!("${name}").into()));
+            function.set_body(body);
+            function.locals.clear();
+            function.locals_counters.clear();
+            sites += 1;
+        }
+    }
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
+        eprintln!("ferroscript-tier0-class-recipes: {sites} site thunks, {bytes} record bytes");
+    }
+    Ok(())
+}
+
+// If nodes carry no named labels in this IR. Keep branches/loops/EH and raw
+// instruction text on the general path. Named-property caches placed later
+// require a literal key: never turn such a key into a varying record operand.
+fn shape(body: &[W], key: &mut String, constants: &mut Vec<i32>) -> bool {
+    for instruction in body {
+        match instruction {
+            W::I32Const(value) => { constants.push(*value); key.push_str("i32;"); }
+            // Debug does not distinguish NaN payloads. They cannot be used
+            // as evidence of equal code, even if JS ordinarily canonicalizes.
+            W::F32Const(value) if value.is_nan() => return false,
+            W::F64Const(value) if value.is_nan() => return false,
+            W::If { then, r#else } => {
+                key.push_str("if{");
+                if !shape(&then.borrow(), key, constants) { return false; }
+                key.push('}');
+                if let Some(other) = r#else {
+                    key.push_str("else{");
+                    if !shape(&other.borrow(), key, constants) { return false; }
+                    key.push('}');
+                }
+            }
+            W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::Br(_) | W::BrIf(_) => return false,
+            W::Identifier(text) if !matches!(text.as_str(),
+                "local.get $parentScope" | "local.get $parentScope local.set $scope") => return false,
+            W::Call(name) if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property"
+                | "$set_property_value" | "$fs_read_named_property_at" | "$fs_read_method_at"
+                | "$set_property_value_at" | "$fs_local_string_method_at") => return false,
+            other => { write!(key, "{other:?};").unwrap(); }
+        }
+    }
+    true
+}
+
+fn rewrite(body: &[W], varying: &[usize], constant: &mut usize) -> Vec<W> {
+    use std::{cell::RefCell, rc::Rc};
+    body.iter().map(|instruction| match instruction {
+        W::I32Const(_) => {
+            let index = *constant;
+            *constant += 1;
+            if let Some(slot) = varying.iter().position(|&at| at == index) {
+                W::Identifier(format!("local.get $fs_class_record i32.load offset={}", slot*4))
+            } else { instruction.clone() }
+        }
+        W::If { then, r#else } => W::If {
+            then: Rc::new(RefCell::new(rewrite(&then.borrow(), varying, constant))),
+            r#else: r#else.as_ref().map(|other| Rc::new(RefCell::new(rewrite(&other.borrow(), varying, constant)))),
+        },
+        other => other.clone(),
+    }).collect()
+}

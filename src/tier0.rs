@@ -9,6 +9,7 @@ mod catalog;
 mod census;
 mod creators;
 mod class_methods;
+mod class_recipes;
 mod islands;
 mod runtime;
 mod suspension;
@@ -2643,6 +2644,7 @@ pub(crate) fn place(
 pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
     class_methods::share_implicit(module, implicit_constructors)?;
     class_methods::outline(module, creators)?;
+    class_recipes::outline(module, creators)?;
     creators::share(module, patches, creators)
 }
 
