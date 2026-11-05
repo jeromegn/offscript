@@ -43,14 +43,14 @@ def main():
     inputs = {}
     for name, (expression, check) in cases.items():
         source = ('var evalProbe = eval, evalSeed = 40;\n'
-                  'function __evalRun(n) { if(n < 0) return eval("n"); '
+                  'function __evalRun(n) { if(n < 0) { with({}) {} return eval("n"); } '
                   'for(var i=0; i<n; i++) { var value = ' + expression + '; '
                   'if (!(' + check + ')) throw new Error("bad result"); } }\n')
         inputs[name] = (source, args.iterations)
     if args.botguard_body:
         inputs['botguard'] = ('var window = globalThis, self = globalThis, evalProbe = eval;\n'
             'var botguardBody = ' + json.dumps(args.botguard_body.read_text()) + ';\n'
-            'function __evalRun(n) { if(n < 0) return eval("n"); for(var i=0; i<n; i++) evalProbe(botguardBody); }\n', 1)
+            'function __evalRun(n) { if(n < 0) { with({}) {} return eval("n"); } for(var i=0; i<n; i++) evalProbe(botguardBody); }\n', 1)
     rows = {}
     original_environment = dict(os.environ)
     os.environ.update(TMPDIR=str(scratch), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1')

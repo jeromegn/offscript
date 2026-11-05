@@ -521,3 +521,74 @@ Those in-progress changes are not merged into this measured eval checkpoint.
 The merge needs to preserve both lanes' `compile_dynamic_unit` changes: early
 source/recipe placement, private namespace-ID sites, eval selection/Scope facts,
 policy initialization, and the releasable namespace ownership described above.
+
+## Third session: eval roots and dynamic callers (2026-11-05)
+
+This continuation first fast-forwards `8f7f0d57` to integration `232f6e2f`,
+including the raw-WAT separator correction. The integrated no-native lane still
+has no data-only entry loader. Dynamic roots therefore reuse the existing
+namespace/data-placement/name-filter path and the shared setup interpreter.
+
+The compiler translates the already-lowered `$init` into a guarded setup
+program. This keeps EvalDeclarationInstantiation, configurable sloppy vars and
+functions, per-replay lexical environments, inherited strictness and completion
+records in the existing backend. It does not wrap eval source in a function.
+Recognized blocks/conditionals, calls, numeric values and declarations execute
+as data; unfamiliar instructions and loop/EH envelopes retain the native general
+fallback. Pooled root strings use immutable data records and materialize on
+demand, without adding Store-lifetime string roots. A hybrid unit can interpret its root while
+keeping unsupported child helpers native. A fully supported unit places its
+existing descriptor/bytecode/setup data and uses a common precompiled runtime
+entry, with no source-dependent Wasmtime compile or instance.
+
+Data-only roots are virtual members of the existing releasable groups. A linked
+cache entry carries its record address; two runtime handles are resolved once
+per Store on demand. The entry consumes that address before running guest code.
+Each active root reserves two slots in the existing bounded register stack:
+previous active-root slot and current record, both immediate i31 values. Release
+passes walk this linked stack and preserve active groups even before their first
+closure exists. Normal and JS-exception returns restore context and clear the
+slots. No per-call root object, separate queue, template instance or native module
+is allocated. Wasmtime conservatively refuses to release sibling instances of
+one module, so a per-root shared-template instance was rejected during the
+forced-release experiment; that design is not shipped.
+
+Ordinary simple-parameter functions can call direct eval through the existing
+`fs_direct_eval` helper. Callee identity, argument order, caller lexical and
+variable Scopes, this, new.target and strictness use the normal protocol.
+Eval-visible bindings in every enclosing interpreted body stay in Scope storage,
+and lexical/argument cells remain live when a string can capture them. Native
+children/promotions may not skip a Scope into which eval can introduce names;
+known own var entries also use the existing growable-environment fallback.
+This is required for a closure created before `eval('var name')` to observe that
+new binding after promotion. Arrows, methods/class contexts, non-simple-parameter
+callers and spread direct calls retain their native caller fallback. Their eval
+bodies may still use the guarded root path. `with` and private/super eval contexts
+keep their established general-path constraints.
+
+Direct eval and the Function/Generator/AsyncFunction/AsyncGenerator constructors
+now select tiered dynamic functions using the existing parameter/body parsing
+and syntax checks. Function constructors keep the anonymous display insertion,
+arity and exact toString metadata. Parsed source used by promotion and displayed
+source have different identities; both are transient unit-owned holds, and the
+release census recognizes both. Functionless dynamic roots no longer create a
+Program or register unused parsed source. Script units still create their
+required empty Program. Duplicate and otherwise unsupported parameter/body forms
+retain the existing native fallback.
+
+Seven remaining botguard RegExp islands now use setup data too. The handler
+creates a fresh RegExp via the existing runtime helpers and does not put a dead
+eval's private literal record in a Store-lifetime GC table. It may rebuild that
+private record on subsequent interpreted executions; this is a remaining runtime
+cost. Native promoted bodies keep their ordinary literal cache. Independent-unit
+relocations preserve pattern/flag addresses and hidden name-use evidence.
+
+Development regressions cover roots/declarations/completions, strict and sloppy
+caller environments, arguments aliasing, this/new.target, dynamic shadowing,
+ancestor captures, constructor source before/after promotion and forced release.
+An active-root fixture creates its first closure only after 120 reentrant evals,
+so its source/namespace cannot survive merely through a pre-existing Function.
+The cached-call driver now uses an unreachable `with` to keep its caller eager:
+an unreachable direct eval no longer excludes that caller from tier zero.
+
+Final measurements, gates and remaining costs are recorded below at checkpoint.

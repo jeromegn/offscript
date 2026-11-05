@@ -161,7 +161,7 @@ impl WasmTranslator {
             (self.with_depth > 0, "with"),
             (self.in_field_initializer, "field initializer"),
             (self.in_static_initialization, "static initialization"),
-            ((self.eval_code && !candidate.tier0) || self.eval_environment.is_some(), "eval code"),
+            ((self.eval_code || self.eval_environment.is_some()) && !candidate.tier0, "eval code"),
             (self.module_code || self.module_wrapper, "module"),
             (self.function_sources.is_none(), "no source"),
             (self.function_hints.contains_key(&key), "type hints"),

@@ -188,6 +188,7 @@ enum Op {
     RecipePattern,
     DerivedRecipeClosure,
     DerivedRecipePattern,
+    DirectEval,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -210,6 +211,7 @@ pub(crate) struct Body {
     release: Vec<bool>,
     release_arguments: bool,
     own_scope: bool,
+    dynamic_bindings: bool,
     arguments: bool,
     arrow: bool,
     non_simple: bool,
@@ -312,6 +314,7 @@ struct Emitter<'a, 's> {
     private_name: Option<&'a str>,
     failure: Option<&'static str>,
     last_call: Option<usize>,
+    dynamic_bindings: bool,
 }
 
 impl<'a> Emitter<'a, '_> {
@@ -457,7 +460,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn captured(&self, symbol: oxc_syntax::symbol::SymbolId) -> bool {
-        self.field_captures.captured(symbol, self.scopes)
+        self.dynamic_bindings || self.field_captures.captured(symbol, self.scopes)
     }
     fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
@@ -973,7 +976,6 @@ impl<'a> Emitter<'a, '_> {
                 } else {
                     let name = id.name.as_str();
                     if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
-                        || name == "eval"
                         || Some(name) == self.private_name
                     {
                         return self.unsupported("special binding");
@@ -1240,6 +1242,13 @@ impl<'a> Emitter<'a, '_> {
     fn call(&mut self, c: &'a CallExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
         if matches!(c.callee, Expression::Super(_)) { return self.super_call(c); }
         if c.arguments.len() > 255 { return self.unsupported("call arity"); }
+        let mut name = &c.callee;
+        while let Expression::ParenthesizedExpression(p) = name { name = &p.expression; }
+        let direct = !c.optional && matches!(name, Expression::Identifier(id) if id.name == "eval");
+        if direct && (self.body.arrow || self.body.non_simple || self.body.constructor != 0
+            || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_)))) {
+            return self.unsupported("direct eval context");
+        }
         let callee = self.temp()?;
         let receiver = self.temp()?;
         self.chain_value(&c.callee, Some(receiver), shorts)?;
@@ -1258,12 +1267,13 @@ impl<'a> Emitter<'a, '_> {
             self.reg_op(Op::Store, first + index as u16);
         }
         let call = self.body.code.len();
-        self.op(Op::Call);
-        self.last_call = Some(call);
+        self.op(if direct { Op::DirectEval } else { Op::Call });
+        if !direct { self.last_call = Some(call); }
         self.word(callee);
         self.word(receiver);
         self.word(first);
         self.body.code.push(c.arguments.len() as u8);
+        if direct { self.body.code.push(u8::from(self.strict) | 2 | 32); }
         Some(())
     }
     fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
@@ -1355,7 +1365,6 @@ impl<'a> Emitter<'a, '_> {
                     }
                 } else {
                     if (name == "arguments" && !self.body.own_scope && !self.body.arrow)
-                        || name == "eval"
                         || Some(name) == self.private_name
                     {
                         return self.unsupported(if name == "arguments" {
@@ -1408,8 +1417,7 @@ impl<'a> Emitter<'a, '_> {
                 if u.operator.as_str() == "typeof" {
                     if let Expression::Identifier(id) = &u.argument {
                         if self.local(id).is_none() {
-                            if id.name == "eval"
-                                || (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
+                            if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
                                 || Some(id.name.as_str()) == self.private_name
                             {
                                 return self.unsupported("special binding");
@@ -2095,6 +2103,20 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         if let Some(body) = body { scan.visit_function_body(body); }
         scan.found
     } else { false };
+    struct DynamicBindings(bool);
+    impl<'a> oxc_ast_visit::Visit<'a> for DynamicBindings {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            let mut callee = &call.callee;
+            while let Expression::ParenthesizedExpression(p) = callee { callee = &p.expression; }
+            self.0 |= !call.optional && matches!(callee, Expression::Identifier(id) if id.name == "eval");
+            oxc_ast_visit::walk::walk_call_expression(self, call);
+        }
+    }
+    use oxc_ast_visit::Visit as _;
+    let mut dynamic = DynamicBindings(false);
+    dynamic.visit_formal_parameters(params);
+    if let Some(body) = body { dynamic.visit_function_body(body); }
+    if let Some(expression) = expression { dynamic.visit_expression(expression); }
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
     // Closures and observed arguments need shared Scope storage. Leaf
@@ -2199,9 +2221,10 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             scope_keys: Vec::new(),
             binding_flags: Vec::new(),
             release: Vec::new(),
-            release_arguments: !arrow && arguments.observed && !arguments.captured,
-            own_scope: non_simple || has_islands || creations.closures || creations.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
-            arguments: !arrow && arguments.observed,
+            release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured,
+            dynamic_bindings: dynamic.0,
+            own_scope: dynamic.0 || non_simple || has_islands || creations.closures || creations.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            arguments: !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
             suspension,
@@ -2229,6 +2252,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         strict: scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()),
         failure: None,
         last_call: None,
+        dynamic_bindings: dynamic.0,
         private_name,
     };
     for param in &params.items {
@@ -2405,7 +2429,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             // Their parameter aliases keep the same cells after this return.
             if emitter.body.arguments && slot < emitter.body.parameters as usize { return false; }
             if scope_id.is_none() { return false; }
-            !fields.captured(symbol, scopes)
+            !dynamic.0 && !fields.captured(symbol, scopes)
         }).collect();
     }
     if !emitter.body.layouts.is_empty() {
@@ -2439,7 +2463,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
         let creator = translator.tier0_creators[index].clone();
         if creator.declaration.is_some() { continue; }
         if creator.island == Some((jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
-            owners.insert(creator.helper, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings: initializer_bindings.get_or_insert_with(|| Arc::new(BTreeMap::new())).clone(), private: None, hops: 0, environments: Vec::new() });
+            owners.insert(creator.helper, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings: initializer_bindings.get_or_insert_with(|| Arc::new(BTreeMap::new())).clone(), private: None, hops: 0, dynamic: false, environments: Vec::new() });
             continue;
         }
         let body = &bodies[&creator.owner];
@@ -2448,11 +2472,11 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             for (slot, &index) in body.scope_keys.iter().enumerate() {
                 let id = translator.name_key(&body.names[index as usize]);
                 let flags = body.binding_flags[slot] as i32;
-                bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: true });
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: !body.dynamic_bindings });
             }
             if body.arguments {
                 let id = translator.name_key("arguments");
-                bindings.insert(id, OuterBinding::Slot { depth: 0, slot: body.scope_keys.len(), binding: Binding { id, flags: 4, tdz: false }, fixed: true });
+                bindings.insert(id, OuterBinding::Slot { depth: 0, slot: body.scope_keys.len(), binding: Binding { id, flags: 4, tdz: false }, fixed: !body.dynamic_bindings });
             }
             Arc::new(bindings)
         }).clone();
@@ -2483,7 +2507,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
         // A large factory shares one immutable layout across all creation
         // sites. In particular do not copy 6,547 bindings for each child of
         // the page bootstrap when its remaining syntax becomes supported.
-        owners.insert(if creator.island.is_some() { creator.helper } else { creator.child }, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), environments });
+        owners.insert(if creator.island.is_some() { creator.helper } else { creator.child }, crate::bindings::Tier0Owner { parent: parents[&creator.owner].clone(), bindings, private, hops: usize::from(private.is_some()) + environments.len() + usize::from(body.own_scope), dynamic: body.dynamic_bindings, environments });
     }
     owners
 }
@@ -2715,6 +2739,10 @@ pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], 
 
 pub(crate) fn place_creator_codes(module: &mut WatModule) -> Result<()> {
     creators::place_codes(module)
+}
+
+pub(crate) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
+    recipes::eval_root(module)
 }
 
 pub(crate) fn install_recipes(module: &mut WatModule, function_tables: bool) -> Result<()> {

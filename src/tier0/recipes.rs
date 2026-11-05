@@ -9,6 +9,7 @@ use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 const CALLS: &[&str] = &[
     "$new_scope",
     "$declare_variable",
+    "$assign_variable",
     "$get_variable",
     "$fs_declare_binding",
     "$fs_global_get",
@@ -63,6 +64,16 @@ const CALLS: &[&str] = &[
     "$new_array",
     "$new_number",
     "$new_boolean",
+    "$fs_new_function_at",
+    "$fs_tier0_recipe_method",
+    "$fs_call_scalar0",
+    "$fs_call_scalar1",
+    "$fs_call_scalar2",
+    "$fs_call_scalar3",
+    "$fs_validate_global_var",
+    "$fs_validate_global_function",
+    "$fs_eval_check_var",
+    "$fs_eval_check_parameter",
     "$fs_wrap_generator_function",
     "$fs_wrap_async_function",
 ];
@@ -83,6 +94,15 @@ const GLOBALS: &[&str] = &[
     "$PROPERTY_WRITABLE",
     "$PROPERTY_ENUMERABLE",
     "$PROPERTY_CONFIGURABLE",
+    "$global_this",
+    "$global_strict_mode",
+    "$fs_eval_configurable",
+    "$fs_tier0_completion",
+    "$fs_empty_js_args",
+    "$fs_tier0_eval_scope",
+    "$fs_tier0_eval_var_scope",
+    "$fs_tier0_eval_this",
+    "$fs_tier0_eval_new_target",
 ];
 const CALL: u8 = 32;
 const CAST: u8 = CALL + CALLS.len() as u8;
@@ -114,6 +134,17 @@ fn signatures(module: &WatModule) -> Vec<Option<(Vec<T>, Vec<T>)>> {
     CALLS
         .iter()
         .map(|name| {
+            // These helpers are installed by the final cleanup/lookup passes,
+            // after the recipe runtime is generated. Use their fixed final ABI.
+            match *name {
+                "$fs_new_function_at" => return module.get_function("fs_tier0_recipe_function")
+                    .map(|_| (vec![T::r#ref("$Scope"), T::I32, T::I32, T::I32], vec![T::Anyref])),
+                name if name.starts_with("$fs_call_scalar") && name.len() == "$fs_call_scalar0".len() => {
+                    let arity = name.as_bytes().last()? - b'0';
+                    return module.get_function("fs_call_scalar").map(|_| (vec![T::Anyref; 2 + arity as usize], vec![T::Anyref]));
+                }
+                _ => {}
+            }
             module.get_function(name).and_then(|function| {
                 (function.results.len() <= 1
                     && function.params.iter().all(|(_, ty)| supported(ty))
@@ -146,7 +177,7 @@ impl Program<'_> {
         self.maximum = self.maximum.max(self.depth);
         let at = self.code.len();
         self.code.push(op);
-        if matches!(op, 1..=4 | 7 | 8 | 12) {
+        if matches!(op, 1..=4 | 7 | 8 | 12 | 13 | 16) {
             self.code.extend(operand.to_le_bytes());
         }
         Some(at)
@@ -162,6 +193,25 @@ impl Program<'_> {
                 self.body(&inner.borrow())?;
                 self.body(&body[index + 3..index + 5])?;
                 index += 13;
+                continue;
+            }
+            // RegExp results are fresh objects. Rebuild the private record on
+            // demand rather than retaining dead eval literals in a runtime table.
+            if let [W::GlobalGet(site), pattern, W::I32Const(plen), flags, W::I32Const(flen),
+                W::Call(record), W::GlobalSet(saved), W::GlobalGet(read), W::Call(create), ..] = &body[index..]
+                && site.starts_with("$fs_regexp_site_") && site == saved && site == read
+                && record == "$fs_regexp_literal_record" && create == "$fs_regexp_from_record"
+                && let Some((pattern, pattern_relocated)) = super::creators::relocation_constant(pattern)
+                && let Some((flags, flags_relocated)) = super::creators::relocation_constant(flags)
+            {
+                let at = self.op(15, 0, 0, 1)?;
+                if pattern_relocated { self.relocations.push(at + 1); }
+                if flags_relocated { self.relocations.push(at + 9); }
+                self.code.extend(pattern.to_le_bytes()); self.code.extend(plen.to_le_bytes());
+                self.code.extend(flags.to_le_bytes()); self.code.extend(flen.to_le_bytes());
+                if pattern >= 0 { self.names.push((pattern as u32, true)); }
+                if flags >= 0 { self.names.push((flags as u32, true)); }
+                index += 9;
                 continue;
             }
             let instruction = &body[index];
@@ -185,21 +235,56 @@ impl Program<'_> {
                         super::creators::relocation_kind(body, index) == 2,
                     ));
                 }
+                W::Nop => {}
+                W::GlobalGet(name) if name.starts_with("$fs_constant_number_") => {
+                    let bits = u64::from_str_radix(name.strip_prefix("$fs_constant_number_")?, 16).ok()?;
+                    self.op(14, 0, 0, 1)?;
+                    self.code.extend(bits.to_le_bytes());
+                }
                 W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
                     let at = self.op(12, 0, 0, 1)?;
                     self.constants.push((at + 1, name.to_string()));
                 }
-                W::GlobalGet(name) => {
+                W::GlobalGet(original) => {
+                    let name = match original.as_str() {
+                        "$fs_completion" => "$fs_tier0_completion",
+                        "$fs_eval_scope" => "$fs_tier0_eval_scope",
+                        "$fs_eval_var_scope" => "$fs_tier0_eval_var_scope",
+                        "$fs_eval_this" => "$fs_tier0_eval_this",
+                        "$fs_eval_new_target" => "$fs_tier0_eval_new_target",
+                        name => name,
+                    };
                     self.op(
                         GLOBAL
                             + GLOBALS
                                 .iter()
-                                .position(|candidate| *candidate == name.as_str())?
+                                .position(|candidate| *candidate == name)?
                                 as u8,
                         0,
                         0,
                         1,
                     )?;
+                }
+                W::GlobalSet(name) => {
+                    let name = if name == "$fs_completion" { "$fs_tier0_completion" } else { name.as_str() };
+                    let index = GLOBALS.iter().position(|candidate| *candidate == name)?;
+                    self.op(13, index as u32, 1, 0)?;
+                }
+                W::Block { instructions, signature, .. } if signature.params.is_empty() && signature.result.is_none() => {
+                    // Branches are deliberately rejected by the recursive emitter.
+                    self.body(&instructions.borrow())?;
+                }
+                W::F64Const(value) => {
+                    self.op(14, 0, 0, 1)?;
+                    self.code.extend(value.to_le_bytes());
+                    // The VM stack already carries the number's boxed value.
+                    // Avoid decoding/reboxing a numeric literal in the next call.
+                    if matches!(body.get(index + 1), Some(W::Call(name)) if name == "$new_number") { index += 1; }
+                }
+                W::StructNew(name) if name == "$Number" => {}
+                W::StructNew(name) if name == "$StaticString" => {
+                    let call = CALLS.iter().position(|candidate| *candidate == "$new_static_string")?;
+                    self.op(CALL + call as u8, 0, 2, 1)?;
                 }
                 W::LocalGet(name) => {
                     self.op(2, *self.locals.get(name.as_str())?, 0, 1)?;
@@ -262,6 +347,8 @@ impl Program<'_> {
                 W::Call(original) => {
                     let name = if original == "$new_function" {
                         "$fs_tier0_recipe_function"
+                    } else if original == "$fs_read_method_at" {
+                        "$fs_tier0_recipe_method"
                     } else {
                         original.as_str()
                     };
@@ -605,7 +692,7 @@ pub(super) fn lower(
         fn uses(body: &[W], live: &mut HashSet<String>) {
             for instruction in body {
                 match instruction {
-                    W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
+                W::GlobalGet(name) if name.starts_with("$fs_constant_string_") => {
                         live.insert(name.to_string());
                     }
                     W::Identifier(text) => {
@@ -645,6 +732,65 @@ pub(super) fn lower(
         );
     }
     Ok(removed)
+}
+
+/// Translate only the known setup vocabulary. Unsupported statements keep the
+/// original native body; no partially placed program survives rejection.
+pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
+    let signatures = signatures(module);
+    let Some(function) = module.get_function("init") else { return Ok(None) };
+    if !function.params.is_empty() || !function.results.is_empty()
+        || function.locals.values().any(|ty| !matches!(ty, T::Anyref | T::Ref(_, _) | T::I32)) {
+        return Ok(None);
+    }
+    let mut program = Program {
+        code: vec![0; 8], relocations: Vec::new(), names: Vec::new(),
+        locals: function.locals.keys().enumerate().map(|(i, name)| (name.as_str(), (4 + i) as u32)).collect(),
+        signatures: &signatures, constants: Vec::new(), code_fixups: Vec::new(), depth: 0, maximum: 0,
+    };
+    for (index, (_, ty)) in function.locals.iter().enumerate() {
+        if *ty == T::I32 { program.op(1, 0, 0, 1); program.op(3, (4 + index) as u32, 1, 0); }
+    }
+    if program.body(&function.body.borrow()).is_none() || program.depth != 0
+        || !program.code_fixups.is_empty() {
+        return Ok(None);
+    }
+    let locals = 4 + function.locals.len();
+    if locals + program.maximum > 65_536 { return Ok(None); }
+    program.op(GLOBAL + GLOBALS.iter().position(|name| *name == "$fs_tier0_completion").unwrap() as u8, 0, 0, 1);
+    program.op(0, 0, 1, 0);
+    program.code[..4].copy_from_slice(&(locals as u32).to_le_bytes());
+    program.code[4..8].copy_from_slice(&((locals + program.maximum) as u32).to_le_bytes());
+    let Program { mut code, mut names, constants, .. } = program;
+    let mut literals = HashMap::new();
+    for (operand, name) in constants {
+        let address = if let Some(&address) = literals.get(&name) { address } else {
+            let global = module.globals.get(name.as_str()).context("eval root string pool")?;
+            let [source, W::I32Const(length), W::StructNew(ty)] = global.init.as_slice() else { anyhow::bail!("eval root string changed") };
+            ensure!(!global.mutable && ty == "$StaticString", "eval root string changed");
+            let (source, _) = super::creators::relocation_constant(source).context("eval root string address")?;
+            let mut data = Vec::with_capacity(8);
+            data.extend(source.to_le_bytes()); data.extend(length.to_le_bytes());
+            if source >= 0 { names.push((source as u32, true)); }
+            let at = (module.data_offset + 3) & !3;
+            module.data_offset = at;
+            module.add_raw_data(data);
+            literals.insert(name, at as u32);
+            at as u32
+        };
+        // Root literals do not become Store-lifetime roots in the helper pool.
+        code[operand - 1] = 16;
+        code[operand..operand + 4].copy_from_slice(&address.to_le_bytes());
+    }
+    let record = (module.data_offset + 3) & !3;
+    ensure!(record.checked_add(code.len()).is_some_and(|end| end < i32::MAX as usize), "eval root overflow");
+    module.data_offset = record;
+    module.add_raw_data(code);
+    module.unit_name_uses.extend(names);
+    *module.get_function_mut("init").unwrap().body.borrow_mut() = vec![
+        W::i32_const(record as i32), W::call("$fs_tier0_eval_root"), W::global_set("$fs_completion"),
+    ];
+    Ok(Some(record as u32))
 }
 
 pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {
@@ -698,6 +844,9 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         &[],
         "local.get $value ref.test (ref i31) if (result i32) local.get $value ref.cast (ref i31) i31.get_s else local.get $value ref.cast (ref $Number) struct.get $Number $value i32.trunc_f64_s end",
     );
+    crate::ecmascript::raw(module, "fs_tier0_recipe_method",
+        &[("$target", T::Anyref), ("$name", T::I32), ("$site", T::I32)], Some(T::Anyref), &[],
+        "local.get $target local.get $name call $fs_get_call_property");
     let signatures = signatures(module);
     let load = |slot: &str| format!("{slot} table.get $fs_tier0_registers");
     let pop = "local.get $sp i32.const 1 i32.sub local.tee $sp table.get $fs_tier0_registers";
@@ -737,6 +886,16 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
           local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $index i32.const -1 i32.eq if unreachable end
           local.get $literal local.get $index i32.const 1 i32.add i32.store offset=8
         else local.get $index i32.const 1 i32.sub table.get $fs_tier0_constants local.set $value end {push}"));
+    let mut stores = String::from("local.get $pc i32.load offset=1 local.set $index ");
+    for (index, name) in GLOBALS.iter().enumerate() {
+        if let Some(global) = module.globals.get(*name).filter(|global| global.mutable) {
+            stores.push_str(&format!("local.get $index i32.const {index} i32.eq if {pop} {} global.set {name} end ", decode(&global.ty)));
+        }
+    }
+    handlers.push(stores);
+    handlers.push(format!("local.get $pc f64.load offset=1 call $new_number local.set $value {push}"));
+    handlers.push(format!("ref.null any local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 local.get $pc i32.load offset=9 local.get $pc i32.load offset=13 call $fs_regexp_literal_record call $fs_regexp_from_record local.set $value {push}"));
+    handlers.push(format!("local.get $pc i32.load offset=1 local.tee $literal i32.load local.get $literal i32.load offset=4 call $new_static_string local.set $value {push}"));
     handlers.resize(CALL as usize, "unreachable".into());
     for (name, signature) in CALLS.iter().zip(signatures) {
         let Some((params, results)) = signature else {
@@ -783,11 +942,9 @@ pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
             .join(" ")
     );
     for (i, handler) in handlers.iter().enumerate() {
-        let length = if matches!(i, 1..=4 | 7 | 8 | 12) {
+        let length = if matches!(i, 1..=4 | 7 | 8 | 12 | 13 | 16) {
             5
-        } else {
-            1
-        };
+        } else if i == 14 { 9 } else if i == 15 { 17 } else { 1 };
         dispatch = format!(
             "block $op{i} {dispatch} end {handler} local.get $pc i32.const {length} i32.add local.set $pc br $dispatch"
         );
