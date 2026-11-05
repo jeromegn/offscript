@@ -16,7 +16,7 @@ use tarnik_ast::{WatInstruction as W, WatModule};
 pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator]) -> Result<()> {
     let allowed: HashSet<_> = creators.iter().filter(|creator| creator.declaration.is_none() && !creator.derived_context
         && !matches!(creator.island, Some((11 | 12 | jawsm::lazy::TIER0_FIELD_INITIALIZER, _)))).map(|creator| creator.helper.as_str()).collect();
-    struct Leaf { name: String, constants: Vec<i32> }
+    struct Leaf { name: String, constants: Vec<(i32, bool)>, kinds: Vec<u32> }
     let mut groups = HashMap::<String, Vec<Leaf>>::new();
     let mut visited = HashSet::new();
     for (_, name) in patches.iter() {
@@ -37,18 +37,20 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
             continue;
         }
         let mut constants = Vec::new();
+        let mut kinds = Vec::new();
         // The key contains all operations, types and local names; only i32
         // immediates are site data. Avoid cloning the instruction tree just to
         // hash its shape. Locals have a stable insertion order.
         let mut key = format!("{:?}{:?}{:?}", function.params, function.results, function.locals);
-        for instruction in body.iter() {
-            if let W::I32Const(value) = instruction {
-                constants.push(*value);
-                key.push_str("i32;");
+        for (index, instruction) in body.iter().enumerate() {
+            if let Some((value, relocated)) = relocation_constant(instruction) {
+                constants.push((value, relocated));
+                if module.unit_lazy_sites.is_some() { kinds.push(relocation_kind(&body, index)); }
+                key.push_str(if relocated { "address;" } else { "i32;" });
             } else { write!(key, "{instruction:?};").unwrap(); }
         }
         if constants.is_empty() || constants.len() > 16 { continue; }
-        groups.entry(key).or_default().push(Leaf { name: name.clone(), constants });
+        groups.entry(key).or_default().push(Leaf { name: name.clone(), constants, kinds });
     }
     let mut replacements = HashMap::new();
     let mut removed = HashSet::new();
@@ -71,7 +73,7 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
         let function = module.get_function_mut(&shared.name).context("shared tier0 helper")?;
         let mut constant = 0;
         let body = function.body.borrow().iter().flat_map(|instruction| {
-            if matches!(instruction, W::I32Const(_)) {
+            if relocation_constant(instruction).is_some() {
                 let index = constant;
                 constant += 1;
                 if let Some(slot) = varying.iter().position(|&value| value == index) {
@@ -86,7 +88,12 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
             ensure!(at.checked_add(4 + varying.len() * 4).is_some_and(|end| end < 0x8000_0000), "tier0 creator record exceeds address space");
             let mut data = Vec::with_capacity(4 + varying.len() * 4);
             data.extend([0; 4]);
-            for &index in &varying { data.extend(leaf.constants[index].to_le_bytes()); }
+            for (slot, &index) in varying.iter().enumerate() {
+                let (value, relocated) = leaf.constants[index];
+                if relocated { module.unit_data_relocations.push((at + 4 + slot * 4, 0)); }
+                if module.unit_lazy_sites.is_some() { module.unit_name_uses.push((value as u32, leaf.kinds[index] == 2)); }
+                data.extend(value.to_le_bytes());
+            }
             record_bytes += data.len();
             module.data_offset = at;
             module.add_raw_data(data);
@@ -99,6 +106,7 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
     for (address, helper) in patches.iter_mut() {
         if let Some((record, shared)) = replacements.get(helper) {
             bytecode.push((*address, *record | 0x8000_0000));
+            if module.unit_data_base.is_some() { module.unit_data_relocations.push((*address as usize, 0x8000_0000)); }
             // Existing code-table patching initializes word zero of the record.
             *address = *record;
             *helper = shared.clone();
@@ -113,24 +121,48 @@ pub(super) fn share(module: &mut WatModule, patches: &mut [(u32, String)], creat
     Ok(())
 }
 
+pub(super) fn relocation_constant(instruction: &W) -> Option<(i32, bool)> {
+    match instruction {
+        W::I32Const(value) => Some((*value, false)),
+        W::GlobalGet(name) => ["$fs_unit_data_", "$fs_unit_source_"].iter().find_map(|prefix|
+            name.strip_prefix(prefix).and_then(|at| at.parse().ok()).map(|at| (at, true))),
+        _ => None,
+    }
+}
+
+/// Match the same static-string operand sequence the binary value-use scan
+/// proves. When outlining replaces the operand with a record load, retain its
+/// canonical-key versus string-value contract in the unit metadata.
+pub(super) fn relocation_kind(body: &[W], index: usize) -> u32 {
+    if matches!(body.get(index + 1), Some(W::I32Const(_)))
+        && matches!(body.get(index + 2), Some(W::Call(name)) if name == "$new_static_string")
+        || matches!(body.get(index + 1), Some(W::I32Const(_)))
+        && matches!(body.get(index + 2), Some(W::StructNew(name)) if name == "$StaticString") { 2 } else { 3 }
+}
+
 /// Once table lowering has assigned code indices, serialize patch cells into
 /// the existing bytecode/records. Initial units have a fixed runtime table base
 /// (checked by their linker), so thousands of runtime stores need no native code.
 /// The unoptimized funcref ABI still needs its runtime holder initialization.
 pub(super) fn place_codes(module: &mut WatModule) -> Result<()> {
     let Some(function) = module.get_function("fs_tier0_patch_creators") else { return Ok(()) };
-    ensure!(module.unit_table_base.is_none(), "initial tier0 unit has a relocatable table");
     let body = function.body.borrow();
     ensure!(body.len() % 3 == 0, "tier0 code patches changed");
     let mut patches = Vec::with_capacity(body.len() / 3);
     for patch in body.chunks_exact(3) {
-        let [W::I32Const(address), W::I32Const(code), W::I32Store(None)] = patch else {
+        let [address, code, W::I32Store(None)] = patch else {
             anyhow::bail!("tier0 code patch did not lower to constants");
         };
-        ensure!(*address >= 0 && *code >= 0, "invalid tier0 code patch");
-        patches.push((*address as u32, *code as u32));
+        let address = address.i32_identity().context("tier0 code patch address")?;
+        let code = code.i32_identity().context("tier0 code patch index")?;
+        ensure!(address >= 0 && code >= 0, "invalid tier0 code patch");
+        patches.push((address as u32, code as u32));
     }
     drop(body);
+    if module.unit_table_base.is_some() {
+        // Kind 1 is a code-table index, as distinct from an address/tag mask.
+        module.unit_data_relocations.extend(patches.iter().map(|&(at, _)| (at as usize, 1)));
+    }
     write_cells(module, &mut patches)?;
     module.retain_defined_functions(|function| function.name != "fs_tier0_patch_creators");
     Ok(())

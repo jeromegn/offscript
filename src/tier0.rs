@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
 use std::collections::HashMap;
-use tarnik_ast::WatModule;
+use tarnik_ast::{WatModule, WatFunction, WatInstruction as W, WasmType as T};
 
 mod catalog;
 mod census;
@@ -12,6 +12,7 @@ mod class_methods;
 mod class_recipes;
 mod islands;
 mod runtime;
+pub(crate) mod linked;
 mod suspension;
 pub(crate) use catalog::{Catalog, Coverage};
 
@@ -2541,10 +2542,18 @@ pub(crate) fn place(
                 }
             })
             .collect();
+        if translator.module.unit_lazy_sites.is_some() {
+            translator.module.unit_name_uses.extend(keys.iter().map(|&key| (key as u32, false)));
+            translator.module.unit_name_uses.extend(literals.iter().filter(|&&at| at >= 0).map(|&at| (at as u32, true)));
+        }
+        let relocatable = translator.module.unit_data_base.is_some();
+        let mut relocations = Vec::new();
         for (at, index) in body.string_fixups {
+            if relocatable && literals[index] >= 0 { relocations.push((at, 0)); }
             body.code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
         }
         for (at, index) in body.fixups {
+            if relocatable { relocations.push((at, 0)); }
             body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
         }
         body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
@@ -2590,12 +2599,14 @@ pub(crate) fn place(
         }
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
+        if relocatable { relocations.push((24, 0)); }
         for (slot, index) in body.scope_keys.into_iter().enumerate() {
             // Binding keys are positive word addresses. Reserve bit 31 in
             // this private initialization table for end-of-frame cleanup.
             let key = keys[index as usize] as u32;
             ensure!(key < 0x8000_0000, "tier0 binding key exceeds address space");
             let release = u32::from(body.release.get(slot).copied().unwrap_or(false)) << 31;
+            if relocatable { relocations.push((body.code.len(), 0x8000_0000)); }
             body.code.extend((key | release).to_le_bytes());
             body.code.extend(body.binding_flags[slot].to_le_bytes());
         }
@@ -2605,17 +2616,25 @@ pub(crate) fn place(
             body.code.extend((layout.bindings.len() as u32).to_le_bytes());
             for binding in &layout.bindings {
                 let key = keys[binding.key as usize] as u32 | (u32::from(binding.release) << 31);
+                if relocatable { relocations.push((body.code.len(), 0x8000_0000)); }
                 body.code.extend(key.to_le_bytes());
                 body.code.extend(binding.flags.to_le_bytes());
             }
         }
-        for (operand, layout) in body.layout_fixups { body.code[operand..operand+4].copy_from_slice(&(layouts[layout] as u32).to_le_bytes()); }
+        for (operand, layout) in body.layout_fixups {
+            if relocatable { relocations.push((operand, 0)); }
+            body.code[operand..operand+4].copy_from_slice(&(layouts[layout] as u32).to_le_bytes());
+        }
         for jump in body.jumps {
+            if relocatable { relocations.push((jump, 0)); }
             let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
             body.code[jump..jump + 4].copy_from_slice(&(target + at as u32).to_le_bytes());
         }
         ensure!(at + body.code.len() <= i32::MAX as usize, "tier0 layouts exceed address space");
         bytes += body.code.len();
+        if module.unit_data_base.is_some() {
+            module.unit_data_relocations.extend(relocations.into_iter().map(|(offset, tag)| (at + offset, tag)));
+        }
         module.data_offset = at;
         module.add_raw_data(body.code);
         placed.insert(stub.candidate, at as u32);
@@ -2624,6 +2643,9 @@ pub(crate) fn place(
     let module = &mut translator.module;
     let at = (module.data_offset + 3) & !3;
     module.data_offset = at;
+    if module.unit_data_base.is_some() {
+        module.unit_data_relocations.extend((0..stubs.len()).map(|index| (at + index * 4, 0)));
+    }
     module.add_raw_data(directory);
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         eprintln!(
@@ -2646,6 +2668,32 @@ pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String
     class_methods::outline(module, creators)?;
     class_recipes::outline(module, creators)?;
     creators::share(module, patches, creators)
+}
+
+pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], function_tables: bool) {
+        if !patches.is_empty() {
+            let mut patch = WatFunction::new("fs_tier0_patch_creators");
+            if function_tables {
+                for (address, helper) in patches {
+                    patch.add_instructions(vec![module.data_address(*address as i32), W::ref_func(format!("${helper}")), W::I32Store(None)]);
+                }
+            } else {
+                let base = patch.add_local("$base", T::I32);
+                patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("ref.null any i32.const {} table.grow $fs_tier0_creators local.tee {base} i32.const -1 i32.eq if unreachable end", patches.len()))));
+                for (index, (address, helper)) in patches.iter().enumerate() {
+                    if module.unit_data_base.is_some() {
+                        patch.add_instruction(module.data_address(*address as i32));
+                        patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("local.get {base} i32.const {index} i32.add i32.store local.get {base} i32.const {index} i32.add"))));
+                    } else {
+                        patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("i32.const {address} local.get {base} i32.const {index} i32.add i32.store local.get {base} i32.const {index} i32.add"))));
+                    }
+                    patch.add_instructions(vec![W::ref_func(format!("${helper}")), W::struct_new("$fs_tier0_creator")]);
+                    patch.add_instruction(W::Identifier("table.set $fs_tier0_creators".into()));
+                }
+            }
+            module.add_function(patch);
+        }
+
 }
 
 pub(crate) fn place_creator_codes(module: &mut WatModule) -> Result<()> {

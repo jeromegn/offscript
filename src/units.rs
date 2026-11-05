@@ -1287,25 +1287,7 @@ fn finish_unit(
     } else {
         (crate::timings::time("read site cells", || crate::lookups::place_read_sites(&mut module, &site_functions, data_end))?, Vec::new())
     };
-    if let Some((_, _, patches)) = &tier0 {
-        if !patches.is_empty() {
-            let mut patch = WatFunction::new("fs_tier0_patch_creators");
-            if options.optimize_function_tables {
-                for (address, helper) in patches {
-                    patch.add_instructions(vec![W::i32_const(*address as i32), W::ref_func(format!("${helper}")), W::I32Store(None)]);
-                }
-            } else {
-                let base = patch.add_local("$base", T::I32);
-                patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("ref.null any i32.const {} table.grow $fs_tier0_creators local.tee {base} i32.const -1 i32.eq if unreachable end", patches.len()))));
-                for (index, (address, helper)) in patches.iter().enumerate() {
-                    patch.add_instruction(W::Identifier(crate::allocator::flat_body(&format!("i32.const {address} local.get {base} i32.const {index} i32.add i32.store local.get {base} i32.const {index} i32.add"))));
-                    patch.add_instructions(vec![W::ref_func(format!("${helper}")), W::struct_new("$fs_tier0_creator")]);
-                    patch.add_instruction(W::Identifier("table.set $fs_tier0_creators".into()));
-                }
-            }
-            module.add_function(patch);
-        }
-    }
+    if let Some((_, _, patches)) = &tier0 { crate::tier0::patch_creators(&mut module, patches, options.optimize_function_tables); }
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
@@ -3076,6 +3058,7 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
     let wanted: HashSet<u32> = names.iter().copied().collect();
     let mut readers: Vec<OperatorsReader<'_>> = Vec::new();
     let mut encoded_keys = Vec::new();
+    let mut tier0_uses = Vec::new();
     let (mut imported, mut new_static, mut static_type) = (0_u32, None, None);
     let mut globals=Vec::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
@@ -3099,6 +3082,13 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
             }
             Payload::CodeSectionEntry(body) => readers.push(body.get_operators_reader()?),
             Payload::CustomSection(section) => {
+                if section.name() == crate::tier0::linked::NAMES_SECTION {
+                    ensure!(section.data().len() % 5 == 0, "invalid tier0 name uses");
+                    for entry in section.data().chunks_exact(5) {
+                        ensure!(entry[4] <= 1, "invalid tier0 name use kind");
+                        tier0_uses.push((u32::from_le_bytes(entry[..4].try_into()?), entry[4] != 0));
+                    }
+                }
                 if section.name() == DATA_LITERAL_KEYS {
                     ensure!(section.data().len() % 8 == 0, "invalid encoded key relocations");
                     for entry in section.data().chunks_exact(8) {
@@ -3129,6 +3119,7 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
             *state = 2;
         }
     };
+    for (offset, value) in tier0_uses { if wanted.contains(&offset) { note(offset, value); } }
     for offset in encoded_keys {
         if wanted.contains(&offset) { note(offset, keys_are_values); }
     }
@@ -3454,6 +3445,7 @@ fn compile_dynamic_unit(
             }
         });
     }
+    if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
         let mut selection = time("lazy selection", || crate::lazy::select(std::slice::from_ref(script), &[text.parsed], &translator.interner, options));
         let facts = (jawsm::lazy::undefined_is_constant(script, &translator.interner), selection.nested[0]);
@@ -3461,6 +3453,7 @@ fn compile_dynamic_unit(
         // The static-name prefix above includes deferred bodies too.
         LazyUnit { selection, scripts: vec![facts], options, identities: vec![None] }
     });
+    translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (0, None));
     translator.completion = Some(COMPLETION.into());
     // A scoped function's source is one function expression, evaluated
     // like direct eval code whose lexical environment is the host's chain
@@ -3498,10 +3491,16 @@ fn compile_dynamic_unit(
     let options = runtime.options;
     translator.lazy_candidates.clear();
     let stubs = std::mem::take(&mut translator.lazy_stubs);
+    let tier0_owners = lazy.as_ref().map_or_else(BTreeMap::new, |lazy| crate::tier0::owners(&mut translator, &stubs, &lazy.selection.tier0_bodies));
+    let mut tier0 = if let Some(lazy) = &mut lazy {
+        if let Some(threshold) = lazy.options.tier_threshold {
+            crate::tier0::place(&mut translator, &stubs, std::mem::take(&mut lazy.selection.tier0_bodies), threshold)?
+        } else { None }
+    } else { None };
     let bindings = crate::bindings::Lazy {
         stubs: stubs.iter().map(|stub| (stub.function.clone(), stub.free_ids.iter().copied().collect())).collect(),
         outer: BTreeMap::new(),
-        tier0_owners: BTreeMap::new(),
+        tier0_owners,
     };
     let (mut module, site_functions, resolved) = unit_passes(&mut translator, options, runtime.arities(), &bindings)?;
     if layout {
@@ -3518,9 +3517,10 @@ fn compile_dynamic_unit(
     // canonicalize/share their blob with another script or a string literal.
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
         std::mem::take(&mut module.shared_data_offsets), module.data.len()));
-    if shared {
+    if shared || tier0.is_some() {
+        module.unit_lazy_sites = Some(Vec::new());
         ensure!(crate::timings::time("source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "lazy script descriptors exceed address space");
-        crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?;
+        if shared { crate::timings::time("share lazy stubs", || crate::lazy::share_stubs(&mut module, &stubs))?; }
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     }
@@ -3529,8 +3529,13 @@ fn compile_dynamic_unit(
         module.shared_data_offsets = shared_offsets;
         for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
     }
-    let lazy_sites = if shared { crate::lazy::linked_sites(&module, request.data_start)? } else { Vec::new() };
+    if let Some((_, _, patches)) = &mut tier0 {
+        crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors)?;
+        crate::tier0::patch_creators(&mut module, patches, options.optimize_function_tables);
+    }
+    let lazy_sites = module.unit_lazy_sites.iter().flatten().map(|&at| u32::try_from(at)?.checked_sub(request.data_start).context("lazy site precedes data")).collect::<Result<Vec<_>>>()?;
     lower_tables(&mut module, runtime, request.table_length)?;
+    if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
     let lazy_program = lazy.take().map(|lazy| lazy_program(&mut module, &translator, lazy, stubs, &resolved,
         runtime, request.table_length, &[text.parsed], shared, false)).transpose()?;
     if lazy_program.is_some() { crate::lazy::relocate_stub_ids(&mut module)?; }
@@ -3585,6 +3590,7 @@ fn compile_dynamic_unit(
         .map(|name| (name.to_string(), request.table_length))
         .collect();
     let mut link = table_link(&module, &bases)?;
+    if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
     for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
     // The host may run one instance again for the same source, so link only
     // once, and keep a running evaluation's context if the same instance is
@@ -3659,6 +3665,7 @@ fn compile_dynamic_unit(
     let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
     let mut wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
     append_data_literal_keys(&mut wasm, &relocations);
+    crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
     time("drop unit trees", || { drop(module); drop(translator); });
     let dependencies=lookups.map(|lookups| {
         let mut offsets:Vec<_>=lookups.borrow().iter().copied().collect();offsets.sort_unstable();

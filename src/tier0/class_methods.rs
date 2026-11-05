@@ -45,6 +45,12 @@ pub(super) fn outline(
                 end += 8;
             }
             let count = (end - at) / 8;
+            if module.unit_lazy_sites.is_some() {
+                for chunk in body[at..end].chunks_exact(8) {
+                    let (_, row) = method(chunk).expect("class method name");
+                    module.unit_name_uses.push((row[0] as u32, false));
+                }
+            }
             let mut records = Vec::with_capacity(4 + count * 12);
             records.extend((count as u32).to_le_bytes());
             records.extend(row.into_iter().flat_map(i32::to_le_bytes));
@@ -67,10 +73,16 @@ pub(super) fn outline(
             module.data_offset = address;
             bytes += records.len();
             let record = module.add_raw_data(records);
+            if module.unit_data_base.is_some() {
+                for index in 0..count {
+                    module.unit_data_relocations.extend([(record + 4 + index * 12, 0), (record + 12 + index * 12, 0)]);
+                }
+            }
+            let record = module.data_address(record as i32);
             output.extend([
                 W::local_get("$scope"),
                 W::LocalGet(target),
-                W::i32_const(record as i32),
+                record,
                 W::call("$fs_tier0_class_methods"),
             ]);
             runs += 1;
@@ -93,10 +105,10 @@ pub(super) fn outline(
 fn method(body: &[W]) -> Option<(&Name, [i32; 3])> {
     let [
         W::LocalGet(target),
-        W::I32Const(key),
+        key,
         W::LocalGet(scope),
         W::I32Const(flags),
-        W::I32Const(site),
+        site,
         W::Call(factory),
         W::Call(nonconstructible),
         W::Call(define),
@@ -109,7 +121,14 @@ fn method(body: &[W]) -> Option<(&Name, [i32; 3])> {
         && factory == "$fs_new_lazy_function_at"
         && nonconstructible == "$fs_nonconstructible_without_prototype"
         && define == "$fs_define_class_method_named")
-        .then_some((target, [*key, *flags, *site]))
+        .then(|| Some((target, [operand(key)?, *flags, operand(site)?])))?
+}
+
+fn operand(instruction: &W) -> Option<i32> {
+    match instruction {
+        W::GlobalGet(name) => name.strip_prefix("$fs_unit_source_").and_then(|at| at.parse().ok()).or_else(|| instruction.i32_identity()),
+        _ => instruction.i32_identity(),
+    }
 }
 
 /// Synthetic constructors have no source body to tier up. Share only exactly
