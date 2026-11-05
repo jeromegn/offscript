@@ -16,6 +16,7 @@ fn run() -> Result<()> {
         Some(value) => Some(value.parse()?), None => anyhow::bail!("missing threshold"),
     };
     let iterations: usize = args.get(3).context("iterations")?.parse()?;
+    let background = args.get(4).is_some_and(|value| value == "background");
     ferroscript::set_wat_text(false);
     let mut config = ferroscript::runtime_config();
     config.consume_fuel(false).epoch_interruption(true)
@@ -23,8 +24,12 @@ fn run() -> Result<()> {
         .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
     let engine = Engine::new(&config).map_err(error)?;
     let runtime = units::runtime(Variant::Script, Default::default())?;
+    let runtime_wasm_bytes = runtime.wasm.len();
     let base = units::runtime_module(&engine, Variant::Script, Default::default(),
         &runtime.manifest.id, || Ok(runtime.wasm.clone()))?;
+    if let Ok(path) = std::env::var("TIER0_EVAL_RUNTIME_IMAGE") {
+        std::fs::write(path, base.serialize().map_err(error)?)?;
+    }
     let sources = [source.as_str(), "__fsDrain();"];
     let artifact = match threshold {
         Some(threshold) => runtime.compile_lazy_program(&sources, &LazyOptions {
@@ -40,6 +45,7 @@ fn run() -> Result<()> {
     embedding::enable_dynamic(&mut store, instance, Variant::Script, Default::default())?;
     ensure!(unit.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
         .map_err(error)?.call(&mut store, ()).map_err(error)? == 0, "setup failed");
+    if background { embedding::enable_background_tier_up(&mut store, 64)?; }
     let mut entries = Vec::new();
     for count in [1, iterations] {
         let driver = embedding::compile_script_unit(&mut store, &format!("__evalRun({count});"))?;
@@ -47,6 +53,7 @@ fn run() -> Result<()> {
         entries.push(embedding::link_script_unit(&mut store, &driver, &module)?);
     }
     let mut rows = Vec::new();
+    let mut workers = Vec::new();
     for (index, entry) in [entries[0], entries[1], entries[1], entries[1]].into_iter().enumerate() {
         let before = (store.data().native_calls, store.data().native_ms, store.data().native_bytes);
         let started = Instant::now();
@@ -55,9 +62,24 @@ fn run() -> Result<()> {
             "calls":if index == 0 {1} else {iterations}, "ms":started.elapsed().as_secs_f64()*1e3,
             "native_calls":store.data().native_calls-before.0, "native_ms":store.data().native_ms-before.1,
             "native_wasm_bytes":store.data().native_bytes-before.2}));
+        if background {
+            let requests = embedding::take_tier_up_requests(&mut store)?;
+            let count = requests.len();
+            let functions: usize = requests.iter().map(|request| request.functions()).sum();
+            let started = Instant::now();
+            let engine = engine.clone();
+            let compiled = std::thread::spawn(move || requests.into_iter().map(|request| {
+                request.compile(&engine, |engine, wasm, _| Module::new(engine, wasm).map_err(error))
+            }).collect::<Result<Vec<_>>>()).join().map_err(|_| anyhow::anyhow!("tier-up worker panicked"))??;
+            let worker_ms = started.elapsed().as_secs_f64() * 1e3;
+            let started = Instant::now();
+            for compiled in compiled { ensure!(embedding::install_tier_up(&mut store, compiled)?, "stale tier-up"); }
+            workers.push(serde_json::json!({"requests":count, "functions":functions, "worker_ms":worker_ms,
+                "install_ms":started.elapsed().as_secs_f64()*1e3}));
+        }
     }
     let memory = instance.get_memory(&mut store, "memory").context("memory")?.data_size(&store);
-    println!("{}", serde_json::json!({"threshold":args[2],"rows":rows,"memory_bytes":memory,
+    println!("{}", serde_json::json!({"threshold":args[2],"background":background,"rows":rows,"workers":workers,"memory_bytes":memory,"runtime_wasm_bytes":runtime_wasm_bytes,
         "stdout":String::from_utf8_lossy(&store.data().output)}));
     Ok(())
 }

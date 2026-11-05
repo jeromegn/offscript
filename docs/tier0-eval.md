@@ -1,5 +1,9 @@
 # Dynamic tier-zero execution
 
+Latest: the second-session checkpoint below interprets eval-defined functions
+and reclaims their namespaces. The eval root remains native; botguard latency,
+cached native-cost parity, interpreted direct eval and Function remain open.
+
 Work starts from main/integration `520005ee` on `agent/tier0-eval`. Tiering
 remains opt-in. This first checkpoint introduces guarded, data-only **indirect
 eval expressions**. It does not yet remove the botguard wait, interpret eval
@@ -249,3 +253,271 @@ data recycling must also account for escaped strings and source descriptors,
 as well as active frames and background requests.
 All require the requested targeted Test262 directories, interpreted/compiled
 caller fixtures, default-off byte identity and Zoo instruction checks.
+
+## Second session: eval function namespaces (2026-11-05, partial checkpoint)
+
+This session fast-forwards `ef60380c` to integration `f3935df4` before measuring.
+`test262/trunk` remains its ancestor at `520005ee`. The no-native branch is
+rechecked at `f9028554`: its shared precompiled entry template/data-only unit
+loader is still a next-checkpoint design, not an available API. This checkpoint
+therefore reuses `compile_dynamic_tracked`, classic-script lazy selection,
+bytecode placement, shared closure factories and the existing background queue.
+It adds no second entry-template implementation. Eval's root/declaration and
+completion code still uses the native dynamic shell; eliminating that shell is
+unfinished. Direct eval and Function constructors retain their general path.
+
+Positive-tier indirect eval in the shipping indexed-function configuration now
+selects interpreted functions, including declarations, factories and escaped
+closures. The backend's blanket `eval code` lazy guard previously rejected all
+284 botguard candidates. Eval selection now treats free names as environment
+lookups, including eval-local lexical bindings, rather than classifying the
+script's top-level lexical names as global. Descriptors get IDs in the same
+monotonic realm namespace as independently linked scripts. Source ranges and
+Function.prototype.toString keep the exact supplied eval source. A realm policy
+global propagates the actual embedder threshold, including explicit API policies
+that do not come from environment variables. Hot bodies take the existing
+synchronous CLI path or the existing bounded background request/install queue.
+There is no OSR or special dynamic-code worker queue.
+
+The new fixture also exposes an inherited native bug: sloppy eval's hoisted
+functions capture its variable environment before its lexical environment
+exists. The frozen integration baseline throws on an eval function that reads an
+eval-local `let`. Hoisting now creates those functions after lexical cells are
+predeclared while writing their bindings to the saved variable environment.
+Variables still hoist before execution, global declarations stay configurable,
+strict eval keeps its private environment, and completion records retain the
+existing compiler's semantics. The same correction applies to native direct eval;
+this does not add interpreted direct eval support.
+
+Dynamic namespaces are attached to the existing unit-release groups, not pinned
+permanently as classic page scripts. Root and promoted modules are reclaimed as
+one group. GC census checks both code indices and reflected source identities:
+interpreted closures share runtime code, so a code-only census would wrongly
+free their source and Program. Active modules and outstanding worker Program
+pins block release. If Wasmtime keeps one module for an opaque reference, source
+and namespace ownership moves to that survivor. Removing a namespace never
+reuses its old IDs. Source holds release on unit collection and Store teardown.
+A grouped survivor index and one namespace-retirement pass avoid repeated
+linear searches/removals during collection. They are temporary GC-pass buffers;
+no per-call scan or allocation is added.
+
+The existing native-cache link record does not carry the code-index extent a
+promoted eval module needs for reclamation. Eval promotions therefore bypass
+that disk cache for this checkpoint; ordinary lazy/independent-script native
+cache behavior is unchanged. Promoted eval modules are tracked by their actual
+Wasm element count or their relocatable worker unit. Supporting native-only
+cache restoration here needs an authenticated code extent in that record.
+Unoptimized/non-indexed-function configurations retain the general native eval
+path and its pre-existing release limitations; they do not accumulate new lazy
+eval namespaces.
+
+Cached expression audit: the original path resolves two runtime exports for
+every cache hit, while a cached native unit returns a stored Func handle. The
+expression cache now resolves/stores its record Global and entry Func once.
+Its existing 128-entry / 1-MiB payload bounds and reentrant-record rules remain.
+The handles live in the on-demand cache box and die with the Store. Source
+staging, UTF-8 decoding, hashing, the host crossing and interpreter dispatch
+remain on each call. Repeated expression entries still have no native promotion.
+Whether the handle change reaches the requested cached-native cost is measured
+below; removing lookups alone is not a claim that it does.
+
+The root shell, four unsupported botguard functions, eager frontend work,
+per-Store canonical names, linear arena/data high-water capacity and monotonic
+namespace/directory capacity remain costs. Freeing Program/source/native unit
+pins does not recycle escaped static strings or shrink Wasm memory. The new
+release checks bound dead host ownership, not total realm resident memory.
+
+The immutable Program/source estimate is now charged to release-trigger weight,
+using the existing retained-capacity accounting. The linker reuses the Program's
+already computed reflected identity instead of hashing the source again. The initial corpus
+runs precede these compiler/bookkeeping audit follow-ups; the focused release,
+eval and background tests cover the final path, followed by corpus repeats.
+Test262 uses `64afaaef`; the guarded ordinary-tier-up audit in `118c24ad` changes
+no emitted Wasm and is covered by the final corpus/background checks. Measured
+binaries use `118c24ad`. The full off/0/infinity/2 Test262 matrix remains the
+integrator's single pre-main gate under the updated working rules.
+
+### Handoff to the no-native root loader
+
+The reuse point is the existing `CompiledLazyUnit` result: place its data,
+patch `lazy_sites` with the monotonic namespace base, call
+`lazy_script::register_tier0_data`, and attach Program/source ownership to the
+root's `Releasable` group. A shared entry-template instance can replace the
+native root instance in that group. It must keep a non-tail-called instance
+frame while executing its root, or supply an equivalent active-unit root:
+source-less interpreted root execution cannot rely on Function census to keep
+its metadata alive during a reentrant eval/release pass. Escaped function
+sources and pending background requests already have their separate checks.
+
+Keep EvalDeclarationInstantiation distinct from ScriptEvaluation: sloppy eval
+vars/functions target the global variable environment with configurable
+properties; its lexical declarations live in a fresh private environment on
+every replay. Strict eval owns both environments. Ordinary function wrapping
+would change var hoisting, arguments lookup and completion records. The native
+shell currently enforces these rules. The no-native loader and a data-only eval
+root emitter should replace that shell together, preserving this unit ownership
+and the existing descriptor/worker mechanism rather than creating another one.
+
+### Second-session measurements and limits
+
+The final frozen production binaries use `118c24ad`; the first table is freshly
+remeasured after fast-forwarding to `f3935df4`. CPU 10, one compiler/Rayon thread,
+three serial fresh processes per case/policy, test262 profile, initialized
+compiler runtime and fixed engines. As before, an unreachable direct eval keeps
+the shared caller/loop eager. QuickJS-NG is the same native vendored 0.16.2
+reference. The host remains shared: paired native controls and repetitions are
+retained, and wall differences are not attributed to one optimization without
+instruction evidence. These are body replays, not live Bowser navigation.
+
+| Cached call, µs/call | Initial post-FF tier 2 | Paired frozen post-FF tier 2 | Final tier 2 | Final native/off control | QuickJS-NG, final |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Indirect literal `1` | 2.39 | 3.54 | 3.64 | 3.49 | 1.24 |
+| Indirect short expression | 0.81 | 0.91 | **0.63** | **0.53** | 1.66 |
+| Indirect JSON-like object | 1.19 | 1.58 | **0.81** | 0.67 | 4.79 |
+| Direct short expression, native | 0.79 | 0.46 | 0.59 | 0.72 | 2.07 |
+| Function construction + call, native | 1.70 | 1.45 | 1.66 | 1.69 | 3.53 |
+
+Each cell is the median of per-process three-batch medians, 100,000 calls/batch,
+using Date.now. The paired baseline's short native/off control is 0.76 µs, while
+the final control is 0.53; that variation prevents attributing all wall-time
+movement to the handle cache. Unchanged fallback rows are reported without an
+improvement claim. The first session's 0.46-µs native target is **not met**; the
+final interpreted expression is also slower than its contemporaneous native
+control. No expression promotion has been added.
+
+A separate CPU-2 user-only cycle sample runs 10 million identical cached calls,
+with the shared runtime cache seeded. Wasmtime `_get_export` falls from
+**8.12% to 1.86%** of self samples (native control 1.98%). UTF-16 decoding, SHA-256,
+Scope access, `fs_tier0_run` and dispatch remain visible. Initial sampling with
+kernel callchains is denied by perf permissions; `--user-callchains` succeeds
+without changing host settings. These are sampled CPU shares, not wall savings.
+
+Setup-subtracted instructions use one million cached calls, three processes per
+run/setup, CPU 2. Both setup and run first execute one eval to warm that source.
+The matched native controls stay **7,643.933 → 7,643.964 instructions/call**;
+interpreted calls fall **10,520.594 → 7,888.535 (-25.02%)**. The remaining
+**244.571 instructions/call, or 3.20% over native**, are measured. This establishes
+a real saving despite wall noise; it does not satisfy native-cost parity or
+identify a complete optimization of the residual path. The native controls
+include the identical eager caller/validation loop.
+
+| Botguard first eval, ms (median of three) | Frozen post-FF | Final synchronous | Final background policy | QuickJS-NG |
+| --- | ---: | ---: | ---: | ---: |
+| Threshold 10,000 | 1,169.822 | 194.982 | **143.484** | **11** |
+| Threshold 2 | 1,179.922 | 289.934 | **175.519** | **11** |
+
+QuickJS first samples are 11/8/11 ms. The previous session's 594-ms/7-ms CLI
+comparison remains historical; these loaded-host results use a fresh paired
+frozen integration binary and precise embedding clocks. The captured body still
+has SHA-256 `a5be03c9e3db0e854f572ff97e6dfc98c1044500b4772a1daba57e40f574971a`.
+At 10,000 neither policy queues work, so the synchronous/background wall
+difference is noise, not a background-compilation saving. Both compile one
+**66,062-byte** root module, versus **327,792 bytes** before. At 2 the synchronous
+turn makes five callbacks / 113,981 Wasm bytes; background makes one / 66,058
+bytes, then coalesces five functions into one worker request. Its median worker
+cost is 75.578 ms and installation 0.286 ms outside the first-turn clock. Queue
+work is drained/installed between the timed turns, never during a guest turn.
+The still-native root callback alone has background-policy medians
+84.332 / 121.716 ms at 10,000 / 2. **Botguard is faster, but not close to QuickJS.**
+
+The diagnostic eval census is **288 source functions, 284 interpreted, four
+native**, with **22 defined Wasm functions / 29,982 code bytes** in the dynamic
+root module at 10,000. It elides 129 Boa leaf bodies / 34,553 source bytes;
+summary capacity is 108,342 temporary bytes. Three emitter-supported functions
+remain native by selection context: spans 246..62713, 30044..38358 and
+33325..33479. They enclose the direct-eval thunk at 33430..33457, the fourth
+fallback (`special binding`). Thus the recursive eager-binding guard propagates
+one direct eval through its ancestors. Relaxing it requires preserving every
+ancestor binding reachable from that native child's dynamic eval, including
+bindings current capture analysis would otherwise clear; removing the guard
+alone is incorrect. This is a concrete next-session scope task alongside the
+shared root loader, not a new claim of full eval coverage.
+
+**Memory/code audit.** Dynamic State remains 720 host bytes. A releasable record
+is 120 (previously 88), a linked namespace 80 (48), and the on-demand expression
+cache box 96 (56); Program stays 184. The added policy global contributes one
+16-byte VMGlobalDefinition slot plus unmeasured manifest/import metadata. The
+matching probe-engine fixed runtime grows **1,492,139 → 1,492,208 Wasm bytes**;
+serialized native grows **9,656,512 → 9,656,552**. Native function count (4,002),
+body bytes (4,868,133) and page-rounded native text (6,131,712) are unchanged.
+These probe-engine sizes are not the earlier CLI engine's differently inlined
+runtime footprint.
+
+After all four replay turns, native-before linear memory is **1,114,112 bytes**;
+final threshold-10,000 policies use **1,245,184**, and threshold-2 background with
+between-turn installs uses **1,376,256**. Avoiding native bodies therefore does
+not imply lower guest capacity. Bytecode, immutable source data, canonical names,
+site cells, table/directory high-water capacity and code images overlap in
+ownership and must not be summed as independent RSS. No process-RSS improvement
+is established. Source/descriptor estimates contribute to release-trigger
+weight; dead Program/source pins are tested separately from retained arena data.
+Release passes add a second Function-field census for source identities when
+eval namespaces exist, plus temporary grouping/retirement maps. These costs are
+amortized by the existing byte-weight trigger, not paid per cached call. Ordinary
+promotions skip eval-only code-extent scans and use a binary namespace lookup.
+
+### Second-session validation and checkpoint boundary
+
+The final corpus repeats pass **708/708 at infinity and 708/708 at 2**, both
+compiler configurations, exact stdout and empty register windows. Infinity has
+**4,809,437 interpreter entries / zero compilations**; 2 has **7,388 / 3,362**.
+The six eval host tests, all three threaded/background tests and 12 ordinary
+whole-module eval fixture cases pass. The new fixtures match QuickJS-NG. Forced
+release checks reclaim more than 80 units, retain fewer than 12 namespaces and
+preserve escaped captures/source across promotion. Store teardown releases the
+Program and transient reflected source. A focused test-only follow-up links a
+new classic-script namespace after eval reclamation and calls a surviving eval
+closure, checking monotonic IDs and the shared directory.
+
+Shipping off/2 and unoptimized 2 each preserve **1,526/1,538 Test262 variants**,
+with **zero passing-set losses, zero gains and zero outcome differences**. The
+12 inherited failures and passing-set SHA-256 remain exactly the first-session
+values. Shipping reports are recorded through `test262-progress.py record` at
+`64afaaef`; subsequent `118c24ad` changes only guarded host audit work, with final
+corpus/background coverage. No runner, adapter, gate or aggregate ledger changes.
+The full final threshold matrix remains deferred as requested.
+
+All seven default-off minimal/Zoo portable outputs are **byte-identical**, so
+no ordinary release perf gate is run under the waiver. The separate release Zoo
+instruction gate passes, three warmups/three samples and setup subtraction:
+RayTrace -0.2686%, Richards **+4.4086%**, Navier-Stokes +0.0371%, DeltaBlue +2.2625%,
+Splay +1.0853%, Crypto +0.0357%. Every timed sample has zero interpreter entries
+and zero compilations.
+
+Stop at this partial checkpoint. Next, coordinate the data-only eval root with
+the no-native loader and fix direct-eval ancestor storage/retention so botguard's
+three supported ancestors can interpret. Native callback time remains large;
+removing only Wasmtime would still leave frontend/placement/execution work, so
+measure that residual before promising QuickJS parity. For repeated expressions,
+the measured remaining cost is small by instructions but still exceeds native;
+use the existing worker queue to prepare/install a cached native eval entry if
+further dispatch work cannot meet parity. Then implement interpreted direct eval
+(caller Scope, arguments/this/new.target, hoisting and inherited strictness),
+followed by Function constructor parameter parsing and source metadata. None of
+those unfinished steps is counted as implemented here.
+
+The [second-session receipt](benchmarks/tier0-eval-session2-2026-11-05.json) holds
+all samples, source/binary hashes, exact failure outcomes, census, footprint,
+profiles and instruction counts. The [passing set](benchmarks/tier0-eval-session2-2026-11-05-passing.json.gz)
+is independently comparable. Scratch/frozen binaries remain under
+`target/tier0-eval/session2-*`; body/source captures remain untracked. Reproduce
+with `bench/tier0/eval.py` (now optionally `--case`), the probe's optional final
+`background` argument, and the scripts/commands retained in that worktree. The
+sampling command needs `perf record --user-callchains -e cycles:u --call-graph fp`;
+profiling and instruction-count runs use CPU 2, latency tables CPU 10.
+
+The final test-only follow-up is `2972473e`: the namespace-linking check passes at
+infinity and 2, the changed release fixture passes both compiler configurations
+at both thresholds (two cases each), and QuickJS-NG stdout still matches. The
+pre-existing unreferenced-unit and on-stack-unit release tests also pass.
+Production measurements remain those of `118c24ad`.
+
+A final read-only coordination check finds no-native advanced to `8c2a5a72`
+(`e0c38468` moves script/setup recipes before later native passes and adds cached
+creation-site support; `8c2a5a72` keeps shared default constructors in the runtime
+table). Its current source still has no shared precompiled entry-template/data-
+only loader API, and its docs have not yet recorded that second checkpoint.
+Those in-progress changes are not merged into this measured eval checkpoint.
+The merge needs to preserve both lanes' `compile_dynamic_unit` changes: early
+source/recipe placement, private namespace-ID sites, eval selection/Scope facts,
+policy initialization, and the releasable namespace ownership described above.
