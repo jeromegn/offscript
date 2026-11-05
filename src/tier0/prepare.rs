@@ -78,6 +78,12 @@ impl Summary {
         let interior = if let Some(e) = expression { e.span().start as usize..e.span().end as usize }
             else { let source_body = source_body?; source_body.span.start as usize + 1..source_body.span.end as usize - 1 };
         if interior.len() < 32 { return None; }
+        // Without native islands, creation spans are the only retained ranges.
+        // Reject cheap literal payloads before walking their property/name AST.
+        if body.islands.is_empty() {
+            let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
+            if body.code.len() < interior.len().saturating_sub(children) / 8 { return None; }
+        }
         // Bulk literal payloads parse cheaply. Use emitted-code density after
         // excluding native ranges to avoid building facts for those payloads.
         // The existing bytecode supplies this test without another source scan.
