@@ -616,7 +616,23 @@ mod tests {
         let (mut store, _) = setup(options, 2);
         turn(&mut store, "bgBefore(); __fsDrain();");
         let request = take_tier_up_requests(&mut store).unwrap().remove(0);
-        assert!(request.functions() <= 2, "bounded outstanding batches");
+        let queued: usize = store
+            .data()
+            .ferroscript()
+            .dynamic
+            .as_ref()
+            .unwrap()
+            .background
+            .as_ref()
+            .unwrap()
+            .pending
+            .iter()
+            .map(|p| p.batches.len())
+            .sum();
+        assert!(
+            queued <= 2,
+            "bounded outstanding batches including dispatched work"
+        );
         let ticket = request.ticket();
         assert!(
             request

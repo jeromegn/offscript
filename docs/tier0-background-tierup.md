@@ -51,7 +51,12 @@ mutating Wasm. No worker performs guest mutation.
 Queued batches of one namespace coalesce into one frontend/Wasmtime module at
 `take_tier_up_requests`. Draining once per event-loop turn captures bursts without
 adding a host call per batch. Requests already in flight cannot grow; a later
-burst becomes another ticket and can finish in either order. Native-only lazy
+burst becomes another ticket and can finish in either order. Distinct Scope-layout
+stubs sharing a bytecode header/counter join the same request, so releasing that
+header after installation cannot cause an alias to compile synchronously. One
+linear directory scan per drained namespace finds these variants; no such scan
+runs at a hot entry. Compiled variant count is bounded by the program's function
+count, independently of the pending-batch limit. Native-only lazy
 fallback bodies still compile synchronously because they have no interpreter to
 run. The background branch is reached only on an actual hot interpreted entry.
 
