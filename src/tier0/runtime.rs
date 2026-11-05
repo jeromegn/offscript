@@ -13,6 +13,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $super call $fs_prepare_derived_super_receiver local.set $this
           local.get $meta local.get $super local.get $this local.get $arguments call $fs_call_super
           local.get $this call $fs_super_constructor_result"));
+    for kind in ["base", "derived"] {
+        // Keep these fixed JS-code entries in the runtime's table, so a
+        // linked setup program can name them without adding unit-local code.
+        let mut function = tarnik_ast::WatFunction::new(format!("fs_tier0_default_{kind}_function"));
+        function.add_param("$scope", &T::r#ref("$Scope"));
+        function.add_param("$environment", &T::Anyref);
+        function.add_result(T::r#ref("$Function"));
+        function.add_instructions(vec![W::local_get("$scope"), W::ref_func(format!("$fs_tier0_default_{kind}")), W::local_get("$environment"), W::call("$new_function")]);
+        module.add_function(function);
+    }
     if function_tables {
         // Site records hold count + (key, strict flags, source descriptor).
         // Reuse the ordinary factory/definition helpers in source order. The

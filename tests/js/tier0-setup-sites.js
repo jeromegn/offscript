@@ -37,3 +37,32 @@ function Reenter(seed) { saved = make(20, Parent); this.seed = seed; }
 assert(construct(Reenter, 11)[1].seed === 11 && saved.value.read() === 40);
 assert(construct(Parent, 6)[1].seed === 6);
 print('constructor result, proxy, throw, reentry');
+function defaults(Base) {
+  var First = class extends Base {};
+  return class extends First {};
+}
+var Default = defaults(Parent), Other = defaults(Parent);
+var target = new Default(17);
+assert(Default !== Other && target.seed === 17 && target instanceof Default);
+assert(String(Default).indexOf('class extends First') >= 0 && Default.length === 0);
+try { Default(1); assert(false); } catch (error) { assert(error instanceof TypeError); }
+function NewTarget() {}
+var reflected = Reflect.construct(Default, [19], NewTarget);
+assert(reflected.seed === 19 && Object.getPrototypeOf(reflected) === NewTarget.prototype);
+assert(defaults(Returning) !== defaults(Returning));
+var ReturningDefault = defaults(Returning);
+assert(new ReturningDefault(9).seed === 11);
+function fields(seed) {
+  return class {
+    first = seed;
+    #value = seed + 1;
+    constructor() { this.last = this.#value; }
+    read() { return this.#value; }
+  };
+}
+for (var i = 0; i < 5; i++) {
+  var WithFields = fields(i), fieldValue = new WithFields();
+  assert(fieldValue.first === i && fieldValue.read() === i + 1 && fieldValue.last === i + 1);
+  assert(Object.keys(fieldValue).join(',') === 'first,last');
+}
+print('runtime defaults, reflected target, data field hooks');
