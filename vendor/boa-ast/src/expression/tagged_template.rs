@@ -22,6 +22,7 @@ pub struct TaggedTemplate {
     cookeds: Box<[Option<Sym>]>,
     exprs: Box<[Expression]>,
     identifier: u64,
+    position: Option<crate::Position>,
 }
 
 impl TaggedTemplate {
@@ -42,8 +43,19 @@ impl TaggedTemplate {
             cookeds,
             exprs,
             identifier,
+            position: None,
         }
     }
+
+    /// Source position of the opening backtick, for stable sites in lazy batches.
+    #[must_use]
+    pub fn with_position(mut self, position: crate::Position) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    #[must_use]
+    pub const fn position(&self) -> Option<crate::Position> { self.position }
 
     /// Gets the tag function of the template.
     #[inline]

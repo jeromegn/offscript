@@ -31,6 +31,7 @@ pub(super) fn safe_variable<'a>(v: &'a VariableDeclaration<'a>) -> bool {
 pub(super) fn expression_kind(e: &Expression<'_>) -> Option<u8> {
     Some(match e {
         Expression::RegExpLiteral(_) => 0,
+        Expression::TaggedTemplateExpression(_) => 14,
         Expression::AssignmentExpression(a) if anonymous_class(&a.right) => 13,
         Expression::ClassExpression(_) => 1,
         Expression::ObjectExpression(o)
@@ -95,8 +96,7 @@ pub(super) fn safe<'a>(expression: &'a Expression<'a>) -> bool {
         fn visit_expression(&mut self, e: &Expression<'a>) {
             if matches!(
                 e,
-                Expression::NewTarget(_)
-                    | Expression::ImportMeta(_)
+                Expression::ImportMeta(_)
                     | Expression::Super(_)
                     | Expression::AwaitExpression(_)
                     | Expression::YieldExpression(_)
@@ -168,8 +168,7 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
         fn visit_expression(&mut self, e: &Expression<'a>) {
             if matches!(
                 e,
-                Expression::NewTarget(_)
-                    | Expression::ImportMeta(_)
+                Expression::ImportMeta(_)
                     | Expression::Super(_)
                     | Expression::AwaitExpression(_)
                     | Expression::YieldExpression(_)
@@ -220,13 +219,13 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
 
 pub(super) struct Plan {
     pub sites: HashMap<u32, (u8, u32)>,
-    counts: [u32; 14],
+    counts: [u32; 15],
 }
 impl Plan {
     pub fn new() -> Self {
         Self {
             sites: HashMap::new(),
-            counts: [0; 14],
+            counts: [0; 15],
         }
     }
     fn site(&mut self, start: u32, kind: u8) {
@@ -239,6 +238,7 @@ impl<'a> Visit<'a> for Plan {
     fn visit_expression(&mut self, e: &Expression<'a>) {
         if let Some(kind) = expression_kind(e) {
             self.site(e.span().start, kind);
+            if kind == 14 { walk::walk_expression(self, e); }
         } else {
             walk::walk_expression(self, e);
         }
@@ -255,6 +255,7 @@ impl<'a> Visit<'a> for Plan {
     fn visit_statement(&mut self, s: &Statement<'a>) {
         if let Some(kind) = statement_kind(s) {
             self.site(s.span().start, kind);
+            if !safe_statement(s) { walk::walk_statement(self, s); }
             return;
         }
         match s {

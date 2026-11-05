@@ -1,0 +1,10 @@
+language/expressions/template-literal
+language/expressions/delete
+language/expressions/exponentiation
+language/expressions/assignment/exp-assignment
+language/expressions/new.target
+language/statements/for-in
+language/expressions/object/method-definition
+language/expressions/optional-chaining
+language/expressions/coalesce
+language/statements/labeled

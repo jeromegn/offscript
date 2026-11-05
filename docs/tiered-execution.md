@@ -2342,3 +2342,16 @@ checkpoint with correctness explicitly deferred, not a merge-ready correctness
 claim. Remaining work is tagged-template identity for the outer IIFE, then the
 weighted context/suspension paths, followed by the deferred expanded matrix and
 JS corpus at infinity/2 and default-off merge gates.
+
+## Phase 2: tagged templates and remaining contexts (templates lane)
+
+The `agent/tier0-templates` lane starts at `f48a8487`. Tagged-template site
+objects now have stable identities shared with native promotions; only their
+materialization uses a small native helper. Tag evaluation, receivers,
+substitutions and invocation are bytecode. The conservative factory-wide
+identity guard is removed. Delete, exponentiation, ordinary new.target,
+method-child selection, outward for-in completion and parameter/body environment
+separation are implemented in this lane. See [the implementation and cost
+note](tier0-templates.md). Focused development tests pass; checkpoint measurement
+and final correctness selections are pending. No completion or cold-load win is
+claimed from the development checks alone.

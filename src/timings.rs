@@ -55,6 +55,20 @@ fn observe_phase(name: &'static str) {
     let observer = PHASE_OBSERVER.read().unwrap_or_else(|e|e.into_inner()).clone();
     if let Some(observer) = observer { observer(name); }
 }
+// Optional isolated phase-window profiling. The completion hook pairs with
+// PhaseObserver; ordinary compilation retains no per-phase profiler objects.
+static PHASE_COMPLETION: std::sync::RwLock<Option<PhaseObserver>> = std::sync::RwLock::new(None);
+static COMPLETING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_phase_completion_observer(observer: Option<PhaseObserver>) {
+    let mut current = PHASE_COMPLETION.write().unwrap_or_else(|e| e.into_inner());
+    COMPLETING.store(observer.is_some(), Ordering::Release);
+    *current = observer;
+}
+fn complete_phase(name: &'static str) {
+    if !COMPLETING.load(Ordering::Relaxed) { return; }
+    let observer = PHASE_COMPLETION.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(observer) = observer { observer(name); }
+}
 static STATE: AtomicU8 = AtomicU8::new(0);
 
 /// Whether the report is on; read once.
@@ -123,7 +137,7 @@ pub fn phase(name: &'static str) -> Option<Phase> {
         trace.depth += 1;
         (true, row)
     });
-    if !reporting && !captured { return None; }
+    if !reporting && !captured && !COMPLETING.load(Ordering::Relaxed) { return None; }
     if reporting {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let (rss, peak) = memory();
@@ -136,6 +150,7 @@ pub fn phase(name: &'static str) -> Option<Phase> {
 
 impl Drop for Phase {
     fn drop(&mut self) {
+        complete_phase(self.name);
         let elapsed = self.start.elapsed();
         let cpu = if self.reporting { cpu_ms() - self.cpu_start_ms } else { 0. };
         if self.captured {
