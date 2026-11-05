@@ -2342,3 +2342,24 @@ checkpoint with correctness explicitly deferred, not a merge-ready correctness
 claim. Remaining work is tagged-template identity for the outer IIFE, then the
 weighted context/suspension paths, followed by the deferred expanded matrix and
 JS corpus at infinity/2 and default-off merge gates.
+
+## Phase 2: generators and async suspension (suspension lane)
+
+This lane starts at `f48a8487` and remains opt-in. Invocation-owned heap frames
+save pc, registers and handler/lexical state; their stable private callbacks resume
+bytecode directly, even after the source function promotes. Yield, synchronous
+and async delegation, await, return/throw resumption, yielding finalizers and
+for-await closing use the existing iterator/promise/async-generator protocols.
+Frames allocate one exact saved window on demand and clear completed roots;
+unstarted async-generator return/throw also releases its private continuation.
+The frame layout is 72 bytes on this Wasmtime build, separate from callback,
+register-array, Scope and ordinary protocol allocations. Source/code ownership
+and the detailed cost audit are in [the lane note](tier0-suspension.md).
+
+The requested lighter checkpoint selection has 3,647/3,647 shipping Test262 passes
+both off and at threshold 2, with identical passing-set hashes. The additional
+for-await-of selection, final corpus, default checks and performance measurements
+are in progress. A native threshold-2 per-iteration class-field capture failure
+in `tier0-statement-islands.js` is being attributed against the starting revision;
+this lane does not change Scope storage or native class capture lowering. This
+paragraph is provisional until the final receipt below is completed.
