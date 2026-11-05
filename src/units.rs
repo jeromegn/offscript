@@ -1532,7 +1532,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-classes-context-creators-v32\0");
+        digest.update(b" tier0-classes-complete-creators-v34\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -1638,6 +1638,7 @@ fn lazy_program(
         let (undefined_constant, nested) = script_facts[index];
         scripts.push(crate::lazy::ProgramScript { text, identity, undefined_constant, nested });
     }
+    let contexts = stubs.iter().filter_map(|stub| stub.context.as_ref().map(|context| (stub.id, context.clone()))).collect();
     let mut functions = Vec::with_capacity(stubs.len());
     let mut free = Vec::with_capacity(stubs.iter().map(|stub| stub.free_ids.len()).sum());
     for stub in &stubs {
@@ -1684,7 +1685,7 @@ fn lazy_program(
                 + batches.iter().map(|batch| batch.len() * 4 + 24).sum::<usize>(),
         );
     }
-    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
+    let program = crate::lazy::Program { key: identity.key() as u64, scripts, tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }), contexts, coalesced, tiered: options.tier_threshold.is_some_and(|threshold| threshold != 0),
         input_identity: Some(identity), native_digest: Default::default() };
     // The source registry uses a shorter reflection identity. Never bind
     // its text to the strong input digest without checking the actual text.
@@ -3696,6 +3697,7 @@ pub(crate) struct CompiledLazyUnit {
 fn lazy_function(
     script: &boa_ast::Script,
     kind: jawsm::lazy::LazyKind,
+    context_layers: usize,
 ) -> Result<(
     u8,
     Option<boa_ast::expression::Identifier>,
@@ -3710,7 +3712,15 @@ fn lazy_function(
     else {
         bail!("lazy function text is not one expression");
     };
-    Ok(match (kind, parenthesized.expression()) {
+    let mut expression = parenthesized.expression();
+    for _ in 0..context_layers {
+        let E::ClassExpression(class) = expression else { bail!("lazy context class missing") };
+        let constructor = class.constructor().context("lazy context constructor missing")?;
+        let [StatementListItem::Statement(Statement::Return(ret))] = constructor.body().statements() else { bail!("lazy context return missing") };
+        let E::Parenthesized(inner) = ret.target().context("lazy context value missing")? else { bail!("lazy context expression missing") };
+        expression = inner.expression();
+    }
+    Ok(match (kind, expression) {
         (LazyKind::Declaration | LazyKind::Expression, E::FunctionExpression(function)) => {
             (0, function.name(), function.parameters(), function.body(), function.scopes())
         }
@@ -3773,7 +3783,35 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             .text
             .get(function.candidate.start as usize..function.candidate.end as usize)
             .context("lazy function text")?;
-        let (wrapped, prefix) = crate::lazy::wrapped(function.candidate.kind, text);
+        let (mut wrapped, mut prefix) = crate::lazy::wrapped(function.candidate.kind, text);
+            // Private method names need no private definition in the object
+            // wrapper: only their parameters/body are translated. Preserve all
+            // source columns by replacing the sigil with one space.
+            if function.candidate.kind == jawsm::lazy::LazyKind::Method {
+                let end = wrapped.find('(').unwrap_or(wrapped.len());
+                // The wrapper's leading parenthesis is not the parameter list.
+                let end = wrapped[2..].find('(').map_or(end, |at| at + 2);
+                if let Some(at) = wrapped[..end].find('#') { wrapped.replace_range(at..at+1, " "); }
+            }
+        if let Some(context) = program.contexts.get(&id) {
+            // Emit all lexical shells into one allocation: deeply nested
+            // private classes must not repeatedly copy the function text.
+            let layers = context.private_names.len().max(1);
+            let names = context.private_names.iter().flat_map(|names| names.iter());
+            let capacity = wrapped.len() + layers * 48 + names.map(|name| name.len() + 2).sum::<usize>();
+            let mut contextual = String::with_capacity(capacity);
+            for names in context.private_names.iter().map(Some).chain(context.private_names.is_empty().then_some(None)) {
+                let start = contextual.len();
+                contextual.push_str("(class extends Object {");
+                if let Some(names) = names { for name in names { contextual.push('#'); contextual.push_str(name); contextual.push(';'); } }
+                contextual.push_str("constructor(){return ");
+                prefix += contextual[start..].encode_utf16().count() as u32;
+            }
+            contextual.push_str(wrapped.trim_end_matches(';'));
+            for _ in 0..layers { contextual.push_str(";}})"); }
+            contextual.push(';');
+            wrapped = contextual;
+        }
         let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
         if function.enclosing_strict {
             parser.set_strict();
@@ -3805,7 +3843,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         let function = program.function(*id as usize).context("lazy function")?;
         let info = &program.scripts[function.candidate.script as usize];
         let kind = function.candidate.kind;
-        let (suspension, name, params, body, scopes) = lazy_function(script, kind)?;
+        let (suspension, name, params, body, scopes) = lazy_function(script, kind, program.contexts.get(id).map_or(0, |c| c.private_names.len().max(1)))?;
         // The names that do not resolve globally from the body: its own and
         // those of its free names the script binds below its top level; a
         // declaration's own name is the script's when declared at its top.
@@ -3846,6 +3884,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             scopes,
             function.enclosing_strict,
             function.candidate.initializers,
+            program.contexts.get(id).map(|c| &**c),
             nested,
             info.undefined_constant,
             source,
@@ -5224,7 +5263,7 @@ mod tests {
                     key: program_key.wrapping_add(number), scripts: Vec::new(),
                     tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
                         functions: Vec::new(), free: Vec::new(), batches: Vec::new(),
-                    }), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
+                    }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
                 });
             }
             assert!(weak.upgrade().is_some(), "Store pin survives recent-cache eviction");

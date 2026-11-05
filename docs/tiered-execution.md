@@ -1,11 +1,10 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: tier 0 remains opt-in. The combined class-context/shared-creator
-checkpoint merges integration `363b49c2`: cold CLI load is **26.340 G instructions
-/ 2.775 s**, and the Bowser quick-host window is **22.554 G / 2.399 s**.
-The load compiles **512 base.js source functions** including one tier-up.
-The two-second target and full threshold matrix remain open. The combined
-checkpoint at the end records its validation scope and remaining load costs.
+Status: tier 0 remains opt-in. The load-cost lane now merges integration
+`03b353d1`, which selects all 15,451 base.js source functions for initial
+interpretation. Combined cold-load and light checkpoint measurements are pending;
+the preceding results and class-completion census remain below. The two-second
+target and full expanded threshold matrix remain open.
 The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
@@ -3747,3 +3746,152 @@ private/remaining-context changes. Under the user's stop-at-checkpoint rule,
 the next session starts by merging `03b353d1`, repeats the combined cold/light
 gates, then experiments with sharing class-binding islands. The original
 combined number above remains the requested pre-continuation result.
+## Class-completion checkpoint (2026-11-05)
+
+Semantic commits **c07a416f** and **7ec5b267** continue 363b49c2; merging
+`agent/tier0-phase1` before the final checkpoint reports already up to date at
+**363b49c2**. This finishes the class lane's remaining source body contexts.
+Tiering stays opt-in. Scope storage and helper compression remain outside this
+lane. Implementation, promotion details and development corrections are in
+[tier0-classes.md](tier0-classes.md).
+
+Private read/write/in bytecode resolves each private reference once to immutable
+class depth/slot operands, using the existing environment/brand/accessor helpers.
+Calls, optional access, compound updates and pattern targets preserve their
+receiver and evaluation order. Derived arrows share the native lexical-this cell
+and its TDZ, new.target and escaped-super binding. Ordinary super arrows preserve
+home objects without acquiring a derived cell. Constructor islands borrow the
+same context; declaration islands that observe new.target carry it separately
+from their fourth, function-var-Scope ABI operand. Promotion reconstructs small
+lexical parse shells with shared private layouts, including private callables
+whose bodies never access private names. Function identity/source and existing
+class-side initialization hooks survive promotion. Cache identity is v33.
+
+**Lighter checkpoint correctness passes.** The expanded class/private/super/
+field/with selection now includes arrows, async arrows, new.target and optional
+chaining in `bench/tier0/classes-complete-test262-paths.txt`.
+
+| Check | Result |
+| --- | --- |
+| Optimized Test262 off / 2 | **7,235 / 7,263 each**, 3,766 files, identical passing sets |
+| Previously passing overlapping variants | **Zero lost** against 363b49c2 |
+| Default-off library | **308 pass**, 16 ignored |
+| Default-off JS, both compiler variants | **674 / 674**, 337 scripts |
+| Selected integrations | **56 / 56** |
+| Linked JS, infinity / 2 | **674 / 674 each**, both compiler variants |
+
+Test262 retains the same 24 runtime failures and four unsupported variants;
+passing-set SHA-256 is
+`04f6be2eaf463f1a62772b5bdc35ea7223911ddd16a2f1d66850b0a3c9d56c06`.
+Both optimized reports use the frozen release CLI and were recorded through
+`test262-progress.py record`. Infinity records **4,805,264 interpreter entries /
+zero compilations**; threshold 2 records **6,561 entries / 3,083 compilations**.
+Every corpus window is empty afterward. Library boundaries exercise 0/infinity/2
+in both compiler variants with selected private/method/constructor/arrow spans,
+exact stdout, context descriptor round trips and actual entry/compile assertions.
+They include nested private scopes, private accessors/calls/brand checks, optional
+access, escaped derived arrows, ordinary super arrows, no-access private methods,
+and contextual constructor/declaration islands.
+
+The full expanded off/0/infinity/2 matrix and stratified samples were **not run**
+under the user's lighter checkpoint rule. Seven default-off minimal/Zoo Wasm
+hashes match the 409f0490 reference, which also matches the 363b49c2 receipt.
+The explicit byte-identity waiver skips a new release perf run; the merge queue
+retains its release gate. Default-off correctness uses the ordinary agent test
+profile. Shipping Test262 and performance use frozen release-configured CLI/probes
+(opt3 including dependencies/Jawsm, thin LTO, debug/assertions/overflow checks off).
+An initial default-test thin-LTO build was stopped before tests because Cargo
+also builds benchmark binaries; it is not a failed correctness result.
+
+**Cold load improves; two seconds remains open.** Same dom-shim.js + base.js +
+check workload, CPU 10, one compiler/Rayon thread, QUICK_UNITS=1, default FULL lazy
+bootstrap, threshold 1000. Three fresh program caches per mode contain only the
+matching shared runtime; this worktree's correctness jobs finish first. Every
+process prints exactly `object,object,object,undefined`.
+
+| Configuration | Median user instructions | Median seconds |
+| --- | ---: | ---: |
+| Previous 363b49c2 receipt, tiered (historical) | 34,484,453,956 | 3.670 |
+| Class completion, tiered | **31,627,720,174** | **3.342** |
+| Same-build eager control | 158,079,094,942 | 14.572 |
+
+Instructions fall **8.284%** versus the earlier receipt and **79.992%** versus the
+same-build eager control. The previous receipt comparison is not a concurrent
+matched-binary series. Tiered times range 3.340–3.382 s, with close instruction
+counts, so no noisy repeat is pooled. Process peaks are **334.9–361.5 MiB** tiered
+and **747.0–749.3 MiB** eager. These include compiler/load state and temporary
+memory. The tiered range overlaps the previous checkpoint; no incremental RSS
+improvement or new exact steady guest-heap measurement is claimed.
+
+**Latest actual-artifact census: zero base.js syntax fallbacks.** All **15,451
+source functions interpret initially**, and **zero source functions compile
+initially**. One source function tiers up, adding **3,792 native bytes** across
+eight machine bodies. Only **one source function compiles through load**, versus
+512 previously. Initial combined units have **9,591 machine bodies**, principally
+native helpers; source functions and machine/helper bodies are separate counts.
+
+| Native body bytes / remaining compiled code | Count | Bytes |
+| --- | ---: | ---: |
+| Base.js initially, including helpers/synthetic constructors | — | 2,516,589 |
+| Base.js through load | 1 compiled source function | **2,520,381** |
+| Combined units through load | — | 2,658,590 |
+| Creation helpers | 7,625 | 752,512 |
+| Expression helpers | 1,675 | 1,655,820 |
+| Synthetic/implicit constructors | 250 | 109,328 |
+| Remaining base source syntax blocker categories | **0** | **0** |
+
+Base-attributed native body bytes fall **452,266 bytes (15.21%)** versus the prior
+receipt. The **9,300 creation/expression helpers / 2,408,332 bytes** comprise
+**90.72%** of initial combined native body bytes. These and implicit constructors
+are the remaining native compilation census costs, supporting the load-costs
+lane's helper work. No helper generation compression is implemented here. General
+fallbacks still protect eval/with, field/static initializer-owned bodies,
+non-standalone computed method names and duplicate initializer-bearing constructor
+lowering; the existing arrow-super/instance-element syntax restriction remains.
+None keeps a base.js source function native in this workload.
+
+**Memory and representations.** Program grows **176 -> 184 bytes**; Function
+remains 48 bytes and suspended frames 80 bytes. Headers stay 36 bytes and packed
+source function records 33 bytes. The 506 base lexical contexts share one immutable
+layout, encoded in a **3,073-byte** tail. The optional immutable map is shared by
+linked Programs. Contexts are interned for a translation, then owned by Programs
+and Store pins; the existing recent-program cache is bounded at 256 Programs.
+Large encoded records retain the tail alongside decoded context metadata. There
+is no new global cache, Function wrapper or per-private-read allocation. Private
+operands avoid runtime name conversion; promotion emits nested shells in one
+allocation and serialization writes directly into its existing output buffer.
+Private name construction before interning, Scope/brand walks and semantic
+argument/coercion allocations remain. Context cells materialize only when their
+creation/island executes; derived constructors with islands conservatively use
+six slots. Existing class retention assertions pass. Register limits stay 512 per
+window and 65,536 roots overall; completed windows clear their roots.
+
+Initial Wasm is **11,124,198 bytes**, including **9,984,036 data bytes**,
+**8,107,079 header/bytecode bytes** and a **62,408-byte directory**. Logical owned
+descriptor tables are **1,404,976 bytes** (excluding capacity, Script/source and
+context-map storage); their actual cache wire is 986,853 bytes. Native text is
+3,407,872 bytes and serialized image 16,073,464 bytes. The hot unit is 3,144 Wasm /
+8,192 native-text / 21,656 serialized bytes. The fixed shared runtime is
+**1,486,262 Wasm / 8,384,512 native-text / 12,018,288 serialized bytes**; its native
+text grows 8 KiB versus the prior checkpoint. Serialized images overlap code/data
+representations and must not be summed as independent resident allocations.
+
+**Zoo instructions pass**, with three warmups, three samples and zero-iteration
+setup subtraction. Every measured window has zero interpreter entries and zero
+compilations.
+
+| Zoo | Eager instructions | Tiered instructions | Change |
+| --- | ---: | ---: | ---: |
+| raytrace | 1,528,048,820 | 1,525,785,847 | -0.148% |
+| richards | 1,249,044,792 | 1,304,106,909 | +4.408% |
+| navier-stokes | 2,112,591,512 | 2,113,335,672 | +0.035% |
+| deltablue | 1,442,937,586 | 1,478,597,197 | +2.471% |
+| splay | 2,012,846,223 | 2,033,382,697 | +1.020% |
+| crypto | 1,210,621,105 | 1,211,028,371 | +0.034% |
+
+The [receipt](benchmarks/tier0-classes-complete-2026-11-05.json) retains all cold
+and Zoo samples, passing-set/report hashes, known nonpassing paths, exact native
+footprints, context metadata counts and default-off output hashes. Scratch/logs
+stay in this worktree's target directory. Protected runners, adapters, gates and
+aggregate ledgers are unchanged. The cold two-second target and full expanded
+threshold matrix remain integration work.

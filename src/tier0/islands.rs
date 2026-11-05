@@ -25,19 +25,7 @@ pub(super) fn variable_island(v: &VariableDeclaration<'_>) -> bool {
 pub(super) fn safe_variable<'a>(v: &'a VariableDeclaration<'a>) -> bool {
     v.declarations
         .iter()
-        .all(|d| d.init.as_ref().is_none_or(|e| safe(e) && !has_new_target(e)))
-}
-
-fn has_new_target<'a>(e: &'a Expression<'a>) -> bool {
-    struct Scan(bool);
-    impl<'a> Visit<'a> for Scan {
-        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_expression(&mut self, e: &Expression<'a>) {
-            if matches!(e, Expression::NewTarget(_)) { self.0 = true; }
-            walk::walk_expression(self, e);
-        }
-    }
-    let mut scan = Scan(false); scan.visit_expression(e); scan.0
+        .all(|d| d.init.as_ref().is_none_or(|e| safe(e)))
 }
 
 pub(super) fn expression_kind(e: &Expression<'_>) -> Option<u8> {
@@ -62,8 +50,8 @@ pub(super) fn expression_kind(e: &Expression<'_>) -> Option<u8> {
     })
 }
 
-// No island may borrow constructor metadata, suspend its caller, or change
-// dynamic name resolution. Ordinary nested functions have their own context.
+// Islands borrow the owner's lexical/constructor metadata, but may not
+// suspend their caller or change dynamic name resolution. Ordinary nested functions have their own context.
 // Class methods/fields likewise own their super/private/constructor context;
 // heritage and computed names are evaluated in the caller and are checked.
 pub(super) fn safe_class<'a>(class: &'a Class<'a>) -> bool {
@@ -109,7 +97,6 @@ pub(super) fn safe<'a>(expression: &'a Expression<'a>) -> bool {
             if matches!(
                 e,
                 Expression::ImportMeta(_)
-                    | Expression::Super(_)
                     | Expression::AwaitExpression(_)
                     | Expression::YieldExpression(_)
             ) {
@@ -119,8 +106,8 @@ pub(super) fn safe<'a>(expression: &'a Expression<'a>) -> bool {
         }
     }
     let mut scan = Safe(true);
-    // Creating an async arrow does not suspend the caller. Its lexical
-    // constructor metadata remains unsupported, as with ordinary arrows.
+    // Creating an async arrow does not suspend the caller; its lexical
+    // constructor metadata uses the same bridge as an ordinary arrow.
     if let Expression::ArrowFunctionExpression(f) = expression {
         return safe_arrow(f);
     }
@@ -182,7 +169,6 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
                 e,
                 Expression::NewTarget(_)
                     | Expression::ImportMeta(_)
-                    | Expression::Super(_)
                     | Expression::AwaitExpression(_)
                     | Expression::YieldExpression(_)
             ) {
@@ -281,20 +267,10 @@ impl<'a> Visit<'a> for Plan {
     }
 }
 
-fn safe_arrow(f: &ArrowFunctionExpression<'_>) -> bool {
-    struct Metadata(bool);
-    impl<'a> Visit<'a> for Metadata {
-        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-        fn visit_expression(&mut self, e: &Expression<'a>) {
-            if matches!(e, Expression::NewTarget(_) | Expression::Super(_)) {
-                self.0 = false;
-            }
-            walk::walk_expression(self, e);
-        }
-    }
-    let mut metadata = Metadata(true);
-    metadata.visit_arrow_function_expression(f);
-    metadata.0
+fn safe_arrow(_: &ArrowFunctionExpression<'_>) -> bool {
+    // Creation borrows the owner's native lexical context. The arrow's own
+    // suspension/body is selected independently.
+    true
 }
 
 // Instance initializers execute when a later construction occurs. oxc does not

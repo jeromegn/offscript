@@ -458,17 +458,16 @@ impl Select<'_> {
             self.selection.stats.profiled += 1;
             return false;
         }
-        let supported = !needs_eager_bindings(params)
-            && !needs_eager_bindings(body)
-            // A method's existing closure retains its home object across
-            // promotion. Other contexts (especially derived arrows) still
-            // need constructor/lexical metadata unavailable to a plain batch.
-            && ((matches!(kind, LazyKind::Method | LazyKind::DerivedConstructor) && self.options.tier_threshold.is_some_and(|n| n != 0))
-                || (!contains(params, ContainsSymbol::Super) && !contains(body, ContainsSymbol::Super)))
-            && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
-            && boa_ast::operations::all_private_identifiers_valid(body, Vec::new())
-            && !(kind == LazyKind::Arrow
-                && (contains(params, ContainsSymbol::NewTarget) || contains(body, ContainsSymbol::NewTarget)));
+        let tiered = self.options.tier_threshold.is_some_and(|n| n != 0);
+        // Positive tiering records the lexical class/arrow context and reuses
+        // it for promotion. Ordinary lazy batches retain their standalone guard.
+        let supported = !needs_eager_bindings(params) && !needs_eager_bindings(body)
+            && (tiered || (
+                !contains(params, ContainsSymbol::Super) && !contains(body, ContainsSymbol::Super)
+                && boa_ast::operations::all_private_identifiers_valid(params, Vec::new())
+                && boa_ast::operations::all_private_identifiers_valid(body, Vec::new())
+                && !(kind == LazyKind::Arrow
+                    && (contains(params, ContainsSymbol::NewTarget) || contains(body, ContainsSymbol::NewTarget)))));
         if !supported {
             self.selection.stats.unsupported += 1;
             return false;
@@ -765,7 +764,7 @@ impl<'ast> Visitor<'ast> for SelectVisitor<'_, '_> {
                         computed_name_stands_alone(name)
                     }
                     ClassElementName::PropertyName(boa_ast::property::PropertyName::Literal(_)) => true,
-                    ClassElementName::PrivateName(_) => false,
+                    ClassElementName::PrivateName(_) => self.select.options.tier_threshold.is_some_and(|n| n != 0),
                 };
                 if plain && named && self.select.consider(LazyKind::Method, None, method.parameters(), method.body()) {
                     if self.select.options.tier_threshold.is_none() {
@@ -1007,11 +1006,32 @@ impl EncodedTables {
     }
 }
 
+/// Materialized only for functions that need lexical class context. Linking
+/// shares the immutable map and its interned class layouts with the program.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub(crate) struct BodyContexts(Option<Arc<BTreeMap<u32, Arc<jawsm::lazy::BodyContext>>>>);
+impl BodyContexts {
+    fn new(map: BTreeMap<u32, Arc<jawsm::lazy::BodyContext>>) -> Self {
+        Self((!map.is_empty()).then(|| Arc::new(map)))
+    }
+    pub fn get(&self, id: &u32) -> Option<&Arc<jawsm::lazy::BodyContext>> { self.0.as_ref()?.get(id) }
+    fn iter(&self) -> impl Iterator<Item = (&u32, &Arc<jawsm::lazy::BodyContext>)> {
+        self.0.iter().flat_map(|map| map.iter())
+    }
+}
+impl FromIterator<(u32, Arc<jawsm::lazy::BodyContext>)> for BodyContexts {
+    fn from_iter<T: IntoIterator<Item = (u32, Arc<jawsm::lazy::BodyContext>)>>(iter: T) -> Self {
+        let map: BTreeMap<_, _> = iter.into_iter().collect();
+        Self::new(map)
+    }
+}
+
 /// A program unit's deferred functions, by lazy id, and their batches.
 pub struct Program {
     pub(crate) key: u64,
     pub(crate) scripts: Vec<ProgramScript>,
     pub(crate) tables: Tables,
+    pub(crate) contexts: BodyContexts,
     /// Validated once when compiled/decoded, never rescanned on a batch call.
     pub(crate) coalesced: bool,
     /// Hot tier-0 functions use the ordinary optimized native tier.
@@ -1042,7 +1062,7 @@ impl Program {
         let native_digest = OnceLock::new();
         let _ = native_digest.set(digest.finalize().into());
         Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }),
-            coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest }))
+            contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest }))
     }
     pub(crate) fn full_tier(&self) -> bool {
         self.tiered || self.coalesced || full_tier()
@@ -1078,7 +1098,7 @@ impl Program {
             // still take the semantic comparison below.
             return true;
         }
-        self.functions() == other.functions() && self.batches() == other.batches()
+        self.contexts == other.contexts && self.functions() == other.functions() && self.batches() == other.batches()
             && self.functions_iter().eq(other.functions_iter())
             && self.all_free().iter().eq(other.all_free().iter())
             && (0..self.batches()).all(|i| self.batch(i).unwrap().iter().eq(other.batch(i).unwrap().iter()))
@@ -1412,7 +1432,7 @@ pub(crate) fn lookup(key: u64) -> Option<Arc<Program>> {
 
 const MAGIC: &[u8; 8] = b"FSLAZY01";
 const COALESCED_MAGIC: &[u8; 8] = b"FSLAZY02";
-const TIERED_MAGIC: &[u8; 8] = b"FSLAZY03";
+const TIERED_MAGIC: &[u8; 8] = b"FSLAZY04";
 
 /// A program's descriptors as bytes (`decode`), for the cache: everything
 /// but its scripts' text, which a visit registers itself.
@@ -1464,7 +1484,34 @@ pub(crate) fn encode(program: &Program) -> Vec<u8> {
         u32s(&mut out, &[batch.len() as u32]);
         for id in batch.iter() { u32s(&mut out, &[id]); }
     }
+    if program.tiered {
+        let mut shared = BTreeMap::<usize, (Vec<u32>, &jawsm::lazy::BodyContext)>::new();
+        for (&id, context) in program.contexts.iter() {
+            shared.entry(Arc::as_ptr(context) as usize).or_insert_with(|| (Vec::new(), context)).0.push(id);
+        }
+        let mut groups: Vec<_> = shared.into_values().collect();
+        groups.sort_by_key(|(ids, _)| ids[0]);
+        let at = out.len();
+        u32s(&mut out, &[0]);
+        serde_json::to_writer(&mut out, &groups).expect("body contexts");
+        let length = (out.len() - at - 4) as u32;
+        out[at..at+4].copy_from_slice(&length.to_le_bytes());
+    }
     out
+}
+
+fn decode_contexts(bytes: &[u8], count: usize) -> Option<BodyContexts> {
+    let length = word_at(bytes, 0)? as usize;
+    if bytes.len() != length.checked_add(4)? { return None; }
+    let groups: Vec<(Vec<u32>, jawsm::lazy::BodyContext)> = serde_json::from_slice(&bytes[4..]).ok()?;
+    let mut contexts = BTreeMap::new();
+    for (ids, context) in groups {
+        let context = Arc::new(context);
+        for id in ids {
+            if id as usize >= count || contexts.insert(id, context.clone()).is_some() { return None; }
+        }
+    }
+    Some(BodyContexts::new(contexts))
 }
 
 /// `encode`'s inverse, with each script's text from the script registry;
@@ -1539,6 +1586,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         }
         batches.push(batch);
     }
+    let contexts = if tiered { let contexts = decode_contexts(reader.0, functions.len())?; reader.0 = &[]; contexts } else { BodyContexts::default() };
     let valid = reader.0.is_empty()
         && functions.iter().all(|function| {
             (function.candidate.script as usize) < scripts.len()
@@ -1548,7 +1596,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
     if !valid || (coalesced && !valid_coalesced(&functions, &batches)) { return None; }
-    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }), coalesced, tiered, input_identity: None, native_digest: OnceLock::new() })
+    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }), coalesced, tiered, contexts, input_identity: None, native_digest: OnceLock::new() })
 }
 
 fn scripts_match_sources(scripts: &[ProgramScript], sources: &[&str]) -> bool {
@@ -1604,7 +1652,8 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
         }
         at = end;
     }
-    if at != bytes.len() { return None; }
+    let tiered = bytes.get(..8) == Some(TIERED_MAGIC);
+    let contexts = if tiered { decode_contexts(bytes.get(at..)?, functions_count as usize)? } else { if at != bytes.len() { return None; } BodyContexts::default() };
     // Wire headers and spare read/index capacity must not turn a compact
     // descriptor view into greater retention than the original decoded tables.
     // Use actual host layouts and actual serialized ID count: legacy IDs need
@@ -1649,7 +1698,7 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
     Some(Program { key, scripts, tables: Tables::Encoded(EncodedTables {
         bytes, functions_start: u32::try_from(functions_start).ok()?, functions_count,
         free_start: u32::try_from(free_start).ok()?, free_count, batch_headers,
-    }), coalesced: false, tiered, input_identity, native_digest })
+    }), coalesced: false, tiered, contexts, input_identity, native_digest })
 }
 
 /// Transfer the already-read buffer only when large legacy records benefit.
@@ -2223,7 +2272,7 @@ mod tests {
             super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
                 undefined_constant: false, nested: false }
         }).collect();
-        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default() }
+        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default() }
     }
 
     #[test]
@@ -2638,7 +2687,7 @@ mod tests {
         let mut tiered = identity_program(&sources);
         tiered.tiered = true;
         let bytes = super::encode(&tiered);
-        assert_eq!(&bytes[..8], b"FSLAZY03");
+        assert_eq!(&bytes[..8], b"FSLAZY04");
         let restored = super::decode(&bytes).unwrap();
         assert!(restored.tiered && restored.full_tier() && !restored.coalesced);
         assert_eq!(super::encode(&restored), bytes);
@@ -3158,7 +3207,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));

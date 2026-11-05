@@ -1612,6 +1612,7 @@ pub struct WasmTranslator {
     /// The index in each frame is a class-local private field slot; at runtime
     /// the enclosing class scope captures a fresh environment for each eval.
     private_name_environments: Vec<Vec<(Sym, i32, i32, i32)>>,
+    tier0_body_contexts: HashSet<std::sync::Arc<lazy::BodyContext>>,
     /// Active lexical names that suppress Annex B var copies. A simple catch
     /// BindingIdentifier is intentionally omitted under Annex B.3.5.
     annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
@@ -1753,6 +1754,7 @@ impl WasmTranslator {
             nested_names: None,
             with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
+            tier0_body_contexts: HashSet::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
             resource_stack_async: Vec::new(),

@@ -170,6 +170,14 @@ enum Op {
     SuperCall,
     SuperCallSpread,
     DerivedClosure,
+    DerivedPattern,
+    LexicalNewTarget,
+    LexicalSuperConstructor,
+    LexicalSuperCall,
+    LexicalSuperCallSpread,
+    PrivateGet,
+    PrivatePut,
+    PrivateIn,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -178,6 +186,8 @@ struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
 pub(crate) struct Body {
     code: Vec<u8>,
+    context_ops: Vec<usize>,
+    private_fixups: Vec<(usize, String)>,
     creations: Vec<Creation>,
     layouts: Vec<LexicalLayout>,
     layout_fixups: Vec<(usize, usize)>,
@@ -215,6 +225,7 @@ enum Reference<'a> {
     Binding(&'a str, u16),
     Named(&'a str, u16),
     Key(u16, u16),
+    Private(&'a str, u16),
     SuperNamed(&'a str, u16),
     SuperKey(u16, u16),
 }
@@ -303,6 +314,9 @@ impl<'a> Emitter<'a, '_> {
         let op = if self.body.constructor == 2 {
             match op { Op::This => Op::DerivedThis, Op::SuperBase => Op::DerivedSuperBase, Op::Return => Op::DerivedReturn, _ => op }
         } else { op };
+        if self.body.arrow && matches!(op, Op::This | Op::SuperBase | Op::NewTarget | Op::SuperConstructor | Op::SuperCall | Op::SuperCallSpread) {
+            self.body.context_ops.push(self.body.code.len());
+        }
         self.body.code.push(op as u8);
     }
     fn word(&mut self, value: u16) {
@@ -401,6 +415,12 @@ impl<'a> Emitter<'a, '_> {
         self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone()));
         self.body.code.extend(0u32.to_le_bytes());
         Some(())
+    }
+    fn private_op(&mut self, op: Op, name: &str, receiver: Option<u16>) {
+        self.op(op);
+        if let Some(receiver) = receiver { self.word(receiver); }
+        self.body.private_fixups.push((self.body.code.len(), name.into()));
+        self.body.code.extend([0; 8]);
     }
     fn function_name(&mut self, name: &str) {
         self.op(Op::FunctionName);
@@ -963,7 +983,7 @@ impl<'a> Emitter<'a, '_> {
             SimpleAssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
                 let key = self.temp()?;
                 let base = self.temp()?;
-                if self.body.constructor == 2 { self.op(Op::This); }
+                if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
                 self.expr(&m.expression)?;
                 // GetSuperBase precedes ToPropertyKey and RHS evaluation.
                 self.reg_op(Op::Store, key);
@@ -994,6 +1014,12 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Store, key);
                 Reference::Key(receiver, key)
             }
+            SimpleAssignmentTarget::PrivateFieldExpression(m) if !m.optional => {
+                let receiver = self.temp()?;
+                self.expr(&m.object)?;
+                self.reg_op(Op::Store, receiver);
+                Reference::Private(m.field.name.as_str(), receiver)
+            }
             _ => return self.unsupported("assignment target"),
         })
     }
@@ -1014,6 +1040,7 @@ impl<'a> Emitter<'a, '_> {
             Reference::SuperKey(base, key) => {
                 self.reg_op(Op::Load, key); self.reg_op(Op::SuperGetKey, base);
             }
+            Reference::Private(name, receiver) => self.private_op(Op::PrivateGet, name, Some(receiver)),
             Reference::Key(receiver, key) => {
                 self.reg_op(Op::Load, key);
                 self.reg_op(Op::GetKey, receiver);
@@ -1037,6 +1064,7 @@ impl<'a> Emitter<'a, '_> {
             Reference::SuperKey(base, key) => {
                 self.reg_op(Op::SuperPutKey, base); self.word(key);
             }
+            Reference::Private(name, receiver) => self.private_op(Op::PrivatePut, name, Some(receiver)),
             Reference::Key(receiver, key) => {
                 self.reg_op(Op::PutKey, receiver);
                 self.word(key);
@@ -1060,6 +1088,7 @@ impl<'a> Emitter<'a, '_> {
             ChainElement::StaticMemberExpression(m) => self.static_member(m, receiver, &mut shorts)?,
             ChainElement::ComputedMemberExpression(m) => self.computed_member(m, receiver, &mut shorts)?,
             ChainElement::CallExpression(c) => self.call(c, &mut shorts)?,
+            ChainElement::PrivateFieldExpression(m) => self.private_member(m, receiver, &mut shorts)?,
             _ => return self.unsupported("optional chain context"),
         }
         if !shorts.is_empty() {
@@ -1077,6 +1106,7 @@ impl<'a> Emitter<'a, '_> {
         match expression {
             Expression::StaticMemberExpression(m) => self.static_member(m, receiver, shorts)?,
             Expression::ComputedMemberExpression(m) => self.computed_member(m, receiver, shorts)?,
+            Expression::PrivateFieldExpression(m) => self.private_member(m, receiver, shorts)?,
             Expression::CallExpression(c) => {
                 if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
                 self.call(c, shorts)?;
@@ -1092,6 +1122,14 @@ impl<'a> Emitter<'a, '_> {
             }
         }
         self.next = mark;
+        Some(())
+    }
+    fn private_member(&mut self, m: &'a PrivateFieldExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        let receiver = receiver.or_else(|| self.temp())?;
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        self.reg_op(Op::Store, receiver);
+        self.private_op(Op::PrivateGet, m.field.name.as_str(), Some(receiver));
         Some(())
     }
     fn static_member(&mut self, m: &'a StaticMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
@@ -1113,7 +1151,7 @@ impl<'a> Emitter<'a, '_> {
             if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
             let key = self.temp()?;
             let base = self.temp()?;
-            if self.body.constructor == 2 { self.op(Op::This); }
+            if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
             self.expr(&m.expression)?; self.reg_op(Op::Store, key);
             self.op(Op::SuperBase); self.reg_op(Op::Store, base);
             self.reg_op(Op::Load, key); self.op(Op::PropertyKey);
@@ -1219,7 +1257,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
-        if self.body.constructor != 2 { return self.unsupported("super call context"); }
+        if self.body.constructor != 2 && !self.body.arrow { return self.unsupported("super call context"); }
         if c.arguments.len() > 255 { return self.unsupported("call arity"); }
         let callee = self.temp()?;
         self.op(Op::SuperConstructor); self.reg_op(Op::Store, callee);
@@ -1294,7 +1332,7 @@ impl<'a> Emitter<'a, '_> {
             Expression::BooleanLiteral(b) => self.op(if b.value { Op::True } else { Op::False }),
             Expression::NullLiteral(_) => self.op(Op::Null),
             Expression::ThisExpression(_) => self.op(Op::This),
-            Expression::NewTarget(_) if !self.body.arrow => self.op(Op::NewTarget),
+            Expression::NewTarget(_) => self.op(Op::NewTarget),
             Expression::FunctionExpression(f) if !f.generator && !f.r#async => self.closure(f.span),
             Expression::ArrowFunctionExpression(f) if !f.r#async => self.closure(f.span),
             Expression::Identifier(id) => {
@@ -1320,6 +1358,11 @@ impl<'a> Emitter<'a, '_> {
                 }
             }
             Expression::ParenthesizedExpression(p) => self.expr(&p.expression)?,
+            Expression::PrivateFieldExpression(m) => self.private_member(m, None, &mut Vec::new())?,
+            Expression::PrivateInExpression(p) => {
+                self.expr(&p.right)?;
+                self.private_op(Op::PrivateIn, p.left.name.as_str(), None);
+            }
             Expression::BinaryExpression(b) => {
                 let Some(op) = binary_op(b.operator.as_str()) else {
                     return self.unsupported("binary operator");
@@ -2124,7 +2167,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     let has_islands = island_plan.sites.values().any(|&(kind, _)| !matches!(kind, 0 | 14));
     // Regexp/template site helpers borrow no constructor state. Other
     // contextual expression islands retain the complete native fallback.
-    if constructor == 2 && has_islands { *reason = "constructor island context"; return None; }
+
     let mut emitter = Emitter {
         body: Body {
             code: {
@@ -2133,6 +2176,8 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 code[32..36].fill(255);
                 code
             },
+            context_ops: Vec::new(),
+            private_fixups: Vec::new(),
             creations: Vec::new(),
             layouts: Vec::new(),
             layout_fixups: Vec::new(),
@@ -2150,7 +2195,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             non_simple,
             suspension,
             constructor,
-            derived_super_cell,
+            derived_super_cell: derived_super_cell || (constructor == 2 && has_islands),
             strings: Vec::new(),
             string_fixups: Vec::new(),
             jumps: Vec::new(),
@@ -2443,6 +2488,8 @@ pub(crate) fn place(
         creators.entry((creator.owner, creator.end)).or_default().push((creator.start, creator.helper.clone(), creator.derived_context));
     }
     let islands: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|c| c.island.map(|(kind, ordinal)| ((c.owner, kind, ordinal), c.helper.clone()))).collect();
+    let contextual_islands: std::collections::HashSet<_> = translator.tier0_creators.iter()
+        .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     let mut bytes = 0;
     let mut placed = HashMap::<u32, u32>::new();
@@ -2457,6 +2504,25 @@ pub(crate) fn place(
         let mut body = bodies
             .remove(&stub.candidate)
             .context("tier0 stub without bytecode")?;
+        let lexical = stub.context.as_ref().is_some_and(|c| c.lexical_cell);
+        if lexical {
+            for &at in &body.context_ops {
+                body.code[at] = match body.code[at] {
+                    n if n == Op::This as u8 => Op::DerivedThis,
+                    n if n == Op::SuperBase as u8 => Op::DerivedSuperBase,
+                    n if n == Op::NewTarget as u8 => Op::LexicalNewTarget,
+                    n if n == Op::SuperConstructor as u8 => Op::LexicalSuperConstructor,
+                    n if n == Op::SuperCall as u8 => Op::LexicalSuperCall,
+                    n if n == Op::SuperCallSpread as u8 => Op::LexicalSuperCallSpread,
+                    _ => unreachable!(),
+                } as u8;
+            }
+        }
+        for (at, name) in &body.private_fixups {
+            let (depth, slot) = stub.context.as_ref().and_then(|c| c.private(name)).context("missing private layout")?;
+            body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
+            body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
+        }
         let keys: Vec<_> = body
             .names
             .iter()
@@ -2485,7 +2551,7 @@ pub(crate) fn place(
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
-        let scope_flags = (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+        let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
@@ -2515,6 +2581,9 @@ pub(crate) fn place(
         }
         for (operand, kind, ordinal, _) in body.islands {
             let helper = islands.get(&(stub.candidate, kind, ordinal)).context("missing tier0 native island")?;
+            if contextual_islands.contains(&(stub.candidate, kind, ordinal)) {
+                body.code[operand - 1] = if matches!(kind, 11 | 12) { Op::DerivedPattern } else { Op::DerivedClosure } as u8;
+            }
             patches.push(((at + operand) as u32, helper.clone()));
         }
         let scope_keys = at + body.code.len();
@@ -2680,6 +2749,7 @@ mod tests {
                     include_str!("../tests/js/tier0-class-super.js"),
                     include_str!("../tests/js/tier0-class-constructors.js"),
                     include_str!("../tests/js/tier0-class-context.js"),
+                    include_str!("../tests/js/tier0-class-body-context.js"),
                     include_str!("../tests/js/tier0-fallback.js"),
                     include_str!("../tests/js/tier0-control.js"),
                     include_str!("../tests/js/tier0-objects.js"),
@@ -2721,6 +2791,19 @@ mod tests {
                         assert!(program.functions() > 0, "non-vacuous selection");
                         if source.contains("tier0 class context ok") {
                             assert!((0..program.functions()).filter(|&id| program.function(id).unwrap().candidate.initializers).count() >= 4, "constructors with field hooks selected");
+                        }
+                        if source.contains("tier0 class body context ok") {
+                            for snippet in ["operations(o)", "#method(v)", "outer()", "constructor(n) {\n    var self", "() => super(...[n])"] {
+                                assert!((0..program.functions()).any(|id| {
+                                    let candidate = &program.function(id).unwrap().candidate;
+                                    source[candidate.start as usize..candidate.end as usize].starts_with(snippet)
+                                }), "body selected: {snippet}");
+                            }
+                            assert!((0..program.functions()).any(|id| program.contexts.get(&(id as u32)).is_some_and(|c| c.lexical_cell)), "lexical cells recorded");
+                            assert!((0..program.functions()).any(|id| program.contexts.get(&(id as u32)).is_some_and(|c| !c.private_names.is_empty())), "private layouts recorded");
+                            let bytes = crate::lazy::encode(program);
+                            let decoded = crate::lazy::decode(&bytes).expect("context descriptors round trip");
+                            assert_eq!(crate::lazy::encode(&decoded), bytes);
                         }
                         if source.contains("class Twice extends Base") {
                             assert!((0..program.functions()).any(|id| program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor), "derived constructors selected");
@@ -2777,6 +2860,7 @@ mod tests {
                         ("tier0 class super ok", include_str!("../tests/js/tier0-class-super.stdout")),
                         ("tier0 class constructors ok", include_str!("../tests/js/tier0-class-constructors.stdout")),
                         ("tier0 class context ok", include_str!("../tests/js/tier0-class-context.stdout")),
+                        ("tier0 class body context ok", include_str!("../tests/js/tier0-class-body-context.stdout")),
                         ("tier0 native islands ok", include_str!("../tests/js/tier0-native-islands.stdout")),
                         ("tier0 statement islands ok", include_str!("../tests/js/tier0-statement-islands.stdout")),
                         ("tier0 outer scope ok", include_str!("../tests/js/tier0-outer-scope.stdout")),
