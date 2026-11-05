@@ -194,7 +194,11 @@ impl Summary {
         let variables = |names: &[String], interner: &mut Interner| -> Option<VariableList> {
             VariableList::new(names.iter().map(|name| Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None)).collect())
         };
-        let mut statements = Vec::<StatementListItem>::with_capacity(self.references.len() + 2);
+        let capacity = self.references.len() + usize::from(!self.root.is_empty()) + usize::from(!self.nested.is_empty())
+            + usize::from(self.context.this) + usize::from(self.context.new_target)
+            + usize::from(self.context.super_property) + usize::from(self.context.super_call)
+            + self.private.len() + if self.direct { self.children.len() } else { parsed.len() };
+        let mut statements = Vec::<StatementListItem>::with_capacity(capacity);
         if let Some(vars) = variables(&self.root, interner) { statements.push(Statement::Var(VarDeclaration(vars)).into()); }
         // Nested lexical declarations must not become var-declared names of
         // this function. A same-spelled outer reference can coexist with them.
@@ -355,12 +359,12 @@ impl Shell {
 }
 
 pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceIndex<'_>, summaries: &[&Summary], interner: &mut Interner, script_index: u32) -> (HashSet<jawsm::lazy::BodyKey>, Vec<Sym>) {
-    let mut by_end: std::collections::HashMap<u32, Vec<&Summary>> = std::collections::HashMap::new();
-    for &summary in summaries { by_end.entry(summary.end).or_default().push(summary); }
+    let methods = summaries.iter().copied().filter(|summary| summary.method_start < summary.start)
+        .map(|summary| (summary.end, summary)).collect();
     let by_span = summaries.iter().map(|&summary| ((summary.start, summary.end), summary)).collect();
     struct Restore<'a> {
         index: &'a crate::lazy::SourceIndex<'a>,
-        by_end: std::collections::HashMap<u32, Vec<&'a Summary>>,
+        methods: std::collections::HashMap<u32, &'a Summary>,
         by_span: std::collections::HashMap<(u32, u32), &'a Summary>,
         interner: &'a mut Interner,
         bodies: HashSet<jawsm::lazy::BodyKey>,
@@ -372,26 +376,24 @@ pub(super) fn restore(script: &mut boa_ast::Script, index: &crate::lazy::SourceI
             if let Some(span) = body.source_span() {
                 let (end, _) = self.index.offsets(span.end());
                 let (start, _) = self.index.offsets(span.start());
-                if let Some(summary) = self.by_end.get(&(end as u32)).and_then(|summaries| summaries.iter().copied().find(|summary| (summary.method_start..=summary.start).contains(&(start as u32)))) {
-                    // Concise arrows can end at the same token as the function
-                    // they return. Descend through those enclosing bodies;
-                    // only the complete ordinary-function range is opaque.
-                    if (summary.method_start..=summary.start).contains(&(start as u32)) {
-                        let parsed = if summary.direct { Vec::new() } else { body.take_statements() };
-                        *body = summary.body(self.interner, &self.index, &self.by_span, parsed).with_source_span(span);
-                        self.bodies.insert(jawsm::lazy::BodyKey { script: self.script, span });
-                        return body.visit_with_mut(self);
-                    }
+                let summary = self.by_span.get(&(start as u32, end as u32)).copied().or_else(||
+                    self.methods.get(&(end as u32)).copied().filter(|summary|
+                        (summary.method_start..=summary.start).contains(&(start as u32))));
+                if let Some(summary) = summary {
+                    let parsed = if summary.direct { Vec::new() } else { body.take_statements() };
+                    *body = summary.body(self.interner, self.index, &self.by_span, parsed).with_source_span(span);
+                    self.bodies.insert(jawsm::lazy::BodyKey { script: self.script, span });
+                    return body.visit_with_mut(self);
                 }
             }
             body.visit_with_mut(self)
         }
     }
-    let mut restore = Restore { index, by_end, by_span, interner, bodies: HashSet::new(), script: script_index };
+    let mut restore = Restore { index, methods, by_span, interner, bodies: HashSet::new(), script: script_index };
     let _ = script.visit_with_mut(&mut restore);
     assert_eq!(restore.bodies.len(), summaries.len(), "tier0 shell lost a source body");
     let bodies = restore.bodies;
-    let mut names = Vec::new();
+    let mut names = Vec::with_capacity(summaries.iter().map(|summary| summary.canonical.len()).sum());
     for summary in summaries { names.extend(summary.canonical.iter().map(|name| interner.get_or_intern(name.as_str()))); }
     (bodies, names)
 }
