@@ -1,0 +1,27 @@
+{
+  "id": "cbc2ef13071d3a189e845f818225e306e07f20490223551b819a2e374352c22c",
+  "label": "tier0 lazy parse final range identity shipping off",
+  "reference_only": true,
+  "source_revision": "afa1c4b5118b10aa1d4739037cfb4b98f3af8360",
+  "recorded_utc": "2026-11-05T20:34:36.853166+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "c45b0f8f5280cf84fd0d68e5191fa41200e03e1d36b1ff03203533cbcb1c11d4",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/tier0-lazy-parse/ranges-test262-off",
+  "binary_sha256": "fe595372b80d7a319fcf219170ebed9f9eadb6eeff8cb823310df880c1a98a0e",
+  "result_integrity": "sha256",
+  "files": 2044,
+  "variants": 3656,
+  "statuses": {
+    "pass": 3656
+  },
+  "positive": {
+    "pass": 3011
+  },
+  "files_all_variants_pass": 2044
+}

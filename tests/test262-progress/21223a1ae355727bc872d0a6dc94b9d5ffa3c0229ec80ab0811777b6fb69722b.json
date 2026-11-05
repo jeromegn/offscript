@@ -1,0 +1,27 @@
+{
+  "id": "21223a1ae355727bc872d0a6dc94b9d5ffa3c0229ec80ab0811777b6fb69722b",
+  "label": "tier0 lazy parse leaf checkpoint shipping off",
+  "reference_only": true,
+  "source_revision": "cd025e10df48ef57d490d7c3da2dc4cdaaad4f5a",
+  "recorded_utc": "2026-11-05T18:57:06.082085+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "e7bed310e51abd88b04a3a466c58f1343e5dc372da6d65505d1e2cf97ca54ac6",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/tier0-lazy-parse/test262-off",
+  "binary_sha256": "1ac9646db4e73238f78f24ef0abbdb10964e508404ff0f84100541bd78bb290b",
+  "result_integrity": "sha256",
+  "files": 1701,
+  "variants": 3013,
+  "statuses": {
+    "pass": 3013
+  },
+  "positive": {
+    "pass": 2538
+  },
+  "files_all_variants_pass": 1701
+}
