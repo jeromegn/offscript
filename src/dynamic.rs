@@ -1961,7 +1961,7 @@ fn compile<T: crate::embedding::Host>(
         reserve = unit.unit.data.len() + 4096;
     };
     let data_start = request.data_start;
-    let identity = compiled.lazy_program.as_ref().map(|_| jawsm::script_identity(&request.body));
+    let identity = compiled.lazy_program.as_ref().and_then(|program| program.scripts.first()).map(|script| script.identity);
     drop(request);
     let base = caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base();
     if let Some(program) = &compiled.lazy_program {
