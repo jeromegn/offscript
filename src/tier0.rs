@@ -105,6 +105,9 @@ enum Op {
     WriteVar,
     CloneScope,
     Pattern,
+    JumpNullish,
+    JumpNotNullish,
+    ToString,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -172,10 +175,12 @@ fn binary_op(operator: &str) -> Option<Op> {
         _ => return None,
     })
 }
-struct Branch {
+struct Branch<'a> {
     breaks: Vec<usize>,
     continues: Vec<usize>,
     loop_: bool,
+    unlabelled: bool,
+    labels: Vec<&'a str>,
     depth: usize,
 }
 
@@ -184,7 +189,7 @@ struct Emitter<'a, 's> {
     bindings: HashMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
     scopes: &'s oxc_semantic::Scoping,
-    branches: Vec<Branch>,
+    branches: Vec<Branch<'a>>,
     declarations: std::collections::HashSet<u32>,
     environments: Vec<usize>,
     declaration_ordinals: HashMap<u32, u32>,
@@ -494,6 +499,93 @@ impl<'a> Emitter<'a, '_> {
             }
         }
     }
+    fn string(&mut self, units: Vec<u16>) {
+        self.op(Op::String);
+        self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
+        self.body.code.extend(0u32.to_le_bytes());
+        self.body.code.extend((units.len() as u32).to_le_bytes());
+        self.body.strings.push(units);
+    }
+    fn logical_jump(operator: &str) -> Op {
+        match operator { "&&" => Op::JumpFalse, "||" => Op::JumpTrue, "??" => Op::JumpNotNullish, _ => unreachable!() }
+    }
+    fn chain(&mut self, chain: &'a ChainExpression<'a>, receiver: Option<u16>) -> Option<()> {
+        if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
+        let mut shorts = Vec::new();
+        match &chain.expression {
+            ChainElement::StaticMemberExpression(m) => self.static_member(m, receiver, &mut shorts)?,
+            ChainElement::ComputedMemberExpression(m) => self.computed_member(m, receiver, &mut shorts)?,
+            ChainElement::CallExpression(c) => self.call(c, &mut shorts)?,
+            _ => return self.unsupported("optional chain context"),
+        }
+        if !shorts.is_empty() {
+            let done = self.jump(Op::Jump);
+            for at in shorts { self.patch(at, self.body.code.len()); }
+            self.op(Op::Undefined);
+            self.patch(done, self.body.code.len());
+        }
+        Some(())
+    }
+    // Raw member/call nodes belong to the current chain. A parenthesized
+    // expression or nested ChainExpression ends its short-circuit region.
+    fn chain_value(&mut self, expression: &'a Expression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        let mark = self.next;
+        match expression {
+            Expression::StaticMemberExpression(m) => self.static_member(m, receiver, shorts)?,
+            Expression::ComputedMemberExpression(m) => self.computed_member(m, receiver, shorts)?,
+            Expression::CallExpression(c) => {
+                if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
+                self.call(c, shorts)?;
+            }
+            Expression::ChainExpression(c) => self.chain(c, receiver)?,
+            Expression::ParenthesizedExpression(p) => {
+                // Parentheses end the chain but preserve a member Reference.
+                self.chain_value(&p.expression, receiver, &mut Vec::new())?;
+            }
+            _ => {
+                if let Some(receiver) = receiver { self.op(Op::Undefined); self.reg_op(Op::Store, receiver); }
+                self.expr(expression)?;
+            }
+        }
+        self.next = mark;
+        Some(())
+    }
+    fn static_member(&mut self, m: &'a StaticMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        if let Some(receiver) = receiver { self.reg_op(Op::Store, receiver); }
+        self.name(Op::Get, m.property.name.as_str());
+        Some(())
+    }
+    fn computed_member(&mut self, m: &'a ComputedMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        let receiver = receiver.or_else(|| self.temp())?;
+        self.chain_value(&m.object, None, shorts)?;
+        if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        self.reg_op(Op::Store, receiver);
+        self.expr(&m.expression)?;
+        self.reg_op(Op::GetKey, receiver);
+        Some(())
+    }
+    fn call(&mut self, c: &'a CallExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
+        let callee = self.temp()?;
+        let receiver = self.temp()?;
+        self.chain_value(&c.callee, Some(receiver), shorts)?;
+        if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
+        self.reg_op(Op::Store, callee);
+        let first = self.next;
+        for _ in 0..c.arguments.len().max(4) { self.temp()?; }
+        for (index, argument) in c.arguments.iter().enumerate() {
+            self.expr(argument.as_expression()?)?;
+            self.reg_op(Op::Store, first + index as u16);
+        }
+        self.op(Op::Call);
+        self.word(callee);
+        self.word(receiver);
+        self.word(first);
+        self.body.code.push(c.arguments.len() as u8);
+        Some(())
+    }
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
         if islands::expression_kind(expr).is_some() {
@@ -502,14 +594,27 @@ impl<'a> Emitter<'a, '_> {
         }
         match expr {
             Expression::StringLiteral(literal) => {
-                self.op(Op::String);
-                let units: Vec<_> = literal.value.encode_utf16().collect();
-                self.body
-                    .string_fixups
-                    .push((self.body.code.len(), self.body.strings.len()));
-                self.body.code.extend(0u32.to_le_bytes());
-                self.body.code.extend((units.len() as u32).to_le_bytes());
-                self.body.strings.push(units);
+                self.string(literal.value.encode_utf16().collect());
+            }
+            Expression::TemplateLiteral(t) => {
+                self.string(t.quasis.first()?.value.cooked?.encode_utf16().collect());
+                if !t.expressions.is_empty() {
+                    let text = self.temp()?;
+                    for (expression, quasi) in t.expressions.iter().zip(t.quasis.iter().skip(1)) {
+                        self.reg_op(Op::Store, text);
+                        self.expr(expression)?;
+                        // Template substitutions use the string hint and reject
+                        // symbols before evaluating the next substitution.
+                        self.op(Op::ToString);
+                        self.reg_op(Op::Add, text);
+                        let units: Vec<_> = quasi.value.cooked?.encode_utf16().collect();
+                        if !units.is_empty() {
+                            self.reg_op(Op::Store, text);
+                            self.string(units);
+                            self.reg_op(Op::Add, text);
+                        }
+                    }
+                }
             }
             Expression::NumericLiteral(n) => {
                 self.op(Op::Number);
@@ -567,13 +672,9 @@ impl<'a> Emitter<'a, '_> {
                 self.expr(&c.alternate)?;
                 self.patch(done, self.body.code.len());
             }
-            Expression::LogicalExpression(l) if l.operator.as_str() != "??" => {
+            Expression::LogicalExpression(l) => {
                 self.expr(&l.left)?;
-                let done = self.jump(if l.operator.as_str() == "&&" {
-                    Op::JumpFalse
-                } else {
-                    Op::JumpTrue
-                });
+                let done = self.jump(Self::logical_jump(l.operator.as_str()));
                 self.expr(&l.right)?;
                 self.patch(done, self.body.code.len());
             }
@@ -626,6 +727,19 @@ impl<'a> Emitter<'a, '_> {
                 }
             }
             Expression::AssignmentExpression(a) => {
+                if a.operator.as_str() == "??=" {
+                    let reference = self.reference(a.left.as_simple_assignment_target()?, true)?;
+                    self.read_reference(&reference);
+                    let done = self.jump(Op::JumpNotNullish);
+                    self.expr(&a.right)?;
+                    if Self::anonymous(&a.right) {
+                        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
+                    }
+                    self.write_reference(&reference);
+                    self.patch(done, self.body.code.len());
+                    self.next = mark;
+                    return Some(());
+                }
                 let compound = a.operator.as_str() != "=";
                 let op = if compound {
                     let Some(op) = a.operator.as_str().strip_suffix('=').and_then(binary_op) else {
@@ -718,60 +832,9 @@ impl<'a> Emitter<'a, '_> {
                 }
                 self.reg_op(Op::Load, array);
             }
-            Expression::ComputedMemberExpression(m) if !m.optional => {
-                self.expr(&m.object)?;
-                let receiver = self.temp()?;
-                self.reg_op(Op::Store, receiver);
-                self.expr(&m.expression)?;
-                self.reg_op(Op::GetKey, receiver);
-            }
-            Expression::StaticMemberExpression(m) if !m.optional => {
-                self.expr(&m.object)?;
-                self.name(Op::Get, m.property.name.as_str());
-            }
-            Expression::CallExpression(c) if !c.optional && c.arguments.len() <= 255 => {
-                // Evaluate the reference before arguments, preserving method this.
-                let callee = self.temp()?;
-                let receiver = self.temp()?;
-                let mut target = &c.callee;
-                while let Expression::ParenthesizedExpression(p) = target {
-                    target = &p.expression;
-                }
-                if let Expression::StaticMemberExpression(m) = target {
-                    if m.optional {
-                        return None;
-                    }
-                    self.expr(&m.object)?;
-                    self.reg_op(Op::Store, receiver);
-                    self.name(Op::Get, m.property.name.as_str());
-                } else if let Expression::ComputedMemberExpression(m) = target {
-                    if m.optional {
-                        return self.unsupported("optional member");
-                    }
-                    self.expr(&m.object)?;
-                    self.reg_op(Op::Store, receiver);
-                    self.expr(&m.expression)?;
-                    self.reg_op(Op::GetKey, receiver);
-                } else {
-                    self.op(Op::Undefined);
-                    self.reg_op(Op::Store, receiver);
-                    self.expr(target)?;
-                }
-                self.reg_op(Op::Store, callee);
-                let first = self.next;
-                for _ in 0..c.arguments.len().max(4) {
-                    self.temp()?;
-                }
-                for (index, argument) in c.arguments.iter().enumerate() {
-                    self.expr(argument.as_expression()?)?;
-                    self.reg_op(Op::Store, first + index as u16);
-                }
-                self.op(Op::Call);
-                self.word(callee);
-                self.word(receiver);
-                self.word(first);
-                self.body.code.push(c.arguments.len() as u8);
-            }
+            Expression::ChainExpression(c) => self.chain(c, None)?,
+            Expression::ComputedMemberExpression(_) | Expression::StaticMemberExpression(_)
+            | Expression::CallExpression(_) => self.chain_value(expr, None, &mut Vec::new())?,
             Expression::NewExpression(c) if c.arguments.len() <= 255 => {
                 let callee = self.temp()?;
                 self.expr(&c.callee)?;
@@ -798,6 +861,13 @@ impl<'a> Emitter<'a, '_> {
         self.next = mark;
         Some(())
     }
+    fn tail_return(&mut self) -> Option<()> {
+        let call = self.body.code.len().checked_sub(8)?;
+        debug_assert_eq!(self.body.code[call], Op::Call as u8);
+        self.body.code[call] = Op::TailCall as u8;
+        self.op(Op::Return);
+        Some(())
+    }
     fn returned(&mut self, expression: &'a Expression<'a>) -> Option<()> {
         match expression {
             Expression::ParenthesizedExpression(p) => self.returned(&p.expression)?,
@@ -815,13 +885,9 @@ impl<'a> Emitter<'a, '_> {
                 }
                 self.returned(last)?;
             }
-            Expression::LogicalExpression(l) if l.operator.as_str() != "??" => {
+            Expression::LogicalExpression(l) => {
                 self.expr(&l.left)?;
-                let short = self.jump(if l.operator.as_str() == "&&" {
-                    Op::JumpFalse
-                } else {
-                    Op::JumpTrue
-                });
+                let short = self.jump(Self::logical_jump(l.operator.as_str()));
                 self.returned(&l.right)?;
                 self.patch(short, self.body.code.len());
                 self.op(Op::Return);
@@ -833,12 +899,20 @@ impl<'a> Emitter<'a, '_> {
                 self.expr(expression)?;
                 self.op(Op::Return);
             }
+            Expression::ChainExpression(chain) if matches!(chain.expression, ChainElement::CallExpression(_)) => {
+                let ChainElement::CallExpression(call) = &chain.expression else { unreachable!() };
+                let mark = self.next;
+                let mut shorts = Vec::new();
+                self.call(call, &mut shorts)?;
+                self.tail_return()?;
+                for at in shorts { self.patch(at, self.body.code.len()); }
+                self.op(Op::Undefined);
+                self.op(Op::Return);
+                self.next = mark;
+            }
             Expression::CallExpression(_) => {
                 self.expr(expression)?;
-                let call = self.body.code.len().checked_sub(8)?;
-                debug_assert_eq!(self.body.code[call], Op::Call as u8);
-                self.body.code[call] = Op::TailCall as u8;
-                self.op(Op::Return);
+                self.tail_return()?;
             }
             _ => {
                 self.expr(expression)?;
@@ -848,11 +922,29 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn statement(&mut self, statement: &'a Statement<'a>) -> Option<()> {
+        self.statement_with_labels(statement, &[])
+    }
+    fn statement_with_labels(&mut self, statement: &'a Statement<'a>, labels: &[&'a str]) -> Option<()> {
         if islands::statement_kind(statement).is_some() {
             if !islands::safe_statement(statement) { return self.unsupported("native island completion/context"); }
             return self.island(oxc_span::GetSpan::span(statement).start);
         }
         match statement {
+            Statement::LabeledStatement(s) => {
+                let mut labels = vec![s.label.name.as_str()];
+                let mut body = &s.body;
+                while let Statement::LabeledStatement(s) = body {
+                    labels.push(s.label.name.as_str());
+                    body = &s.body;
+                }
+                if matches!(body, Statement::WhileStatement(_) | Statement::DoWhileStatement(_) | Statement::ForStatement(_)) {
+                    self.statement_with_labels(body, &labels)?;
+                } else {
+                    self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: false, unlabelled: false, labels, depth: self.environments.len() });
+                    self.statement(body)?;
+                    self.end_branch(0);
+                }
+            }
             Statement::EmptyStatement(_) => {}
             Statement::ExpressionStatement(s) => self.expr(&s.expression)?,
             Statement::ReturnStatement(s) => {
@@ -892,6 +984,8 @@ impl<'a> Emitter<'a, '_> {
                     breaks: vec![done],
                     continues: vec![],
                     loop_: true,
+                    unlabelled: true,
+                    labels: labels.to_vec(),
                     depth: self.environments.len(),
                 });
                 self.statement(&s.body)?;
@@ -904,6 +998,8 @@ impl<'a> Emitter<'a, '_> {
                     breaks: vec![],
                     continues: vec![],
                     loop_: true,
+                    unlabelled: true,
+                    labels: labels.to_vec(),
                     depth: self.environments.len(),
                 });
                 self.statement(&s.body)?;
@@ -935,6 +1031,8 @@ impl<'a> Emitter<'a, '_> {
                     breaks,
                     continues: vec![],
                     loop_: true,
+                    unlabelled: true,
+                    labels: labels.to_vec(),
                     depth: self.environments.len(),
                 });
                 self.statement(&s.body)?;
@@ -947,21 +1045,17 @@ impl<'a> Emitter<'a, '_> {
                 self.end_branch(update);
                 self.leave_block(entered)?;
             }
-            Statement::BreakStatement(s) if s.label.is_none() && !self.branches.is_empty() => {
-                self.leave_scopes(self.environments.len() - self.branches.last()?.depth)?;
+            Statement::BreakStatement(s) => {
+                let target = self.branches.iter().rposition(|b| s.label.as_ref().map_or(b.unlabelled, |label| b.labels.contains(&label.name.as_str())))?;
+                self.leave_scopes(self.environments.len() - self.branches[target].depth)?;
                 let at = self.jump(Op::Jump);
-                self.branches.last_mut()?.breaks.push(at);
+                self.branches[target].breaks.push(at);
             }
-            Statement::ContinueStatement(s) if s.label.is_none() => {
-                let target = self.branches.iter().rev().find(|b| b.loop_)?;
-                self.leave_scopes(self.environments.len() - target.depth)?;
+            Statement::ContinueStatement(s) => {
+                let target = self.branches.iter().rposition(|b| b.loop_ && s.label.as_ref().is_none_or(|label| b.labels.contains(&label.name.as_str())))?;
+                self.leave_scopes(self.environments.len() - self.branches[target].depth)?;
                 let at = self.jump(Op::Jump);
-                self.branches
-                    .iter_mut()
-                    .rev()
-                    .find(|b| b.loop_)?
-                    .continues
-                    .push(at);
+                self.branches[target].continues.push(at);
             }
             Statement::SwitchStatement(s) => {
                 let mark = self.next;
@@ -983,6 +1077,8 @@ impl<'a> Emitter<'a, '_> {
                     breaks: vec![],
                     continues: vec![],
                     loop_: false,
+                    unlabelled: true,
+                    labels: vec![],
                     depth: self.environments.len(),
                 });
                 for (index, case) in s.cases.iter().enumerate() {
@@ -1642,6 +1738,7 @@ mod tests {
                     include_str!("../tests/js/tier0-native-islands.js"),
                     include_str!("../tests/js/tier0-statement-islands.js"),
                     include_str!("../tests/js/tier0-outer-scope.js"),
+                    include_str!("../tests/js/tier0-syntax.js"),
                 ] {
                     eprintln!(
                         "tier0 focused: optimize={} threshold={threshold}",
@@ -1716,6 +1813,9 @@ mod tests {
                         ("tier0 outer scope ok", include_str!("../tests/js/tier0-outer-scope.stdout")),
                     ] {
                         if source.contains(marker) { assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected); }
+                    }
+                    if source.contains("tier0 syntax ok") {
+                        assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-syntax.stdout"));
                     }
                     assert!(store.data().stdout.ends_with(b" ok\n"));
                 }

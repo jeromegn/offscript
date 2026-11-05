@@ -13,7 +13,7 @@ A unit-local binding helper assigns explicit undefined-valued var initializers
 and skips declarations without an initializer; it is shared by declaration
 patterns and the new islands. Class static blocks retain native var hoisting
 within their own scope.
-Positive-tier cache identity advances to v13; tiering off and threshold zero
+Positive-tier cache identity advances to v14; tiering off and threshold zero
 retain their compiler path and bytecode remains opt-in.
 
 The frontend selects maximal islands by construct kind and direct-body ordinal.

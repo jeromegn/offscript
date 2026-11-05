@@ -33,9 +33,6 @@ impl<'a> Visit<'a> for Scan {
             Statement::TryStatement(_) => self.block("try/catch/finally"),
             Statement::ForInStatement(_) => self.block("for-in"),
             Statement::ForOfStatement(_) => self.block("for-of"),
-            Statement::LabeledStatement(_) => self.block("labelled branch"),
-            Statement::BreakStatement(s) if s.label.is_some() => self.block("labelled branch"),
-            Statement::ContinueStatement(s) if s.label.is_some() => self.block("labelled branch"),
             Statement::WithStatement(_) => self.block("with"),
             _ => {}
         }
@@ -63,19 +60,17 @@ impl<'a> Visit<'a> for Scan {
             Expression::ArrowFunctionExpression(f) if f.r#async => self.block("suspending function creation"),
             Expression::ClassExpression(_) => self.block("class"),
             Expression::RegExpLiteral(_) => self.block("regexp"),
-            Expression::TemplateLiteral(_) | Expression::TaggedTemplateExpression(_) => self.block("template"),
+            Expression::TaggedTemplateExpression(_) => self.block("template"),
             Expression::AwaitExpression(_) | Expression::YieldExpression(_) => self.block("suspension"),
-            Expression::ChainExpression(_) => self.block("optional chain"),
             Expression::PrivateFieldExpression(_) => self.block("private property"),
             Expression::Super(_) => self.block("super"),
             Expression::NewTarget(_) | Expression::ImportMeta(_) => self.block("meta property"),
             Expression::BigIntLiteral(_) => self.block("bigint"),
-            Expression::LogicalExpression(e) if e.operator.as_str() == "??" => self.block("nullish coalescing"),
             Expression::BinaryExpression(e) if super::binary_op(e.operator.as_str()).is_none() => self.block("binary operator"),
             Expression::UnaryExpression(e) if e.operator.as_str() == "delete" => self.block("delete"),
             Expression::AssignmentExpression(e) => {
                 if e.left.as_simple_assignment_target().is_none() { self.block("destructuring"); }
-                if e.operator.as_str() != "=" && e.operator.as_str().strip_suffix('=').and_then(super::binary_op).is_none() {
+                if !matches!(e.operator.as_str(), "=" | "??=") && e.operator.as_str().strip_suffix('=').and_then(super::binary_op).is_none() {
                     self.block("assignment operator");
                 }
             }

@@ -331,10 +331,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "local.get $flags i32.const 4 i32.and
          if (result (ref $Scope)) local.get $function_scope else local.get $scope end
          local.get $key local.get $value local.get $flags call $declare_variable");
+    handlers.push(format!("local.get $acc call $is_null_or_undefined if {branch} end"));
+    handlers.push(format!("local.get $acc call $is_null_or_undefined i32.eqz if {branch} end"));
+    handlers.push("local.get $acc call $ToString local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
-        3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5,
+        3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5, 5, 5, 1,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let mut dispatch = format!(
