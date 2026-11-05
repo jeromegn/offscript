@@ -7,7 +7,7 @@ const SECTION: &str = "ferroscript.tier0.link.v1";
 pub(crate) struct Data {
     pub directory: u32,
     pub count: u32,
-    relocations: Vec<(u32, u32)>,
+    relocations: std::ops::Range<usize>,
 }
 
 pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, directory: Option<(usize, usize)>) -> Result<()> {
@@ -35,25 +35,34 @@ impl Data {
                 let bytes = section.data();
                 ensure!(bytes.len() >= 8 && bytes.len() % 8 == 0, "invalid tier0 link section");
                 let word = |at| u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
-                let relocations = (8..bytes.len()).step_by(8).map(|at| (word(at), word(at+4))).collect();
+                let start = section.data_offset();
+                let relocations = start + 8..start + bytes.len();
                 found = Some(Self { directory: word(0), count: word(4), relocations });
             }
         }
         Ok(found)
     }
 
-    pub(crate) fn validate(&self, data: &[u8], functions: usize) -> Result<()> {
+    fn records<'a>(&self, wasm: &'a [u8]) -> Result<impl Iterator<Item = (u32, u32)> + 'a> {
+        let bytes = wasm.get(self.relocations.clone()).context("tier0 relocation section missing")?;
+        Ok(bytes.chunks_exact(8).map(|record| (
+            u32::from_le_bytes(record[..4].try_into().unwrap()),
+            u32::from_le_bytes(record[4..].try_into().unwrap()),
+        )))
+    }
+
+    pub(crate) fn validate(&self, wasm: &[u8], data: &[u8], functions: usize) -> Result<()> {
         ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
         ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
-        for &(at, mask) in &self.relocations {
+        for (at, mask) in self.records(wasm)? {
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation kind");
             ensure!((at as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
         }
         Ok(())
     }
 
-    pub(crate) fn relocate(&self, data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
-        for &(at, mask) in &self.relocations {
+    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+        for (at, mask) in self.records(wasm)? {
             ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation tag");
             let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
             let value = u32::from_le_bytes((&*word).try_into()?);

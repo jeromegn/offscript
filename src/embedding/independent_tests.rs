@@ -292,6 +292,9 @@ fn tier0_independent_js_corpus() {
 #[test]
 fn tier0_native_reuse_across_realms() {
     use super::*;
+    eprintln!("tier0 unit layouts: WatModule={} LazyScriptUnit={} DynamicState={} Program={}",
+        std::mem::size_of::<tarnik_ast::WatModule>(), std::mem::size_of::<LazyScriptUnit>(),
+        std::mem::size_of::<crate::dynamic::State>(), std::mem::size_of::<crate::lazy::Program>());
     for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
         for threshold in [u32::MAX, 2] {
             let lazy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };

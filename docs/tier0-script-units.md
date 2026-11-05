@@ -80,7 +80,8 @@ is the Store's. There is no additional process cache, queue, Function wrapper or
 per-call allocation.
 
 Compiler relocation vectors die with the compiler module. A cached LazyScriptUnit
-owns its relocation table alongside Wasm, data and descriptors; host cache bounds
+keeps only a byte range into its existing immutable Wasm for relocation records,
+without a decoded relocation-table allocation; host cache bounds
 still apply. Linking retains the existing per-Store bound Program/free-name
 metadata and source pins. Bytecode and property cells remain live after promotion.
 Serialized native images, Wasm/data and guest linear copies overlap conceptually

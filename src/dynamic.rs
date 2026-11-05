@@ -2697,7 +2697,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     if let Some((lazy, base)) = lazy {
         lazy_script::patch_sites(store, memory, data_start, lazy, base)?;
         if let Some(tier0) = &lazy.tier0 {
-            tier0.relocate(&mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, address)?;
+            tier0.relocate(&unit.wasm, &mut memory.data_mut(&mut *store)[data_start as usize..data_start as usize + unit.data.len()], unit.data_start, unit.table_length, table_length, address)?;
         }
     }
     set_arena(store,runtime,table_end,end)?;

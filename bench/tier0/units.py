@@ -24,12 +24,15 @@ for config in ['full','quick']:
      if path.exists():path.unlink()
      os.mkfifo(path)
     env=dict(os.environ,PROBE_CONFIG=config,PROBE_PHASE=phase,PROBE_PERF_CTL=str(ctl),PROBE_PERF_ACK=str(ack),FERROSCRIPT_TIER_THRESHOLD=args.threshold,FERROSCRIPT_COMPILER_THREADS='1',RAYON_NUM_THREADS='1',FERROSCRIPT_TIER_STATS='1',TMPDIR=str(root/'tmp'),FERROSCRIPT_CACHE_DIR=str(root/('measurement-cache-'+config)))
-    result=subprocess.run(['perf','stat','-D','-1','--control',f'fifo:{ctl},{ack}','-x,','-o',str(perf),'-e','instructions:u','--','taskset','-c',args.cpu,str(probe),mode,*inputs],capture_output=True,text=True,env=env,timeout=600)
-    (work/'stdout').write_text(result.stdout);(work/'stderr').write_text(result.stderr)
-    if result.returncode:raise RuntimeError(result.stderr[-5000:])
-    sample=json.loads(result.stdout.splitlines()[-1]);sample.update(config=config,repeat=repeat,phase=phase)
+    with (work/'stdout').open('w') as out, (work/'stderr').open('w') as err:
+     child=subprocess.Popen(['perf','stat','-D','-1','--control',f'fifo:{ctl},{ack}','-x,','-o',str(perf),'-e','instructions:u','--','taskset','-c',args.cpu,str(probe),mode,*inputs],stdout=out,stderr=err,env=env)
+     _,status,usage=os.wait4(child.pid,0)
+     child.returncode=os.waitstatus_to_exitcode(status)
+    stdout=(work/'stdout').read_text();stderr=(work/'stderr').read_text()
+    if child.returncode:raise RuntimeError(stderr[-5000:])
+    sample=json.loads(stdout.splitlines()[-1]);sample.update(config=config,repeat=repeat,phase=phase,peak_rss_kib=usage.ru_maxrss,process_cpu_seconds=usage.ru_utime+usage.ru_stime)
     sample['instructions']=int(next(line for line in perf.read_text().splitlines() if 'instructions:u' in line).split(',')[0])
-    counts=iter([(int(a),int(b),int(c)) for a,b,c in re.findall(r'ferroscript-tier0: (\d+) interpreted bodies, (\d+) header/bytecode bytes, (\d+) directory bytes',result.stderr)])
+    counts=iter([(int(a),int(b),int(c)) for a,b,c in re.findall(r'ferroscript-tier0: (\d+) interpreted bodies, (\d+) header/bytecode bytes, (\d+) directory bytes',stderr)])
     for visit in sample['visits']:
      for unit in visit['units']:
       if not unit.get('hit',False):
