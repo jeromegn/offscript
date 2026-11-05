@@ -2444,13 +2444,23 @@ impl ScriptSnapshot {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
 }
+/// Postcard encodes a byte sequence and serialize_bytes identically. Use its
+/// bulk path for multi-megabyte script data and borrow it while decoding.
+struct MetadataBytes<'a>(&'a [u8]);
+impl serde::Serialize for MetadataBytes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
 impl ScriptUnit {
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(&self.data, &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies,self.position_independent))?)
+        Ok(postcard::to_allocvec(&(MetadataBytes(&self.data), &self.names, self.data_start, self.table_length, self.names_digest,&self.dependencies,self.position_independent))?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
-        let (data, names, data_start, table_length, names_digest, dependencies, position_independent) = postcard::from_bytes(metadata)?;
-        Ok(Self { wasm, data, names, data_start, table_length, names_digest, dependencies, position_independent })
+        let (data, names, data_start, table_length, names_digest, dependencies, position_independent):
+            (&[u8], Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(metadata)?;
+        Ok(Self { wasm, data: data.to_vec(), names, data_start, table_length, names_digest, dependencies, position_independent })
     }
 }
 

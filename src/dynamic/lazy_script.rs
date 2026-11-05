@@ -118,19 +118,26 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
 
 impl LazyScriptUnit {
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(b"lazy-link-v1".as_slice(), self.unit.link_metadata()?,
-            crate::lazy::encode(&self.program), self.program.native_digest(), &self.sites, self.script_index,
+        let unit = self.unit.link_metadata()?;
+        let descriptors = crate::lazy::encode(&self.program);
+        #[cfg(test)] {
+            let legacy = postcard::to_allocvec(&(&self.unit.data, &self.unit.names, self.unit.data_start,
+                self.unit.table_length, self.unit.names_digest, &self.unit.dependencies, self.unit.position_independent))?;
+            ensure!(unit == legacy, "script metadata wire changed");
+        }
+        Ok(postcard::to_allocvec(&(b"lazy-link-v1".as_slice(), MetadataBytes(&unit),
+            MetadataBytes(&descriptors), self.program.native_digest(), &self.sites, self.script_index,
             &self.runtime_id, self.variant, self.options))?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8], source: &str) -> Result<Self> {
         let (magic, unit, descriptors, digest, sites, script_index, runtime_id, variant, options):
-            (&[u8], Vec<u8>, Vec<u8>, [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions) = postcard::from_bytes(metadata)?;
+            (&[u8], &[u8], &[u8], [u8; 32], Vec<u32>, usize, String, Variant, crate::JavascriptOptions) = postcard::from_bytes(metadata)?;
         ensure!(magic == b"lazy-link-v1", "unsupported lazy script link record");
         crate::script_sources::register(source);
-        let program = crate::lazy::decode(&descriptors).context("invalid lazy script descriptors")?;
+        let program = crate::lazy::decode(descriptors).context("invalid lazy script descriptors")?;
         let _ = program.native_digest.set(digest);
         ensure!(program.matches_sources(&[source]), "lazy script source mismatch");
-        let unit = ScriptUnit::restore(wasm, &unit)?;
+        let unit = ScriptUnit::restore(wasm, unit)?;
         validate_sites(&unit, &program, &sites)?;
         let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
         if let Some(data) = &tier0 { data.validate(&unit.wasm, &unit.data, program.functions())?; }

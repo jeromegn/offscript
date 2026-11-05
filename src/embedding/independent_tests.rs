@@ -39,6 +39,13 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
             super::compile_lazy_script_snapshot(&snapshot)
         }).transpose().unwrap();
         let lazy_unit = lazy_unit.map(|unit| super::LazyScriptUnit::restore(unit.unit.wasm.clone(), &unit.link_metadata().unwrap(), source).unwrap());
+        if source.contains("function linkedTierProbe") && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|t| t != 0)) {
+            let unit = lazy_unit.as_ref().unwrap();
+            assert!((0..unit.program.functions()).any(|id| {
+                let candidate = &unit.program.function(id).unwrap().candidate;
+                source[candidate.start as usize..candidate.end as usize].contains("return 40 + v;")
+            }), "the first-call probe must be selected for bytecode");
+        }
         let eager = if lazy_unit.is_none() { Some(if independent {
             super::compile_script_snapshot(&super::snapshot_independent_script_unit(&mut store, source).unwrap())
         } else { super::compile_script_unit(&mut store, source) }.unwrap()) } else { None };

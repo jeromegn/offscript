@@ -117,6 +117,13 @@ fn run() -> Result<()> {
                 }
                 let now = Instant::now();
                 let (unit, module) = &cached[index];
+                units.last_mut().unwrap()["cached_data_capacity"] = unit.unit.data.capacity().into();
+                if std::env::var_os("PROBE_METADATA_CAPACITY").is_some() {
+                    let metadata = unit.unit.link_metadata()?;
+                    let (data, _, _, _, _, _, _): (Vec<u8>, Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(&metadata)?;
+                    units.last_mut().unwrap()["legacy_decoded_capacity"] = data.capacity().into();
+                    ensure!(data == unit.unit.data, "legacy metadata decoder compatibility");
+                }
                 let entry = embedding::link_lazy_script_unit(&mut store, unit, module)?;
                 let link = now.elapsed().as_secs_f64();
                 let now = Instant::now();
