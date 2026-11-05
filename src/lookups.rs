@@ -280,12 +280,16 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     // in-place renames; doing that for every deleted stub is quadratic. This
     // phase never renames functions, so reject known-absent names once. Keep
     // the original lookup for present names, including its alias/rename rules.
-    let present: std::collections::HashSet<_> = module.function_keys().into_iter()
-        .map(|key| module.get_function_by_key_unchecked(key).name.clone()).collect();
+    // Profiling opt-out changes only lookup work, never the emitted artifact.
+    let present = std::env::var_os("FERROSCRIPT_PROFILE_LINEAR_READ_SITES").is_none().then(|| {
+        module.function_keys().into_iter()
+            .map(|key| module.get_function_by_key_unchecked(key).name.clone())
+            .collect::<std::collections::HashSet<_>>()
+    });
     let mut strings = false;
     let mut cursor = module.cursor();
     for name in functions.iter().chain(&top).map(String::as_str) {
-        if !present.contains(tarnik_ast::NameText::new(name.strip_prefix('$').unwrap_or(name))) {
+        if present.as_ref().is_some_and(|present| !present.contains(tarnik_ast::NameText::new(name.strip_prefix('$').unwrap_or(name)))) {
             continue;
         }
         if cursor.set_current_function(name).is_err() {
