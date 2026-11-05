@@ -282,7 +282,7 @@ pub(super) struct Captures {
     class_scopes: HashMap<oxc_syntax::symbol::SymbolId, oxc_syntax::scope::ScopeId>,
 }
 impl Captures {
-    fn class_self(
+    pub fn class_self(
         &self,
         symbol: oxc_syntax::symbol::SymbolId,
         scope: oxc_syntax::scope::ScopeId,

@@ -11,7 +11,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
-use std::{collections::{BTreeSet, HashSet}, ops::ControlFlow};
+use std::{collections::{BTreeMap, BTreeSet, HashSet}, ops::ControlFlow};
 
 pub(super) struct Summary {
     pub start: u32,
@@ -30,6 +30,8 @@ pub(super) struct Summary {
     root: Vec<String>,
     nested: Vec<String>,
     references: Vec<String>,
+    scope: ScopeId,
+    captures: Vec<(u32, Option<ScopeId>)>,
     canonical: Vec<String>,
 }
 
@@ -57,6 +59,7 @@ impl Summary {
         let names = |names: &Vec<String>| names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>();
         [&self.root, &self.nested, &self.references, &self.canonical, &self.private].into_iter().map(names).sum::<usize>()
             + names(&self.parameters)
+            + self.captures.capacity() * std::mem::size_of::<(u32, Option<ScopeId>)>()
             + self.children.capacity() * std::mem::size_of::<(u32, u32)>()
             + self.fragments.capacity() * std::mem::size_of::<Fragment>()
             + self.header.as_ref().map_or(0, |header| header.name.as_ref().map_or(0, String::capacity))
@@ -81,25 +84,25 @@ impl Summary {
         let children = body.creations.iter().map(|child| (child.end - child.start) as usize).sum::<usize>();
         !body.islands.is_empty() || body.code.len() >= length.saturating_sub(children) / 8
     }
-    pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
+    pub fn function(function: &Function<'_>, body: &Body, scopes: &Scoping, fields: &super::islands::Captures, method_start: Option<u32>) -> Option<Self> {
         let source_body = function.body.as_ref()?;
-        let mut summary = Self::build(function.span, Some(source_body), None, &function.params, function.scope_id.get()?, body, scopes, method_start)?;
+        let mut summary = Self::build(function.span, Some(source_body), None, &function.params, function.scope_id.get()?, body, scopes, fields, method_start)?;
         if !function.r#async && !function.generator && method_start.is_none() {
             summary.header = Some(Header { kind: if function.r#type == FunctionType::FunctionDeclaration { 0 } else { 1 },
                 name: function.id.as_ref().map(|id| id.name.to_string()) });
         }
         Some(summary)
     }
-    pub fn arrow(function: &ArrowFunctionExpression<'_>, body: &Body, scopes: &Scoping) -> Option<Self> {
+    pub fn arrow(function: &ArrowFunctionExpression<'_>, body: &Body, scopes: &Scoping, fields: &super::islands::Captures) -> Option<Self> {
         let (block, expression) = match &function.body {
             ArrowFunctionBody::FunctionBody(block) => (Some(block.as_ref()), None),
             body => (None, body.as_expression()),
         };
-        let mut summary = Self::build(function.span, block, expression, &function.params, function.scope_id.get()?, body, scopes, None)?;
+        let mut summary = Self::build(function.span, block, expression, &function.params, function.scope_id.get()?, body, scopes, fields, None)?;
         if !function.r#async { summary.header = Some(Header { kind: 2, name: None }); }
         Some(summary)
     }
-    fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, method_start: Option<u32>) -> Option<Self> {
+    fn build(span: oxc_span::Span, source_body: Option<&oxc_ast::ast::FunctionBody<'_>>, expression: Option<&Expression<'_>>, params: &FormalParameters<'_>, root: ScopeId, body: &Body, scopes: &Scoping, fields: &super::islands::Captures, method_start: Option<u32>) -> Option<Self> {
         // Native lowering retains the smallest creation/island source ranges.
         // oxc supplies the binding and lexical facts for the rest of the body.
         let concise = expression.is_some();
@@ -111,6 +114,8 @@ impl Summary {
         // The existing bytecode supplies this test without another source scan.
         struct Facts<'a, 's> {
             scopes: &'s Scoping,
+            fields: &'s super::islands::Captures,
+            captures: BTreeMap<&'a str, Option<ScopeId>>,
             root: ScopeId,
             locals: BTreeSet<&'a str>,
             nested: BTreeSet<&'a str>,
@@ -166,9 +171,25 @@ impl Summary {
             }
             fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
                 self.canonical.insert(id.name.as_str());
-                let local = id.reference_id.get().and_then(|id| self.scopes.get_reference(id).symbol_id())
-                    .is_some_and(|symbol| self.scopes.scope_ancestors(self.scopes.symbol_scope_id(symbol)).any(|scope| scope == self.root));
-                if !local { self.references.insert(id.name.as_str()); }
+                let reference = id.reference_id.get().map(|id| self.scopes.get_reference(id));
+                let symbol = reference.and_then(|reference| reference.symbol_id());
+                let binding = symbol.map(|symbol| self.scopes.symbol_scope_id(symbol));
+                let local = binding.is_some_and(|binding| self.scopes.scope_ancestors(binding).any(|scope| scope == self.root));
+                if !local {
+                    self.references.insert(id.name.as_str());
+                    if let Some(binding) = binding {
+                        let class_self = self.fields.class_self(symbol.unwrap(), reference.unwrap().scope_id(), self.scopes);
+                        if self.scopes.scope_flags(binding).is_top() && !class_self { return; }
+                        // Native ancestors still use Boa's escape evidence to
+                        // decide whether lexical keys may be renamed. Class
+                        // self-names and non-function scopes keep witnesses;
+                        // function captures can omit them only when that owner
+                        // is itself represented by a verified summary.
+                        let owner = (self.scopes.scope_flags(binding).is_function()
+                            && !class_self).then_some(binding);
+                        self.captures.entry(id.name.as_str()).and_modify(|old| { if *old != owner { *old = None; } }).or_insert(owner);
+                    }
+                }
             }
             fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
                 self.canonical.insert(id.name.as_str());
@@ -183,7 +204,7 @@ impl Summary {
                 walk::walk_binary_expression(self, e);
             }
         }
-        let mut facts = Facts { scopes, root, locals: BTreeSet::new(), nested: BTreeSet::new(), references: BTreeSet::new(), canonical: BTreeSet::new(), utf16_key: false, context: Context::default(), private: BTreeSet::new(), fragments: Vec::new() };
+        let mut facts = Facts { scopes, fields, captures: BTreeMap::new(), root, locals: BTreeSet::new(), nested: BTreeSet::new(), references: BTreeSet::new(), canonical: BTreeSet::new(), utf16_key: false, context: Context::default(), private: BTreeSet::new(), fragments: Vec::new() };
         if let Some(block) = source_body { facts.visit_function_body(block); }
         if let Some(expression) = expression { facts.visit_expression(expression); }
         if facts.utf16_key { return None; }
@@ -213,10 +234,16 @@ impl Summary {
             method_start: method_start.unwrap_or(span.start), concise, context: facts.context, private: facts.private.into_iter().map(str::to_owned).collect(),
             strict: scopes.scope_flags(root).is_strict_mode(),
             root: locals.into_iter().collect(), nested: facts.nested.into_iter().map(str::to_owned).collect(),
+            scope: root,
+            captures: facts.references.iter().enumerate().filter_map(|(index, name)| facts.captures.get(name).map(|&owner| (index as u32, owner))).collect(),
             references: facts.references.into_iter().map(str::to_owned).collect(), canonical: canonical.into_iter().collect(),
         })
     }
 
+    pub fn scope(&self) -> ScopeId { self.scope }
+    pub fn resolve_captures(&mut self, interpreted: &HashSet<ScopeId>) {
+        self.captures.retain(|&(_, owner)| owner.is_none_or(|owner| !interpreted.contains(&owner)));
+    }
     pub fn children(&self) -> &[(u32, u32)] { &self.children }
     pub fn resolve_children(&mut self, complete: bool) {
         self.direct &= complete && self.fragments.len() == self.children.len();
@@ -226,7 +253,7 @@ impl Summary {
         let variables = |names: &[String], interner: &mut Interner| -> Option<VariableList> {
             VariableList::new(names.iter().map(|name| Variable::from_identifier(Identifier::new(interner.get_or_intern(name.as_str())), None)).collect())
         };
-        let references = if compact && self.direct { usize::from(self.references.iter().any(|name| name == "arguments")) } else { self.references.len() };
+        let references = if compact && self.direct { self.captures.len() + usize::from(self.references.iter().any(|name| name == "arguments")) } else { self.references.len() };
         let capacity = references + usize::from(!self.root.is_empty()) + usize::from(!self.nested.is_empty())
             + usize::from(self.context.this) + usize::from(self.context.new_target)
             + usize::from(self.context.super_property) + usize::from(self.context.super_call)
@@ -239,10 +266,11 @@ impl Summary {
             let declaration: StatementListItem = boa_ast::Declaration::Lexical(LexicalDeclaration::Let(vars)).into();
             statements.push(Statement::Block(vec![declaration].into()).into());
         }
-        for name in &self.references {
+        for (index, name) in self.references.iter().enumerate() {
             // Selection reads these from the interned catalog plan. Only the
-            // lexical arguments witness is needed by native arrow creation.
-            if compact && self.direct && name != "arguments" { continue; }
+            // lexical arguments and native-boundary capture witnesses are needed
+            // by native creation and Boa escape analysis.
+            if compact && self.direct && name != "arguments" && self.captures.binary_search_by_key(&(index as u32), |&(index, _)| index).is_err() { continue; }
             statements.push(Statement::Expression(E::Identifier(Identifier::new(interner.get_or_intern(name.as_str())))).into());
         }
         // These are non-executable metadata witnesses. Native creation and
@@ -530,6 +558,7 @@ mod tests {
             include_str!("../../tests/js/tier0-lazy-parse.js"),
             include_str!("../../tests/js/tier0-lazy-context.js"),
             include_str!("../../tests/js/tier0-catalog-plan.js"),
+            include_str!("../../tests/js/tier0-native-binding-witness.js"),
         ] {
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
             let mut catalogs = vec![crate::tier0::Catalog::prepare(source)];
@@ -575,6 +604,7 @@ mod tests {
         for (source, stdout) in [
             (include_str!("../../tests/js/tier0-lazy-parse.js"), include_str!("../../tests/js/tier0-lazy-parse.stdout")),
             (include_str!("../../tests/js/tier0-lazy-context.js"), include_str!("../../tests/js/tier0-lazy-context.stdout")),
+            (include_str!("../../tests/js/tier0-native-binding-witness.js"), include_str!("../../tests/js/tier0-native-binding-witness.stdout")),
         ] {
         for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
             for threshold in [0, 2, u32::MAX] {

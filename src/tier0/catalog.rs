@@ -191,8 +191,8 @@ impl Catalog {
                 for (index, node) in pending {
                     let body = result.rows[index].body.as_ref().expect("emitted body");
                     let summary = match node {
-                        Pending::Function(function, method) => super::prepare::Summary::function(function, body, scopes, method),
-                        Pending::Arrow(function) => super::prepare::Summary::arrow(function, body, scopes),
+                        Pending::Function(function, method) => super::prepare::Summary::function(function, body, scopes, &field_captures, method),
+                        Pending::Arrow(function) => super::prepare::Summary::arrow(function, body, scopes, &field_captures),
                     };
                     if let Some(summary) = summary { result.summaries.push(summary); }
                 }
@@ -216,6 +216,8 @@ impl Catalog {
             || std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some()
         { self.summaries = Vec::new(); }
         self.summaries.retain(|summary| (summary.end - summary.start) as usize >= options.min_bytes);
+        let interpreted = self.summaries.iter().map(super::prepare::Summary::scope).collect();
+        for summary in &mut self.summaries { summary.resolve_captures(&interpreted); }
         // A factory can be reconstructed only when every creation child has a
         // complete oxc header/body plan under this policy. Native children keep
         // their enclosing source range until the native-island plan owns it.
