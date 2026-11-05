@@ -21,6 +21,8 @@ def main():
     p.add_argument('--work', type=Path, required=True)
     p.add_argument('--cpu', default='10')
     p.add_argument('--repetitions', type=int, default=3)
+    p.add_argument('--shared-engines', action='store_true', help='seed all fixed engine native artifacts with the shared runtime')
+    p.add_argument('--policies', nargs='+', choices=['eager', 'tiered'], default=['eager', 'tiered'])
     a = p.parse_args()
     work = a.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -30,9 +32,10 @@ def main():
     source = work / 'page.js'
     source.write_text('\n'.join(path.read_text() for path in parts) + '\nprint(__bench.check());\n')
     warm = work / 'warm.js'
-    warm.write_text('print(0);\n')
-    receipt = {'cpu':a.cpu, 'sources':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in parts}, 'rows':{}}
+    warm.write_text("/a/.test('a'); new Intl.NumberFormat('en').format(1); Temporal.Now.instant(); 'a'.normalize(); print(0);\n" if a.shared_engines else 'print(0);\n')
+    receipt = {'cpu':a.cpu, 'shared_engines':a.shared_engines, 'sources':{str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in parts}, 'rows':{}}
     for label, binary in [('eager', a.reference.resolve()), ('tiered', a.candidate.resolve())]:
+        if label not in a.policies: continue
         seed = work / f'{label}-runtime'
         env = dict(os.environ, TMPDIR=str(work / 'tmp'), XDG_CACHE_HOME=str(work / 'xdg-cache'), XDG_CONFIG_HOME=str(work / 'xdg-config'), FERROSCRIPT_CACHE_DIR=str(seed), FERROSCRIPT_COMPILER_THREADS='1', RAYON_NUM_THREADS='1', FERROSCRIPT_QUICK_UNITS='1')
         env.pop('FERROSCRIPT_TIER_THRESHOLD', None)

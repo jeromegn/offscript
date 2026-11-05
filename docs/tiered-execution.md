@@ -1,14 +1,17 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: tier 0 remains opt-in. The load-cost checkpoint merges integration
-`03b353d1`; corrected class-method recipes and implicit constructor sharing use
-**21.348 G instructions / 2.336 s** for cold Full CLI load and **18.430 G /
-2.033 s** in the Bowser quick-host probe. All 15,451 base.js source functions
-start interpreted; one tiers up. Combined native body bytes through load are
-1,358,733. The lighter checkpoint passes 680 JS cases at infinity/2, identical
-19,337 passing Test262 variants at shipping off/2 and unoptimized 2, byte-identical
-default-off outputs and Zoo instructions. The two-second target and full expanded
-threshold matrix remain open. The final section records the receipt and census.
+Status: tier 0 remains opt-in. The fourth load-cost checkpoint integrates
+`abb72232`. Under the user's **shared runtime including fixed engines** cache
+definition, post-gate medians pass two seconds: **14.860 G instructions / 1.820 s**
+for Full CLI and **13.574 G / 1.620 s** for the Bowser quick-configuration probe.
+All 15,451 base.js source functions start interpreted; one tiers up. Combined
+native bodies through load occupy **1,289,445 bytes**. Guarded class recipes save
+69,288 native bytes; Boa still parses/analyzes eagerly (3.457 G instructions).
+The lighter checkpoint passes 688 JS cases at infinity/2, identical 19,337 passing
+Test262 variants at shipping off/2, byte-identical default-off outputs and all
+six Zoo instruction comparisons (worst +4.4084%). The full threshold matrix and
+lazy Boa parsing remain open; the final section records the measurements.
+
 The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
@@ -4126,3 +4129,239 @@ pass. No protected runner, adapter, gate or aggregate ledger changes. This is th
 short-session checkpoint boundary: tiering stays opt-in, the two-second cold
 medians remain above target, and the full threshold matrix/samples are deferred
 under the lighter checkpoint rule.
+
+## Phase 2: shared-runtime cache definition and fourth-session continuation
+
+The user explicitly defines the cold gate as **cold cache except the shared
+runtime**, including fixed lazy engines in that shared runtime. Before changing
+production source at `ff59be86`, the harness warms RegExp, Intl, Temporal and
+normalizer using a small independent script, then copies only `runtime-*`
+Wasm/manifests/native artifacts into a fresh private cache per sample. No page
+source, unit Wasm/native, lazy descriptors or program artifact is copied. The
+page still runs from source through the load-end marker; cache warmth concerns
+native shared assets, not OS page-cache eviction. Existing harness defaults keep
+the previous runtime-only seed. The fixed native assets retain their build and
+Wasmtime-configuration compatibility rules; their one-time compilation occurs
+in the untimed preparation step, rather than being claimed as eliminated work.
+
+| Three-process median, CPU 10, one compiler thread | Engines cold (prior receipt) | Shared runtime including engines |
+| --- | ---: | ---: |
+| Actual Full CLI, instructions / seconds | 21.348 G / 2.336 | **15.111 G / 1.836** |
+| Full embedding total, instructions / seconds | 21.308 G / 2.277 | **15.073 G / 1.720** |
+| Bowser quick-host probe total, instructions / seconds | 18.430 G / 2.033 | **13.708 G / 1.614** |
+
+**The two-second load gate passes under the user's shared-runtime definition**
+for both the actual Full CLI and the Bowser-configuration probe. This is not a
+Bowser application measurement. The engines-cold comparison remains above two
+seconds. All samples produce `object,object,object,undefined`. Measurements are
+serial on CPU 10; an initial overlapping same-CPU diagnostic is explicitly
+excluded from wall-time claims. Instructions remain the primary cost evidence.
+
+| Disjoint embedding component | Full instructions | Quick instructions |
+| --- | ---: | ---: |
+| Boa syntax | 3,015,338,596 | 3,014,682,714 |
+| Boa scope analysis | 442,313,430 | 442,013,765 |
+| Oxc parse/scopes/bytecode catalog | 956,778,299 | 956,833,162 |
+| Other Rust frontend (by subtraction) | 3,975,218,886 | 3,975,244,503 |
+| Initial Wasmtime native compile | 6,393,760,236 | 4,964,603,529 |
+| RegExp / Intl engine compilation | **0 / 0** | **0 / 0** |
+| Execute, including engine mapping/instantiation and one tier-up | 230,447,070 | 294,955,352 |
+| Engine creation and cached runtime loading | 57,471,263 | 57,469,189 |
+| Unit instantiation | 4,360,634 | 4,353,585 |
+
+The frontend totals 8,389,649,211 / 8,388,774,144 instructions. These are
+independent phase medians; small host/measurement remainders are not application
+execution. Native/source census is unchanged because these runs use the exact
+previous binary: all **15,451 base.js source functions start interpreted**, zero
+initially native; **one source tier-up**, **1 compiled source function through
+load**. Full combined initial/hot native bodies remain **1,358,733 bytes**;
+quick initial plus no-fuel Full hot bodies remain **1,528,469**. Class islands
+still number **1,199 / 908,396 Full native bytes**, and all enter during load.
+Other leading costs remain 64 native for-in islands / 257,164 bytes and 507
+creation helpers / 83,116 bytes. The new cache definition does not reduce these
+per-page compilation costs or the 3.458 G Boa syntax/scope work.
+
+The [shared-runtime measurement receipt](benchmarks/tier0-load-costs-shared-runtime-2026-11-05.json)
+retains all accepted repeats, the side-by-side previous measurements, seeded
+artifact names and unchanged native census. Scratch is `target/load-costs4/`.
+The next experiment shares whole class-setup shapes using a fifth explicit
+record argument and small per-site tail-call thunks, preserving all four
+original frame arguments. Boa parse deferral must retain early errors, capture
+and canonical-name summaries, native-island lexical context and accurate source
+ranges; a wholesale empty-body substitution is still unsafe.
+
+### Fourth-session class recipes: native code, costs and checkpoint gates
+
+Production source `75c4f50e` incorporates integration `abb72232` through merge
+`f20f5297`. That merge brings the native hoisting/array-elision corrections and
+three exact-output fixtures. The earlier isolated class measurements use
+`b58496f2` before this merge; the final measurements and correctness runs use
+the merged source. Tiering remains opt-in; positive-tier cache identity is
+`v39`. Scope storage and island selection/granularity are unchanged.
+
+**Sharing must survive the native compiler.** The first direct-tail-call recipe
+experiment (`4ae1fa91`) shrinks portable Wasm but Full Wasmtime inlines the
+recipe back into each site. Full native bodies grow **10,374 bytes**, and Full
+embedding instructions rise from 15.073 G to 15.153 G. This experiment is rejected;
+its superseded correctness jobs are not claimed as passing checkpoint gates.
+The replacement uses a private typed function-reference global per shared shape
+and `return_call_ref`. Each thunk passes the original Scope, this, arguments
+and metadata, followed by a separate i32 record address. The fourth argument
+remains the declaration's initialization Scope. No global record pointer or
+JavaScript wrapper is used; reentry cannot replace an outer call's record.
+
+Only complete equal setup shapes share code, with varying i32 constants stored
+per site. Named locals and their allocation counters are retained; already
+resolved numeric-local bodies stay native because an extra parameter would shift
+their slots. Branches/loops/EH, unknown raw text, contextual islands, NaN payloads
+and late named-property-cache operations retain the original native path. Native
+calls and property definitions retain source order, and all constructors,
+prototypes and methods remain fresh per evaluation. Source descriptors, mutable
+captures and property ordering are preserved. Both the shared recipes and the
+site thunks count in the footprint below.
+
+| Full native class setup | Bodies/sites | Native body bytes |
+| --- | ---: | ---: |
+| Previous class islands | 1,199 | 908,396 |
+| Remaining general class bodies | 965 | 813,515 |
+| Site thunks | 234 | 20,592 |
+| Shared recipes | 10 | 5,001 |
+| **New class setup total** | 1,199 sites + 10 shared bodies | **839,108** |
+
+Class setup saves **69,288 bytes (7.63%)**. The selected 234 sites previously
+occupied 94,881 bytes; their thunks and shared bodies now occupy 25,593. All class
+sites still execute native setup at load; no lazy first-use avoidance is claimed.
+Combined initial units have **2,234 machine bodies / 1,285,653 native body bytes**;
+the hot unit adds **eight / 3,792**, for **1,289,445 bytes through load**, down
+5.10% from 1,358,733. Machine/helper counts differ from source-function counts:
+all **15,451 base.js source functions start interpreted**, zero start native,
+and **one source function tiers up** through load. There are still zero base.js
+source-syntax fallback categories.
+
+The remaining leading census costs are the 965 general class bodies / 813,515
+bytes, 64 native for-in islands / 257,164, 507 creation helpers / 83,116, 242 RegExp
+islands / 32,835, 151 suspending-creation islands / 17,244 and 16 object
+method/accessor islands / 10,284. The two shared synthetic constructors remain
+662 bytes. Class thunks/recipes account for another 25,593 bytes. The earlier
+entry census showed all 1,199 class sites execute, whereas 63 of 64 for-in bodies
+were never entered at load; that remains evidence for future work, not a new
+island-deferral implementation.
+
+| Shared-runtime source-cold embedding phases, final source | Full instructions | Quick instructions |
+| --- | ---: | ---: |
+| Boa syntax | 3,014,841,184 | 3,015,228,875 |
+| Boa scopes | 442,132,374 | 442,527,483 |
+| Oxc parse/scopes/bytecode catalog | 956,909,473 | 956,908,620 |
+| Other Rust frontend, by subtraction | 4,015,179,054 | 4,013,073,118 |
+| Initial native compilation | 6,096,363,542 | 4,790,718,745 |
+| Execute, including fixed-engine mapping/instantiation and one tier-up | 230,138,600 | 294,606,139 |
+| Runtime/Engine creation and cached runtime loading | 57,466,831 | 57,471,587 |
+| Unit instantiation | 4,364,421 | 4,431,831 |
+| **Total window** | **14,816,771,284** | **13,573,653,614** |
+
+Frontend totals are 8,429,062,085 / 8,427,738,096. Independent phase medians leave
+small host/control remainders. Full native compilation falls 297.397 M
+instructions (4.65%); quick falls 173.885 M (3.50%). The Full sharing/recipe phase
+rises from 208.725 M to 261.816 M; source-wide shape matching is not free. The net
+embedding savings are **1.70% Full / 0.98% quick** versus the shared-runtime
+baseline. Boa syntax/scopes remain **3,456,973,558 Full instructions**: **lazy Boa
+parsing is not implemented**. Its early-error, capture, canonical-name and native
+range/context contracts and the staged source-summary design are recorded in
+[tier0-load-costs.md](tier0-load-costs.md). This is the short-session checkpoint
+boundary for that remaining architectural work, not a claim to have removed Boa.
+
+**Memory and representations.** Initial Wasm is **10,616,747 bytes**, including
+**307,407 code / 10,155,856 data bytes**, versus 10,628,626 / 325,400 / 10,151,372.
+The 234 records add **4,484 immutable data bytes**, also copied into unit linear
+memory. Header/bytecode and directory remain 8,107,079 / 62,408 bytes. The emitted
+unit link reserves **163 linear-memory pages before and after** (10,682,368
+bytes); this checks capacity rather than treating the record byte count as an
+extra page allocation. It is an initial reservation, not a post-load heap reading.
+Full native text falls **73,728 bytes**, to **1,552,384**; hot text adds 8,192.
+Initial serialized native image falls 108,920 bytes to **12,742,424**; hot adds
+21,656. Quick initial native bodies are **1,467,146**, plus **3,950** for the actual
+hot Wasm recompiled Full without fuel/with epochs/no inlining: **1,471,096**.
+That hot-code provenance matches the previous receipt; the probe is not Bowser.
+
+Ten unit-local typed code references add **160 bytes of VMGlobalDefinition
+values** and **320 bytes of VMFuncRef definitions** on this 64-bit layout, plus
+signature/relocation/allocator metadata not separately measured. They refer to
+code and live with their unit/Store, without new JS Function/Scope/frame layouts
+or per-class JS allocation. Shape keys, grouping/constant vectors, copied local
+metadata and rewritten IR die during compilation. Records and code remain for
+the unit lifetime, including after factory tier-up. Serialized data/code/images
+overlap and are not independent resident allocations. No incremental peak-RSS
+or steady guest-heap improvement is claimed; eager Boa and retained compiler
+capacity remain. No new process-wide cache, queue or completed-request root is
+introduced.
+
+**Correctness and steady execution.** The linked corpus passes **688/688** cases
+in both compiler variants at infinity and 2. Infinity has **4,806,648 entries /
+zero compilations**; threshold 2 has **6,743 / 3,181**, with empty register windows
+after every script. The exact-output fixture covers captures, fresh identity,
+derived/native fallback, method order, reentry, per-site class/method sources,
+old closures after factory/method promotion and the two actual shared anonymous
+class sites (two thunks / 16 record bytes in the diagnostic). Shipping off and 2
+each pass **19,337 / 19,365** variants across **9,964 files** with the identical
+passing set and the same 24 runtime failures / four unsupported variants. The
+passing-set hash remains
+`629decbdcf4ef144c113ad7c6fd701575f190f6e1554a7da010dfd3bac13e6ae`.
+The unoptimized method selection passes **627/627**. Shipping measurements are
+recorded in new files with test262-progress.py against `75c4f50e`.
+
+All seven default-off minimal/Zoo Wasm artifacts remain byte-identical to the
+integration receipts, so the user's waiver skips a fresh release perf gate.
+The separate warmed Zoo instruction gate passes with three warmups, three
+samples, setup subtraction, zero timed interpreter entries and zero timed
+compilations: RayTrace -0.1477%, Richards **+4.4084%**, Navier-Stokes +0.0352%,
+DeltaBlue +2.4713%, Splay +1.0203%, Crypto +0.0288%. The full expanded
+shipping off/0/infinity/2 matrix and stratified samples remain deferred under
+the user's lighter checkpoint rule.
+
+**Final load-end gate: passes with shared runtime/engines.** After all worktree
+builds and tests finish, three alternating fresh processes per Full CLI are
+pinned to CPU 10 with one compiler/Rayon thread, followed by three serial quick
+probe processes. Every process receives a fresh program cache containing only
+its binary/configuration's warmed shared-runtime and fixed-engine artifacts.
+All outputs match the load-end marker.
+
+| Final post-gate source-cold median | Instructions | Seconds |
+| --- | ---: | ---: |
+| Alternating baseline `ff59be86`, Full CLI | 15,114,242,861 | 1.836 |
+| Candidate `75c4f50e`, Full CLI | **14,859,555,459** | **1.820** |
+| Candidate quick-host embedding total | **13,574,038,004** | **1.620** |
+
+The initial cache-definition measurement was 15.111 G / 1.836 s CLI and
+13.708 G / 1.614 s quick; the engine-cold historical controls remain 21.348 G /
+2.336 s and 18.430 G / 2.033 s. The final Full CLI instruction reduction versus
+the alternating baseline is 1.69%. The small wall-time difference is not an
+isolated latency claim for class sharing. Earlier final-source measurements
+concurrent with gates had medians **2.472 s CLI / 2.026 s quick**, despite
+essentially identical instructions. They remain in the receipt as noisy samples;
+the serial post-gate repeats establish the reported wall-time medians. This is
+source/program-code-cache cold, not OS page-cache eviction or a Bowser app run.
+Fixed-engine compilation remains untimed shared-asset preparation, not eliminated
+work. No engine-cold final-source latency improvement is inferred.
+
+The new fixture also passes threshold 0 in both compiler variants (two cases,
+zero interpreter entries/compilations). The selected ordinary whole-module gate
+passes **8/8 cases across four fixtures** in default and unoptimized modes,
+including all three incoming native fixes. Cargo finished its selected integration
+target before a planned direct-CLI substitution, so these are actual
+`js_regressions` results. No substitute run is claimed. The native target's Cargo
+build also compiled package binaries and took 22m26s; this is test/build overhead,
+not load timing. `agents.py check --path .`, Python syntax compilation and
+`git diff --check` pass. No protected runner, adapter, gate or aggregate ledger
+changes are made.
+
+The [final code-root receipt](benchmarks/tier0-load-costs-code-roots-2026-11-05.json)
+retains accepted and noisy repeats, the rejected inlining experiment, disjoint
+phase windows, native/class/linear-capacity footprints, passing-set hashes,
+known failures, corpus counters, default-off hashes and Zoo samples. Scratch
+stays under `target/load-costs4/`. This checkpoint completes the cache-definition
+measurement and guarded class-code sharing; source-range Boa parsing remains
+explicitly unfinished for the next session.
+
+Post-gate Full CLI peak RSS ranges are **349.2–362.3 MiB candidate** and
+**349.3–365.2 MiB alternating baseline**. The overlapping mixed compile/load
+peaks do not establish an incremental resident-memory improvement.

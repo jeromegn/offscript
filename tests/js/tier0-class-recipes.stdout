@@ -1,0 +1,15 @@
+3 13 1 10
+true true RepeatedClassName 1 constructor,read
+23 43 true true
+4 14 2 11
+true true RepeatedClassName 1 constructor,read
+24 44 true true
+5 15 3 12
+true true RepeatedClassName 1 constructor,read
+25 45 true true
+6 15
+102 1 100
+100 200 true true RecipeClass 0 true
+101 201 true true RecipeClass 0 true
+102 202 true true RecipeClass 0 true
+100 200
