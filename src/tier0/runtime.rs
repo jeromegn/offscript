@@ -828,6 +828,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end
          local.get $result"
     ))));
+    super::expressions::install(module)?;
     super::suspension::install(module)?;
     Ok(())
 }
