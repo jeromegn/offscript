@@ -164,7 +164,30 @@ pub(super) fn restore(script: &mut boa_ast::Script, source: &str, summaries: &[&
 #[cfg(test)]
 mod tests {
     #[test]
+    fn native_shell_executes_leaf_summaries_without_whole_source_retry() {
+        let source = include_str!("../../tests/js/tier0-lazy-parse.js");
+        for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+            for threshold in [0, 2, u32::MAX] {
+                let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                let (artifact, phases) = crate::units::on_compiler_thread(|| {
+                    let (artifact, phases) = crate::timings::capture(|| {
+                        crate::units::runtime(crate::units::Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)
+                    });
+                    Ok((artifact?, phases))
+                }).unwrap();
+                assert!(!phases.iter().any(|phase| phase.name == "tier0 Boa fallback"), "fixture must execute the native shell at threshold {threshold}");
+                let (store, _, result) = crate::units::testing::start(options, &artifact.wasm, true);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../../tests/js/tier0-lazy-parse.stdout"));
+            }
+        }
+    }
+
+    #[test]
     fn leaf_summaries_are_selected_and_keep_global_binding_facts() {
+        eprintln!("leaf preparation layouts: summary={} catalog={} body={} program={}",
+            std::mem::size_of::<super::Summary>(), std::mem::size_of::<crate::tier0::Catalog>(),
+            std::mem::size_of::<crate::tier0::Body>(), std::mem::size_of::<crate::lazy::Program>());
         let source = include_str!("../../tests/js/tier0-lazy-parse.js");
         let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
         let (original, original_names) = crate::script_frontend::parse_scripts(&[source]).unwrap();
