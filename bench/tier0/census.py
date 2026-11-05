@@ -107,11 +107,14 @@ def main():
         for key in ('wasm_bytes', 'native_bytes'): bundle[key] += row[key]
     def total(rs):
         return dict(functions=len(rs), **{key:sum(r[key] for r in rs) for key in ('wasm_bytes','native_bytes')})
+    # Creation islands are real native code even when their owner executes as
+    # bytecode. Keep their cost visible separately from eagerly compiled bodies.
+    creation_helpers = [r for r in native['rows'] if (r['name'] or '').removeprefix('fs_scalar_body_').startswith('tier0_create-')]
     synthetic_base = [r for r in synthetic if a.start <= r['origin'][0] and r['origin'][1] <= a.end]
     base_with_synthetic = dict(source_functions=len(rows), synthetic_native_functions=len(synthetic_base),
         **{key:sum(r[key] for r in rows) + sum(r[key] for r in synthetic_base) for key in ('wasm_bytes','native_bytes')})
     owners = [r for r in rows if not r['interpreted'] and r['details']['captured_bindings']]
-    report = dict(total=total(native['rows']), base=total(rows), base_with_synthetic=base_with_synthetic,
+    report = dict(total=total(native['rows']), creation_helpers=total(creation_helpers), base=total(rows), base_with_synthetic=base_with_synthetic,
                   captured_owners=dict(total(owners), bindings=sum(r['details']['captured_bindings'] for r in owners)),
                   eager_base=total([r for r in rows if not r['interpreted']]),
                   interpreted_base=total([r for r in rows if r['interpreted']]),
