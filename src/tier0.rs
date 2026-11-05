@@ -10,6 +10,7 @@ mod census;
 mod creators;
 mod class_methods;
 mod class_recipes;
+mod recipes;
 mod islands;
 mod runtime;
 pub(crate) mod linked;
@@ -181,6 +182,10 @@ enum Op {
     PrivateGet,
     PrivatePut,
     PrivateIn,
+    RecipeClosure,
+    RecipePattern,
+    DerivedRecipeClosure,
+    DerivedRecipePattern,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -2663,8 +2668,9 @@ pub(crate) fn place(
     Ok(Some((at, stubs.len(), patches)))
 }
 
-pub(crate) fn share_creators(module: &mut WatModule, patches: &mut [(u32, String)], creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
+pub(crate) fn share_creators(module: &mut WatModule, patches: &mut Vec<(u32, String)>, creators: &[jawsm::lazy::Tier0Creator], implicit_constructors: &[String]) -> Result<()> {
     class_methods::share_implicit(module, implicit_constructors)?;
+    recipes::lower(module, patches, creators)?;
     class_methods::outline(module, creators)?;
     class_recipes::outline(module, creators)?;
     creators::share(module, patches, creators)
@@ -2698,6 +2704,10 @@ pub(crate) fn patch_creators(module: &mut WatModule, patches: &[(u32, String)], 
 
 pub(crate) fn place_creator_codes(module: &mut WatModule) -> Result<()> {
     creators::place_codes(module)
+}
+
+pub(crate) fn install_recipes(module: &mut WatModule, function_tables: bool) -> Result<()> {
+    recipes::install(module, function_tables)
 }
 
 pub(crate) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
