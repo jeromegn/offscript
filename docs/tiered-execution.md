@@ -4126,3 +4126,63 @@ pass. No protected runner, adapter, gate or aggregate ledger changes. This is th
 short-session checkpoint boundary: tiering stays opt-in, the two-second cold
 medians remain above target, and the full threshold matrix/samples are deferred
 under the lighter checkpoint rule.
+
+## Phase 2: shared-runtime cache definition and fourth-session continuation
+
+The user explicitly defines the cold gate as **cold cache except the shared
+runtime**, including fixed lazy engines in that shared runtime. Before changing
+production source at `ff59be86`, the harness warms RegExp, Intl, Temporal and
+normalizer using a small independent script, then copies only `runtime-*`
+Wasm/manifests/native artifacts into a fresh private cache per sample. No page
+source, unit Wasm/native, lazy descriptors or program artifact is copied. The
+page still runs from source through the load-end marker; cache warmth concerns
+native shared assets, not OS page-cache eviction. Existing harness defaults keep
+the previous runtime-only seed. The fixed native assets retain their build and
+Wasmtime-configuration compatibility rules; their one-time compilation occurs
+in the untimed preparation step, rather than being claimed as eliminated work.
+
+| Three-process median, CPU 10, one compiler thread | Engines cold (prior receipt) | Shared runtime including engines |
+| --- | ---: | ---: |
+| Actual Full CLI, instructions / seconds | 21.348 G / 2.336 | **15.111 G / 1.836** |
+| Full embedding total, instructions / seconds | 21.308 G / 2.277 | **15.073 G / 1.720** |
+| Bowser quick-host probe total, instructions / seconds | 18.430 G / 2.033 | **13.708 G / 1.614** |
+
+**The two-second load gate passes under the user's shared-runtime definition**
+for both the actual Full CLI and the Bowser-configuration probe. This is not a
+Bowser application measurement. The engines-cold comparison remains above two
+seconds. All samples produce `object,object,object,undefined`. Measurements are
+serial on CPU 10; an initial overlapping same-CPU diagnostic is explicitly
+excluded from wall-time claims. Instructions remain the primary cost evidence.
+
+| Disjoint embedding component | Full instructions | Quick instructions |
+| --- | ---: | ---: |
+| Boa syntax | 3,015,338,596 | 3,014,682,714 |
+| Boa scope analysis | 442,313,430 | 442,013,765 |
+| Oxc parse/scopes/bytecode catalog | 956,778,299 | 956,833,162 |
+| Other Rust frontend (by subtraction) | 3,975,218,886 | 3,975,244,503 |
+| Initial Wasmtime native compile | 6,393,760,236 | 4,964,603,529 |
+| RegExp / Intl engine compilation | **0 / 0** | **0 / 0** |
+| Execute, including engine mapping/instantiation and one tier-up | 230,447,070 | 294,955,352 |
+| Engine creation and cached runtime loading | 57,471,263 | 57,469,189 |
+| Unit instantiation | 4,360,634 | 4,353,585 |
+
+The frontend totals 8,389,649,211 / 8,388,774,144 instructions. These are
+independent phase medians; small host/measurement remainders are not application
+execution. Native/source census is unchanged because these runs use the exact
+previous binary: all **15,451 base.js source functions start interpreted**, zero
+initially native; **one source tier-up**, **1 compiled source function through
+load**. Full combined initial/hot native bodies remain **1,358,733 bytes**;
+quick initial plus no-fuel Full hot bodies remain **1,528,469**. Class islands
+still number **1,199 / 908,396 Full native bytes**, and all enter during load.
+Other leading costs remain 64 native for-in islands / 257,164 bytes and 507
+creation helpers / 83,116 bytes. The new cache definition does not reduce these
+per-page compilation costs or the 3.458 G Boa syntax/scope work.
+
+The [shared-runtime measurement receipt](benchmarks/tier0-load-costs-shared-runtime-2026-11-05.json)
+retains all accepted repeats, the side-by-side previous measurements, seeded
+artifact names and unchanged native census. Scratch is `target/load-costs4/`.
+The next experiment shares whole class-setup shapes using a fifth explicit
+record argument and small per-site tail-call thunks, preserving all four
+original frame arguments. Boa parse deferral must retain early errors, capture
+and canonical-name summaries, native-island lexical context and accurate source
+ranges; a wholesale empty-body substitution is still unsafe.
