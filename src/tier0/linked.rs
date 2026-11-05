@@ -35,7 +35,7 @@ impl Data {
                 let bytes = section.data();
                 ensure!(bytes.len() >= 8 && bytes.len() % 8 == 0, "invalid tier0 link section");
                 let word = |at| u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
-                let start = section.data_offset();
+                let start = usize::try_from(section.data_offset())?;
                 let relocations = start + 8..start + bytes.len();
                 found = Some(Self { directory: word(0), count: word(4), relocations });
             }
