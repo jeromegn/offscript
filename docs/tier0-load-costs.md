@@ -160,3 +160,74 @@ the newer class-context merge. The next checkpoint must merge `363b49c2` (or the
 then-current integration head) and repeat the relevant combined gates. This
 preserves a reviewable checkpoint under the user's short-session rule rather
 than attaching unmeasured code to the report.
+
+## Combined class-context checkpoint
+
+Merge `7f561915` incorporates `agent/tier0-phase1` at `363b49c2` into the
+previous `4dfe215d` checkpoint. Both source-descriptor paths are retained: the
+optimized shared-factory path checks initializer descriptor bounds, while the
+generic ABI keeps stable constructor ids without sharing unindexed stubs.
+Creation sharing and missing-name filtering remain enabled. The combined
+positive-tier cache family is `tier0-classes-context-creators-v32`.
+
+The merge's cold Full CLI result is **26,339,704,781 instructions / 2.775 s**;
+the Bowser quick-host total window is **22,553,685,371 / 2.399 s**. These are
+three-process medians with the same runtime-only seed, CPU 10 and single compiler
+thread as the preceding checkpoint, not a Bowser application measurement.
+The two-second target remains open. The merged Rust frontend costs 9.139 G
+instructions, initial Full native compilation 10.627 G and Boa syntax/scopes
+3.457 G inside that frontend. Incoming class-context improvements account for
+part of the combined saving; it is not credited entirely to this lane.
+
+Both-variant linked JS passes 674 cases at infinity and 2. Infinity has
+4,804,446 interpreter entries and zero compilations; threshold 2 has 6,421
+entries and 3,037 compilations. Both unoptimized and shipping targeted Test262
+at 2 pass 2,536/2,536, with the preceding checkpoint's off passing-set hash.
+Seven default-off Wasm outputs remain byte-identical to the gated integration
+receipt, so the user's release-perf waiver applies. All six Zoo instruction
+comparisons pass, worst Richards +4.40835%. The full threshold matrix and
+stratified sample remain deferred under the lighter checkpoint rule.
+
+The actual load initially compiles 511 of 15,451 base.js source functions;
+14,940 interpret and one source function tiers up, making 512 compiled through
+load. Initial combined native bodies are 2,353,344 bytes across 2,992 machine
+bodies; the hot unit adds 3,792 bytes across eight. The remaining 1,669 expression
+islands cost 1,647,555 native bytes. Creation sharing removes 7,102 helpers;
+7,104 site records occupy 85,248 data bytes, leaving 491 creation helper bodies
+and 83,426 native bytes. The remaining derived/selection contexts are owned by
+the class lane. This checkpoint leaves their implementation unchanged.
+
+`FERROSCRIPT_TIER_CENSUS` now includes helper ownership and construct kinds.
+Join it with native-census output using `bench/tier0/helper-census.py`; names
+identify actual retained machine bodies, while removed helpers remain site
+counts. `PROBE_HELPER_COUNTS=PATH` on the load-cost example injects four i64
+global operations per initial-unit island entry and writes invocation counts.
+The counter module is never published to production caches. Use an uninstrumented
+artifact for native footprint and timing claims. Counters add eight bytes per
+instrumented island for that diagnostic Store and no per-entry allocation or
+host crossing; normal compilation and the default probe do not add counters.
+
+Exact counters enter all 1,199 class islands at load: 1,339,233 native bytes,
+81.3% of the island footprint. First-use deferral leaves this dominant work on
+the load path. Only 292 islands / 283,057 bytes never enter (17.2% gross bytes),
+mostly 61 native for-in helpers / 244,962 bytes. That is an upper bound before
+lazy-thunk costs, not a measured latency saving. Standalone RegExp islands are
+242 bodies / 32,835 bytes, so a regex state-table rewrite is a low priority.
+
+The next sharing experiment must preserve the fourth argument of declaration
+islands: it carries the initialization Scope, unlike the record-capable leaf
+creation ABI. Consider an explicit extra record operand or a guarded runtime
+recipe, retaining per-site property-cache cells and per-evaluation identity.
+Simply widening the current sharing filter would corrupt metadata. All classes
+executing also means eager Boa (3.460 G) and the fixed engine compiles (6.235 G)
+remain real follow-up costs. Provisioning native engine assets must account for
+work at provisioning rather than silently removing it from the cold gate.
+No new production optimization is claimed beyond the integration merge.
+
+The combined receipt is `benchmarks/tier0-load-costs-merged-2026-11-05.json`.
+Optional counter instrumentation passes four exact-output fixture runs at
+infinity/2 and leaves uninstrumented unit Wasm byte-identical. Sampling was
+unavailable under host perf-event permissions; phase instruction windows remain
+the evidence. At handoff integration has advanced to `03b353d1`, after freezing
+this checkpoint on the requested `363b49c2`. Per the short-session rule, merge
+that new head first next session; its changes are not attached to these results.

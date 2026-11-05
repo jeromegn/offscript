@@ -1,8 +1,11 @@
 # Tiered execution: an interpreter tier, and the runtime's fast paths
 
-Status: tier 0 remains opt-in. The shared-creator checkpoint and class-context
-continuation below describe their separate pre-merge measurements. The combined
-load-cost checkpoint is being measured; the two-second target remains open.
+Status: tier 0 remains opt-in. The combined class-context/shared-creator
+checkpoint merges integration `363b49c2`: cold CLI load is **26.340 G instructions
+/ 2.775 s**, and the Bowser quick-host window is **22.554 G / 2.399 s**.
+The load compiles **512 base.js source functions** including one tier-up.
+The two-second target and full threshold matrix remain open. The combined
+checkpoint at the end records its validation scope and remaining load costs.
 The phase-0 dispatch stop criteria were exceeded; their results
 remain below. The note asks what
 would make compiling JavaScript 5-10x faster, and what would bring run time
@@ -3539,3 +3542,208 @@ retains both cold series, all Zoo samples, native footprints, default-off output
 hashes, known nonpassing paths and passing-set/report hashes. Final checks include
 agents.py check and git diff --check. No protected runner, gate, adapter or
 aggregate ledger edits. All scratch stays in this worktree's target directory.
+
+## Phase 2: combined class contexts and shared creators — 2026-11-05
+
+Merge **`7f561915`** combines this lane's `4dfe215d` checkpoint with integration
+**`363b49c2`**. The conflicts preserve shared creation helpers, missing-name lookup
+filtering, initializer descriptor bounds and stable constructor ids in the
+generic ABI. The positive-tier cache identity is
+`tier0-classes-context-creators-v32`. Subsequent `33de5f6d` / `9efafd44` changes
+add optional helper ownership/entry diagnostics; they add no production runtime
+optimization. The uninstrumented diagnostic example emits exactly the merge's
+initial unit: SHA-256
+`20350f2b842e9c66fad40eef3e09866bd62c79d5be8e610bc2e94857a05751cc`.
+
+### Combined measurement before further work
+
+CPU 10, one compiler/Rayon thread, three fresh program caches containing only
+the matching precompiled runtime. Full is the CLI's unchanged lazy-bootstrap
+policy. The quick-host probe follows Bowser's existing none/backtracking,
+no-inlining, epoch/no-fuel, 1-MiB initial-heap settings; it is not a Bowser
+application measurement. Full CLI retains its default 8-MiB initial heap.
+Every load prints exactly `object,object,object,undefined`.
+
+| Cold configuration | Median instructions | Median seconds | Peak process RSS |
+| --- | ---: | ---: | ---: |
+| Same-build eager CLI | 158,098,285,418 | 14.459 | 739.4–753.9 MiB |
+| **Combined Full tiered CLI** | **26,339,704,781** | **2.775** | 334.4–360.8 MiB |
+| **Combined Bowser quick-host total window** | **22,553,685,371** | **2.399** | not sampled |
+
+These are the requested immediate combined-merge results, before the diagnostic
+continuation. Compared with this lane's preceding receipt, Full instructions
+fall from 34.996 G and quick-host instructions from 29.868 G. Those gains combine
+the incoming class work with this lane's creation sharing; they are not an
+isolated attribution to either. Seconds remain indicative on the shared host.
+**Neither configuration reaches the two-second target.**
+
+The independent Full embedding windows below repeat on the diagnostic example
+with counters disabled. Its 26.298 G / 2.712 s total differs from the CLI window
+by cache/publication/host work. Nested windows are subtracted rather than added;
+independent medians need not sum exactly.
+
+| Disjoint Full embedding component | Instructions |
+| --- | ---: |
+| Boa syntax | 3.017 G |
+| Boa scopes | 0.443 G |
+| Oxc parse/scopes/bytecode/catalog | 0.954 G |
+| Other Rust frontend | 4.729 G |
+| Initial Full Wasmtime compilation | 10.627 G |
+| Cold RegExp compilation | 2.392 G |
+| Cold Intl compilation | 3.844 G |
+| Execution after subtracting engines | 0.230 G |
+| Runtime/engine creation, instantiation and remainder | 0.063 G |
+
+The frontend totals 9.142 G; body passes cost 1.784 G, native lowering 0.560 G,
+creator sharing 0.169 G and read-site placement 0.035 G. These are nested parts,
+not extra disjoint rows. Boa is still eager. Avoiding its full 3.460 G requires
+replacing its early errors, selection, native-island metadata, source metadata
+and capture contracts with equivalent Oxc outputs; scope analysis alone is
+only 0.443 G. Emptying unparsed bodies would be incorrect. Fixed engine native
+assets could move their 6.235 G to explicit provisioning, but that work must be
+reported there; it remains included in this cold-load gate. No provisioning or
+host compiler policy is changed. Sampling with `perf record` was rejected by
+host perf-event permissions; acknowledged `perf stat` windows succeeded. No
+host settings were modified, and no sampling-based conclusion is claimed.
+
+### Actual-artifact census and lighter correctness
+
+Base.js has **15,451 explicit source functions**: **14,940 interpreted initially**,
+**511 native initially**, and **one source tier-up**, making **512 compiled
+through load**. Initial combined units contain **2,992 machine bodies /
+2,353,344 native body bytes**; the hot unit adds **eight / 3,792 bytes**. Thus
+combined native bodies through load total **2,357,136 bytes**. Source-function
+counts and machine/helper-body counts are separate.
+
+| Remaining initial helpers | Native bodies | Native bytes |
+| --- | ---: | ---: |
+| Creation helpers | 491 | 83,426 |
+| Native expression/declaration islands | 1,669 | 1,647,555 |
+
+Creation sharing removes 7,102 helper bodies; 7,104 records occupy 85,248 data
+bytes. The outer IIFE still interprets. The remaining source blockers are
+506 selection/derived-arrow contexts, 392,894 inclusive native bytes, and five
+constructor-island/class/super contexts, 69,951 bytes. The latter categories
+name the same five functions and must not be added together. The class lane
+owns those constructs; this checkpoint does not change them.
+
+Initial unit Wasm is **10,735,725 bytes**, including **588,300 code** and
+**9,950,388 data bytes**. Header/bytecode is **7,992,969 bytes**, with a
+**60,364-byte directory**. Full initial native text is **2,674,688 bytes** and
+serialized image **14,398,936 bytes**; the hot image adds 8,192 / 21,656 bytes.
+These overlap the body/data representations and must not be added as resident
+memory. Process peaks overlap the preceding receipt: there is no isolated
+steady-RSS improvement claim. No Scope storage, queue, retained GC root or
+per-call object is added to production by the diagnostic continuation.
+
+| Lighter checkpoint check | Result |
+| --- | --- |
+| Linked JS infinity, default + unoptimized | **674/674**; 4,804,446 entries, zero compilations |
+| Linked JS 2, default + unoptimized | **674/674**; 6,421 entries, 3,037 compilations |
+| Targeted unoptimized Test262 at 2 | **2,536/2,536**, 1,470 files |
+| Targeted shipping Test262 at 2 | **2,536/2,536**, same passing set |
+| Default-off minimal + six Zoo Wasm outputs | **All byte-identical** to the already gated integration receipt |
+
+The targeted manifest remains `bench/tier0/load-costs-test262-paths.txt`, including
+optional chaining, coalesce, templates and labels. Passing-set SHA-256 remains
+`12d77e11031aec0b3d3253a14d2d3f4e635f401ebc659d360a03f8c5573076c1`, identical
+to the preceding checkpoint's off/0/infinity/2 selection. Shipping threshold 2
+is recorded with `test262-progress.py record`, tied to frozen merge source
+`7f561915`. The full expanded threshold matrix and samples are deferred under
+the lighter checkpoint rule. No full library or ordinary JS rerun is claimed;
+the linked corpus covers both compiler configurations. The user byte-identity
+waiver skips a new release perf gate.
+
+All six warmed Zoo instruction comparisons pass at threshold 2, with three
+warmups, three fresh-process samples and zero-iteration setup subtraction.
+Every measured window has zero interpreter entries and zero compilations.
+
+| Zoo | Instruction change |
+| --- | ---: |
+| RayTrace | -0.14810% |
+| Richards | +4.40835% |
+| Navier-Stokes | +0.03523% |
+| DeltaBlue | +2.47129% |
+| Splay | +1.02069% |
+| Crypto | +0.02939% |
+
+### Native-island execution and next work
+
+The new helper census joins construct ownership to the **uninstrumented actual
+native artifact**. A separate disposable module adds four i64 global operations
+at each island entry. Its exact-output checks pass for `tier0-native-islands`
+and `tier0-shared-creators` at infinity and 2; all four runs observe executed
+native helpers. Instrumented modules supply invocation counts only, never
+native footprint, cold instructions or timings. The 1,669 counters occupy
+13,352 non-GC bytes for that diagnostic Store and add no per-entry allocation,
+wrapper, decoded object or host crossing. Normal probe mode borrows the original
+Wasm without copying or reencoding it. Optional ownership JSON is bounded by
+the unit's helpers and released after writing; ordinary compilation retains no
+new diagnostic mirror.
+
+| Initial island kind | Bodies | Full native bytes | Bodies entered at load | Native bytes never entered |
+| --- | ---: | ---: | ---: | ---: |
+| Class-binding declaration | 1,095 | 1,161,772 | 1,095 | 0 |
+| Class assignment | 91 | 170,928 | 91 | 0 |
+| Class expression | 13 | 6,533 | 13 | 0 |
+| Native for-in statement | 62 | 247,908 | 1 | 244,962 |
+| RegExp literal | 242 | 32,835 | 69 | 23,490 |
+| Suspending function creation | 149 | 16,946 | 103 | 6,131 |
+| Object methods/accessors | 14 | 9,490 | 4 | 7,689 |
+| Template object | 3 | 1,143 | 1 | 785 |
+
+**All 1,199 class islands execute at load**, accounting for **1,339,233 native
+bytes / 81.3% of island bytes**. Across all islands, 1,377 bodies enter 1,403
+times; 292 bodies / **283,057 bytes (17.2%)** never enter. First-execution
+deferral therefore cannot avoid the dominant class-island work in this workload.
+283 KB is only a gross footprint opportunity before thunk/metadata costs, not
+a measured compile-instruction or wall-time saving. Most of it belongs to
+61 never-entered native for-in helpers, whose fallback granularity remains
+owned by the outer lane. A preliminary Wasm byte-pattern scan suggested
+61 KB of regexp-bearing code but could not distinguish standalone sites from
+enclosing code. Exact ownership gives standalone RegExp 33 KB. No regex-cache
+redesign was made on that unsuitable attribution.
+
+The next focused experiment is **shared/generic class-binding helper code**,
+while preserving all per-evaluation class/Function identity and per-site state.
+The existing fast path deliberately excludes declaration islands: their fourth
+frame argument carries a Scope for initialization. Replacing it with an i31
+record pointer would be incorrect. A separate record operand/ABI, or a compact
+runtime creation recipe with the correct general fallback, needs validation.
+Sharing after source resolution and cache-cell placement may permit code-index,
+source and key immediates to become site data while keeping every original
+property-cache cell paired with its fixed key. This is a proposed experiment,
+not a claim that 1.339 MB is all reducible or that a fifth-argument ABI is already
+supported. Do not remove constructor/private/derived-arrow context guards owned
+by the class lane, or introduce an allocating wrapper per island entry.
+
+Boa replacement and explicit fixed-engine provisioning follow that experiment
+in measured priority. The common fixed runtime is separately **1,485,543 Wasm /
+8,376,320 native-text / 12,010,096 serialized bytes**. Full RegExp and Intl text
+are **593,920 / 888,832 bytes**, serialized **833,928 / 1,141,296 bytes**. These
+are overlapping representations, not extra resident-memory totals. The
+Bowser-configured initial unit has **2,726,476 native body bytes**; the hot unit
+adds **3,950**, totaling **2,730,426**. Its support host does not publish promoted
+modules, so hot bytes follow the preceding method: the actual CLI load's hot
+Wasm is recompiled at Full with no fuel, epochs and no inlining. Initial Bowser
+native bytes come directly from its serialized load module. Base-attributed
+Full native bodies through load, including synthetic constructors/helpers, are
+**2,306,849 bytes**; the combined 2,357,136-byte total above also includes the shim.
+
+The [combined receipt](benchmarks/tier0-load-costs-merged-2026-11-05.json) retains
+all cold repeats, phase windows, exact native footprints, ownership and entry
+rows, passing hashes, Zoo windows and instrumentation checks. Reproduce with
+`e2e.py`, `load-cost.py`, `native-census.py` and `helper-census.py`; set
+`PROBE_HELPER_COUNTS=PATH` only on the diagnostic load-cost example and pass its
+JSON to `helper-census.py --counts`. Builds still use the agent wrapper and
+release overrides documented in the preceding checkpoint. Scratch stays under
+`target/load-costs2/`. No runner, adapter, gate or protected aggregate ledger
+changes; final agents.py and diff checks pass.
+
+**Checkpoint boundary:** integration advanced from the explicitly requested
+`363b49c2` to **`03b353d1`** during these frozen-binary measurements. This
+checkpoint's merge and gates cover `363b49c2`; they do not claim the later
+private/remaining-context changes. Under the user's stop-at-checkpoint rule,
+the next session starts by merging `03b353d1`, repeats the combined cold/light
+gates, then experiments with sharing class-binding islands. The original
+combined number above remains the requested pre-continuation result.
