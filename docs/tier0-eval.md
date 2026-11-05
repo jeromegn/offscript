@@ -603,3 +603,9 @@ The allocation audit removes two temporary native-instance/index pair vectors
 from each release pass and releases rejected compilation attempts' transient
 source holds before retrying a larger dynamic arena reservation. These host
 bookkeeping changes do not alter emitted Wasm. Policy identity advances to v43.
+
+A final host-only release audit transfers the active-root record together with
+namespace/source ownership when Wasmtime keeps an opaque native survivor. A
+later replay through the shared root must still protect that group before its
+first closure is created. The forced-release/namespace test passes after this
+follow-up; emitted Wasm is unchanged.

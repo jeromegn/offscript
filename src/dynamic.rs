@@ -1636,7 +1636,8 @@ fn release_min_weight() -> usize {
 /// refers to its code (`release_units`).
 struct Releasable {
     instance: Option<wasmtime::Instance>,
-    /// A virtual data-only unit's root; zero denotes a native instance.
+    /// Active data-root record for this group (also moves to a native
+    /// survivor when Wasmtime retains an opaque reference); zero otherwise.
     root: u32,
     /// Its entry in the reuse map.
     key: [u8; 32],
@@ -2226,6 +2227,7 @@ fn release_units<T: crate::embedding::Host>(
                 // Wasmtime may keep one group member for an opaque reference.
                 // Move namespace/source ownership to that surviving member.
                 survivor.namespace = survivor.namespace.or(unit.namespace);
+                survivor.root = survivor.root.max(unit.root);
                 survivor.identity = survivor.identity.or(unit.identity);
                 survivor.sources.append(&mut unit.sources);
             } else {
