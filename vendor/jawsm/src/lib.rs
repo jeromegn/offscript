@@ -6950,6 +6950,9 @@ impl WasmTranslator {
                 } else {
                     function.locals.remove(tarnik_ast::NameText::new("$scope"));
                 }
+                // Keep the existing leading-literal shape installation pass
+                // on this shared native hook, including after promotion.
+                function.add_instruction(W::call("$arguments_declared"));
                 function.add_instructions(std::mem::take(&mut additional_constructor_instructions));
                 function.add_instruction(W::ref_null_any());
                 self.translated_functions.push(field_function_name.clone());
