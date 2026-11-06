@@ -59,11 +59,32 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
     if let Some(threshold) = lazy.and_then(|lazy| lazy.tier_threshold) {
         // Cached native installations count as tier-up too; detailed profiles
         // only describe newly compiled batches, so their length misses cache hits.
-        let compilations = store.data_mut().ferroscript_mut().take_lazy_totals().compilations;
+        let totals = store.data_mut().ferroscript_mut().take_lazy_totals();
+        let compilations = totals.compilations;
+        eprintln!("independent tier0: {} heat promotions, {} first-use native contexts, {} first-call native bodies", totals.heat_promotions, totals.first_use_compilations - totals.first_use_body_compilations, totals.first_use_body_compilations);
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
-        if threshold != 2 { assert_eq!(compilations, 0, "first calls must not compile below the threshold"); }
-        else if parts.iter().any(|part| part.contains("linked units passed")) { assert!(compilations > 0, "linked functions must tier up"); }
+        if parts.iter().any(|part| part.contains("tier0 using cleanup ok") || part.contains("using in for head ok")) {
+            assert_eq!(totals.first_use_compilations - totals.first_use_body_compilations, 0,
+                "resource owners must not defer a native script preparation context");
+        }
+        if threshold != 2 {
+            if parts.iter().any(|part| part.contains("tier0 using cleanup ok")) {
+                assert_eq!(compilations, 0, "synchronous resource scopes stay entirely interpreted");
+            }
+            assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
+            // Native-only functions and borrowed helpers compile on first use,
+            // including at infinity. Bytecode-backed functions must stay cold.
+            let profiles = store.data_mut().ferroscript_mut().take_lazy_profiles();
+            let directory = runtime.get_global(&mut store, "global/fs_tier0_directory").unwrap().get(&mut store).i32().unwrap() as usize;
+            let memory = runtime.get_memory(&mut store, "memory").unwrap();
+            let bytes = memory.data(&store);
+            for profile in profiles {
+                let at = directory + (profile.namespace + profile.function) as usize * 4;
+                assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 0,
+                    "bytecode-backed first call must not compile below the threshold");
+            }
+        } else if parts.iter().any(|part| part.contains("linked units passed")) { assert!(compilations > 0, "linked functions must tier up"); }
         assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
     }
     String::from_utf8(store.data().stdout.clone()).unwrap()
@@ -415,7 +436,7 @@ fn tier0_small_preparation_reuses_compiler_context() {
             crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() });
         let (unit, phases) = crate::timings::capture(|| compile_lazy_script_snapshot(&snapshot));
         let unit = unit?;
-        assert!(phases.iter().any(|phase| phase.name == "fork runtime view"), "preparation stayed on the caller's compiler stack");
+        assert!(phases.iter().any(|phase| matches!(phase.name, "fork runtime view" | "direct data view")), "preparation stayed on the caller's compiler stack");
         assert!(!phases.iter().any(|phase| matches!(phase.name, "generate" | "install")), "the warmed runtime was reused");
         let isolated = crate::units::on_compiler_thread(|| compile_lazy_script_snapshot(&snapshot))?;
         assert_eq!(unit.unit.wasm, isolated.unit.wasm);
@@ -470,8 +491,8 @@ fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
             let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, 1, &lazy) }
                 else { snapshot_lazy_script_unit(&mut store, source, 1, &lazy) }.unwrap();
             let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
-            assert_eq!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(), options.optimize_function_tables,
-                "the unindexed Function ABI retains its native stub fallback");
+            assert!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(),
+                "both Function ABIs use the shared data entry");
             let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
             let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
             for _ in 0..2 {
@@ -488,6 +509,10 @@ fn tier0_data_entry_reenters_the_same_instance() {
     use wasmtime::error::Context as _;
     use super::*;
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+    for source in [
+        "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));",
+        "with ({}) {} dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));",
+    ] {
     let options = crate::JavascriptOptions::default();
     let linked = testing::linked(Variant::Script, options);
     let initial = testing::units(Variant::Script, options, &["var dataRecordDepth = 0;"]).remove(0);
@@ -526,7 +551,6 @@ fn tier0_data_entry_reenters_the_same_instance() {
     enable_dynamic(&mut store, runtime, Variant::Script, options).unwrap();
     assert_eq!(initial.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ()).unwrap(), 0);
     let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
-    let source = "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));";
     let snapshot = snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy).unwrap();
     let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
     assert!(unit.uses_shared_entry().unwrap());
@@ -540,4 +564,5 @@ fn tier0_data_entry_reenters_the_same_instance() {
     let result = call.call(&mut store, ()).unwrap().unwrap();
     assert_eq!(reader.call(&mut store, result).unwrap(), 2.0, "repeated entry remains usable");
     assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+    }
 }

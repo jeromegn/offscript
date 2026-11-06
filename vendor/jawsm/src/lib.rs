@@ -6790,7 +6790,13 @@ impl WasmTranslator {
                                 "$__fs_class_field_{}_{}",
                                 constructor_function_name, element_index
                             );
-                            let (name_offset, _) = self.insert_data_string(&hidden_name);
+                            // This key is private to the captured field scope. It is
+                            // never a source identifier or a JavaScript property name,
+                            // so it must not enter the canonical name directory (a
+                            // user map may already contain the same debug spelling).
+                            let name_offset = self.module.add_raw_data(
+                                hidden_name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                            ) as i32;
                             // Computed field names run once during class
                             // definition. Store the ToPropertyKey result in a
                             // per-class scope captured by the constructor.

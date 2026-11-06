@@ -3,6 +3,7 @@
 //! Environment decisions belong to the engine catalog, not this AST adapter.
 use crate::{VarType, WasmTranslator};
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 use oxc_syntax::operator::{
     AssignmentOperator as A, BinaryOperator as B, LogicalOperator as L, UnaryOperator as U,
     UpdateOperator,
@@ -292,9 +293,12 @@ fn expression(e: &Expression<'_>) -> bool {
         Expression::ComputedMemberExpression(e) => {
             !e.optional && member_base(&e.object) && expression(&e.expression)
         }
+        // This lowering snapshots arguments in individual locals. Bound its
+        // live set; the general frontend streams wide calls into JSArgs instead
+        // of feeding a huge array.new_fixed and compiler interference graph.
         Expression::NewExpression(e) => {
             expression(&e.callee)
-                && e.arguments.len() <= u16::MAX as usize
+                && e.arguments.len() <= 64
                 && e.arguments
                     .iter()
                     .all(|a| a.as_expression().is_some_and(expression))
@@ -303,7 +307,7 @@ fn expression(e: &Expression<'_>) -> bool {
             !e.optional
                 && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "eval" | "setTimeout" | "__fsLog"))
                 && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
-                && e.arguments.len() <= u16::MAX as usize
+                && e.arguments.len() <= 64
                 && e.arguments
                     .iter()
                     .all(|a| match a {
@@ -814,11 +818,25 @@ impl WasmTranslator {
         }).collect();
         let code = self.oxc_class_setup(&plan, inferred, code, |translator, index| {
             let m = methods[index];
-            translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, m.span.start, false)
+            translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, translator.oxc_method_start(m), false)
         });
         self.strict = previous_strict;
         code
     }
+    fn oxc_method_start(&self, method: &MethodDefinition<'_>) -> u32 {
+        if !method.r#static {
+            return method.span.start;
+        }
+        // The catalog's source range excludes `static` and its trivia, while
+        // oxc's method span includes them. The method's own plan precedes any
+        // functions in its computed key. Locate it without rescanning source
+        // or allocating another index; async/get/set/* remain in the range.
+        let at = self.oxc_plans.partition_point(|p| p.start < method.span.start);
+        let start = self.oxc_plans[at].start;
+        assert!(start <= method.key.span().start, "catalog static method plan");
+        start
+    }
+
     pub(crate) fn oxc_leaf_creation(
         &mut self,
         f: &oxc_ast::ast::Function<'_>,

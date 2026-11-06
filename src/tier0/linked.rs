@@ -2,6 +2,7 @@
 //! patches only the new Store's copy, without decoding the bytecode stream.
 use anyhow::{Context, Result, ensure};
 use tarnik_ast::WatModule;
+use foldhash::{HashMap, HashMapExt, HashSet};
 pub(crate) const NAMES_SECTION: &str = "ferroscript.tier0.names.v1";
 const SECTION: &str = "ferroscript.tier0.link.v1";
 
@@ -21,8 +22,8 @@ pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: 
         bytes.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
         bytes.extend(mask.to_le_bytes());
     }
-    let wanted: std::collections::HashSet<_> = names.iter().map(|&(at, _)| at).collect();
-    let mut uses = std::collections::HashMap::<u32, bool>::new();
+    let wanted: HashSet<_> = names.iter().map(|&(at, _)| at).collect();
+    let mut uses = HashMap::<u32, bool>::new();
     for &(at, value) in &module.unit_name_uses {
         if wanted.contains(&at) { uses.entry(at).and_modify(|only_value| *only_value &= value).or_insert(value); }
     }

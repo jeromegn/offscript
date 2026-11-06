@@ -3,7 +3,8 @@
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use foldhash::{HashMap, HashMapExt};
 
 pub(super) fn anonymous_class(e: &Expression<'_>) -> bool {
     match e {
@@ -217,50 +218,63 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
 }
 
 pub(super) struct Plan {
-    pub sites: HashMap<u32, (u8, u32)>,
+    pub direct: bool,
+    pub sites: HashMap<u32, (u8, u32, u32)>,
     counts: [u32; 15],
 }
 impl Plan {
     pub fn new() -> Self {
         Self {
+            direct: false,
             sites: HashMap::new(),
             counts: [0; 15],
         }
     }
-    fn site(&mut self, start: u32, kind: u8) {
+    fn site(&mut self, span: oxc_span::Span, kind: u8) {
         let ordinal = &mut self.counts[kind as usize];
-        self.sites.insert(start, (kind, *ordinal));
+        self.sites.insert(span.start, (kind, *ordinal, span.end));
         *ordinal += 1;
     }
 }
 impl<'a> Visit<'a> for Plan {
     fn visit_expression(&mut self, e: &Expression<'a>) {
         if let Some(kind) = expression_kind(e) {
-            self.site(e.span().start, kind);
-            if kind == 14 { walk::walk_expression(self, e); }
+            self.site(e.span(), kind);
+            if kind == 14 || self.direct && matches!(kind, 1 | 2 | 13) { walk::walk_expression(self, e); }
         } else {
             walk::walk_expression(self, e);
+        }
+    }
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(heritage) = &class.heritage { self.visit_expression(&heritage.expression); }
+        for element in &class.body.body {
+            let key = match element {
+                ClassElement::MethodDefinition(m) if m.computed => Some(&m.key),
+                ClassElement::PropertyDefinition(p) if p.computed => Some(&p.key),
+                _ => None,
+            };
+            if let Some(expression) = key.and_then(PropertyKey::as_expression) { self.visit_expression(expression); }
         }
     }
     fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-        if variable_island(v) {
-            self.site(v.span.start, 12);
+        if !self.direct && variable_island(v) {
+            self.site(v.span, 12);
             return;
         }
         walk::walk_variable_declaration(self, v);
     }
     fn visit_statement(&mut self, s: &Statement<'a>) {
         if let Some(kind) = statement_kind(s) {
-            self.site(s.span().start, kind);
+            self.site(s.span(), kind);
             if !safe_statement(s) { walk::walk_statement(self, s); }
             return;
         }
         match s {
-            Statement::ClassDeclaration(c) => self.site(c.span.start, 7),
+            Statement::ClassDeclaration(c) => { self.site(c.span, 7); if self.direct { self.visit_class(c); } },
             Statement::FunctionDeclaration(f) if f.generator || f.r#async => {
-                self.site(f.span.start, 8)
+                self.site(f.span, 8)
             }
             _ => walk::walk_statement(self, s),
         }

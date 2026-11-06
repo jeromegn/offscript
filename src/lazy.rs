@@ -1152,6 +1152,18 @@ impl Program {
         self.tiered || self.coalesced || full_tier()
     }
 
+    /// Preparation contexts block script execution on first evaluation; they
+    /// are not hot promotions. Keep their native compilation in the quick tier.
+    pub(crate) fn batch_full_tier(&self, batch: u32) -> bool {
+        if self.tiered && self.batch(batch as usize).is_some_and(|ids| {
+            ids.iter().all(|id| self.contexts.get(&id).is_some_and(|c| c.preparation.is_some()))
+        }) {
+            full_tier()
+        } else {
+            self.full_tier()
+        }
+    }
+
     /// Full-input cache loading knows the caller's actual options. Legacy
     /// records remain usable for ordinary/ineligible programs; an eligible
     /// policy request cannot silently recover an unselected legacy record.
@@ -1325,10 +1337,49 @@ pub(crate) fn batches(functions: &mut [Function], bytes: usize) -> Vec<Vec<u32>>
 }
 
 pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions, sources: &[&str]) -> Vec<Vec<u32>> {
+    form_batches_matching(functions, options, sources, |_| true)
+}
+
+/// Native preparation contexts have a fixed per-batch Wasmtime/link cost.
+/// Partition them separately from call-count promotions, with a hard source
+/// budget (an individual oversized context necessarily occupies its own batch).
+/// Static membership means every installed sibling is reused on later first use.
+pub(crate) fn preparation_batches(functions: &mut [Function], contexts: &[(u32, Arc<jawsm::lazy::BodyContext>)], options: &LazyOptions, sources: &[&str]) -> Vec<Vec<u32>> {
+    let mut native = vec![false; functions.len()];
+    let mut order = Vec::with_capacity(contexts.len());
+    for (id, context) in contexts {
+        if context.preparation.is_some() {
+            native[*id as usize] = true;
+            order.push(*id);
+        }
+    }
+    let mut batches = form_batches_matching(functions, options, sources, |id| !native[id as usize]);
+    order.sort_unstable_by_key(|&id| {
+        let c = &functions[id as usize].candidate;
+        (c.script, c.start, id)
+    });
+    let mut script = None;
+    let mut size = 0;
+    for id in order {
+        let c = &functions[id as usize].candidate;
+        let length = (c.end - c.start) as usize;
+        if script != Some(c.script) || size + length > DEFAULT_BATCH_BYTES {
+            batches.push(Vec::new());
+            script = Some(c.script);
+            size = 0;
+        }
+        size += length;
+        functions[id as usize].batch = (batches.len() - 1) as u32;
+        batches.last_mut().unwrap().push(id);
+    }
+    batches
+}
+
+fn form_batches_matching(functions: &mut [Function], options: &LazyOptions, sources: &[&str], include: impl Fn(u32) -> bool) -> Vec<Vec<u32>> {
     if let BatchPolicy::Profiled { hot_bytes } = options.batch_policy {
         if let Some(profile) = &options.batch_profile {
             let ranges: Vec<_> = sources.iter().enumerate().map(|(index, source)| profile.ranges(index, source)).collect();
-            let mut order: Vec<u32> = (0..functions.len() as u32).collect();
+            let mut order: Vec<u32> = (0..functions.len() as u32).filter(|&id| include(id)).collect();
             let hot = |function: &Function| {
                 let c = &function.candidate;
                 ranges.get(c.script as usize).and_then(|r| *r).and_then(|r| r.range(..=c.start).next_back())
@@ -1355,21 +1406,25 @@ pub(crate) fn form_batches(functions: &mut [Function], options: &LazyOptions, so
             }
             return batches;
         }
-        return batches(functions, options.batch_bytes);
+        return batches_sized_matching(functions, |_| options.batch_bytes, &include);
     }
-    let BatchPolicy::Adaptive { target_batches, max_bytes } = options.batch_policy else { return batches(functions, options.batch_bytes) };
+    let BatchPolicy::Adaptive { target_batches, max_bytes } = options.batch_policy else { return batches_sized_matching(functions, |_| options.batch_bytes, &include) };
     let count = functions.iter().map(|f| f.candidate.script as usize + 1).max().unwrap_or(0);
     let mut sizes = vec![0_usize; count];
-    for function in functions.iter() { sizes[function.candidate.script as usize] += (function.candidate.end - function.candidate.start) as usize; }
+    for (_, function) in functions.iter().enumerate().filter(|(id, _)| include(*id as u32)) { sizes[function.candidate.script as usize] += (function.candidate.end - function.candidate.start) as usize; }
     for bytes in &mut sizes {
         *bytes = if *bytes < 256 * 1024 { options.batch_bytes }
             else { options.batch_bytes.max(bytes.div_ceil(target_batches.max(1)).min(max_bytes.max(1))) };
     }
-    batches_sized(functions, |script| sizes[script as usize])
+    batches_sized_matching(functions, |script| sizes[script as usize], include)
 }
 
 fn batches_sized(functions: &mut [Function], bytes: impl Fn(u32) -> usize) -> Vec<Vec<u32>> {
-    let mut order: Vec<u32> = (0..functions.len() as u32).collect();
+    batches_sized_matching(functions, bytes, |_| true)
+}
+
+fn batches_sized_matching(functions: &mut [Function], bytes: impl Fn(u32) -> usize, include: impl Fn(u32) -> bool) -> Vec<Vec<u32>> {
+    let mut order: Vec<u32> = (0..functions.len() as u32).filter(|&id| include(id)).collect();
     order.sort_by_key(|&id| {
         let candidate = &functions[id as usize].candidate;
         (candidate.script, candidate.start)
@@ -2292,6 +2347,27 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  end", plain = crate::call_protocol::PLAIN)),
             W::local_get("$closure"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
         module.add_function(factory);
+    } else {
+        let mut trampoline = tarnik_ast::WatFunction::new("fs_lazy_trampoline");
+        for (name, ty) in [("$scope", T::r#ref("$Scope")), ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)] {
+            trampoline.add_param(name, &ty);
+        }
+        trampoline.add_result(T::Anyref);
+        trampoline.add_instructions(vec![W::local_get("$scope"), W::local_get("$this"),
+            W::local_get("$arguments"), W::local_get("$meta"), W::global_get("$current_function"),
+            W::Identifier(crate::allocator::flat_body("global.get $current_function ref.cast (ref $Function) struct.get $Function $source i32.load offset=16")),
+            W::i32_const(-1), W::return_call(jawsm::lazy::LAZY_ENTER)]);
+        module.add_function(trampoline);
+        let mut factory = tarnik_ast::WatFunction::new(SHARED_FACTORY.trim_start_matches('$'));
+        factory.add_param("$scope", &T::r#ref("$Scope"));
+        factory.add_param("$strict", &T::I32);
+        factory.add_param("$site", &T::I32);
+        factory.add_result(T::r#ref("$Function"));
+        factory.add_instructions(vec![W::local_get("$scope"), W::ref_func("$fs_lazy_trampoline"),
+            W::ref_null_any(), W::call("$new_function"), W::local_get("$strict"), W::local_get("$site"),
+            W::return_call("$fs_function_with_site")]);
+        module.add_function(factory);
     }
     Ok(())
 }
@@ -2426,6 +2502,32 @@ mod tests {
         let mut legacy = options.clone(); legacy.batch_policy = super::BatchPolicy::SourceOrder;
         assert_ne!(crate::units::lazy_key(Variant::Script, &[&source], Default::default(), &options),
             crate::units::lazy_key(Variant::Script, &[&source], Default::default(), &legacy));
+    }
+
+    #[test]
+    fn preparation_batches_bound_native_sources_and_keep_promotions_separate() {
+        let mut functions = coalesce_fixture(&[32_768, 32_768, 1, 70_000, 4, 4]);
+        functions[4].candidate.script = 1;
+        functions[5].candidate.script = 1;
+        let context = std::sync::Arc::new(jawsm::lazy::BodyContext {
+            preparation: Some(16), ..Default::default()
+        });
+        let contexts: Vec<_> = (0..5).map(|id| (id, context.clone())).collect();
+        for policy in [super::BatchPolicy::SourceOrder, super::BatchPolicy::Adaptive { target_batches: 2, max_bytes: 128 * 1024 }] {
+            let options = super::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, batch_policy: policy, ..Default::default() };
+            let batches = super::preparation_batches(&mut functions, &contexts, &options, &[]);
+            assert_eq!(batches, vec![vec![5], vec![0, 1], vec![2], vec![3], vec![4]]);
+            for (batch, ids) in batches.iter().enumerate() {
+                for id in ids { assert_eq!(functions[*id as usize].batch, batch as u32); }
+            }
+            let mut program = identity_program(&[""]);
+            program.tiered = true;
+            program.contexts = contexts.iter().cloned().collect();
+            program.owned_mut().functions = functions.clone();
+            program.owned_mut().batches = batches;
+            assert!(program.batch_full_tier(0), "call-count promotions stay optimized");
+            assert_eq!(program.batch_full_tier(1), super::full_tier(), "cold contexts honor only the explicit full override");
+        }
     }
 
     fn coalesce_fixture(lengths: &[u32]) -> Vec<super::Function> {

@@ -33,6 +33,20 @@ pub(crate) fn semantics(context: Context<'_>) -> oxc_semantic::SemanticBuilder<'
         )
 }
 
+/// Initial capacities, not semantic counts: all stores still grow as needed.
+/// Compiler mode has no node mirror, so counting every AST node just to reserve
+/// its other tables costs an unnecessary full walk. Limit the source estimate
+/// by actual arena use so large comments/string literals do not over-reserve.
+pub(crate) fn capacity_stats(source: &str, arena: &oxc_allocator::Allocator) -> oxc_semantic::Stats {
+    let bytes = source.len().min(arena.used_bytes());
+    oxc_semantic::Stats::new(
+        0,
+        (bytes / 128).max(16) as u32,
+        (bytes / 64).max(32) as u32,
+        (bytes / 16).max(64) as u32,
+    )
+}
+
 pub(crate) fn diagnostic(source: &str, error: &oxc_diagnostics::OxcDiagnostic) -> String {
     let offset = error
         .labels
@@ -77,7 +91,7 @@ pub(crate) fn checked<'a>(
     if let Some(error) = parsed.diagnostics.first() {
         return Err(diagnostic(source, error));
     }
-    let checked = semantics(context).build(&parsed.program);
+    let checked = semantics(context).with_stats(capacity_stats(source, allocator)).build(&parsed.program);
     if let Some(error) = checked.diagnostics.first() {
         return Err(diagnostic(source, error));
     }

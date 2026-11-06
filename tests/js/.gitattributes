@@ -1,0 +1,2 @@
+# This reflection fixture intentionally mixes source line terminators.
+oxc-source-positions.js -text whitespace=cr-at-eol
