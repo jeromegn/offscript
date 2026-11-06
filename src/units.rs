@@ -1088,6 +1088,7 @@ fn compile_unit_inner(
     let forking = crate::timings::phase("fork runtime view");
     let mut translator = runtime.baseline()?.fork_unit(interner);
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     detach_runtime_bodies(&mut translator.module);
     drop(forking);
     // A unit numbered like an earlier version of its scripts (src/layout.rs)
@@ -1812,7 +1813,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-packed-retained-oxc-native-prep-pool-independent-cli-v75\0");
+        digest.update(b" tier0-arguments-shadow-bootstrap-text-v85\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3890,6 +3891,7 @@ fn compile_dynamic_unit(
     let scoped = request.kind == DynamicKind::ScopedFunction;
     translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) || scoped;
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     // Direct eval code called inside `with` resolves names through its
     // caller's object environments, like the code around the call.
     translator.with_depth =
@@ -4340,6 +4342,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         module.data_offset = start;
     }
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut direct = Vec::new();
     let mut parsed = Vec::new();
     let parsing = crate::timings::phase("lazy parse");

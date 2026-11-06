@@ -25,7 +25,7 @@ pub(crate) fn translate(
         |native, environment, catalog, root| {
             // Materialize the global-resolution set only after the entire native
             // guard succeeds. Missing store names keep the correct by-name path.
-            let outer = outer_names();
+            let outer = (!catalog.scopes.iter().any(|scope| scope.dynamic)).then(outer_names).flatten();
             let non_global = outer.as_ref().map(|outer| {
                 catalog
                     .bindings
@@ -36,141 +36,13 @@ pub(crate) fn translate(
                     .chain(outer.iter().map(String::as_str))
                     .collect()
             });
-            // Convert ordered class endpoints in one source scan. Slicing the
-            // prefix independently for every class would be quadratic on bundles.
-            let record = &catalog.functions[root];
-            let nested_class = |c: &&crate::function_catalog::Class| {
-                c.start >= record.start.byte && c.end <= record.end.byte
-            };
-            let mut class_arity = vec![0; catalog.classes.len()];
-            for f in catalog.functions.iter().skip(root + 1) {
-                if matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor) {
-                    class_arity[f.class.expect("constructor class") as usize] = f.length as i32;
-                }
-            }
-            let mut endpoints: Vec<_> = catalog
-                .classes
-                .iter()
-                .filter(nested_class)
-                .flat_map(|c| [c.start, c.end])
-                .collect();
-            // Only sources containing template syntax need this short-lived
-            // offset list. Class and template endpoints share one UTF-16 scan.
-            let mut templates = Vec::new();
-            if source.text.as_bytes().contains(&b'`') {
-                use oxc_ast_visit::Visit;
-                struct Templates(Vec<u32>);
-                impl<'a> Visit<'a> for Templates {
-                    fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
-                        self.0.push(t.quasi.span.start);
-                        oxc_ast_visit::walk::walk_tagged_template_expression(self, t);
-                    }
-                }
-                let mut sites = Templates(Vec::new());
-                sites.visit_formal_parameters(native.params);
-                if let Some(body) = native.body { sites.visit_function_body(body); }
-                if let Some(expression) = native.expression { sites.visit_expression(expression); }
-                templates = sites.0;
-                templates.sort_unstable();
-                templates.dedup();
-                endpoints.extend(templates.iter().copied());
-            }
-            endpoints.sort_unstable();
-            endpoints.dedup();
-            let mut units = std::collections::BTreeMap::new();
-            let (mut byte, mut unit) = (0usize, 0u32);
-            for end in endpoints {
-                unit += source.text[byte..end as usize].encode_utf16().count() as u32;
-                byte = end as usize;
-                units.insert(end, unit);
-            }
-            let at = |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
-            let mut classes: Vec<_> = catalog
-                .classes
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| nested_class(c))
-                .map(|(index, c)| jawsm::oxc::ClassSite {
-                    start: c.start,
-                    site: translator.source_table.oxc_site(
-                        source.identity,
-                        at(units[&c.start]),
-                        at(units[&c.end]),
-                        class_arity[index],
-                    ),
-                })
-                .collect();
-            classes.sort_unstable_by_key(|c| c.start);
-            // Propagate only along lexical arrow edges; ordinary functions and
-            // methods establish independent constructor contexts. One reverse
-            // pass avoids rescanning each constructor's subtree.
-            let nested = &catalog.functions[root + 1..];
-            let mut arrow_super = if nested.iter().any(|f| f.kind == Kind::DerivedConstructor) {
-                vec![false; catalog.functions.len()]
-            } else {
-                Vec::new()
-            };
-            for index in (root + 1..arrow_super.len()).rev() {
-                let f = &catalog.functions[index];
-                if f.kind == Kind::Arrow {
-                    if let Some(parent) = f.parent {
-                        arrow_super[parent as usize] |= f.super_call || arrow_super[index];
-                    }
-                }
-            }
-            let mut plans: Vec<_> = catalog
-                .functions
-                .iter()
-                .enumerate()
-                .skip(root + 1)
-                .map(|(index, f)| {
-                    let at =
-                        |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
-                    let constructor =
-                        matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
-                    let (start, end) = if constructor {
-                        let c = &catalog.classes[f.class.expect("constructor class") as usize];
-                        (units[&c.start], units[&c.end])
-                    } else {
-                        (f.start.utf16, f.end.utf16)
-                    };
-                    jawsm::oxc::Plan {
-                        start: f.start.byte,
-                        constructor,
-                        derived: f.kind == Kind::DerivedConstructor,
-                        strict: f.strict,
-                        own_arguments: f.kind != Kind::Arrow && f.implicit_arguments,
-                        mapped_arguments: f.mapped_arguments && f.needs_arguments,
-                        captures_lexical: f.needs_this
-                            || f.new_target
-                            || f.super_property
-                            || f.super_call,
-                        new_target: f.new_target,
-                        super_cell: f.kind == Kind::DerivedConstructor && arrow_super[index],
-                        name: f
-                            .name
-                            .map(|name| translator.interner.get_or_intern(catalog.name(name))),
-                        site: translator.source_table.oxc_site(
-                            source.identity,
-                            at(start),
-                            at(end),
-                            f.length as i32,
-                        ),
-                    }
-                })
-                .collect();
-            plans.sort_unstable_by_key(|p| p.start);
-            let captured = catalog
-                .bindings
-                .iter()
-                .filter(|b| b.captured || b.native_capture)
-                .map(|b| b.declaration)
-                .collect();
+            let metadata = metadata(translator, source, catalog, root, Some(native), None);
             let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
                     non_global,
                     undefined_constant: undefined_constant
+                        && !catalog.scopes.iter().any(|scope| scope.dynamic)
                         && !catalog
                             .bindings
                             .iter()
@@ -179,10 +51,10 @@ pub(crate) fn translate(
                         || context.is_some_and(|c| c.constructor_hooks),
                     ..environment
                 },
-                plans,
-                classes,
-                templates.into_iter().map(|start| (start, at(units[&start]))).collect(),
-                captured,
+                metadata.plans,
+                metadata.classes,
+                metadata.templates,
+                metadata.captured,
                 context,
             );
             if matches!(
@@ -198,6 +70,190 @@ pub(crate) fn translate(
             name
         },
     )
+}
+
+// Eval can observe lexical this/new.target/arguments through arrows only.
+// Ordinary nested functions still force Scope storage for outer bindings, but
+// must not make their creators allocate mapped arguments or lexical cells.
+fn eval_contexts(catalog: &FunctionCatalog) -> Option<Vec<bool>> {
+    catalog.functions.iter().any(|f| f.direct_eval).then(|| {
+        let mut contexts = vec![false; catalog.functions.len()];
+        for index in (0..contexts.len()).rev() {
+            let f = &catalog.functions[index];
+            contexts[index] |= f.direct_eval;
+            if contexts[index] && f.kind == Kind::Arrow {
+                if let Some(parent) = f.parent { contexts[parent as usize] = true; }
+            }
+        }
+        contexts
+    })
+}
+
+fn metadata(
+    translator: &mut jawsm::WasmTranslator,
+    source: jawsm::lazy::LazySource<'_>,
+    catalog: &FunctionCatalog,
+    root: usize,
+    native: Option<&jawsm::oxc::Function<'_, '_>>,
+    program: Option<&Program<'_>>,
+) -> jawsm::oxc::Metadata {
+    // Convert ordered class endpoints in one source scan. Slicing the
+    // prefix independently for every class would be quadratic on bundles.
+    let record = &catalog.functions[root];
+    let nested_class = |c: &&crate::function_catalog::Class| {
+        c.start >= record.start.byte && c.end <= record.end.byte
+    };
+    let mut class_arity = vec![0; catalog.classes.len()];
+    for f in catalog.functions.iter().skip(root + 1) {
+        if matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor) {
+            class_arity[f.class.expect("constructor class") as usize] = f.length as i32;
+        }
+    }
+    let mut endpoints: Vec<_> = catalog
+        .classes
+        .iter()
+        .filter(nested_class)
+        .flat_map(|c| [c.start, c.end])
+        .collect();
+    // Only sources containing template syntax need this short-lived
+    // offset list. Class and template endpoints share one UTF-16 scan.
+    let mut templates = Vec::new();
+    if source.text.as_bytes().contains(&b'`') {
+        use oxc_ast_visit::Visit;
+        struct Templates(Vec<u32>);
+        impl<'a> Visit<'a> for Templates {
+            fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
+                self.0.push(t.quasi.span.start);
+                oxc_ast_visit::walk::walk_tagged_template_expression(self, t);
+            }
+        }
+        let mut sites = Templates(Vec::new());
+        if let Some(native) = native {
+            sites.visit_formal_parameters(native.params);
+            if let Some(body) = native.body { sites.visit_function_body(body); }
+            if let Some(expression) = native.expression { sites.visit_expression(expression); }
+        }
+        if let Some(program) = program { sites.visit_program(program); }
+        templates = sites.0;
+        templates.sort_unstable();
+        templates.dedup();
+        endpoints.extend(templates.iter().copied());
+    }
+    endpoints.sort_unstable();
+    endpoints.dedup();
+    let mut units = std::collections::BTreeMap::new();
+    let (mut byte, mut unit) = (0usize, 0u32);
+    for end in endpoints {
+        unit += source.text[byte..end as usize].encode_utf16().count() as u32;
+        byte = end as usize;
+        units.insert(end, unit);
+    }
+    let at = |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
+    let mut classes: Vec<_> = catalog
+        .classes
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| nested_class(c))
+        .map(|(index, c)| jawsm::oxc::ClassSite {
+            start: c.start,
+            site: translator.source_table.oxc_site(
+                source.identity,
+                at(units[&c.start]),
+                at(units[&c.end]),
+                class_arity[index],
+            ),
+        })
+        .collect();
+    classes.sort_unstable_by_key(|c| c.start);
+    // Propagate only along lexical arrow edges; ordinary functions and
+    // methods establish independent constructor contexts. One reverse
+    // pass avoids rescanning each constructor's subtree.
+    let nested = &catalog.functions[root + 1..];
+    let mut arrow_super = if nested.iter().any(|f| f.kind == Kind::DerivedConstructor) {
+        vec![false; catalog.functions.len()]
+    } else {
+        Vec::new()
+    };
+    for index in (root + 1..arrow_super.len()).rev() {
+        let f = &catalog.functions[index];
+        if f.kind == Kind::Arrow {
+            if let Some(parent) = f.parent {
+                arrow_super[parent as usize] |= f.super_call || arrow_super[index];
+            }
+        }
+    }
+    let dynamic = eval_contexts(catalog);
+    let mut plans: Vec<_> = catalog
+        .functions
+        .iter()
+        .enumerate()
+        .skip(root + 1)
+        .map(|(index, f)| {
+            let at =
+                |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
+            let constructor =
+                matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
+            let (start, end) = if constructor {
+                let c = &catalog.classes[f.class.expect("constructor class") as usize];
+                (units[&c.start], units[&c.end])
+            } else {
+                (f.start.utf16, f.end.utf16)
+            };
+            let dynamic = dynamic.as_ref().is_some_and(|functions| functions[index]);
+            jawsm::oxc::Plan {
+                start: f.start.byte,
+                constructor,
+                derived: f.kind == Kind::DerivedConstructor,
+                strict: f.strict,
+                own_arguments: f.kind != Kind::Arrow && f.implicit_arguments,
+                mapped_arguments: f.mapped_arguments && (f.needs_arguments || dynamic),
+                captures_lexical: f.needs_this
+                    || f.new_target
+                    || f.super_property
+                    || f.super_call || dynamic,
+                new_target: f.new_target || dynamic,
+                super_cell: f.kind == Kind::DerivedConstructor && arrow_super[index],
+                name: f
+                    .name
+                    .map(|name| translator.interner.get_or_intern(catalog.name(name))),
+                site: translator.source_table.oxc_site(
+                    source.identity,
+                    at(start),
+                    at(end),
+                    f.length as i32,
+                ),
+            }
+        })
+        .collect();
+    plans.sort_unstable_by_key(|p| p.start);
+    let captured = catalog
+        .bindings
+        .iter()
+        .filter(|b| b.captured || b.native_capture || b.dynamic || catalog.scopes[b.scope as usize].dynamic)
+        .map(|b| b.declaration)
+        .collect();
+    jawsm::oxc::Metadata {
+        plans, classes, captured,
+        templates: templates.into_iter().map(|start| (start, at(units[&start]))).collect(),
+    }
+}
+
+/// The legacy outliner borrows one parsed owner. Its eager children use the
+/// same catalog plans as promoted bodies, with no AST or cache retained.
+pub(crate) fn eager_metadata(
+    translator: &mut jawsm::WasmTranslator,
+    program: &Program<'_>,
+    source: jawsm::lazy::LazySource<'_>,
+) -> Option<jawsm::oxc::Metadata> {
+    let context = crate::early_errors::Context { strict: translator.strict, ..Default::default() };
+    let checked = crate::early_errors::semantics(context).build(program);
+    if !checked.diagnostics.is_empty() { return None; }
+    let mut catalog = FunctionCatalog::build(source.text, program, checked.semantic.scoping());
+    catalog.inherit_context(context);
+    // The first function is the borrowed owner wrapper. Only its children
+    // create native closures here, so do not allocate an unused owner site.
+    let root = catalog.functions.iter().position(|f| f.kind != Kind::Script)?;
+    Some(metadata(translator, source, &catalog, root, None, Some(program)))
 }
 
 fn rejected<T>(reason: &'static str) -> Result<Option<T>> {
@@ -245,9 +301,6 @@ fn with_function<T>(
         let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
         drop(checked);
         catalog.inherit_context(context);
-        if catalog.functions.iter().any(|f| f.direct_eval || f.with) {
-            return rejected("script-context");
-        }
         // Transfer the statement vector into the body adapter, without copying
         // any AST nodes. The catalog and semantic checks already consumed it.
         let builder = oxc_ast::builder::AstBuilder::new(&arena);
@@ -401,9 +454,7 @@ fn with_function<T>(
     // All environments and captures come from this catalog. No structural
     // AST collector, escape analyzer or Boa scope is constructed.
     if catalog.functions.iter().skip(root).any(|f| {
-        f.direct_eval
-            || f.with
-            || (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
+        (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
             || !matches!(
                 f.kind,
                 Kind::Function
@@ -420,6 +471,7 @@ fn with_function<T>(
     }) {
         return rejected("body-context");
     }
+    let eval = eval_contexts(&catalog).is_some_and(|contexts| contexts[root]);
     let wat = emit(
         &native,
         jawsm::oxc::Environment {
@@ -431,9 +483,9 @@ fn with_function<T>(
                 && catalog.functions.iter().skip(root + 1).any(|f| {
                     f.parent == Some(root as u32) && f.kind == Kind::Arrow && f.super_call
                 }),
-            new_target: record.new_target,
+            new_target: record.new_target || eval,
             own_arguments: preparation.is_none() && !native.arrow && record.implicit_arguments,
-            mapped_arguments: preparation.is_none() && record.mapped_arguments && record.needs_arguments,
+            mapped_arguments: preparation.is_none() && record.mapped_arguments && (record.needs_arguments || eval),
             name: record.name.map(|id| catalog.name(id)),
             non_global: None,
             undefined_constant: false,

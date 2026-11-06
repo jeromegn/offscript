@@ -1542,7 +1542,11 @@ pub struct WasmTranslator {
     lexical_functions: Vec<LexicalFunction>,
     // Root oxc compile scratch, restored/dropped after translating its subtree.
     // Capture positions are wrapper-local declaration byte offsets.
+    pub oxc_eager_metadata: Option<fn(&mut WasmTranslator, &oxc_ast::ast::Program<'_>, lazy::LazySource<'_>) -> Option<oxc::Metadata>>,
+    oxc_annex: std::collections::HashMap<u32, Sym>,
     oxc_plans: Vec<oxc::Plan>,
+    // Native class-side initializer inherited only by lexical constructor arrows.
+    oxc_constructor_initializer: Option<String>,
     oxc_classes: Vec<oxc::ClassSite>,
     oxc_templates: Vec<(u32, u32)>,
     oxc_captured: HashSet<u32>,
@@ -1739,7 +1743,10 @@ impl WasmTranslator {
             localized_lexicals: Default::default(),
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
+            oxc_eager_metadata: None,
+            oxc_annex: Default::default(),
             oxc_plans: Vec::new(),
+            oxc_constructor_initializer: None,
             oxc_classes: Vec::new(),
             oxc_templates: Vec::new(),
             oxc_captured: HashSet::new(),
@@ -2421,7 +2428,8 @@ impl WasmTranslator {
         if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$annex_b_var_scope")) {
             return vec![W::local_get("$annex_b_var_scope")];
         }
-        if self.current_function().name == "init" {
+        if self.current_function().name == "init"
+            || self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")) {
             if let Some(environment) = &self.eval_environment {
                 return vec![W::global_get(&environment.var_scope), W::ref_cast(WasmType::r#ref("$Scope"))];
             }
@@ -2482,9 +2490,16 @@ impl WasmTranslator {
                 ]);
             }
         }
+        instructions.extend(self.finish_direct_eval(&callee, &arguments, receiver));
+        instructions
+    }
+
+    fn finish_direct_eval(&mut self, callee: &tarnik_ast::Name, arguments: &tarnik_ast::Name, receiver: Option<W>) -> InstructionsList {
+        let mut instructions = Vec::new();
         let this = self.translate_expression(&Expression::This, true);
         let var_scope = self.direct_eval_var_scope();
-        let in_function = self.current_function().name != "init"
+        let in_function = (self.current_function().name != "init"
+            && !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")))
             || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
         let in_parameters = self.parameter_context == Some(true);
         let derived_constructor = self.derived_constructor_frames.last() == Some(&true)
@@ -2505,10 +2520,10 @@ impl WasmTranslator {
             | (i32::from(in_class) << 7)
             | (i32::from(self.with_depth > 0) << 8)
             | (i32::from(self.parameter_context.is_some()) << 9);
-        instructions.push(W::local_get(&callee));
+        instructions.push(W::local_get(callee));
         instructions.extend(receiver.clone());
         instructions.extend([
-            W::local_get(&arguments),
+            W::local_get(arguments),
             W::ref_cast(WasmType::r#ref("$JSArgs")),
             W::local_get("$scope"),
         ]);
@@ -10282,8 +10297,10 @@ impl WasmTranslator {
         evaluation.extend(var_initializer);
         evaluation.extend(target);
         evaluation.extend([
-            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
-            W::call("$fs_for_in_strategy"),
+            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"),
+            W::local_get(&iterable), W::call("$is_null_or_undefined"),
+            W::r#if(vec![W::ref_null_any(), W::local_set(&iterable)], Some(vec![W::local_get(&iterable), W::call("$ToObject"), W::local_set(&iterable)])),
+            W::local_get(&iterable), W::call("$fs_for_in_strategy"),
             W::local_set(&has_proxy),
             W::local_get(&has_proxy),
             W::I32Const(1),

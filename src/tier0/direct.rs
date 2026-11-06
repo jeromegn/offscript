@@ -10,7 +10,7 @@ use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 // Stop at the first non-arrow: ordinary nested functions own their receiver.
 fn lexical_cell(catalog: &FunctionCatalog, f: &crate::function_catalog::Function) -> bool {
     if f.kind != Kind::Arrow { return false; }
-    if f.new_target || f.super_property || f.super_call { return true; }
+    if f.direct_eval || f.new_target || f.super_property || f.super_call { return true; }
     if !f.needs_this { return false; }
     let mut parent = f.parent;
     while let Some(id) = parent {
@@ -168,17 +168,6 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 .insert((block.span.start, block.span.end), id);
             walk::walk_static_block(self, block);
         }
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if matches!(&call.callee, Expression::Identifier(id) if id.name == "eval") {
-                let mut class = self.current;
-                while let Some(id) = class {
-                    let row = &self.catalog.classes[id as usize];
-                    self.catalog.native_classes.insert(row.start);
-                    class = row.parent;
-                }
-            }
-            walk::walk_call_expression(self, call);
-        }
         fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
             if p.value.is_some() {
                 let mut record = self.catalog.functions[0].clone();
@@ -296,6 +285,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                     self.catalog,
                     &mut reason,
                 );
+                if body.is_none() && crate::lazy::stats() {
+                    eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", p.span.start, p.span.end);
+                }
                 self.retain(id, body);
             }
             walk::walk_property_definition(self, p);
@@ -323,6 +315,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 self.catalog,
                 &mut reason,
             );
+            if body.is_none() && crate::lazy::stats() {
+                eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", block.span.start, block.span.end);
+            }
             self.retain(id, body);
             walk::walk_static_block(self, block);
         }
@@ -477,7 +472,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             // have already run in the enclosing frame and cannot stand alone;
             // retain eager bytecode rather than a first-call native fallback.
             let contextual_key = self.contextual_key == Some(f.span.start);
-            let deferred = if constructor == 0 && !contextual_key {
+            let in_with = self.catalog.scopes[facts.scope as usize].in_with;
+            let deferred = if constructor == 0 && !contextual_key && !in_with {
                 super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
@@ -515,7 +511,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()
+            let in_with = self.catalog.scopes[self.catalog.functions[id as usize].scope as usize].in_with;
+            let body = (!in_with).then(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()).flatten()
                 .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
@@ -601,6 +598,7 @@ pub(crate) fn emit(
         }
         by_span.insert((f.start.byte, f.end.byte), canonical);
     }
+    drop(shared);
     let mut pending: Vec<_> = prepared
         .root
         .creations
@@ -822,7 +820,7 @@ pub(crate) fn emit(
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
-    let mut bodies = FastMap::with_capacity(active.len() + 1);
+    let mut bodies = Bodies::new(id_base, active.len() + 1);
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
     let mut helper_contexts = FastMap::new();
@@ -876,6 +874,10 @@ pub(crate) fn emit(
             bodies.insert(id, body);
         }
     }
+    // Reachable bodies now have their sole owner in the indexed table. Free
+    // the old buckets and any unreachable initializers before placing code.
+    drop(std::mem::take(&mut prepared.bodies));
+    drop(body_contexts);
     let root_id = u32::MAX; // provisional owner, remapped after helper descriptors
     if prepared.deferred_root {
         let at = 37;
@@ -953,6 +955,10 @@ pub(crate) fn emit(
             } as u8;
         }
     }
+    // These source/recipe indexes have finished patching their last creation.
+    // Do not overlap their source-sized capacities with final bytecode data.
+    drop(by_span);
+    drop(recipes);
     // Stable ordering makes descriptor ids/cache payloads deterministic.
     deferred.sort_unstable_by_key(|&(owner, at, ..)| (owner, at));
     let mut offsets: Vec<_> = deferred.iter().map(|entry| entry.3).collect();
@@ -1130,6 +1136,9 @@ pub(crate) fn emit(
     }
     let root = bodies.remove(&root_id).unwrap();
     let root_id = id_base + functions.len() as u32;
+    // Descriptor IDs are final. Reserve exactly for helper holes and the root,
+    // avoiding geometric growth just beyond the original active-body count.
+    bodies.entries.reserve_exact(functions.len() + 1 - bodies.entries.len());
     bodies.insert(root_id, root);
     for (owner, _, _) in &mut patches {
         if *owner == u32::MAX {
@@ -1301,6 +1310,43 @@ pub(crate) fn emit(
     }))
 }
 
+// Direct descriptor IDs are consecutive. Keep their bodies in the same order
+// instead of allocating and hashing a second table during setup. The root has
+// a provisional ID until deferred helper descriptors have been appended.
+pub(super) struct Bodies {
+    base: u32,
+    entries: Vec<Option<PreparedBody>>,
+    root: Option<PreparedBody>,
+}
+impl Bodies {
+    fn new(base: u32, capacity: usize) -> Self {
+        Self { base, entries: Vec::with_capacity(capacity), root: None }
+    }
+    fn insert(&mut self, id: u32, body: PreparedBody) {
+        if id == u32::MAX { self.root = Some(body); return; }
+        let index = (id - self.base) as usize;
+        if index >= self.entries.len() { self.entries.resize_with(index + 1, || None); }
+        self.entries[index] = Some(body);
+    }
+    fn get_mut(&mut self, id: &u32) -> Option<&mut PreparedBody> {
+        if *id == u32::MAX { return self.root.as_mut(); }
+        self.entries.get_mut(id.checked_sub(self.base)? as usize)?.as_mut()
+    }
+}
+impl super::PlacementBodies<PreparedBody> for Bodies {
+    fn len(&self) -> usize {
+        self.entries.iter().filter(|body| body.is_some()).count() + usize::from(self.root.is_some())
+    }
+    fn get(&self, id: &u32) -> Option<&PreparedBody> {
+        if *id == u32::MAX { return self.root.as_ref(); }
+        self.entries.get(id.checked_sub(self.base)? as usize)?.as_ref()
+    }
+    fn remove(&mut self, id: &u32) -> Option<PreparedBody> {
+        if *id == u32::MAX { return self.root.take(); }
+        self.entries.get_mut(id.checked_sub(self.base)? as usize)?.take()
+    }
+}
+
 // Direct data preparation has no native symbol, free-name IDs or native
 // function flags. Keep only the fields placement actually reads.
 pub(super) struct Stub {
@@ -1331,37 +1377,39 @@ mod tests {
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
         ] {
-            let emit = |packed: bool| {
-                // Segments use the former full root walk; packed data uses
-                // the guarded root path. Compare addresses and all payloads.
-                let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
-                let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
-                let mut module = tarnik_ast::WatModule::new();
-                module.unit_data_base = Some(module.data_offset);
-                module.unit_lazy_sites = Some(Vec::new());
-                if packed { module.pack_data(); }
-                let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
-                let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, 0, 0)
-                    .unwrap().expect("emitted fixture");
-                super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
-                (translator.module, emitted)
-            };
-            let (segments, plain) = emit(false);
-            let (mut packed, emitted) = emit(true);
-            assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
-            assert_eq!(segments.data_offset, packed.data_offset);
-            assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
-            assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
-            assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
-            assert_eq!(segments.data_offsets, packed.data_offsets);
-            let start = 100;
-            let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
-            let mut names = Vec::new();
-            for (at, bytes) in segments.data.iter() {
-                expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
-                if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+            for id_base in [0, 37] {
+                let emit = |packed: bool| {
+                    // Segments use the former full root walk; packed data uses
+                    // the guarded root path. Compare addresses and all payloads.
+                    let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
+                    let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
+                    let mut module = tarnik_ast::WatModule::new();
+                    module.unit_data_base = Some(module.data_offset);
+                    module.unit_lazy_sites = Some(Vec::new());
+                    if packed { module.pack_data(); }
+                    let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                    let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
+                        .unwrap().expect("emitted fixture");
+                    super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
+                    (translator.module, emitted)
+                };
+                let (segments, plain) = emit(false);
+                let (mut packed, emitted) = emit(true);
+                assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
+                assert_eq!(segments.data_offset, packed.data_offset);
+                assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
+                assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
+                assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
+                assert_eq!(segments.data_offsets, packed.data_offsets);
+                let start = 100;
+                let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
+                let mut names = Vec::new();
+                for (at, bytes) in segments.data.iter() {
+                    expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
+                    if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+                }
+                assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
             }
-            assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
         }
     }
 
