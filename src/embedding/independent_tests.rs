@@ -401,3 +401,117 @@ fn script_metadata_bulk_decode_capacity_and_legacy_wire() {
     assert_eq!(restored.data.capacity(), restored.data.len());
     eprintln!("script metadata capacity: bytes={} legacy={} bulk={}", unit.data.len(), legacy.capacity(), restored.data.capacity());
 }
+
+#[test]
+fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
+    use super::*;
+    eprintln!("data entry layouts: Runtime={} Record={} LinkData={} LazyScriptUnit={} DynamicState={} EmbeddingState={} OnceCellVec={} NativeCacheEntry={}",
+        std::mem::size_of::<crate::units::Runtime>(), std::mem::size_of::<crate::units::script_record::Record>(),
+        std::mem::size_of::<crate::tier0::linked::Data>(), std::mem::size_of::<LazyScriptUnit>(),
+        std::mem::size_of::<crate::dynamic::State>(), std::mem::size_of::<State>(),
+        std::mem::size_of::<std::cell::OnceCell<Vec<u8>>>(),
+        std::mem::size_of::<(wasmtime::Engine, bool, Vec<u8>, wasmtime::Module)>());
+    for options in [crate::JavascriptOptions::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+        for independent in [false, true] {
+            let initial = testing::units(Variant::Script, options, &["var recordRuns = 0;"]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &initial, true);
+            assert_eq!(result.unwrap(), 0);
+            let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
+            let mut shared_image = None;
+            for source in ["recordRuns += 1; recordRuns;", "'use strict'; recordRuns += 2; recordRuns;"] {
+                let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy) }
+                    else { snapshot_lazy_script_unit(&mut store, source, 0, &lazy) }.unwrap();
+                let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+                assert!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(), "script uses the common entry");
+                let first = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+                let second = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+                assert_eq!(first.image_range(), second.image_range(), "immutable native Module reused");
+                if let Some(image) = &shared_image { assert_eq!(&first.image_range(), image, "unrelated source shares entry code"); }
+                shared_image = Some(first.image_range());
+                let unit = LazyScriptUnit::restore(unit.unit.wasm.clone(), &unit.link_metadata().unwrap(), source).unwrap();
+                let entry = link_lazy_script_unit(&mut store, &unit, &first).unwrap();
+                let strict = runtime.get_global(&mut store, "global/global_strict_mode").unwrap();
+                let before = strict.get(&mut store).i32();
+                for _ in 0..2 {
+                    let mut result = [wasmtime::Val::AnyRef(None)];
+                    entry.call(&mut store, &[], &mut result).unwrap();
+                    assert!(matches!(result[0], wasmtime::Val::AnyRef(Some(_))), "script completion returned");
+                    assert_eq!(strict.get(&mut store).i32(), before, "caller strictness restored");
+                    assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+                }
+            }
+            let source = "function dataRecordThrow() { throw 17; } dataRecordThrow();";
+            let snapshot = if independent { snapshot_independent_lazy_script_unit(&mut store, source, 1, &lazy) }
+                else { snapshot_lazy_script_unit(&mut store, source, 1, &lazy) }.unwrap();
+            let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+            assert_eq!(crate::units::script_record::read(&unit.unit.wasm).unwrap().is_some(), options.optimize_function_tables,
+                "the unindexed Function ABI retains its native stub fallback");
+            let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+            let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            for _ in 0..2 {
+                assert!(entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).is_err());
+                assert!(store.take_pending_exception().is_some(), "JS exception survives shared entry");
+                assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0), "throw releases the recipe window");
+            }
+        }
+    }
+}
+
+#[test]
+fn tier0_data_entry_reenters_the_same_instance() {
+    use wasmtime::error::Context as _;
+    use super::*;
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+    let options = crate::JavascriptOptions::default();
+    let linked = testing::linked(Variant::Script, options);
+    let initial = testing::units(Variant::Script, options, &["var dataRecordDepth = 0;"]).remove(0);
+    let initial = crate::units::quick_module(testing::engine(), &initial).unwrap();
+    let types = crate::units::on_compiler_thread(|| {
+        let runtime = crate::units::runtime(Variant::Script, options)?;
+        Ok(runtime.manifest.types.iter().map(|(_, text)| text.as_str()).collect::<String>())
+    }).unwrap();
+    let reader = wasmtime::Module::new(testing::engine(), format!("(module {types} (func (export \"number\") (param anyref) (result f64) local.get 0 ref.cast (ref $Number) struct.get $Number $value))")).unwrap();
+    let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+    store.set_epoch_deadline(1);
+    crate::configure_gc_heap(&mut store);
+    let reader = wasmtime::Instance::new(&mut store, &reader, &[]).unwrap().get_typed_func::<wasmtime::Rooted<wasmtime::AnyRef>, f64>(&mut store, "number").unwrap();
+    let slot = Arc::new(Mutex::new(None::<wasmtime::Func>));
+    let entered = Arc::new(AtomicBool::new(false));
+    let inner = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
+    let (callback_slot, callback_entered, callback_inner) = (slot.clone(), entered.clone(), inner.clone());
+    let callback_reader = reader.clone();
+    let mut linker = crate::host::linker(testing::engine()).unwrap();
+    linker.allow_shadowing(true);
+    linker.func_wrap("wasi_snapshot_preview1", "fd_write", move |mut caller: wasmtime::Caller<'_, crate::host::Host>, _: i32, iovs: i32, count: i32, written: i32| -> wasmtime::Result<i32> {
+        let memory = caller.get_export("memory").and_then(|export| export.into_memory()).context("guest memory")?;
+        let size: u32 = (0..count as usize).map(|index| {
+            let at = iovs as usize + index * 8 + 4;
+            u32::from_le_bytes(memory.data(&caller)[at..at+4].try_into().unwrap())
+        }).sum();
+        let entry = *callback_slot.lock().unwrap();
+        if let Some(entry) = entry && !callback_entered.swap(true, Ordering::SeqCst) {
+            let result = entry.typed::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&caller)?.call(&mut caller, ())?.context("inner completion")?;
+            callback_inner.store(callback_reader.call(&mut caller, result)?.to_bits(), Ordering::SeqCst);
+        }
+        memory.write(&mut caller, written as usize, &size.to_le_bytes())?;
+        Ok(0)
+    }).unwrap();
+    let (runtime, initial) = crate::units::instantiate(&mut store, &linker, &linked.module, &initial).unwrap();
+    enable_dynamic(&mut store, runtime, Variant::Script, options).unwrap();
+    assert_eq!(initial.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ()).unwrap(), 0);
+    let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+    let source = "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));";
+    let snapshot = snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy).unwrap();
+    let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+    assert!(unit.uses_shared_entry().unwrap());
+    let module = crate::units::script_module(testing::engine(), &unit.unit.wasm, false).unwrap();
+    let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+    *slot.lock().unwrap() = Some(entry);
+    let call = entry.typed::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&store).unwrap();
+    let result = call.call(&mut store, ()).unwrap().unwrap();
+    assert_eq!(reader.call(&mut store, result).unwrap(), 0.0, "outer completion survives same-instance reentry");
+    assert_eq!(f64::from_bits(inner.load(Ordering::SeqCst)), 1.0, "inner completion has its own register window");
+    let result = call.call(&mut store, ()).unwrap().unwrap();
+    assert_eq!(reader.call(&mut store, result).unwrap(), 2.0, "repeated entry remains usable");
+    assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+}

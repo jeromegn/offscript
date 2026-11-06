@@ -69,17 +69,30 @@ impl Data {
         ensure!(self.count as usize == functions, "tier0 directory/descriptor count mismatch");
         ensure!((self.directory as usize).checked_add(self.count as usize * 4).is_some_and(|end| end <= data.len()), "tier0 directory outside data");
         for (at, mask) in self.records(wasm)? {
-            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation kind");
+            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation kind");
             ensure!((at as usize).checked_add(4).is_some_and(|end| end <= data.len()), "tier0 relocation outside data");
         }
         Ok(())
     }
 
-    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
+    pub(crate) fn bind_namespace(&self, wasm: &[u8], data: &mut [u8], namespace: u32) -> Result<()> {
+        for (at, kind) in self.records(wasm)? {
+            if kind == 2 {
+                data.get_mut(at as usize..at as usize + 4).context("tier0 namespace outside data")?.copy_from_slice(&namespace.to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn relocate(&self, wasm: &[u8], data: &mut [u8], start: u32, code_base: u32, physical_code_base: u32, namespace: u32, address: impl Fn(u32) -> Result<u32>) -> Result<()> {
         for (at, mask) in self.records(wasm)? {
-            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1, "invalid tier0 relocation tag");
+            ensure!(mask == 0 || mask == 0x8000_0000 || mask == 1 || mask == 2, "invalid tier0 relocation tag");
             let word = data.get_mut(at as usize..at as usize + 4).context("tier0 relocation outside data")?;
             let value = u32::from_le_bytes((&*word).try_into()?);
+            if mask == 2 {
+                word.copy_from_slice(&namespace.to_le_bytes());
+                continue;
+            }
             if mask == 1 {
                 let index = value.checked_sub(code_base).and_then(|index| physical_code_base.checked_add(index)).context("tier0 code relocation overflow")?;
                 word.copy_from_slice(&index.to_le_bytes());

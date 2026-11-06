@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
+pub(crate) mod script_record;
+
 /// Bumped whenever the manifest or the linkage changes meaning.
 const VERSION: u32 = 11;
 /// Precedes every name a runtime exports for units.
@@ -423,6 +425,10 @@ const INSTALL_BODIES: &[&str] = &[
     "loose_equal",
     "cast_ref_to_i32_bool",
     "fs_dynamic_compile",
+    // Browser Trusted Types patches these bodies before stripping the view.
+    "fs_eval_builtin",
+    "fs_direct_eval",
+    "br_encode",
 ];
 
 fn baseline_body(name: &str) -> bool {
@@ -439,10 +445,10 @@ fn unit_baseline(
     options: crate::JavascriptOptions,
     manifest: &Manifest,
 ) -> Result<WasmTranslator> {
-    let module = crate::timings::time("generate", || {
-        tarnik_ast::with_body_filter(baseline_body, jawsm::wasm::generate_module)
-    });
-    unit_baseline_from(module, variant, options, manifest)
+    tarnik_ast::with_body_filter(baseline_body, || {
+        let module = crate::timings::time("generate", jawsm::wasm::generate_module);
+        unit_baseline_from(module, variant, options, manifest)
+    })
 }
 
 fn unit_baseline_from(
@@ -527,6 +533,7 @@ pub struct Runtime {
 
 #[derive(Default)]
 struct Lookups {
+    script_entry: std::cell::OnceCell<Vec<u8>>,
     arities: std::cell::OnceCell<crate::numeric_locals::RuntimeArities>,
     code_entries: std::cell::OnceCell<crate::function_tables::RuntimeEntries>,
 }
@@ -1591,7 +1598,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-native-frontiers-setup-eval-roots-v46\0");
+        digest.update(b" tier0-data-islands-script-record-eval-roots-v47\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -2571,7 +2578,7 @@ fn print_unit<'m>(
     let mut code = String::new();
     let mut texts = Vec::new();
     for global in globals {
-        if global.name == "$fs_unit_lazy_base" || module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
+        if matches!(global.name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (global.name.starts_with("$fs_unit_data_") || global.name.starts_with("$fs_unit_code_") || global.name.starts_with("$fs_unit_source_") || global.name == "$fs_unit_key_table") {continue;}
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
@@ -2664,7 +2671,7 @@ fn print_unit<'m>(
     let mut function_imports: Vec<(String, String)> = Vec::new();
     let mut global_imports: Vec<(String, String)> = Vec::new();
     for name in &referenced {
-        if name.as_str() == "$fs_unit_lazy_base" || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
+        if matches!(name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             global_imports.push((name.clone(), format!("(import \"ferroscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
         if let Some(function) = manifest.functions.get(name) {
@@ -3747,89 +3754,95 @@ fn compile_dynamic_unit(
     if relocatable {
         index_data_literal_keys(&module, &mut data, data_start, &names)?;
     }
-    let bases = module
-        .function_tables
-        .keys()
-        .map(|name| (name.to_string(), request.table_length))
-        .collect();
-    let mut link = table_link(&module, &bases)?;
-    if let Some(threshold) = tier_policy {
-        write!(link, " i32.const {} global.set $fs_tier0_policy_threshold ", threshold as i32)?;
+    let data_entry = if request.kind == DynamicKind::Script {
+        tier_policy.map(|threshold| script_record::emit(&module, runtime, threshold)).transpose()?.flatten()
+    } else { None };
+    if data_entry.is_none() {
+        let bases = module
+            .function_tables
+            .keys()
+            .map(|name| (name.to_string(), request.table_length))
+            .collect();
+        let mut link = table_link(&module, &bases)?;
+        if let Some(threshold) = tier_policy {
+            write!(link, " i32.const {} global.set $fs_tier0_policy_threshold ", threshold as i32)?;
+        }
+        if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
+        for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
+        // The host may run one instance again for the same source, so link only
+        // once, and keep a running evaluation's context if the same instance is
+        // entered recursively.
+        module.globals.insert(
+            "$fs_unit_linked".into(),
+            Global { name: "$fs_unit_linked".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },
+        );
+        // A host that links a unit now and runs it later (a page's script units,
+        // dynamic::link_script_unit) links its tables first, so the next unit it
+        // compiles sees their length.
+        let mut link_only = WatFunction::new("fs_dynamic_link");
+        link_only.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "global.get $fs_unit_linked i32.eqz
+             if {link} i32.const 1 global.set $fs_unit_linked end"
+        ))));
+        module.add_function(link_only);
+        let mut entry = WatFunction::new("fs_dynamic_run");
+        entry.add_result(T::Anyref);
+        entry.add_local_exact("$strict", T::I32);
+        entry.add_local_exact("$result", T::Anyref);
+        let mut saved = vec![COMPLETION];
+        if direct {
+            saved.extend(EVAL_ENVIRONMENT);
+        }
+        let mut save = String::new();
+        // Declaration instantiation that throws leaves no eval declaration window.
+        let mut restore = String::from(" i32.const 0 global.set $fs_eval_configurable");
+        for (index, name) in saved.iter().enumerate() {
+            entry.add_local_exact(format!("$saved{index}"), T::Anyref);
+            let _ = write!(save, " global.get {name} local.set $saved{index}");
+            let _ = write!(restore, " local.get $saved{index} global.set {name}");
+        }
+        // A nested direct eval reuses the runtime's context globals: copy them.
+        let context = if direct {
+            "global.get $fs_direct_eval_scope global.set $fs_eval_scope
+             global.get $fs_direct_eval_var_scope global.set $fs_eval_var_scope
+             global.get $fs_direct_eval_this global.set $fs_eval_this
+             global.get $fs_direct_eval_new_target global.set $fs_eval_new_target"
+        } else {
+            ""
+        };
+        entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "global.get $fs_unit_linked i32.eqz
+             if {link} i32.const 1 global.set $fs_unit_linked end
+             {save}
+             {context}
+             ref.null any global.set {COMPLETION}
+             global.get $global_strict_mode local.set $strict"
+        ))));
+        // Code a running program compiles keeps the caller's strictness state.
+        entry.add_instruction(W::r#try(
+            vec![W::call("$init")],
+            vec![(
+                "$JSException".into(),
+                vec![
+                    W::local_set("$result"),
+                    W::Identifier(crate::allocator::flat_body(&restore)),
+                    W::local_get("$result"),
+                    W::throw("$JSException"),
+                ],
+            )],
+            None,
+        ));
+        entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $strict global.set $global_strict_mode
+             global.get {COMPLETION} local.set $result
+             {restore}
+             local.get $result"
+        ))));
+        module.add_function(entry);
     }
-    if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
-    for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
-    // The host may run one instance again for the same source, so link only
-    // once, and keep a running evaluation's context if the same instance is
-    // entered recursively.
-    module.globals.insert(
-        "$fs_unit_linked".into(),
-        Global { name: "$fs_unit_linked".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },
-    );
-    // A host that links a unit now and runs it later (a page's script units,
-    // dynamic::link_script_unit) links its tables first, so the next unit it
-    // compiles sees their length.
-    let mut link_only = WatFunction::new("fs_dynamic_link");
-    link_only.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "global.get $fs_unit_linked i32.eqz
-         if {link} i32.const 1 global.set $fs_unit_linked end"
-    ))));
-    module.add_function(link_only);
-    let mut entry = WatFunction::new("fs_dynamic_run");
-    entry.add_result(T::Anyref);
-    entry.add_local_exact("$strict", T::I32);
-    entry.add_local_exact("$result", T::Anyref);
-    let mut saved = vec![COMPLETION];
-    if direct {
-        saved.extend(EVAL_ENVIRONMENT);
-    }
-    let mut save = String::new();
-    // Declaration instantiation that throws leaves no eval declaration window.
-    let mut restore = String::from(" i32.const 0 global.set $fs_eval_configurable");
-    for (index, name) in saved.iter().enumerate() {
-        entry.add_local_exact(format!("$saved{index}"), T::Anyref);
-        let _ = write!(save, " global.get {name} local.set $saved{index}");
-        let _ = write!(restore, " local.get $saved{index} global.set {name}");
-    }
-    // A nested direct eval reuses the runtime's context globals: copy them.
-    let context = if direct {
-        "global.get $fs_direct_eval_scope global.set $fs_eval_scope
-         global.get $fs_direct_eval_var_scope global.set $fs_eval_var_scope
-         global.get $fs_direct_eval_this global.set $fs_eval_this
-         global.get $fs_direct_eval_new_target global.set $fs_eval_new_target"
-    } else {
-        ""
-    };
-    entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "global.get $fs_unit_linked i32.eqz
-         if {link} i32.const 1 global.set $fs_unit_linked end
-         {save}
-         {context}
-         ref.null any global.set {COMPLETION}
-         global.get $global_strict_mode local.set $strict"
-    ))));
-    // Code a running program compiles keeps the caller's strictness state.
-    entry.add_instruction(W::r#try(
-        vec![W::call("$init")],
-        vec![(
-            "$JSException".into(),
-            vec![
-                W::local_set("$result"),
-                W::Identifier(crate::allocator::flat_body(&restore)),
-                W::local_get("$result"),
-                W::throw("$JSException"),
-            ],
-        )],
-        None,
-    ));
-    entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "local.get $strict global.set $global_strict_mode
-         global.get {COMPLETION} local.set $result
-         {restore}
-         local.get $result"
-    ))));
-    module.add_function(entry);
-    let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
-    let mut wasm = time("prune binary names", || crate::wasm_names::prune(wasm))?;
+    let data_only = data_entry.is_some();
+    let wasm = if let Some(wasm) = data_entry { wasm } else { emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?.1 };
+    let mut wasm = if data_only { wasm } else { time("prune binary names", || crate::wasm_names::prune(wasm))? };
     append_data_literal_keys(&mut wasm, &relocations);
     crate::tier0::linked::append(&mut wasm, &module, request.data_start, &names, tier0.as_ref().map(|(at, count, _)| (*at, *count)))?;
     crate::tier0::report_wasm(&wasm, &coverage)?;
@@ -4577,10 +4590,25 @@ pub fn cached_program_module(
     Some(module)
 }
 
-/// `wasm` compiled for a script that waits for it (an inline script, `eval`,
-/// `Function`), with the engine's quick compiler when it has one
-/// (`host::runtime_config`). Not cached.
+/// Prepare fixed tier-0 entry code alongside the shared runtime/engines. This
+/// optional bootstrap performs no source parse and creates no compiler worker.
+pub fn prepare_tier0_entry(engine: &wasmtime::Engine, runtime: &Runtime, full: bool) -> Result<wasmtime::Module> {
+    let wasm = script_record::template(runtime, 0, 0)?;
+    script_record::module(engine, &wasm, full)?.context("tier0 entry template missing")
+}
+
+/// Compile an independent script's entry; guarded data-only entries reuse one
+/// immutable Module per runtime and exact Engine, outside source cache keys.
+pub fn script_module(engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> Result<wasmtime::Module> {
+    if !full { return quick_module(engine, wasm); }
+    if let Some(module) = script_record::module(engine, wasm, true)? { return Ok(module); }
+    wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+/// Compile a waiting script with the Engine's quick compiler. Data-only
+/// entries share fixed code; ordinary native unit bodies remain source-specific.
 pub fn quick_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
+    if let Some(module) = script_record::module(engine, wasm, false)? { return Ok(module); }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let mut builder = wasmtime::CodeBuilder::new(engine);
     builder.wasm_binary(wasm, None).map_err(convert)?.ferroscript_quick(true);
@@ -6001,12 +6029,20 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
                 (Variant::Script, crate::JavascriptOptions::default()),
                 (Variant::Script, crate::JavascriptOptions::UNOPTIMIZED),
                 (Variant::Test262, crate::JavascriptOptions::default()),
+                (Variant::Browser, crate::JavascriptOptions::default()),
             ] {
                 let manifest = &runtime(variant, options)?.manifest;
                 let full = unit_baseline_from(jawsm::wasm::generate_module(), variant, options, manifest)?;
                 let filtered = unit_baseline(variant, options, manifest)?;
+                let full_state = baseline_state(&full);
+                let filtered_state = baseline_state(&filtered);
+                if full_state != filtered_state {
+                    for (left, right) in full_state.lines().zip(filtered_state.lines()) {
+                        if left != right { eprintln!("baseline first difference:\nfull: {left}\nfiltered: {right}"); break; }
+                    }
+                }
                 assert!(
-                    baseline_state(&full) == baseline_state(&filtered),
+                    full_state == filtered_state,
                     "{variant:?}: the installers read a body that INSTALL_BODIES does not keep"
                 );
             }
