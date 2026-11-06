@@ -19,23 +19,46 @@ use std::ops::ControlFlow;
 // Send + Sync and never contains scope/string reference-counted handles.
 struct ParsedScript {
     script: Script,
+    catalog: crate::function_catalog::FunctionCatalog,
 }
 
 // SAFETY: the only producer is `parse_private` below, and the packet has no
 // Clone, Sync, borrowed accessor or public fields. A receiver consumes it.
 unsafe impl Send for ParsedScript {}
 
-fn parse(source: &str, interner: &mut Interner) -> Result<Script> {
+pub(crate) fn parse(source: &str, interner: &mut Interner) -> Result<Script> {
+    let catalog = crate::function_catalog::FunctionCatalog::parse(source)?;
+    parse_catalog(source, interner, &catalog)
+}
+
+pub(crate) fn parse_catalog(source: &str, interner: &mut Interner, catalog: &crate::function_catalog::FunctionCatalog) -> Result<Script> {
     let mut script = parse_syntax(source, interner)?;
-    crate::timings::time("parse scopes", || analyze_scope(&mut script, interner))?;
+    crate::timings::time("parse scopes", || materialize_scopes(&mut script, interner, catalog))?;
     Ok(script)
+}
+
+pub(crate) fn parse_module(source: &str, interner: &mut Interner) -> Result<boa_ast::Module> {
+    let catalog = crate::function_catalog::FunctionCatalog::parse_context(source, true, Default::default())?;
+    parse_module_catalog(source, interner, &catalog)
+}
+
+pub(crate) fn parse_module_catalog(source: &str, interner: &mut Interner, catalog: &crate::function_catalog::FunctionCatalog) -> Result<boa_ast::Module> {
+    let mut module = Parser::new(Source::from_bytes(source)).parse_module_syntax(interner)
+        .map_err(|error| anyhow!("Boa lowering: {error}"))?;
+    if !module.collect_scope_bindings(&Scope::default(), interner) {
+        return Err(anyhow!("Boa lowering: invalid native module environments"));
+    }
+    module.scope().import_binding_layout(|_| Some(catalog.native_synthetic_local(0, crate::function_catalog::SyntheticBinding::Global)));
+    crate::function_catalog::boa::adapt(catalog, &module, false);
+    module.finish_scope_layouts();
+    Ok(module)
 }
 
 fn parse_syntax(source: &str, interner: &mut Interner) -> Result<Script> {
     crate::timings::time("parse syntax", || {
         Parser::new(Source::from_bytes(source)).parse_script_syntax(interner)
     })
-    .map_err(|error| anyhow!("JAWSM parse: {error}"))
+    .map_err(|error| anyhow!("Boa lowering: {error}"))
 }
 
 /// Parse only the native shell. oxc has already validated complete source and
@@ -47,6 +70,7 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
     let mut scripts = Vec::with_capacity(sources.len());
     let mut elided = std::collections::HashSet::new();
     for (index, (source, catalog)) in sources.iter().zip(catalogs).enumerate() {
+        catalog.validate()?;
         let shell = crate::timings::time("tier0 native shell", || catalog.prepare_shell(source, options, index));
         let mut source_index = None;
         let mut script = if let Some(shell) = &shell {
@@ -64,11 +88,11 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
         } else { parse_syntax(source, &mut interner)? };
         drop(shell);
         let omitted = crate::timings::time("tier0 binding summaries", || catalog.restore_shell(&mut script, source_index.take(), &mut interner, index as u32));
-        match crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner)) {
+        match crate::timings::time("parse scopes", || materialize_scopes(&mut script, &interner, &catalog.functions)) {
             Ok(()) => elided.extend(omitted),
             Err(_) if !omitted.is_empty() => {
-                // The original scope diagnostic is authoritative. A conservative
-                // frontier may also expose a lexical interaction it cannot model.
+                // Native lowering may need fuller scope facts than the compact
+                // shell can restore. oxc already validated the original source.
                 catalog.discard_summaries();
                 script = crate::timings::time("tier0 Boa fallback", || parse(source, &mut interner))?;
             }
@@ -79,17 +103,25 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
     Ok((scripts, interner, elided))
 }
 
-fn analyze_scope(script: &mut Script, interner: &Interner) -> Result<()> {
-    boa_parser::parser::analyze_script_scope(script, &Scope::default(), interner)
-        .map_err(|error| anyhow!("JAWSM parse: {error}"))
+pub(crate) fn materialize_scopes(script: &mut Script, interner: &Interner, catalog: &crate::function_catalog::FunctionCatalog) -> Result<()> {
+    let root = Scope::default();
+    if !script.collect_scope_bindings(&root, interner) {
+        return Err(anyhow!("Boa lowering: invalid native environment construction"));
+    }
+    crate::timings::time("native catalog adapter", || crate::function_catalog::boa::adapt(catalog, script, false));
+    // Global script bindings always reside in the global environment.
+    root.import_binding_layout(|_| Some(catalog.native_synthetic_local(0, crate::function_catalog::SyntheticBinding::Global)));
+    script.finish_scope_layouts(&root);
+    Ok(())
 }
 
 fn parse_private(source: &str) -> Result<(ParsedScript, Interner)> {
+    let catalog = crate::function_catalog::FunctionCatalog::parse(source)?;
     let mut interner = Interner::default();
     let script = Parser::new(Source::from_bytes(source))
         .parse_script_syntax(&mut interner)
-        .map_err(|error| anyhow!("JAWSM parse: {error}"))?;
-    Ok((ParsedScript { script }, interner))
+        .map_err(|error| anyhow!("Boa lowering: {error}"))?;
+    Ok((ParsedScript { script, catalog }, interner))
 }
 
 struct Remap<'a>(&'a [Sym]);
@@ -137,12 +169,12 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
                 // Keep syntax errors in their source slots until scope analysis
                 // completes: an earlier scope error must precede a later syntax
                 // error, just as on the direct path.
-                let (ParsedScript { mut script }, local) = parsed?;
+                let (ParsedScript { mut script, catalog }, local) = parsed?;
                 // The first parser already has exactly the serial namespace.
                 // Transfer its buffers instead of copying all its strings.
                 if index == 0 {
                     interner = local;
-                    return Ok(ParsedScript { script });
+                    return Ok(ParsedScript { script, catalog });
                 }
                 let symbols = interner.merge_from(&local);
                 if !symbols
@@ -153,14 +185,14 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
                 {
                     let _ = script.visit_with_mut(&mut Remap(&symbols));
                 }
-                Ok::<_, anyhow::Error>(ParsedScript { script })
+                Ok::<_, anyhow::Error>(ParsedScript { script, catalog })
             })
             .collect::<Vec<_>>()
     });
     let scripts = crate::timings::time("parse scope workers", || {
         crate::parallel::parse_map(scripts, |parsed| {
             let mut parsed = parsed?;
-            analyze_scope(&mut parsed.script, &interner)?;
+            materialize_scopes(&mut parsed.script, &interner, &parsed.catalog)?;
             Ok(parsed)
         })
     })?
@@ -174,6 +206,16 @@ pub(crate) fn parse_scripts(sources: &[&str]) -> Result<(Vec<Script>, Interner)>
 mod tests {
     use super::*;
     use boa_interner::ToIndentedString;
+
+    #[test]
+    fn module_catalog_constructs_default_exports_and_captured_cells() {
+        let source = "export default 7; export function make() { let x = 3; return () => x; }";
+        let mut interner = Interner::default();
+        let actual = parse_module(source, &mut interner).unwrap();
+        let expected = Parser::new(Source::from_bytes(source))
+            .parse_module(&Scope::default(), &mut interner).unwrap();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn parser_workers_keep_the_serial_recursion_budget() {

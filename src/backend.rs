@@ -1,6 +1,4 @@
 use anyhow::{Context, Result, anyhow, ensure};
-use boa_ast::scope::Scope;
-use boa_parser::{Parser, Source};
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
     await_keyword_transformer::AwaitKeywordTransformer,
@@ -335,8 +333,7 @@ fn start_scripts_options(
     let async_iteration = (async_iteration
         || scripts.iter().any(crate::syntax_support::uses_async_iteration))
         .then(|| {
-            Parser::new(Source::from_bytes(crate::ecmascript::ASYNC_ITERATION_SOURCE))
-                .parse_script(&Scope::default(), &mut interner)
+            crate::script_frontend::parse(crate::ecmascript::ASYNC_ITERATION_SOURCE, &mut interner)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -377,8 +374,7 @@ fn start_scripts_options(
         .unwrap_or_else(|| runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl"));
     let temporal_prelude = may_use_temporal
         .then(|| {
-            Parser::new(Source::from_bytes(crate::temporal::SOURCE))
-                .parse_script(&Scope::default(), &mut interner)
+            crate::script_frontend::parse(crate::temporal::SOURCE, &mut interner)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
@@ -388,8 +384,7 @@ fn start_scripts_options(
     // program, so that realms (src/realms.rs) get it too.
     let intl_prelude = may_use_intl
         .then(|| {
-            Parser::new(Source::from_bytes(crate::intl::SOURCE))
-                .parse_script(&Scope::default(), &mut interner)
+            crate::script_frontend::parse(crate::intl::SOURCE, &mut interner)
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;

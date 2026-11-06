@@ -6,6 +6,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) struct Catalog {
+    early_error: Option<String>,
+    pub(crate) functions: crate::function_catalog::FunctionCatalog,
     rows: Vec<Row>,
     by_end: HashMap<u32, Vec<usize>>,
     pub coverage: Coverage,
@@ -58,20 +60,29 @@ struct CensusRow {
     details: super::census::Details,
 }
 impl Catalog {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        match &self.early_error {
+            Some(error) => anyhow::bail!("{error}"),
+            None => Ok(()),
+        }
+    }
     pub fn parse(source: &str) -> Self {
-        Self::parse_with_summaries(source, false, false)
+        Self::parse_with_summaries(source, false, Default::default())
     }
     pub fn prepare(source: &str) -> Self {
-        Self::parse_with_summaries(source, true, false)
+        Self::parse_with_summaries(source, true, Default::default())
     }
-    pub(crate) fn direct_eval(source: &str, strict: bool) -> Self {
-        Self::parse_with_summaries(source, false, strict)
+    pub(crate) fn direct_eval(source: &str, context: crate::early_errors::Context<'_>) -> Self {
+        Self::parse_with_summaries(source, false, context)
     }
-    fn parse_with_summaries(source: &str, summarize: bool, strict: bool) -> Self {
+    fn parse_with_summaries(source: &str, summarize: bool, context: crate::early_errors::Context<'_>) -> Self {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = crate::timings::time("oxc parse", ||
-            oxc_parser::Parser::new(&allocator, source, if strict { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::cjs() }).parse());
+            oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::script())
+                .with_options(crate::early_errors::options(context)).parse());
         let mut result = Self {
+            early_error: None,
+            functions: Default::default(),
             rows: Vec::new(),
             by_end: HashMap::new(),
             coverage: Coverage::default(),
@@ -83,17 +94,29 @@ impl Catalog {
             retain_witnesses: false,
         };
         if !parsed.diagnostics.is_empty() {
+            result.early_error = Some(crate::early_errors::diagnostic(source, &parsed.diagnostics[0]));
             result.coverage.diagnostics = parsed.diagnostics.len();
             return result;
         }
         // Compiler mode does not retain an AstNodes mirror or CFG/JSDoc tables.
-        let semantic = crate::timings::time("oxc scopes", || oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program));
+        let semantic = crate::timings::time("oxc scopes", || crate::early_errors::semantics(context).build(&parsed.program));
+        if let Some(error) = semantic.diagnostics.first() {
+            result.early_error = Some(crate::early_errors::diagnostic(source, error));
+            result.coverage.diagnostics = semantic.diagnostics.len();
+            return result;
+        }
         let scopes = semantic.semantic.scoping();
+        if let Some(error) = crate::early_errors::contextual_error(&parsed.program, scopes, context) {
+            result.early_error = Some(error);
+            result.coverage.diagnostics = 1;
+            return result;
+        }
         result.coverage.scopes = scopes.scopes_len();
         result.coverage.symbols = scopes.symbols_len();
         result.coverage.references = scopes.references_len();
         result.coverage.diagnostics = semantic.diagnostics.len();
-        let field_captures = super::islands::field_captures(&parsed.program, scopes);
+        let mut field_captures = crate::timings::time("oxc function catalog", || crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scopes));
+        field_captures.inherit_context(context);
         enum Pending<'a> { Function(&'a Function<'a>, Option<u32>), Arrow(&'a ArrowFunctionExpression<'a>) }
         struct Collect<'s, 'a> {
             catalog: &'s mut Catalog,
@@ -104,6 +127,7 @@ impl Catalog {
             constructor_fields: HashSet<u32>,
             methods: HashMap<u32, u32>,
             blocked: usize,
+            class_depth: usize,
             summarize: bool,
             pending: Vec<(usize, Pending<'a>)>,
         }
@@ -116,6 +140,7 @@ impl Catalog {
                         if let Expression::FunctionExpression(function) = &property.value { self.methods.insert(function.span.end, property.span.start); }
                     }
                     AstKind::Class(class) => {
+                        self.class_depth += 1;
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
                             _ => None,
@@ -134,6 +159,7 @@ impl Catalog {
                         let (body, reason) =
                             match super::deferred::function(function, self.scopes, self.field_captures, constructor, constructor_fields)
                                 .map(Ok).unwrap_or_else(|guard| { deferred_guard = Some(guard); super::emit_function(function, expression, self.scopes, self.field_captures, constructor, false) }) {
+                                Ok(body) if self.class_depth > 0 && body.has_direct_eval => (None, "direct eval private environment"),
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
@@ -155,6 +181,7 @@ impl Catalog {
                     AstKind::ArrowFunctionExpression(function) => {
                         let mut deferred_guard = None;
                         let (body, reason) = match super::deferred::arrow(function, self.scopes, self.field_captures).map(Ok).unwrap_or_else(|guard| { deferred_guard = Some(guard); super::emit_arrow(function, self.scopes, self.field_captures, false) }) {
+                            Ok(body) if self.class_depth > 0 && body.has_direct_eval => (None, "direct eval private environment"),
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
@@ -177,6 +204,7 @@ impl Catalog {
                 }
             }
             fn leave_node(&mut self, node: AstKind<'a>) {
+                if matches!(node, AstKind::Class(_)) { self.class_depth -= 1; }
                 if matches!(node, AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_)) { self.blocked -= 1; }
             }
         }
@@ -188,7 +216,7 @@ impl Catalog {
             constructors: HashMap::new(),
             constructor_fields: HashSet::new(),
             methods: HashMap::new(),
-            blocked: 0,
+            blocked: 0, class_depth: 0,
             summarize,
             pending: Vec::new(),
         };
@@ -217,6 +245,7 @@ impl Catalog {
             });
         }
         result.coverage.functions = result.rows.len();
+        result.functions = field_captures;
         // Semantic diagnostics never replace Boa's existing early errors.
         // If the parsers disagree, retain the eager general fallback.
         if result.coverage.diagnostics != 0 {
@@ -296,10 +325,19 @@ impl Catalog {
     pub fn take_plan(&mut self, key: jawsm::lazy::BodyKey) -> Option<super::prepare::SelectionPlan> {
         self.plans.remove(&key)
     }
-    pub fn take(&mut self, start: u32, end: u32) -> Option<Body> {
-        let index = self.by_end.get(&end)?.iter().copied()
+    /// Function identity is preorder plus one (zero is the script). Bytecode
+    /// rows and the lazy-emission lane's records are views of this stencil.
+    pub(crate) fn function_record(&self, start: u32, end: u32) -> Option<&crate::function_catalog::Function> {
+        let index = self.row_index(start, end)?;
+        self.functions.functions.get(index + 1)
+    }
+    fn row_index(&self, start: u32, end: u32) -> Option<usize> {
+        self.by_end.get(&end)?.iter().copied()
             .filter(|&index| self.rows[index].start >= start)
-            .min_by_key(|&index| self.rows[index].start - start)?;
+            .min_by_key(|&index| self.rows[index].start - start)
+    }
+    pub fn take(&mut self, start: u32, end: u32) -> Option<Body> {
+        let index = self.row_index(start, end)?;
         let row = &mut self.rows[index];
         // Methods may include their property name in Boa's source span; their
         // function node can start at the parameter list in oxc. End is unique

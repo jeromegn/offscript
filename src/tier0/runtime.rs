@@ -626,6 +626,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         {} local.get $args ref.as_non_null local.get $scope local.get $function_scope local.get $this
         local.get $meta ref.test (ref $FunctionMetadata)
         if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end
+        i32.const -1 i32.const 0
         local.get $pc i32.load8_u offset=8 call $fs_direct_eval local.set $acc
         ref.null $JSArgs local.set $args", rd(5), get(1)));
     let lengths = [

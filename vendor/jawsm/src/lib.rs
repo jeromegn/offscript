@@ -2488,7 +2488,7 @@ impl WasmTranslator {
             | (i32::from(in_function) << 1)
             | (i32::from(in_parameters) << 2)
             | (i32::from(derived_constructor) << 3)
-            | (i32::from(self.in_field_initializer) << 4)
+            | (i32::from(self.in_field_initializer || self.in_static_initialization) << 4)
             | (i32::from(new_target.is_some()) << 5)
             | (i32::from(in_class) << 7)
             | (i32::from(self.with_depth > 0) << 8)
@@ -2503,7 +2503,17 @@ impl WasmTranslator {
         instructions.extend(var_scope);
         instructions.extend(this);
         instructions.extend(new_target.unwrap_or_else(|| vec![W::ref_null_any()]));
+        // Identifier spellings cannot contain line terminators. Keep this
+        // immutable metadata in the unit's static data, shared by every call.
+        use std::fmt::Write as _;
+        let mut private_names = String::new();
+        for (name, _, _, _) in self.private_name_environments.iter().flatten() {
+            if !private_names.is_empty() { private_names.push('\n'); }
+            write!(&mut private_names, "{}", self.interner.resolve_expect(*name)).unwrap();
+        }
+        let (private_at, private_length) = self.insert_data_string(&private_names);
         instructions.extend([
+            self.module.data_address(private_at), W::i32_const(private_length),
             W::i32_const(flags),
             W::call(if receiver.is_some() { "$fs_direct_eval_with_base" } else { "$fs_direct_eval" }),
         ]);

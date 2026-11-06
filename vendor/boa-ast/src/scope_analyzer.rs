@@ -2268,6 +2268,13 @@ fn module_instantiation(module: &Module, env: &Scope, interner: &Interner) {
             }
         };
     }
+    // The default expression's synthetic cell is an environment-shape fact.
+    // Create it during collection, even when an embedding owns escape analysis.
+    if module.items().items().iter().any(|item| matches!(item,
+        crate::ModuleItem::ExportDeclaration(ExportDeclaration::DefaultAssignmentExpression(_)))) {
+        drop(env.create_mutable_binding(Sym::DEFAULT_EXPORT.to_js_string(interner), false));
+    }
+
 }
 
 /// This struct isused to store bindings created during the declaration of an eval ast node.

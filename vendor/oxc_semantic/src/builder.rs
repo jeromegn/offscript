@@ -121,6 +121,12 @@ pub struct SemanticBuilder<'a> {
     #[expect(unused)]
     pub(crate) cfg: (),
 
+    pub(crate) inherited_strict: bool,
+    pub(crate) eval_super_property: bool,
+    pub(crate) eval_super_call: bool,
+    pub(crate) eval_no_arguments: bool,
+    pub(crate) eval_private_names: &'a [&'a str],
+
     pub(crate) class_table_builder: ClassTableBuilder<'a>,
 
     #[cfg(feature = "cfg")]
@@ -171,10 +177,29 @@ impl<'a> SemanticBuilder<'a> {
             cfg: None,
             #[cfg(not(feature = "cfg"))]
             cfg: (),
+            inherited_strict: false,
+            eval_super_property: false,
+            eval_super_call: false,
+            eval_no_arguments: false,
+            eval_private_names: &[],
             class_table_builder: ClassTableBuilder::new(),
             #[cfg(feature = "cfg")]
             ast_node_records: Vec::new(),
         }
+    }
+
+    /// Configure the enclosing context of classic script or direct eval code.
+    /// Private names are borrowed for this build only. Ordinary functions reset
+    /// super/arguments context; arrows inherit it.
+    #[must_use]
+    pub fn with_eval_context(mut self, strict: bool, super_property: bool,
+        super_call: bool, no_arguments: bool, private_names: &'a [&'a str]) -> Self {
+        self.inherited_strict = strict;
+        self.eval_super_property = super_property;
+        self.eval_super_call = super_call;
+        self.eval_no_arguments = no_arguments;
+        self.eval_private_names = private_names;
+        self
     }
 
     /// Create a builder configured for the **compiler pipeline** (the
@@ -981,7 +1006,7 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
         // Inline the specific logic for `Program` here instead.
         // This simplifies logic in `enter_scope`, as it doesn't have to handle the special case.
         let mut flags = ScopeFlags::Top;
-        if self.source_type.is_strict() || program.has_use_strict_directive() {
+        if self.inherited_strict || self.source_type.is_strict() || program.has_use_strict_directive() {
             flags |= ScopeFlags::StrictMode;
         }
         self.current_scope_id =
@@ -2381,6 +2406,23 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
         }
 
         match it {
+            SimpleAssignmentTarget::CallExpression(it) => {
+                // Annex B permits a call target only in ordinary assignment,
+                // update, or for-in/of, never in a pattern or logical assignment.
+                let pattern = std::iter::once(self.ancestry().current_kind())
+                    .chain(self.ancestry().ancestor_kinds()).find_map(|kind| match kind {
+                    AstKind::ArrayAssignmentTarget(_) | AstKind::ObjectAssignmentTarget(_) => Some(true),
+                    AstKind::AssignmentExpression(expr) => Some(expr.operator.is_logical()),
+                    AstKind::UpdateExpression(_)
+                    | AstKind::ForInStatement(_) | AstKind::ForOfStatement(_) => Some(false),
+                    _ => None,
+                }).unwrap_or(false);
+                if self.check_syntax_error && (self.strict_mode() || pattern) {
+                    self.error(oxc_diagnostics::OxcDiagnostic::error("Invalid call assignment target").with_label(it.span));
+                }
+                self.current_reference_flags = ReferenceFlags::Read;
+                self.visit_call_expression(it);
+            }
             SimpleAssignmentTarget::AssignmentTargetIdentifier(it) => {
                 self.visit_identifier_reference(it);
             }

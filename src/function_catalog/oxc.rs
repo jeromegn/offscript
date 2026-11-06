@@ -1,0 +1,762 @@
+//! Oxc 0.157 adapter: one AST walk, then linear semantic-table passes.
+use super::{Class as ClassRecord, Function as Record, *};
+use oxc_ast::{AstKind, ast::*};
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::Scoping;
+use oxc_span::Span;
+use oxc_syntax::scope::ScopeId;
+use std::collections::HashMap;
+
+struct Build<'s> {
+    catalog: FunctionCatalog,
+    semantic: &'s Scoping,
+    names: HashMap<String, u32>,
+    scope_stack: Vec<u32>,
+    functions: Vec<u32>,
+    classes: Vec<u32>,
+    delayed: usize,
+    context_barriers: Vec<usize>,
+    synthetic_scopes: Vec<u32>,
+    // Captures are assembled once, then flattened without per-function maps.
+    references: Vec<(u32, Capture)>,
+    methods: HashMap<u32, (Kind, u32)>,
+}
+impl Build<'_> {
+    fn name(&mut self, name: &str) -> u32 {
+        if let Some(&id) = self.names.get(name) {
+            return id;
+        }
+        let id = self.catalog.names.len() as u32;
+        self.catalog.names.push(name.into());
+        self.names.insert(name.into(), id);
+        id
+    }
+    fn current(&self) -> u32 {
+        *self.functions.last().unwrap()
+    }
+    fn scope(&self) -> u32 {
+        *self.scope_stack.last().unwrap_or(&0)
+    }
+    fn function(
+        &mut self,
+        span: Span,
+        scope: ScopeId,
+        name: Option<&str>,
+        params: &FormalParameters<'_>,
+        kind: Kind,
+    ) {
+        let parent = self.functions.last().copied();
+        let class = self.classes.last().copied();
+        let name = name.map(|s| self.name(s));
+        let length = params
+            .items
+            .iter()
+            .take_while(|p| p.initializer.is_none())
+            .count() as u32;
+        let simple_parameters = params.rest.is_none()
+            && params.items.iter().all(|p| {
+                p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+            });
+        let start = self
+            .methods
+            .get(&span.end)
+            .map_or(span.start, |&(_, start)| start);
+        let scope = scope.index() as u32;
+        let id = self.catalog.functions.len() as u32;
+        self.catalog.functions.push(Record {
+            start: Position {
+                byte: start,
+                ..Default::default()
+            },
+            end: Position {
+                byte: span.end,
+                ..Default::default()
+            },
+            parent,
+            scope,
+            class,
+            name,
+            kind,
+            parameters: params.items.len() as u32 + u32::from(params.rest.is_some()),
+            length,
+            strict: self.catalog.scopes[scope as usize].strict,
+            own_strict: false,
+            simple_parameters,
+            parameter_expressions: false,
+            mapped_arguments: false,
+            asynchronous: false,
+            generator: false,
+            method: self.methods.contains_key(&span.end),
+            implicit_arguments: false,
+            needs_arguments: false,
+            captured_arguments: false,
+            needs_this: false,
+            new_target: false,
+            super_property: false,
+            super_call: false,
+            direct_eval: false,
+            with: false,
+            captures: 0..0,
+        });
+        struct Parameters<'b> {
+            bindings: &'b mut [Binding],
+            expressions: bool,
+        }
+        impl<'a> Visit<'a> for Parameters<'_> {
+            fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+                if let Some(id) = id.symbol_id.get() {
+                    self.bindings[id.index()].parameter = true;
+                }
+            }
+            fn visit_expression(&mut self, _: &Expression<'a>) {
+                self.expressions = true;
+            }
+        }
+        let mut parameters = Parameters {
+            bindings: &mut self.catalog.bindings,
+            expressions: false,
+        };
+        parameters.visit_formal_parameters(params);
+        let expressions = parameters.expressions;
+        let mut implicit = kind != Kind::Arrow;
+        for (name, symbol) in self.semantic.get_bindings(ScopeId::new(scope as usize)) {
+            if name.as_str() == "arguments"
+                && (self.catalog.bindings[symbol.index()].parameter
+                    || !expressions && self.semantic.symbol_flags(*symbol).is_block_scoped())
+            {
+                implicit = false;
+            }
+        }
+        self.catalog.functions[id as usize].implicit_arguments = implicit;
+        self.catalog.functions[id as usize].parameter_expressions = expressions;
+        self.catalog.scopes[scope as usize].function = id;
+        self.functions.push(id);
+    }
+    // Lexical needs flow through arrows only, never through ordinary functions.
+    fn lexical(&mut self, update: impl Fn(&mut Record)) {
+        let barrier = self.context_barriers.last().copied().unwrap_or(0);
+        for &id in self.functions[barrier..].iter().rev() {
+            let f = &mut self.catalog.functions[id as usize];
+            update(f);
+            if f.kind != Kind::Arrow {
+                break;
+            }
+        }
+    }
+}
+impl<'a> Visit<'a> for Build<'_> {
+    fn enter_scope(
+        &mut self,
+        _: oxc_syntax::scope::ScopeFlags,
+        scope: &std::cell::Cell<Option<ScopeId>>,
+    ) {
+        let id = scope.get().unwrap().index() as u32;
+        self.scope_stack.push(id);
+        self.catalog.scopes[id as usize].function = self.current();
+    }
+    fn leave_scope(&mut self) {
+        self.scope_stack.pop();
+    }
+    fn enter_node(&mut self, node: AstKind<'a>) {
+        match node {
+            AstKind::Function(f) => {
+                let mut kind = match (f.r#async, f.generator) {
+                    (true, true) => Kind::AsyncGenerator,
+                    (true, false) => Kind::Async,
+                    (false, true) => Kind::Generator,
+                    _ => Kind::Function,
+                };
+                if let Some(&(method, _)) = self.methods.get(&f.span.end) {
+                    if kind == Kind::Function {
+                        kind = method;
+                    }
+                }
+                self.function(
+                    f.span,
+                    f.scope_id.get().unwrap(),
+                    f.id.as_ref().map(|id| id.name.as_str()),
+                    &f.params,
+                    kind,
+                );
+                let id = self.current() as usize;
+                self.catalog.functions[id].asynchronous = f.r#async;
+                self.catalog.functions[id].generator = f.generator;
+                if f.body.as_ref().is_some_and(|body| body.statements.iter().any(|statement| {
+                    matches!(statement, Statement::FunctionDeclaration(f) if f.id.as_ref().is_some_and(|id| id.name == "arguments"))
+                })) {
+                    if !self.catalog.functions[id].parameter_expressions { self.catalog.functions[id].implicit_arguments = false; }
+                }
+                self.catalog.functions[id].own_strict = f.has_use_strict_directive();
+            }
+            AstKind::ArrowFunctionExpression(f) => {
+                self.function(
+                    f.span,
+                    f.scope_id.get().unwrap(),
+                    None,
+                    &f.params,
+                    Kind::Arrow,
+                );
+                let id = self.current() as usize;
+                self.catalog.functions[id].asynchronous = f.r#async;
+                self.catalog.functions[id].own_strict = f.has_use_strict_directive();
+            }
+            AstKind::Class(c) => {
+                let id = self.catalog.classes.len() as u32;
+                let start = self.catalog.private_names.len() as u32;
+                for element in &c.body.body {
+                    let key = match element {
+                        ClassElement::MethodDefinition(m) => Some(&m.key),
+                        ClassElement::PropertyDefinition(p) => Some(&p.key),
+                        _ => None,
+                    };
+                    if let Some(PropertyKey::PrivateIdentifier(p)) = key {
+                        let name = self.name(p.name.as_str());
+                        self.catalog.private_names.push(name);
+                    }
+                }
+                // A getter/setter pair declares a single private name.
+                self.catalog.private_names[start as usize..].sort_unstable();
+                let mut names = self.catalog.private_names.split_off(start as usize);
+                names.dedup();
+                self.catalog.private_names.extend(names);
+                let end = self.catalog.private_names.len() as u32;
+                let scope = c.scope_id.get().unwrap().index() as u32;
+                self.catalog.classes.push(ClassRecord {
+                    parent: self.classes.last().copied(),
+                    scope,
+                    start: c.span.start,
+                    end: c.span.end,
+                    derived: c.heritage.is_some(),
+                    private_names: start..end,
+                });
+                self.classes.push(id);
+                if let Some(symbol) = c.id.as_ref().and_then(|id| id.symbol_id.get()) {
+                    if self.semantic.symbol_scope_id(symbol).index() as u32 != scope {
+                        self.catalog
+                            .class_symbols
+                            .insert(symbol.index() as u32, scope);
+                    } else {
+                        self.catalog.bindings[symbol.index()].mutable = false;
+                    }
+                }
+            }
+            AstKind::MethodDefinition(m) => {
+                let kind = match m.kind {
+                    MethodDefinitionKind::Constructor => {
+                        if self.catalog.classes[*self.classes.last().unwrap() as usize].derived {
+                            Kind::DerivedConstructor
+                        } else {
+                            Kind::BaseConstructor
+                        }
+                    }
+                    MethodDefinitionKind::Get => Kind::Getter,
+                    MethodDefinitionKind::Set => Kind::Setter,
+                    _ => Kind::Method,
+                };
+                self.methods.insert(m.value.span.end, (kind, m.span.start));
+            }
+            AstKind::ObjectProperty(p) if p.method || p.kind != PropertyKind::Init => {
+                if let Expression::FunctionExpression(f) = &p.value {
+                    let kind = match p.kind {
+                        PropertyKind::Get => Kind::Getter,
+                        PropertyKind::Set => Kind::Setter,
+                        _ => Kind::Method,
+                    };
+                    self.methods.insert(f.span.end, (kind, p.span.start));
+                }
+            }
+            AstKind::WithStatement(_) => {
+                let id = self.current() as usize;
+                self.catalog.functions[id].with = true;
+            }
+            _ => {}
+        }
+    }
+    fn leave_node(&mut self, node: AstKind<'a>) {
+        match node {
+            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => {
+                self.functions.pop();
+            }
+            AstKind::Class(_) => {
+                self.classes.pop();
+            }
+            _ => {}
+        }
+    }
+    fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
+        self.visit_property_key(&p.key);
+        if let Some(value) = &p.value {
+            self.delayed += usize::from(!p.r#static);
+            self.context_barriers.push(self.functions.len());
+            self.synthetic_scopes.push(self.scope());
+            self.visit_expression(value);
+            self.synthetic_scopes.pop();
+            self.context_barriers.pop();
+            self.delayed -= usize::from(!p.r#static);
+        }
+    }
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.context_barriers.push(self.functions.len());
+        self.synthetic_scopes
+            .push(block.scope_id.get().unwrap().index() as u32);
+        walk::walk_static_block(self, block);
+        self.synthetic_scopes.pop();
+        self.context_barriers.pop();
+    }
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        let reference = self.semantic.get_reference(id.reference_id.get().unwrap());
+        let symbol = reference.symbol_id();
+        let mut binding = symbol.map(|id| id.index() as u32);
+        let mut scope = symbol.map(|id| self.semantic.symbol_scope_id(id).index() as u32);
+        if let Some(symbol) = symbol {
+            if self
+                .catalog
+                .class_self(symbol, reference.scope_id(), self.semantic)
+            {
+                binding = None;
+                scope = self
+                    .catalog
+                    .class_symbols
+                    .get(&(symbol.index() as u32))
+                    .copied();
+            }
+        }
+        let mut implicit_arguments = false;
+        if id.name == "arguments" {
+            if let Some(&function) = self.functions.iter().rev().find(|&&id| {
+                let f = &self.catalog.functions[id as usize];
+                f.kind != Kind::Arrow && f.kind != Kind::Script
+            }) {
+                let f = &self.catalog.functions[function as usize];
+                let explicit = symbol.is_some_and(|symbol| {
+                    let declaration = self.semantic.symbol_scope_id(symbol);
+                    let within = self
+                        .semantic
+                        .scope_ancestors(declaration)
+                        .any(|id| id.index() as u32 == f.scope);
+                    let var_alias = declaration.index() as u32 == f.scope
+                        && self
+                            .semantic
+                            .symbol_flags(symbol)
+                            .is_function_scoped_declaration()
+                        && !self.catalog.bindings[symbol.index()].parameter;
+                    within && !var_alias
+                });
+                if f.implicit_arguments && !explicit {
+                    binding = None;
+                    scope = Some(f.scope);
+                    implicit_arguments = true;
+                }
+            }
+        }
+        if let (Some(symbol), Some(&root)) = (symbol, self.synthetic_scopes.last()) {
+            let local = self
+                .semantic
+                .scope_ancestors(self.semantic.symbol_scope_id(symbol))
+                .any(|scope| scope.index() as u32 == root);
+            if !local
+                && !self
+                    .catalog
+                    .class_self(symbol, reference.scope_id(), self.semantic)
+            {
+                self.catalog.bindings[symbol.index()].native_capture = true;
+            }
+        }
+        let name = self.name(id.name.as_str());
+        let current = self.current();
+        // Mark delayed initializer captures now; ordinary capture flags use
+        // scope owners after the whole walk, including parameter references.
+        if self.delayed != 0 {
+            if let Some(symbol) = symbol {
+                if !self
+                    .catalog
+                    .class_self(symbol, reference.scope_id(), self.semantic)
+                {
+                    self.catalog.bindings[symbol.index()].captured = true;
+                }
+            }
+        }
+        if scope.is_none_or(|scope| self.catalog.scopes[scope as usize].function != current) {
+            self.references.push((
+                current,
+                Capture {
+                    name,
+                    binding,
+                    scope,
+                },
+            ));
+        }
+        if implicit_arguments {
+            if let Some(scope) = scope {
+                let owner = self.catalog.scopes[scope as usize].function;
+                if owner != current { self.catalog.functions[owner as usize].captured_arguments = true; }
+            }
+            self.lexical(|f| f.needs_arguments = true);
+        }
+    }
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if !call.optional
+            && matches!(call.callee.without_parentheses(), Expression::Identifier(id) if id.name == "eval")
+        {
+            let scope = self.scope() as usize;
+            self.catalog.scopes[scope].dynamic = true;
+            let function = self.current() as usize;
+            self.catalog.functions[function].direct_eval = true;
+        }
+        if matches!(call.callee, Expression::Super(_)) {
+            self.lexical(|f| f.super_call = true);
+        }
+        walk::walk_call_expression(self, call);
+    }
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.lexical(|f| f.needs_this = true);
+    }
+    fn visit_new_target(&mut self, _: &NewTarget) {
+        self.lexical(|f| f.new_target = true);
+    }
+    fn visit_super(&mut self, _: &Super) {
+        self.lexical(|f| f.super_property = true);
+    }
+}
+
+impl FunctionCatalog {
+    pub fn inherit_context(&mut self, context: crate::early_errors::Context<'_>) {
+        let start = self.private_names.len() as u32;
+        for name in context.private_names {
+            let id = if let Some(id) = self.names.iter().position(|s| s.as_ref() == *name) {
+                id as u32
+            } else {
+                let id = self.names.len() as u32;
+                self.names.push((*name).into());
+                id
+            };
+            self.private_names.push(id);
+        }
+        self.enclosing = EnclosingContext {
+            new_target: context.new_target,
+            super_property: context.super_property,
+            super_call: context.super_call,
+            no_arguments: context.no_arguments,
+            private_names: start..self.private_names.len() as u32,
+        };
+    }
+    pub fn parse(source: &str) -> anyhow::Result<Self> {
+        Self::parse_context(source, false, Default::default())
+    }
+    pub fn parse_context(source: &str, module: bool, context: crate::early_errors::Context<'_>) -> anyhow::Result<Self> {
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = crate::timings::time("oxc parse", || {
+            oxc_parser::Parser::new(&allocator, source, if module { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::script() })
+                .with_options(crate::early_errors::options(context))
+                .parse()
+        });
+        if let Some(error) = parsed.diagnostics.first() {
+            anyhow::bail!(
+                "{}",
+                crate::early_errors::diagnostic(source, error)
+            );
+        }
+        let semantic = crate::timings::time("oxc scopes", || {
+            crate::early_errors::semantics(context).build(&parsed.program)
+        });
+        if let Some(error) = semantic.diagnostics.first() {
+            anyhow::bail!(
+                "{}",
+                crate::early_errors::diagnostic(source, error)
+            );
+        }
+        if let Some(error) = crate::early_errors::contextual_error(&parsed.program, semantic.semantic.scoping(), context) {
+            anyhow::bail!("{error}");
+        }
+        Ok(crate::timings::time("oxc function catalog", || {
+            let mut catalog = Self::build(source, &parsed.program, semantic.semantic.scoping());
+            catalog.inherit_context(context);
+            catalog
+        }))
+    }
+    pub fn captured(
+        &self,
+        symbol: oxc_syntax::symbol::SymbolId,
+        _: &oxc_semantic::Scoping,
+    ) -> bool {
+        self.bindings[symbol.index()].captured
+    }
+    pub fn class_self(
+        &self,
+        symbol: oxc_syntax::symbol::SymbolId,
+        scope: oxc_syntax::scope::ScopeId,
+        _: &oxc_semantic::Scoping,
+    ) -> bool {
+        let Some(&class) = self.class_symbols.get(&(symbol.index() as u32)) else {
+            return false;
+        };
+        let mut scope = Some(scope.index() as u32);
+        while let Some(id) = scope {
+            if id == class {
+                return true;
+            }
+            scope = self.scopes[id as usize].parent;
+        }
+        false
+    }
+    pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
+        #[cfg(test)]
+        let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
+        let mut build = Build {
+            catalog: Self::default(),
+            semantic,
+            names: HashMap::new(),
+            scope_stack: Vec::new(),
+            functions: Vec::new(),
+            classes: Vec::new(),
+            delayed: 0,
+            context_barriers: Vec::new(),
+            synthetic_scopes: Vec::new(),
+            references: Vec::new(),
+            methods: HashMap::new(),
+        };
+        build.catalog.scopes.reserve_exact(semantic.scopes_len());
+        build.catalog.bindings.reserve_exact(semantic.symbols_len());
+        let mut function_count = 1;
+        for id in semantic.scope_descendants_from_root() {
+            let flags = semantic.scope_flags(id);
+            function_count += usize::from(flags.is_function());
+            build.catalog.scopes.push(Scope {
+                parent: semantic.scope_parent_id(id).map(|id| id.index() as u32),
+                function: 0,
+                strict: flags.is_strict_mode(),
+                dynamic: flags.is_with(),
+                in_with: flags.is_with(),
+                bindings: 0..0,
+            });
+        }
+        build.catalog.functions.reserve_exact(function_count);
+        for symbol in semantic.symbol_ids() {
+            let name = build.name(semantic.symbol_name(symbol));
+            let flags = semantic.symbol_flags(symbol);
+            build.catalog.bindings.push(Binding {
+                name,
+                scope: semantic.symbol_scope_id(symbol).index() as u32,
+                declaration: semantic.symbol_span(symbol).start,
+                captured: false,
+                native_capture: false,
+                dynamic: false,
+                mutable: !flags.is_const_variable()
+                    && !flags.contains(oxc_syntax::symbol::SymbolFlags::FunctionExpression)
+                    && !flags.is_import(),
+                parameter: false,
+                storage: Storage::Register,
+            });
+        }
+        build.catalog.functions.push(Record {
+            start: Position::default(),
+            end: Position {
+                byte: source.len() as u32,
+                ..Default::default()
+            },
+            parent: None,
+            scope: 0,
+            class: None,
+            name: None,
+            kind: Kind::Script,
+            parameters: 0,
+            length: 0,
+            strict: semantic.root_scope_flags().is_strict_mode(),
+            own_strict: program.has_use_strict_directive(),
+            simple_parameters: true,
+            parameter_expressions: false,
+            mapped_arguments: false,
+            asynchronous: false,
+            generator: false,
+            method: false,
+            implicit_arguments: false,
+            needs_arguments: false,
+            captured_arguments: false,
+            needs_this: false,
+            new_target: false,
+            super_property: false,
+            super_call: false,
+            direct_eval: false,
+            with: false,
+            captures: 0..0,
+        });
+        build.functions.push(0);
+        build.visit_program(program);
+        // Prefix-summed binding slices. No map or copied names per scope.
+        for b in &build.catalog.bindings {
+            build.catalog.scopes[b.scope as usize].bindings.end += 1;
+        }
+        let mut cursor = 0;
+        for s in &mut build.catalog.scopes {
+            let count = s.bindings.end;
+            s.bindings = cursor..cursor + count;
+            cursor += count;
+        }
+        build.catalog.scope_bindings.resize(cursor as usize, 0);
+        let mut cursors: Vec<_> = build
+            .catalog
+            .scopes
+            .iter()
+            .map(|s| s.bindings.start)
+            .collect();
+        for (id, b) in build.catalog.bindings.iter().enumerate() {
+            let cursor = &mut cursors[b.scope as usize];
+            build.catalog.scope_bindings[*cursor as usize] = id as u32;
+            *cursor += 1;
+        }
+        // Scope ownership and inherited `with` are dense lookup tables. The
+        // reference pass is O(references), independent of lexical nesting.
+        for id in 0..build.catalog.scopes.len() {
+            if let Some(parent) = build.catalog.scopes[id].parent {
+                build.catalog.scopes[id].in_with |= build.catalog.scopes[parent as usize].in_with;
+            }
+        }
+        for symbol in semantic.symbol_ids() {
+            let owner = build.catalog.scopes[semantic.symbol_scope_id(symbol).index()].function;
+            let mut captured = false;
+            let mut dynamic = false;
+            for reference in semantic.get_resolved_references(symbol) {
+                let scope = &build.catalog.scopes[reference.scope_id().index()];
+                dynamic |= scope.in_with;
+                captured |= scope.function != owner
+                    && !build
+                        .catalog
+                        .class_self(symbol, reference.scope_id(), semantic);
+            }
+            #[cfg(test)]
+            if check_legacy {
+                let legacy = semantic.get_resolved_references(symbol).any(|reference| {
+                    let mut crossed = false;
+                    for id in semantic
+                        .scope_ancestors(reference.scope_id())
+                        .take_while(|&id| id != semantic.symbol_scope_id(symbol))
+                    {
+                        if build.catalog.class_symbols.get(&(symbol.index() as u32))
+                            == Some(&(id.index() as u32))
+                        {
+                            return false;
+                        }
+                        crossed |= semantic.scope_flags(id).is_function();
+                    }
+                    crossed
+                });
+                assert_eq!(
+                    captured,
+                    legacy,
+                    "capture migration for {}",
+                    semantic.symbol_name(symbol)
+                );
+            }
+            build.catalog.bindings[symbol.index()].captured |= captured;
+            build.catalog.bindings[symbol.index()].dynamic = dynamic;
+        }
+        // Eval/with can observe outer bindings. Propagate once in reverse
+        // scope order rather than walking all ancestor chains repeatedly.
+        for scope in &mut build.catalog.scopes {
+            scope.dynamic |= build.catalog.functions[scope.function as usize].direct_eval;
+        }
+        for id in (0..build.catalog.scopes.len()).rev() {
+            if build.catalog.scopes[id].dynamic {
+                if let Some(parent) = build.catalog.scopes[id].parent {
+                    build.catalog.scopes[parent as usize].dynamic = true;
+                }
+            }
+        }
+        for f in &mut build.catalog.functions {
+            f.mapped_arguments = f.implicit_arguments && !f.strict && f.simple_parameters;
+        }
+        let native_script_strict = build.catalog.functions[0].strict;
+        for binding in &mut build.catalog.bindings {
+            let scope = &build.catalog.scopes[binding.scope as usize];
+            let f = &build.catalog.functions[scope.function as usize];
+            // Boa's native analysis treats inherited strictness separately
+            // from a body's own directive and conservatively reserves mapped
+            // parameter cells even for class/inherited-strict functions. Keep
+            // that layout policy; mapped_arguments remains the semantic fact.
+            if binding.captured
+                || binding.native_capture
+                || binding.dynamic
+                || scope.dynamic
+                || binding.scope == 0
+                || (binding.parameter
+                    && f.implicit_arguments
+                    && !native_script_strict
+                    && !f.own_strict
+                    && f.simple_parameters)
+            {
+                binding.storage = Storage::Scope;
+            }
+        }
+        // A capture belongs to every intervening closure up to its declaration.
+        // Sort/dedup once, not a hash allocation for each function.
+        build.references.sort_unstable();
+        build.references.dedup();
+        let mut captures = Vec::new();
+        for (function, capture) in build.references {
+            let owner = capture
+                .scope
+                .map(|id| build.catalog.scopes[id as usize].function);
+            let mut current = Some(function);
+            while let Some(id) = current {
+                if Some(id) == owner {
+                    break;
+                }
+                captures.push((id, capture));
+                current = build.catalog.functions[id as usize].parent;
+            }
+        }
+        captures.sort_unstable();
+        captures.dedup();
+        build.catalog.captures.reserve_exact(captures.len());
+        for (id, capture) in captures {
+            build.catalog.captures.push(capture);
+            build.catalog.functions[id as usize].captures.end += 1;
+        }
+        let mut cursor = 0;
+        for f in &mut build.catalog.functions {
+            let count = f.captures.end;
+            f.captures = cursor..cursor + count;
+            cursor += count;
+        }
+        positions(source, &mut build.catalog.functions);
+        build.catalog
+    }
+}
+
+// Scan source once for all requested offsets. No UTF-16 source copy, and no
+// per-function prefix scans (quadratic on minified bundles).
+fn positions(source: &str, functions: &mut [Record]) {
+    let mut requests = Vec::with_capacity(functions.len() * 2);
+    for (id, f) in functions.iter().enumerate() {
+        requests.push((f.start.byte, id, false));
+        requests.push((f.end.byte, id, true));
+    }
+    requests.sort_unstable();
+    let (mut byte, mut utf16, mut line, mut column, mut cr) = (0usize, 0u32, 1u32, 1u32, false);
+    for (offset, id, end) in requests {
+        for ch in source[byte..offset as usize].chars() {
+            utf16 += ch.len_utf16() as u32;
+            match ch {
+                '\n' if cr => {}
+                '\r' | '\n' | '\u{2028}' | '\u{2029}' => {
+                    line += 1;
+                    column = 1;
+                }
+                _ => column += 1,
+            }
+            cr = ch == '\r';
+        }
+        byte = offset as usize;
+        let position = Position {
+            byte: offset,
+            utf16,
+            line,
+            column,
+        };
+        if end {
+            functions[id].end = position;
+        } else {
+            functions[id].start = position;
+        }
+    }
+}

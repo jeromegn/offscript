@@ -51,6 +51,17 @@ impl Script {
         self.statements.strict()
     }
 
+    /// Construct native AST environments without analyzing references or escapes.
+    /// The embedding frontend must assign every binding's storage before finishing.
+    pub fn collect_scope_bindings(&mut self, scope: &Scope, interner: &Interner) -> bool {
+        collect_bindings(self, self.strict(), false, scope, interner)
+    }
+
+    /// Number environments after the embedding frontend has assigned storage.
+    pub fn finish_scope_layouts(&mut self, scope: &Scope) {
+        optimize_scope_indicies(self, scope);
+    }
+
     /// Analyze the scope of the script.
     pub fn analyze_scope(&mut self, scope: &Scope, interner: &Interner) -> bool {
         if !collect_bindings(self, self.strict(), false, scope, interner) {
@@ -159,6 +170,16 @@ impl Module {
     #[must_use]
     pub const fn scope(&self) -> &Scope {
         &self.scope
+    }
+
+    /// Construct native module environments without analyzing reference escapes.
+    pub fn collect_scope_bindings(&mut self, scope: &Scope, interner: &Interner) -> bool {
+        collect_bindings(self, true, false, scope, interner)
+    }
+
+    /// Number module environments after frontend storage assignment.
+    pub fn finish_scope_layouts(&mut self) {
+        optimize_scope_indicies(self, &self.scope.clone());
     }
 
     /// Analyze the scope of the module.

@@ -260,11 +260,13 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
         return None;
     }
     let scopes = semantic.semantic.scoping();
+    let fields = crate::function_catalog::FunctionCatalog::build(
+        class_text.as_deref().unwrap_or(&text), &parsed.program, scopes,
+    );
     if declaration {
         let Statement::FunctionDeclaration(f) = parsed.program.body.first()? else {
             return None;
         };
-        let fields = islands::field_captures(&parsed.program, scopes);
         let body = emit_function(f, false, scopes, &fields, 0, false).ok()?;
         return supported(body);
     }
@@ -280,7 +282,6 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
             let ClassElement::MethodDefinition(method) = class.body.body.first()? else {
                 return None;
             };
-            let fields = islands::field_captures(&parsed.program, scopes);
             return supported(emit_function(&method.value, false, scopes, &fields, u8::from(constructor), false).ok()?);
         }
         let Expression::ObjectExpression(object) = expression else {
@@ -291,7 +292,6 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
         };
         expression = &property.value;
     }
-    let fields = islands::field_captures(&parsed.program, scopes);
     let body = match expression {
         Expression::FunctionExpression(f) => {
             emit_function(f, kind == LazyKind::Expression, scopes, &fields, 0, false).ok()?

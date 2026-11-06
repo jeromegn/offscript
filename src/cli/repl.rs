@@ -1,6 +1,6 @@
 use super::{Language, Mode, Options};
 use anyhow::{Result, ensure};
-use boa_ast::{Statement, StatementListItem, scope::Scope};
+use boa_ast::{Statement, StatementListItem};
 use boa_interner::{Interner, ToInternedString};
 use boa_parser::{Parser, Source};
 use ferroscript::repl::Repl;
@@ -114,7 +114,7 @@ pub(super) fn run(options: Options) -> Result<()> {
             let mut interner = Interner::default();
             if matches!(
                 Parser::new(Source::from_bytes(&buffer))
-                    .parse_script(&Scope::default(), &mut interner),
+                    .parse_script_syntax(&mut interner),
                 Err(boa_parser::Error::AbruptEnd)
             ) {
                 continue;
@@ -160,7 +160,7 @@ pub(super) fn run(options: Options) -> Result<()> {
 fn echo_expression(source: &str) -> Result<String> {
     let mut interner = Interner::default();
     let script = Parser::new(Source::from_bytes(source))
-        .parse_script(&Scope::default(), &mut interner)
+        .parse_script_syntax(&mut interner)
         .map_err(|e| anyhow::anyhow!("JavaScript parse: {e}"))?;
     if let [StatementListItem::Statement(Statement::Expression(expression))] =
         script.statements().statements()

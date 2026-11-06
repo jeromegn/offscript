@@ -45,7 +45,7 @@ impl<'ast> VisitorMut<'ast> for Probe<'_> {
         let text = format!(
             "(globalThis.__fsProbeSeen || (globalThis.__fsProbeSeen = []))[{id}] || ((globalThis.__fsProbeSeen[{id}] = 1), print(\"probe {id}\"));"
         );
-        let probe = match Parser::new(Source::from_bytes(&text)).parse_script(&boa_ast::scope::Scope::default(), self.interner) {
+        let probe = match Parser::new(Source::from_bytes(&text)).parse_script_syntax(self.interner) {
             Ok(script) => script.statements().statements()[0].clone(),
             Err(error) => {
                 self.error = Some(anyhow::anyhow!("probe parse: {error}"));

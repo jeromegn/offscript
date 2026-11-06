@@ -10,7 +10,8 @@ pub(crate) struct Unit {
 
 pub(crate) fn emit(source: &str) -> Option<Body> {
     let arena = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+        .with_options(crate::early_errors::options(Default::default())).parse();
     if !parsed.diagnostics.is_empty() || !parsed.program.directives.is_empty() { return None; }
     let mut statements = parsed.program.body.iter().filter(|s| !matches!(s, Statement::EmptyStatement(_)));
     let Statement::ExpressionStatement(statement) = statements.next()? else { return None; };
@@ -18,7 +19,11 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let semantic = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
     if !semantic.diagnostics.is_empty() { return None; }
     let scopes = semantic.semantic.scoping();
-    let fields = islands::field_captures(&parsed.program, scopes);
+    // Successful expression units have no declarations or closure/native
+    // islands. Avoid constructing a script stencil on this frequent eval fast
+    // path; any symbol requires the general compiler, as do creations below.
+    if !scopes.symbols_is_empty() { return None; }
+    let fields = crate::function_catalog::FunctionCatalog::default();
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
     let params = FormalParameters::boxed(Default::default(), FormalParameterKind::FormalParameter,
         oxc_allocator::Vec::new_in(&builder), None, &builder);

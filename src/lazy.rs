@@ -520,6 +520,12 @@ impl Select<'_> {
             let (end, _) = self.index.offsets(span.end());
             (start, unit, end)
         });
+        // The shared stencil already carries exact UTF-16 positions. Native
+        // method/header ranges that differ keep SourceIndex's general path.
+        let start_unit = self.tier0.as_ref()
+            .and_then(|catalog| catalog.function_record(start_byte as u32, end_byte as u32))
+            .filter(|record| record.start.byte == start_byte as u32)
+            .map_or(start_unit, |record| record.start.utf16 as usize);
         if end_byte <= start_byte || end_byte > self.index.source_bytes {
             self.selection.stats.unsupported += 1;
             return false;

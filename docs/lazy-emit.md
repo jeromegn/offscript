@@ -1,115 +1,67 @@
-# Lazy emission checkpoint fixes
+# Lazy emission integration merge
 
-Base: `69f47988`, branch `agent/lazy-emit`.
+Branch: `agent/lazy-emit`; merge parents `86e2683b` and `6ae5ed7f`.
+This session merges only `agent/tier0-phase1`, including authoritative oxc
+native scope storage (stage 2b). `agent/prep-no-boa` is not merged.
 
-## Fixed failures
+## Resolution
 
-- The compact factory scanner treated a lexical declaration in a root `for`
-  header as a function-body declaration because both have statement depth 1.
-  Its creation plan omitted the loop environment. Binding analysis then told a
-  promoted child to skip the environment holding `i`/`x`, causing the optimized
-  lexical and iteration failures (and the swallowed async rejection).
-  Eligibility now compares the declaration's source start with an actual root
-  declaration statement. Loop factories retain full emission and exact owners;
-  true root lexical factories remain lazy. This also covers for-in and for-of.
-- `fs_dictionary_index` assumed the shared slot cache existed. Tier 0's per-site
-  Function reader can call it with lookup optimization disabled, when the cache
-  base is zero. `Promise.all` then wrote slot 7 at address 1782, overwriting four
-  bytes of the runtime's `getOwnPropertyNames` name. Later first-call emission
-  could not find the canonical name and produced a different property key.
-  A temporary store watchpoint identified `fs_dictionary_index` through
-  `fs_read_own_entry_at` / `fs_read_function_at`. Both shared-cache reads and
-  writes now check the existing enable flag, retaining dictionary lookup.
+- Keep lazy factories, shared runtime metadata and compact creation plans.
+- Keep the authoritative `FunctionCatalog`, scope materialization, early-error
+  validation and catalog fields from the integration branch.
+- Retain both deferred/source metadata and `Body::has_direct_eval`.
+  Eager emission still rejects direct eval under a private class environment;
+  the deferred eligibility scanner already rejects eval references.
+- First-call emission now builds `FunctionCatalog` from its exact parsed wrapper
+  source, including the private-method class wrapper. This replaces the removed
+  `islands::field_captures` API and builds the catalog once per emission.
+- Combined cache identity:
+  `tier0-data-islands-script-record-deferred-oxc-scope-v50`.
 
-Regressions: `tier0-deferred-loop-owners.js` exercises captured for/for-of/for-in
-bindings across promotion; `tier0-deferred-name-integrity.js` checks static text
-and subsequent first-call name lookup after Promise.all. Existing failures pass
-without changing their tests. All diagnostic instrumentation was removed.
+## Cost and ownership
 
-## Native work at infinity
+The merge preserves on-demand emission and shared immutable metadata. The
+additional direct-eval flag introduces no allocation or retained roots. The
+first-call catalog is transient and reused across emission branches; nothing
+new is cached or retained. Preparation still parses/scans with oxc, while
+unsupported deferred bodies retain the native fallback. No new performance,
+RSS, code-size or preparation measurements were run; checkpoint measurements
+belong to the integrator. Prior preparation gains are expected, not remeasured.
 
-The final encode-checked corpus with `FERROSCRIPT_LAZY_NATIVE_CACHE=0` reproduces
-**131 native compilation attempts**, matching the checkpoint count. All 131
-correspond to first-call emission failures; there are **zero name-collision
-fallbacks**. These are not hotness promotions. Infinity disables the call-count
-trigger, while an unsupported deferred body still compiles before executing it.
+## Validation
 
-`c644e527` changed catalog selection from eager emission to guarded placeholders.
-For admitted leaves, unsupported syntax/context is now discovered at first call
-rather than preparation. The trace includes named expression self bindings and
-immutable writes, private/super context, BigInt bodies, and other bytecode limits.
-Examples: recursive `function f`, private `inc() { this.#v++; }`, and a generator
-child containing `0n`. The native path preserves their original context and
-semantics. Earlier zero runtime attempts did not count preparation's native
-islands. Retaining this fallback avoids eagerly emitting every leaf again; full
-support for those contexts is separate interpreter work.
+All requested corpus runs use `FERROSCRIPT_CHECK_ENCODE=1` and the exact
+`tier0::tests::tier0_js_corpus` test. The harness covers default and unoptimized
+compiler configurations in every invocation.
 
-All affected tests and attempted batches (optimized / unoptimized):
+Focused filter: `tier0-deferred,tier0-small-script-preparation,prelude_globals,
+lexical-environments,lexical-locals,async-lexical-locals,tier0-iteration-handlers,
+oxc-`. This includes the five lazy-emission fixtures and integration fixtures.
+Infinity: 30 cases, zero failures. Threshold 2: 30 cases, zero failures.
 
-| tests/js case | Attempts |
-| --- | ---: |
-| `arithmetic-pair-locals` | 1 / 1 |
-| `arrow-super-call` | 1 / 1 |
-| `call-protocol-direct-calls` | 1 / 1 |
-| `json-native` | 1 / 1 |
-| `lazy-installed-closures` | 3 / 3 |
-| `lexical-environments` | 4 / 4 |
-| `named-function-expression-immutable` | 2 / 2 |
-| `numeric-tail-calls` | 1 / 1 |
-| `optional-chain-private-super` | 2 / 2 |
-| `parallel-frontend-identities` | 1 / 1 |
-| `private-logical-assignment` | 5 / 5 |
-| `remainder-operator` | 1 / 1 |
-| `runtime-logical-guards` | 12 / 12 |
-| `scalar-self-tail-calls` | 2 / 2 |
-| `simple-parameter-scope-rest` | 1 / 1 |
-| `stack-overflow-accounting` | 3 / 3 |
-| `stack-overflow-recursion` | 5 / 5 |
-| `temporal-instant-duration` | 2 / 2 |
-| `temporal-zoned` | 2 / 2 |
-| `tier0-class-body-context` | 2 / 2 |
-| `tier0-factories` | 1 / 1 |
-| `tier0-factory-native-child` | 1 / 1 |
-| `tier0-fallback` | 2 / 2 |
-| `tier0-function-constructors` | 1 / 0 |
-| `tier0-lazy-context` | 2 / 2 |
-| `tier0-lazy-parse` | 1 / 1 |
-| `tier0-shared-creators` | 2 / 2 |
-| `typedarray_callback_methods` | 3 / 3 |
-| `using-in-for-head` | 1 / 1 |
+Full infinity corpus: 748 cases, 4,811,393 interpreter entries,
+123 native compilation attempts, zero failures.
+Full threshold-2 corpus: 748 cases, 7,887 interpreter entries,
+3,511 native compilation attempts, zero failures.
+Native caching stayed enabled, so compilation counts are not comparable with
+the preceding cache-disabled checkpoint. `git diff --check` and
+`scripts/agents.py check --path .` pass.
+Logs: `target/lazy-emit-merge/` (not committed).
 
-## Cost, ownership and compatibility
+The initial command put the Rust filter before the wrapper separator and also
+ran unrelated ignored probes. It was stopped, then the exact corpus rerun passed.
+That accidental invocation reported independent-linker execution failures in
+`lexical-environments.js` and `oxc-catalog-layouts.js` at infinity in both
+compiler settings. These are outside the requested linked-unit corpus, were
+not investigated, and should not be interpreted as a clean independent-linker
+result. Several measurement probes also lacked their required environment.
 
-Shared runtime metadata, lazy root lexical/expression-arrow factories and leaf
-base constructors remain enabled. The scanner adds one transient optional source
-start and a constant-time comparison per declaration; it retains no extra AST or
-per-function metadata. Only factories needing loop environments lose eligibility.
-The dictionary helper allocates/copies nothing and adds no roots or cache storage;
-with caching disabled it skips the invalid shared accesses. Its enable flag is
-immutable, so folding in optimized runtimes is expected, not measured here.
+## Handoff
 
-There is no bytecode/descriptor/unit format change; cache identity stays v49.
-No new YouTube, Zoo, RSS or code-size measurement was run. The integrator should
-confirm the prior preparation gains with its checkpoint measurements. Remaining
-costs include full emission for loop factories and first-call native fallbacks.
-
-## Validation and handoff
-
-- Reproduced every reported failure in the filtered corpus, including infinity
-  for prelude_globals; disabled native caching also reproduced them.
-- After fixes, focused encode-checked threshold-2 corpus: 16 cases, zero failures.
-- Full encode-checked corpus, native cache disabled, both compiler variants:
-  infinity **740 cases, 4,811,058 interpreter entries, 131 compilations, 0 failures**;
-  threshold 2 **740 cases, 7,811 entries, 3,725 compilations, 0 failures**.
-- Ordinary `js_regressions`, default and unoptimized: 8/8 deferred fixture cases.
-  The strengthened static-name assertion subsequently passed both ordinary
-  variants and filtered encode-checked infinity / 2 (2 cases each).
-- Test262 threshold 2: **954/954 unoptimized and 954/954 optimized**.
-  One initial all-passing run was invalidated by a concurrent CLI rebuild;
-  the two recorded final runs used a stable CLI.
-- Final `git diff --check` and `scripts/agents.py check --path .`: pass.
-
-Lane-check directories: `language/statements/for`, `built-ins/Promise/all`.
-`language/statements/for-in` and `language/statements/for-of` are useful additional
-owner-layout coverage. Next: integrator checkpoint/performance comparisons;
-then extend compact plans with explicit loop environments only if worthwhile.
+Lane-check Test262 directories: `language/statements/for`,
+`built-ins/Promise/all`; additional scope coverage:
+`language/statements/for-in`, `language/statements/for-of`,
+`language/expressions/class`, `language/eval-code`.
+No Test262 or checkpoint/performance gate was run this session.
+Next: integrator lane-check and preparation/performance comparison. The later
+prep-no-Boa merge must preserve the combined expression-emission path.
