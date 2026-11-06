@@ -10,10 +10,17 @@ fn run_parts_lazy(parts: &[String], independent: bool, options: crate::Javascrip
 }
 
 fn run_parts_initial(parts: &[String], independent: bool, options: crate::JavascriptOptions, prelink: bool, lazy: Option<&crate::lazy::LazyOptions>, initial: Option<&str>) -> String {
-    let initial = if let Some(source) = initial {
-        crate::units::on_compiler_thread(|| crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], lazy.unwrap())).unwrap().wasm
-    } else { testing::units(Variant::Script, options, &[""]).remove(0) };
-    let (mut store, runtime, result) = testing::start(options, &initial, true);
+    // The compiling Artifact owns lazy descriptors until instantiation takes
+    // its own reference. Other parallel tests can evict the bounded registry.
+    let initial_artifact = initial.map(|source| {
+        crate::units::on_compiler_thread(|| crate::units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], lazy.unwrap())).unwrap()
+    });
+    let empty = initial_artifact.is_none().then(|| testing::units(Variant::Script, options, &[""]).remove(0));
+    let initial = initial_artifact.as_ref().map(|artifact| artifact.wasm.as_slice())
+        .or_else(|| empty.as_deref()).unwrap();
+    let (mut store, runtime, result) = testing::start(options, initial, true);
+    drop(initial_artifact);
+    drop(empty);
     assert_eq!(result.unwrap(), 0);
     crate::shared_memory::enable(&mut store, &runtime).unwrap();
     store.data_mut().ferroscript_mut().enable_lazy_profiling(true);
