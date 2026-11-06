@@ -128,6 +128,8 @@ pub(crate) struct EnclosingContext {
 
 #[derive(Default, Debug)]
 pub(crate) struct FunctionCatalog {
+    /// Target call policy, used only during direct bytecode emission.
+    pub legacy_timers: bool,
     pub enclosing: EnclosingContext,
     pub functions: Vec<Function>,
     pub scopes: Vec<Scope>,

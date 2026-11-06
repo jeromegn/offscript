@@ -636,6 +636,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         i32.const -1 i32.const 0
         local.get $pc i32.load8_u offset=8 call $fs_direct_eval local.set $acc
         ref.null $JSArgs local.set $args", rd(5), get(1)));
+    handlers.push(format!("{} {} call $set_timeout local.set $acc", get(1), get(3)));
+    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments call $fs_set_timeout_from_arguments local.set $acc", get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -646,7 +648,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
-        5, 5, 5, 5, 9,
+        5, 5, 5, 5, 9, 5, 3,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {

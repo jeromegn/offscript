@@ -404,7 +404,7 @@ impl WasmTranslator {
             let name = self.gen_function_name(Some("deferred_script".into()));
             let mut function = WatFunction::new("init");
             function.add_param("$scope", &WasmType::r#ref("$Scope"));
-            function.add_param("$this", &WasmType::Anyref);
+            function.add_param("$caller_this", &WasmType::Anyref);
             function.add_param("$arguments", &WasmType::r#ref("$JSArgs"));
             function.add_param("$meta", &WasmType::Anyref);
             function.set_results(vec![WasmType::Anyref]);

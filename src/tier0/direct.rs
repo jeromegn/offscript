@@ -24,7 +24,7 @@ pub(crate) struct Prepared {
 
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
-pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
+pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
     let arena = oxc_allocator::Allocator::default();
     let mut parsed = crate::timings::time("oxc parse", || {
         oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
@@ -47,9 +47,10 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
     {
         return Err(Syntax(error).into());
     }
-    let catalog = crate::timings::time("oxc function catalog", || {
+    let mut catalog = crate::timings::time("oxc function catalog", || {
         FunctionCatalog::build(source, &parsed.program, scopes)
     });
+    catalog.legacy_timers = legacy_timers;
     // Preserve the complete static-name prefix, including native cold bodies.
     struct Names<'a>(HashSet<&'a str>, BTreeSet<Vec<u16>>, HashSet<u32>);
     impl<'a> Visit<'a> for Names<'a> {
@@ -164,14 +165,14 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
     struct Functions<'b, 's> {
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'b FunctionCatalog,
-        wanted: HashSet<u32>,
+        wanted: HashSet<(u32, u32)>,
         bodies: HashMap<u32, Body>,
-        by_end: HashMap<u32, u32>,
+        by_span: HashMap<(u32, u32), u32>,
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<Body>) -> bool {
             if let Some(body) = body.filter(supported) {
-                self.wanted.extend(body.creations.iter().map(|c| c.end));
+                self.wanted.extend(body.creations.iter().map(|c| (c.start, c.end)));
                 self.bodies.insert(id, body);
                 true
             } else {
@@ -181,10 +182,10 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
     }
     impl<'a> Visit<'a> for Functions<'_, '_> {
         fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-            if !self.wanted.contains(&f.span.end) {
+            if !self.wanted.contains(&(f.span.start, f.span.end)) {
                 return;
             }
-            let id = self.by_end[&f.span.end];
+            let id = self.by_span[&(f.span.start, f.span.end)];
             let body = super::emit_function(
                 f,
                 f.r#type != FunctionType::FunctionDeclaration,
@@ -193,15 +194,21 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
                 0,
             )
             .ok();
-            if self.retain(id, body) {
+            // Pattern islands receive the var Scope in their fourth argument,
+            // not constructor metadata. Keep the complete native owner when
+            // its initializer needs new.target until that ABI carries both.
+            if self.retain(id, body.filter(|body| {
+                !self.catalog.functions[id as usize].new_target
+                    || !body.islands.iter().any(|site| matches!(site.1, 11 | 12))
+            })) {
                 walk::walk_function(self, f, flags);
             }
         }
         fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
-            if !self.wanted.contains(&f.span.end) {
+            if !self.wanted.contains(&(f.span.start, f.span.end)) {
                 return;
             }
-            let id = self.by_end[&f.span.end];
+            let id = self.by_span[&(f.span.start, f.span.end)];
             let facts = &self.catalog.functions[id as usize];
             if facts.new_target || facts.super_property || facts.super_call || facts.direct_eval {
                 return;
@@ -221,14 +228,14 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
     let mut functions = Functions {
         scopes,
         catalog: &catalog,
-        wanted: root.creations.iter().map(|c| c.end).collect(),
+        wanted: root.creations.iter().map(|c| (c.start, c.end)).collect(),
         bodies: HashMap::new(),
-        by_end: catalog
+        by_span: catalog
             .functions
             .iter()
             .enumerate()
             .skip(1)
-            .map(|(i, f)| (f.end.byte, i as u32))
+            .map(|(i, f)| ((f.start.byte, f.end.byte), i as u32))
             .collect(),
     };
     crate::timings::time("tier0 reachable emission", || {
@@ -273,19 +280,19 @@ pub(crate) fn emit(
     id_base: u32,
 ) -> Result<Option<Emitted>> {
     let mut active = Vec::new();
-    let by_end: HashMap<_, _> = prepared
+    let by_span: HashMap<_, _> = prepared
         .catalog
         .functions
         .iter()
         .enumerate()
         .skip(1)
-        .map(|(id, f)| (f.end.byte, id as u32))
+        .map(|(id, f)| ((f.start.byte, f.end.byte), id as u32))
         .collect();
     let mut pending: Vec<_> = prepared
         .root
         .creations
         .iter()
-        .map(|c| by_end[&c.end])
+        .map(|c| by_span[&(c.start, c.end)])
         .collect();
     let mut visited = HashSet::new();
     while let Some(id) = pending.pop() {
@@ -299,7 +306,7 @@ pub(crate) fn emit(
             continue;
         }
         if let Some(body) = prepared.bodies.get(&id) {
-            pending.extend(body.creations.iter().map(|c| by_end[&c.end]));
+            pending.extend(body.creations.iter().map(|c| by_span[&(c.start, c.end)]));
         }
         active.push(id);
     }
@@ -459,7 +466,7 @@ pub(crate) fn emit(
             continue;
         };
         for creation in std::mem::take(&mut body.creations) {
-            let record = by_end[&creation.end];
+            let record = by_span[&(creation.start, creation.end)];
             let f = &prepared.catalog.functions[record as usize];
             if f.kind == Kind::Arrow
                 && (f.new_target || f.super_property || f.super_call || f.direct_eval)
@@ -739,7 +746,7 @@ mod tests {
                 policy,
             );
             assert!(
-                super::prepare(source).unwrap().is_some(),
+                super::prepare(source, true).unwrap().is_some(),
                 "fixture needs direct root support"
             );
             let unit = crate::embedding::compile_lazy_script_snapshot(&snapshot).unwrap();

@@ -1073,7 +1073,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
 
     let mut prepared = Vec::with_capacity(sources.len());
     for source in sources {
-        let Some(script) = crate::tier0::direct::prepare(source)? else { return Ok(None) };
+        let Some(script) = crate::tier0::direct::prepare(source, runtime.variant != Variant::Browser)? else { return Ok(None) };
         prepared.push(script);
     }
     let mut translator = runtime.baseline.fork_unit(Interner::default());
@@ -1684,7 +1684,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-direct-preparation-v51\0");
+        digest.update(b" tier0-direct-preparation-v52\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3517,7 +3517,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     policy: &crate::lazy::LazyOptions, track: bool, relocatable: bool,
 ) -> Result<Option<CompiledLazyUnit>> {
     use crate::timings::time;
-    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body))?;
+    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body, runtime.variant != Variant::Browser))?;
     let Some(prepared) = prepared else { return Ok(None) };
     let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(Interner::default()));
     detach_runtime_bodies(&mut translator.module);

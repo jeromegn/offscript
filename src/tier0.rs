@@ -190,6 +190,8 @@ enum Op {
     DerivedRecipeClosure,
     DerivedRecipePattern,
     DirectEval,
+    LegacyTimer,
+    LegacyTimerSpread,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1261,6 +1263,28 @@ impl<'a> Emitter<'a, '_> {
         if c.arguments.len() > 255 { return self.unsupported("call arity"); }
         let mut name = &c.callee;
         while let Expression::ParenthesizedExpression(p) = name { name = &p.expression; }
+        if self.field_captures.legacy_timers && !c.optional
+            && matches!(name, Expression::Identifier(id) if id.name == "setTimeout") {
+            if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+                let arguments = self.spread_arguments(&c.arguments)?;
+                self.reg_op(Op::LegacyTimerSpread, arguments);
+                self.clear(arguments);
+            } else {
+                let callback = self.temp()?;
+                let duration = self.temp()?;
+                if let Some(argument) = c.arguments.first() { self.expr(argument.as_expression()?)?; }
+                else { self.op(Op::Undefined); }
+                self.reg_op(Op::Store, callback);
+                if let Some(argument) = c.arguments.get(1) { self.expr(argument.as_expression()?)?; }
+                else { self.op(Op::Undefined); }
+                self.reg_op(Op::Store, duration);
+                self.reg_op(Op::LegacyTimer, callback);
+                self.word(duration);
+                self.clear(callback);
+                self.clear(duration);
+            }
+            return Some(());
+        }
         let direct = !c.optional && matches!(name, Expression::Identifier(id) if id.name == "eval");
         if direct && (self.body.arrow || self.body.non_simple || self.body.constructor != 0
             || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_)))) {
