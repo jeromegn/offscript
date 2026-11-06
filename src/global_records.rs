@@ -101,9 +101,20 @@ pub(crate) fn run(module: &mut WatModule, program: Option<&BTreeSet<String>>, le
 /// runtime path, avoiding three more helpers for a possibly one-shot write.
 /// This is a static repetition heuristic, not a claim that the loop executes.
 pub(crate) fn loop_reads(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Stats {
+    repeated_reads(module, lexical, false)
+}
+
+/// Promotion selects code for repeated execution, including straight-line
+/// reads: cache each read name once per batch, without assignment helpers.
+/// Records and epochs belong to the installed unit and die with its instance.
+pub(crate) fn hot_reads(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Stats {
+    repeated_reads(module, lexical, true)
+}
+
+fn repeated_reads(module: &mut WatModule, lexical: &BTreeSet<i32>, hot: bool) -> Stats {
     let mut names = BTreeSet::new();
     for function in module.functions() {
-        collect_loop_reads(&function.body.borrow(), false, lexical, &mut names);
+        collect_loop_reads(&function.body.borrow(), hot, lexical, &mut names);
     }
     if names.is_empty() { return Stats::default(); }
     rewrite(module, None, lexical, Some(&names))
@@ -528,6 +539,19 @@ mod tests {
         assert!(eager.get_function(&reader(41)).is_some());
         assert!(eager.get_function(&writer(37)).is_some());
         assert!(eager.get_function(&reader(43)).is_none());
+    }
+
+    #[test]
+    fn promoted_records_share_straight_line_readers_without_assignment_helpers() {
+        let mut module = fixture(false);
+        let stats = hot_reads(&mut module, &BTreeSet::from([43]));
+        assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 0));
+        assert_eq!(module.globals.len(), 4, "two globals per distinct read name");
+        assert_eq!(module.functions().len(), 3, "one reader shared across repeated sites");
+        assert!(module.get_function(&reader(37)).is_some());
+        assert!(module.get_function(&reader(41)).is_some());
+        assert!(module.get_function(&reader(43)).is_none(), "lexical reads stay generic");
+        assert!(module.get_function(&writer(37)).is_none(), "no assignment helpers");
     }
 
     #[test]
