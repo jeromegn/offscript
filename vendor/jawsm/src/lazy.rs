@@ -542,12 +542,24 @@ impl WasmTranslator {
             self.strict = strict;
             let pending = self.pending_body_scope.take();
             let first = self.translated_functions.len();
+            let first_stub = self.lazy_stubs.len();
             let code = match creation {
                 Creation::Function(f) => { let code = self.translate_function(f); self.translate_named_function_expression(f.name(), code) }
                 Creation::Arrow(f) => self.translate_arrow_function(f),
                 Creation::Declaration(f) => { self.set_pending_body_scope(f.parameters(), f.scopes()); self.translate_function_generic(Some(f.name()), f.parameters(), f.body(), false) }
             };
             let child = self.translated_functions[first].clone();
+            // A creator can otherwise hide eager legacy body compilation from
+            // the body/island counters. Selected children have their own stub;
+            // an eagerly compiled child has no such entry, even when it emitted
+            // stubs for its grandchildren.
+            if oxc_native_stats() && !self.lazy_stubs[first_stub..].iter().any(|stub| stub.function == child) {
+                eprintln!("ferroscript-oxc-native: fallback=child owner={owner} bytes={start}..{end}");
+                assert!(
+                    std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_none_or(|v| v != "assert"),
+                    "oxc native counter assertion: Boa eager child fallback for owner {owner}, bytes {start}..{end}",
+                );
+            }
             self.current_function().add_instructions(code);
             self.pending_body_scope = pending;
             self.strict = previous_strict;

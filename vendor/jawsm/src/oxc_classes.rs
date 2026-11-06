@@ -1,6 +1,7 @@
 //! Transitional class setup seam. Oxc owns class shape and heritage facts;
 //! existing selected child stubs keep source descriptors and the lazy ABI.
-//! No child body is lowered here. Facts die after outlining one owner.
+//! Immediate children remain stubs; existing outlining can still emit native
+//! grandchildren. Facts die after outlining one owner.
 use crate::{
     lazy::{BodyKey, LazyKind},
     VarType, WasmTranslator,
