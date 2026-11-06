@@ -42,10 +42,39 @@ pub(crate) struct Prepared {
 /// Direct data placement has no native symbols to intern. Remember only the
 /// UTF-8 spelling and its canonical address, for this emission's lifetime.
 #[derive(Default)]
-pub(super) struct NameKeys(FastMap<Box<str>, i32>);
+pub(super) struct NameKeys(FastMap<CachedName, i32>);
+
+// 22 bytes keep this key at 24 bytes on 64-bit hosts. Cache queries borrow
+// UTF-8 bytes, so inline keys need neither allocation nor UTF-8 revalidation.
+enum CachedName {
+    Inline { bytes: [u8; 22], len: u8 },
+    Owned(Box<[u8]>),
+}
+impl CachedName {
+    fn new(text: &str) -> Self {
+        if text.len() <= 22 {
+            let mut bytes = [0; 22];
+            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            Self::Inline { bytes, len: text.len() as u8 }
+        } else { Self::Owned(text.as_bytes().into()) }
+    }
+    fn bytes(&self) -> &[u8] {
+        match self { Self::Inline { bytes, len } => &bytes[..*len as usize], Self::Owned(bytes) => bytes }
+    }
+}
+impl std::borrow::Borrow<[u8]> for CachedName {
+    fn borrow(&self) -> &[u8] { self.bytes() }
+}
+impl std::hash::Hash for CachedName {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) { std::hash::Hash::hash(self.bytes(), state); }
+}
+impl PartialEq for CachedName {
+    fn eq(&self, other: &Self) -> bool { self.bytes() == other.bytes() }
+}
+impl Eq for CachedName {}
 impl NameKeys {
     pub(super) fn key(&mut self, module: &mut tarnik_ast::WatModule, name: &str) -> i32 {
-        if let Some(&key) = self.0.get(name) { return key; }
+        if let Some(&key) = self.0.get(name.as_bytes()) { return key; }
         // Most names are short ASCII spellings already placed by the static
         // prefix (or supplied by the runtime). Probe their UTF-16 bytes on the
         // stack; allocate an owned byte vector only for a genuinely new name.
@@ -57,7 +86,7 @@ impl NameKeys {
             let bytes = &bytes[..name.len() * 2];
             let key = module.data_offset_of(bytes)
                 .unwrap_or_else(|| module.add_data(bytes.to_vec()).0) as i32;
-            self.0.insert(name.into(), key);
+            self.0.insert(CachedName::new(name), key);
             return key;
         }
         let bytes = if name.is_ascii() {
@@ -72,7 +101,7 @@ impl NameKeys {
             name.encode_utf16().flat_map(u16::to_le_bytes).collect()
         };
         let key = module.add_data(bytes).0 as i32;
-        self.0.insert(name.into(), key);
+        self.0.insert(CachedName::new(name), key);
         key
     }
 }
