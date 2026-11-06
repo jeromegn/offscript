@@ -69,6 +69,17 @@ impl WasmTranslator {
             return None;
         }
 
+        let receiver = self.translate_expression(access.target(), true);
+        let this_arg = self.translate_expression(this_arg, true);
+        Some(self.emit_arguments_forwarder(receiver, this_arg, returns))
+    }
+
+    pub(crate) fn emit_arguments_forwarder(
+        &mut self,
+        mut code: InstructionsList,
+        this_arg: InstructionsList,
+        returns: bool,
+    ) -> InstructionsList {
         let receiver = self
             .current_function()
             .add_local("$forward_receiver", WasmType::Anyref);
@@ -76,7 +87,6 @@ impl WasmTranslator {
             .current_function()
             .add_local("$forward_method", WasmType::Anyref);
         let offset = self.insert_data_string("apply").0;
-        let mut code = self.translate_expression(access.target(), true);
         code.extend([
             W::local_tee(&receiver),
             W::i32_const(offset),
@@ -85,9 +95,9 @@ impl WasmTranslator {
             W::local_get(&method),
             W::local_get(&receiver),
         ]);
-        code.extend(self.translate_expression(this_arg, true));
+        code.extend(this_arg);
         code.extend([W::local_get("$arguments"), W::call("$fs_forward_apply")]);
         code.push(if returns { W::Return } else { W::Drop });
-        Some(code)
+        code
     }
 }

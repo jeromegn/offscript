@@ -16537,7 +16537,9 @@ pub fn generate_module() -> WatModule {
             // An overridden or getter-provided method receives a real arguments
             // object and the original receiver, including observable mutations
             // or escape of that object. No speculative value caches are used.
-            let object: ArgumentsObject = fs_arguments_object(source, 1);
+            // Zero formal parameters need no index aliases, but sloppy
+            // wrappers still expose their writable `callee` data property.
+            let object: ArgumentsObject = fs_arguments_object(source, global_strict_mode);
             return call_function(method, target, create_arguments_2(this_arg, object), null);
         }
 
