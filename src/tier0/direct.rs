@@ -42,7 +42,7 @@ pub(crate) struct Prepared {
 /// Direct data placement has no native symbols to intern. Remember only the
 /// UTF-8 spelling and its canonical address, for this emission's lifetime.
 #[derive(Default)]
-pub(super) struct NameKeys(FastMap<String, i32>);
+pub(super) struct NameKeys(FastMap<Box<str>, i32>);
 impl NameKeys {
     pub(super) fn key(&mut self, module: &mut tarnik_ast::WatModule, name: &str) -> i32 {
         if let Some(&key) = self.0.get(name) { return key; }
@@ -1035,7 +1035,7 @@ pub(crate) fn emit(
     let root_bindings: Vec<_> = root_body.scope_keys
         .iter()
         .zip(&root_body.binding_flags)
-        .map(|(&key, &flags)| (root_body.names[key as usize].clone(), flags))
+        .map(|(&key, &flags)| (name_keys.key(&mut translator.module, &root_body.names[key as usize]) as u32, flags))
         .collect();
     root_body.own_scope = false;
     root_body.arguments = false;
@@ -1086,8 +1086,7 @@ pub(crate) fn emit(
     root.int(u32::from(prepared.catalog.functions[0].strict));
     root.global_set("$global_strict_mode");
     // Complete validation precedes all declaration changes.
-    for (name, flags) in &root_bindings {
-        let key = name_keys.key(&mut translator.module, name) as u32;
+    for &(key, flags) in &root_bindings {
         root.local(0);
         root.address(key);
         root.call(if flags & 3 != 0 {
@@ -1108,15 +1107,17 @@ pub(crate) fn emit(
             }
         }
     }
-    for name in &declarations {
-        root.address(name_keys.key(&mut translator.module, name) as u32);
+    let declarations: Vec<_> = declarations.into_iter()
+        .map(|name| name_keys.key(&mut translator.module, name) as u32).collect();
+    for &key in &declarations {
+        root.address(key);
         root.call("$fs_validate_global_function");
     }
-    for (name, flags) in &root_bindings {
+    for &(key, flags) in &root_bindings {
         root.local(0);
-        root.address(name_keys.key(&mut translator.module, name) as u32);
+        root.address(key);
         if flags & 3 != 0 {
-            root.int(*flags);
+            root.int(flags);
             root.call("$fs_predeclare_global_lexical");
         } else {
             root.null();
@@ -1124,9 +1125,9 @@ pub(crate) fn emit(
             root.call("$declare_variable");
         }
     }
-    for name in declarations {
+    for key in declarations {
         root.local(0);
-        root.address(name_keys.key(&mut translator.module, name) as u32);
+        root.address(key);
         root.null();
         root.int(16);
         root.call("$declare_variable");
