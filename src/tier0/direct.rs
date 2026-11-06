@@ -33,7 +33,7 @@ impl std::error::Error for Syntax {}
 pub(crate) struct Prepared {
     pub catalog: FunctionCatalog,
     pub root: Body,
-    pub bodies: HashMap<u32, PreparedBody>,
+    pub bodies: FastMap<u32, PreparedBody>,
     pub names: Vec<Vec<u16>>,
     declarations: HashSet<u32>,
     deferred_root: bool,
@@ -219,7 +219,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         params: &'a FormalParameters<'a>,
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'s FunctionCatalog,
-        bodies: HashMap<u32, PreparedBody>,
+        bodies: FastMap<u32, PreparedBody>,
         failed: Vec<u32>,
     }
     impl Initializers<'_, '_> {
@@ -301,7 +301,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         params: &params,
         scopes,
         catalog: &catalog,
-        bodies: HashMap::with_capacity(catalog.field_initializers.len()),
+        bodies: FastMap::with_capacity(catalog.field_initializers.len()),
         failed: Vec::new(),
     };
     if !catalog.field_initializers.is_empty() { initializers.visit_function_body(&root_body); }
@@ -371,7 +371,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
-        bodies: HashMap<u32, PreparedBody>,
+        bodies: FastMap<u32, PreparedBody>,
         by_span: FastMap<(u32, u32), u32>,
     }
     impl Functions<'_, '_> {
@@ -523,7 +523,9 @@ pub(crate) fn emit(
     id_base: u32,
     script_index: u32,
 ) -> Result<Option<Emitted>> {
-    let mut name_keys = NameKeys::default();
+    // A bounded initial reservation covers small units without sizing a
+    // lookup cache for every cold name in a large script.
+    let mut name_keys = NameKeys(FastMap::with_capacity(prepared.names.len().min(256)));
     // Exact-source sharing is restricted to anonymous, parameterless leaves
     // that only return primitive literals. There are no outer captures, lexical
     // receiver cells, private/class contexts or creation/layout dependencies.
@@ -715,7 +717,7 @@ pub(crate) fn emit(
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
-    let mut bodies = HashMap::with_capacity(active.len() + 1);
+    let mut bodies = FastMap::with_capacity(active.len() + 1);
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
     let mut helper_contexts = FastMap::new();

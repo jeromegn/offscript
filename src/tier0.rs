@@ -2725,7 +2725,7 @@ pub(crate) fn place(
     place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: FastMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
 }
 
@@ -2743,7 +2743,7 @@ impl PlacementBody for deferred::PreparedBody {
     fn into_body(self) -> Body { self.into_body() }
 }
 
-fn place_inner<B: PlacementBody>(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, B, S>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.

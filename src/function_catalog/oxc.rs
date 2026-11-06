@@ -615,11 +615,14 @@ impl FunctionCatalog {
     fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
+        // These are distinct semantic names at most; cap the initial
+        // reservation so repeated bindings in huge scripts cannot over-size it.
+        let name_capacity = (semantic.symbols_len() + semantic.root_unresolved_references().len()).min(256);
         let mut build = Build {
             source,
             catalog: Self::default(),
             semantic,
-            names: HashMap::new(),
+            names: HashMap::with_capacity(name_capacity),
             scope_stack: Vec::new(),
             functions: Vec::new(),
             classes: Vec::new(),
@@ -630,6 +633,7 @@ impl FunctionCatalog {
             methods: HashMap::new(),
             static_names,
         };
+        build.catalog.names.reserve(name_capacity);
         build.catalog.scopes.reserve_exact(semantic.scopes_len());
         build.catalog.bindings.reserve_exact(semantic.symbols_len());
         let mut function_count = 1;
