@@ -67,7 +67,7 @@ impl TierUpRequest {
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         let unit = crate::units::on_compiler_thread(|| {
-            crate::units::runtime(self.variant, self.options)?
+            crate::units::runtime_metadata(self.variant, self.options)?
                 .compile_background_tier_up(&self.request, &self.ids)
         })?;
         let module = native(engine, &unit.wasm, true)?;

@@ -1575,7 +1575,7 @@ fn compile_expression<T: crate::embedding::Host>(
     let names_key = (state.id, state.names_generation);
     let start = unit_arena(caller, memory, bound)?;
     let unit = crate::units::on_compiler_thread(|| {
-        crate::units::runtime(variant, options)?.place_eval_expression(body, start, names_key, &names)
+        crate::units::runtime_metadata(variant, options)?.place_eval_expression(body, start, names_key, &names)
     })?;
     if unit.data.len() > bound { return Err(anyhow::anyhow!("eval data exceeds storage bound").into()); }
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
@@ -2485,7 +2485,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
         let (reply, measured) = crate::timings::time("lazy batch", || {
             crate::units::on_compiler_thread(|| {
-                let compile = || crate::timings::time("lazy compiler runtime", || crate::units::runtime(variant, options))
+                let compile = || crate::timings::time("lazy compiler runtime", || crate::units::runtime_metadata(variant, options))
                     .map(|runtime| runtime.compile_lazy_for_cache(request, cache.is_some()));
                 if profiling {
                     let (reply, phases) = crate::timings::capture(compile);
@@ -2923,7 +2923,7 @@ pub fn snapshot_independent_script_unit<T:crate::embedding::Host>(store:&mut imp
 }
 pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> {
     let (compiled,placement)=crate::units::on_compiler_thread(||->Result<_>{
-        let runtime=crate::units::runtime(snapshot.variant,snapshot.options)?;
+        let runtime=crate::units::runtime_metadata(snapshot.variant,snapshot.options)?;
         if snapshot.position_independent {
             let mut request=snapshot.request.clone();let placement=runtime.independent_layout();
             request.data_start=placement.0;request.table_length=placement.1;request.names=Default::default();request.names_key=(0,0);
@@ -3050,8 +3050,10 @@ fn link_independent_script<T:crate::embedding::Host>(
     let fallback: Option<std::collections::HashMap<&[u8],u32>> = unindexed.as_ref().map(|names| names.iter().map(|(at,text)|(text.as_slice(),*at)).collect());
     let existing = CanonicalNames { data: memory.data(&*store), table: table as usize, count: count as usize,
         index, slots: indexed_slots };
-    let mut addresses=Vec::with_capacity(unit.names.len());let mut added=Vec::new();
-    let mut virtual_added=Vec::new();
+    // One temporary record serves canonical resolution, map-local filtering
+    // and bulk registration. The indexed path hashes a name just once.
+    struct AddedName<'a> { physical: u32, virtual_address: u32, text: &'a [u8], hash: Option<u32> }
+    let mut addresses=Vec::new();let mut added=Vec::new();
     // Encoded literals' keys among the unit's names read their addresses
     // from a table of every name's, in order (units::index_data_literal_keys).
     let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
@@ -3060,32 +3062,44 @@ fn link_independent_script<T:crate::embedding::Host>(
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
         ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=unit.data.len()),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
-        let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,name_hash(text))? }.unwrap_or(physical);
-        addresses.push((*offset,resolved,text.len() as u32));
+        let hash = fallback.is_none().then(|| name_hash(text));
+        let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
+        // Only aliases differ from the ordinary data-base translation. Keep
+        // the relocation search proportional to aliases, not every new name.
+        if resolved != physical {
+            if addresses.is_empty() { addresses.reserve(unit.names.len().min(64)); }
+            addresses.push((*offset,resolved,text.len() as u32));
+        }
         if key_table {keys.push(resolved);}
-        if resolved==physical {added.push((physical,text.as_slice()));virtual_added.push((*offset,text.as_slice()));}
+        if resolved==physical {added.push(AddedName { physical, virtual_address: *offset, text, hash });}
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
+    // Addresses beyond the last aliased name use the ordinary translation.
+    // Interleaved/older units retain the exact alias range lookup below.
+    let names_end = addresses.last().map_or(0, |(offset, _, length)| u64::from(*offset) + u64::from(*length));
     let address=|virtual_address:u32|->Result<u32>{
         let relative=virtual_address.checked_sub(unit.data_start).context("relocation precedes unit data")?;
         ensure!((relative as usize)<unit.data.len(),"relocation outside unit data");
-        let upper = addresses.partition_point(|(offset,_,_)| *offset <= virtual_address);
-        if upper != 0 {
-            let (start,resolved,length) = addresses[upper-1];
-            let within=virtual_address-start;
-            if within<length {return resolved.checked_add(within).context("canonical relocation overflow");}
+        if u64::from(virtual_address) < names_end {
+            let upper = addresses.partition_point(|(offset,_,_)| *offset <= virtual_address);
+            if upper != 0 {
+                let (start,resolved,length) = addresses[upper-1];
+                let within=virtual_address-start;
+                if within<length {return resolved.checked_add(within).context("canonical relocation overflow");}
+            }
         }
         data_start.checked_add(relative).context("relocation overflow")
     };
     // Check map-local keys against the virtual code operands before rebasing.
     let filter=global_i32(store,runtime,"fs_interned_filter")? as usize;
     let mut values = None;
-    let kept=interned_names_with_values(memory.data(&*store),filter,virtual_added.iter().copied(), |offset| {
-        values.get_or_insert_with(|| crate::units::value_names(&unit.wasm, &virtual_added.iter().map(|(offset,_)| *offset).collect::<Vec<_>>())).binary_search(&offset).is_ok()
+    let kept=interned_hashed_names_with_values(memory.data(&*store),filter,added.iter().map(|name|
+        (name.virtual_address, name.text, name.hash.unwrap_or_else(|| name_hash(name.text)))), |offset| {
+        values.get_or_insert_with(|| crate::units::value_names(&unit.wasm, &added.iter().map(|name| name.virtual_address).collect::<Vec<_>>())).binary_search(&offset).is_ok()
     }).map_err(|name|anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     if let Some(kept)=kept {
-        let allowed:std::collections::HashSet<u32>=kept.iter().map(|(offset,_)|*offset).collect();
-        added.retain(|(offset,_)|offset.checked_sub(data_start).and_then(|delta|unit.data_start.checked_add(delta)).is_some_and(|at|allowed.contains(&at)));
+        let allowed:std::collections::HashSet<u32>=kept.iter().map(|(offset,_,_)|*offset).collect();
+        added.retain(|name| allowed.contains(&name.virtual_address));
         // A new name left map-local keeps its text unregistered: its encoded
         // keys take the runtime's string-key fallback (bit 0).
         for ((offset,_),key) in unit.names.iter().zip(keys.iter_mut()) {
@@ -3135,7 +3149,8 @@ fn link_independent_script<T:crate::embedding::Host>(
         }
     }
     set_arena(store,runtime,table_end,end)?;
-    register_names(store,runtime,memory,added.iter().copied())?;
+    register_hashed_names(store,runtime,memory,added.iter().map(|name|
+        (name.physical, name.text, name.hash.unwrap_or_else(|| name_hash(name.text)))))?;
     drop(data_phase);
     let _instantiate_phase = crate::timings::phase("script link: instantiation and tables");
     let instance=wasmtime::Instance::new(&mut *store,module,&imports);
@@ -3838,7 +3853,7 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
         set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
         set_global_i32(caller, runtime, "fs_unit_index_size", slots as u32)?;
         let data = memory.data_mut(&mut *caller);
-        for i in 0..count {
+        for i in 0..first {
             let offset = read_u32(data, table + 4 + i * 8)?;
             let length = read_u32(data, table + 8 + i * 8)?;
             let start = offset as usize;
@@ -3846,6 +3861,9 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
             let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
             insert_name(data, index, slots, offset, length, hash)?;
         }
+        // The new records already carry their hashes. Rebuilding the index
+        // need not decode their UTF-16 text and hash it a second time.
+        insert(caller, memory, index, slots, names)?;
     }
     set_global_i32(caller, runtime, "fs_unit_index_count", count as u32)?;
     Ok(())
@@ -3891,7 +3909,7 @@ fn compiler(
     threshold: Option<u32>,
 ) -> Result<Reply> {
     crate::units::on_compiler_thread(|| {
-        crate::units::runtime(variant, options).map(|runtime| match threshold {
+        crate::units::runtime_metadata(variant, options).map(|runtime| match threshold {
             Some(threshold) => runtime.compile_tiered_eval(request, threshold),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
                 unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None,

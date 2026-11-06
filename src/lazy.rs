@@ -985,10 +985,23 @@ impl Placed {
     }
 }
 
+/// Function rows and batch membership stay immutable across realm bindings.
+/// Free-name addresses are relocated into each binding's own vector.
 pub(crate) struct OwnedTables {
-    pub functions: Vec<Function>,
+    pub functions: tarnik_ast::Shared<Vec<Function>>,
     pub free: Vec<(i32, Placed)>,
-    pub batches: Vec<Vec<u32>>,
+    pub batches: tarnik_ast::Shared<Vec<Vec<u32>>>,
+}
+
+impl OwnedTables {
+    pub(crate) fn new(mut functions: Vec<Function>, free: Vec<(i32, Placed)>, mut batches: Vec<Vec<u32>>) -> Self {
+        // Preparation has finished growing these tables. Compact once while
+        // uniquely owned, then share them without copies for every realm.
+        functions.shrink_to_fit();
+        for batch in &mut batches { batch.shrink_to_fit(); }
+        batches.shrink_to_fit();
+        Self { functions: functions.into(), free, batches: batches.into() }
+    }
 }
 
 /// Only validated, large legacy descriptors use this representation. Bytes
@@ -1005,6 +1018,10 @@ pub(crate) struct EncodedTables {
 pub(crate) enum Tables {
     Owned(OwnedTables),
     Encoded(EncodedTables),
+    // Linking changes free-name addresses, never function or batch metadata.
+    // Keep one owner of immutable descriptors; do not allocate a Vec per batch
+    // again for every realm. Rebinding flattens this reference to the root.
+    Bound { original: Arc<Program>, free: Vec<(i32, Placed)>, id_base: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -1129,24 +1146,18 @@ pub struct Program {
 }
 
 impl Program {
-    pub(crate) fn bind(&self, id_base: u32, mut address: impl FnMut(i32) -> Result<i32>) -> Result<Arc<Self>> {
-        use sha2::Digest;
+    pub(crate) fn bind(self: &Arc<Self>, id_base: u32, mut address: impl FnMut(i32) -> Result<i32>) -> Result<Arc<Self>> {
         let free = self.all_free().iter().map(|(key, placed)| Ok((address(key)?, placed))).collect::<Result<Vec<_>>>()?;
-        let functions = self.functions_iter().map(std::borrow::Cow::into_owned).collect();
-        let batches = (0..self.batches()).map(|i| self.batch(i).unwrap().iter().collect()).collect();
+        let original = match &self.tables {
+            Tables::Bound { original, .. } => original.clone(),
+            _ => self.clone(),
+        };
         let scripts = self.scripts.iter().map(|script| ProgramScript {
             text: script.text.clone(), identity: script.identity,
             undefined_constant: script.undefined_constant, nested: script.nested,
         }).collect();
-        let mut digest = sha2::Sha256::new();
-        digest.update(b"linked lazy namespace v1\0");
-        digest.update(self.native_digest());
-        digest.update(id_base.to_le_bytes());
-        for (key, _) in &free { digest.update(key.to_le_bytes()); }
-        let native_digest = OnceLock::new();
-        let _ = native_digest.set(digest.finalize().into());
-        Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }),
-            contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest }))
+        Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Bound { original, free, id_base },
+            contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest: OnceLock::new() }))
     }
     pub(crate) fn full_tier(&self) -> bool {
         self.tiered || self.coalesced || full_tier()
@@ -1178,6 +1189,7 @@ impl Program {
             Tables::Owned(tables) => !coalescible(&tables.functions, &tables.batches),
             // Encoded is restricted to legacy counts above the shared cap.
             Tables::Encoded(_) => true,
+            Tables::Bound { original, .. } => original.matches_coalescing(enabled),
         } }
     }
 
@@ -1221,6 +1233,16 @@ impl Program {
     pub(crate) fn native_digest(&self) -> [u8; 32] {
         *self.native_digest.get_or_init(|| {
             use sha2::Digest;
+            if let Tables::Bound { original, free, id_base } = &self.tables {
+                // A cold linked script never needs a native cache identity.
+                // Compute it only when a batch is promoted or published.
+                let mut digest = sha2::Sha256::new();
+                digest.update(b"linked lazy namespace v1\0");
+                digest.update(original.native_digest());
+                digest.update(id_base.to_le_bytes());
+                for (key, _) in free { digest.update(key.to_le_bytes()); }
+                return digest.finalize().into();
+            }
             let descriptors = encode(self);
             if let Some(identity) = self.input_identity {
                 return identity.native_digest(&descriptors);
@@ -1240,11 +1262,16 @@ impl Program {
             + self.scripts.capacity() * std::mem::size_of::<ProgramScript>()
             + self.scripts.iter().map(|script| script.text.retained_bytes()).sum::<usize>()
             + match &self.tables {
-                Tables::Owned(tables) => tables.functions.capacity() * std::mem::size_of::<Function>()
+                Tables::Owned(tables) => 2 * (std::mem::size_of::<Vec<u32>>() + 2 * std::mem::size_of::<usize>())
+                    + tables.functions.capacity() * std::mem::size_of::<Function>()
                     + tables.free.capacity() * std::mem::size_of::<(i32, Placed)>()
                     + tables.batches.capacity() * std::mem::size_of::<Vec<u32>>()
                     + tables.batches.iter().map(|batch| batch.capacity() * 4).sum::<usize>(),
                 Tables::Encoded(tables) => tables.bytes.capacity() + tables.batch_headers.capacity() * 4,
+                // Conservatively charge the root as well, even when another
+                // linked realm shares it. This keeps registry retention bounded.
+                Tables::Bound { original, free, .. } => original.retained_bytes()
+                    + free.capacity() * std::mem::size_of::<(i32, Placed)>(),
             }
     }
     /// Promote all bodies in successfully loaded batches, including neighbors
@@ -1265,13 +1292,14 @@ impl Program {
     }
 
     pub fn functions(&self) -> usize {
-        match &self.tables { Tables::Owned(tables) => tables.functions.len(), Tables::Encoded(tables) => tables.functions_count as usize }
+        match &self.tables { Tables::Owned(tables) => tables.functions.len(), Tables::Encoded(tables) => tables.functions_count as usize, Tables::Bound { original, .. } => original.functions() }
     }
 
     pub(crate) fn function(&self, id: usize) -> Option<std::borrow::Cow<'_, Function>> {
         match &self.tables {
             Tables::Owned(tables) => tables.functions.get(id).map(std::borrow::Cow::Borrowed),
             Tables::Encoded(tables) => tables.function(id).map(std::borrow::Cow::Owned),
+            Tables::Bound { original, .. } => original.function(id),
         }
     }
     fn functions_iter(&self) -> impl Iterator<Item = std::borrow::Cow<'_, Function>> {
@@ -1281,11 +1309,13 @@ impl Program {
         match &self.tables {
             Tables::Owned(tables) => tables.functions.get(id).map(|f| f.batch),
             Tables::Encoded(tables) => word_at(&tables.bytes, tables.function_offset(id)? + 29),
+            Tables::Bound { original, .. } => original.function_batch(id),
         }
     }
     pub(crate) fn function_span(&self, id: usize) -> Option<(u32, u32)> {
         match &self.tables {
             Tables::Owned(tables) => tables.functions.get(id).map(|f| (f.candidate.start, f.candidate.end)),
+            Tables::Bound { original, .. } => original.function_span(id),
             Tables::Encoded(tables) => {
                 let at = tables.function_offset(id)?;
                 Some((word_at(&tables.bytes, at + 4)?, word_at(&tables.bytes, at + 8)?))
@@ -1295,6 +1325,7 @@ impl Program {
     fn all_free(&self) -> FreeEntries<'_> {
         match &self.tables {
             Tables::Owned(tables) => FreeEntries::Owned(&tables.free),
+            Tables::Bound { free, .. } => FreeEntries::Owned(free),
             Tables::Encoded(tables) => {
                 let at = tables.free_start as usize;
                 FreeEntries::Encoded(&tables.bytes[at..at + tables.free_count as usize * 12])
@@ -1309,11 +1340,12 @@ impl Program {
     }
 
     pub fn batches(&self) -> usize {
-        match &self.tables { Tables::Owned(tables) => tables.batches.len(), Tables::Encoded(tables) => tables.batch_headers.len() }
+        match &self.tables { Tables::Owned(tables) => tables.batches.len(), Tables::Encoded(tables) => tables.batch_headers.len(), Tables::Bound { original, .. } => original.batches() }
     }
     pub(crate) fn batch(&self, index: usize) -> Option<BatchIds<'_>> {
         match &self.tables {
             Tables::Owned(tables) => tables.batches.get(index).map(|ids| BatchIds::Owned(ids)),
+            Tables::Bound { original, .. } => original.batch(index),
             Tables::Encoded(tables) => {
                 let at = *tables.batch_headers.get(index)? as usize;
                 let count = word_at(&tables.bytes, at)? as usize;
@@ -1323,11 +1355,11 @@ impl Program {
     }
     #[cfg(test)]
     pub(crate) fn owned(&self) -> &OwnedTables {
-        match &self.tables { Tables::Owned(tables) => tables, Tables::Encoded(_) => panic!("owned test fixture") }
+        match &self.tables { Tables::Owned(tables) => tables, Tables::Encoded(_) | Tables::Bound { .. } => panic!("owned test fixture") }
     }
     #[cfg(test)]
     fn owned_mut(&mut self) -> &mut OwnedTables {
-        match &mut self.tables { Tables::Owned(tables) => tables, Tables::Encoded(_) => panic!("owned test fixture") }
+        match &mut self.tables { Tables::Owned(tables) => tables, Tables::Encoded(_) | Tables::Bound { .. } => panic!("owned test fixture") }
     }
 }
 
@@ -1735,7 +1767,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         })
         && batches.iter().flatten().all(|&id| (id as usize) < functions.len());
     if !valid || (coalesced && !valid_coalesced(&functions, &batches)) { return None; }
-    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables { functions, free, batches }), coalesced, tiered, contexts, input_identity: None, native_digest: OnceLock::new() })
+    Some(Program { key, scripts, tables: Tables::Owned(OwnedTables::new(functions, free, batches)), coalesced, tiered, contexts, input_identity: None, native_digest: OnceLock::new() })
 }
 
 fn scripts_match_sources(scripts: &[ProgramScript], sources: &[&str]) -> bool {
@@ -2461,7 +2493,7 @@ mod tests {
             super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
                 undefined_constant: false, nested: false }
         }).collect();
-        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default() }
+        super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default() }
     }
 
     #[test]
@@ -2523,10 +2555,42 @@ mod tests {
             let mut program = identity_program(&[""]);
             program.tiered = true;
             program.contexts = contexts.iter().cloned().collect();
-            program.owned_mut().functions = functions.clone();
-            program.owned_mut().batches = batches;
+            program.owned_mut().functions = functions.clone().into();
+            program.owned_mut().batches = batches.into();
             assert!(program.batch_full_tier(0), "call-count promotions stay optimized");
             assert_eq!(program.batch_full_tier(1), super::full_tier(), "cold contexts honor only the explicit full override");
+        }
+    }
+
+    #[test]
+    fn bound_tables_share_metadata_and_keep_free_addresses_independent() {
+        use std::sync::Arc;
+        for count in [19, 2048] {
+            let fixture = descriptor_view_fixture(count, 13, 5);
+            let wire = super::encode(&fixture);
+            let original = Arc::new(super::decode_cached(wire.clone()).unwrap());
+            let bound = original.bind(17, |key| Ok(key + 8192)).unwrap();
+            assert!(original.native_digest.get().is_none() && bound.native_digest.get().is_none(), "linking leaves native identities cold");
+            let super::Tables::Bound { original: owner, .. } = &bound.tables else { panic!("shared metadata") };
+            assert!(Arc::ptr_eq(owner, &original));
+            let mut expected = super::decode(&wire).unwrap();
+            for (key, _) in &mut expected.owned_mut().free { *key += 8192; }
+            assert_eq!(super::encode(&bound), super::encode(&expected));
+            assert_eq!(super::encode(&original), wire, "binding preserves the cached record");
+            let rebound = bound.bind(29, |key| Ok(key - 8192)).unwrap();
+            let super::Tables::Bound { original: owner, .. } = &rebound.tables else { panic!("shared metadata") };
+            assert!(Arc::ptr_eq(owner, &original), "repeated binds retain one root, not a chain");
+            assert_eq!(super::encode(&rebound), wire);
+            use sha2::Digest;
+            let mut digest = sha2::Sha256::new();
+            digest.update(b"linked lazy namespace v1\0");
+            digest.update(original.native_digest());
+            digest.update(17u32.to_le_bytes());
+            for (key, _) in bound.all_free().iter() { digest.update(key.to_le_bytes()); }
+            let expected: [u8; 32] = digest.finalize().into();
+            assert_eq!(bound.native_digest(), expected, "first promotion preserves the native cache identity");
+            assert_ne!(bound.native_digest(), original.bind(18, |key| Ok(key + 8192)).unwrap().native_digest());
+            assert_ne!(bound.native_digest(), original.bind(17, |key| Ok(key + 4096)).unwrap().native_digest());
         }
     }
 
@@ -2548,7 +2612,7 @@ mod tests {
         let text = "é".repeat(count + 1);
         let mut program = identity_program(&[&text, "__fsDrain();"]);
         let tables = program.owned_mut();
-        tables.functions = coalesce_fixture(&vec![2; count]);
+        tables.functions = coalesce_fixture(&vec![2; count]).into();
         tables.free = (0..free_count).map(|i| (i as i32 - 10, super::Placed {
             depth: (i % 3) as u16, kind: (i % 4) as u8 | 12, flags: i as u8, slot: i as u32,
         })).collect();
@@ -2570,6 +2634,29 @@ mod tests {
             }).collect()
         }).collect();
         program
+    }
+
+    #[test]
+    fn linked_descriptors_share_immutable_tables_and_relocate_free_names() {
+        let original = std::sync::Arc::new(descriptor_view_fixture(1024, 8, 1024));
+        let bound = original.bind(17, |key| Ok(key + 500)).unwrap();
+        let super::Tables::Bound { original: owner, .. } = &bound.tables else { panic!("shared metadata") };
+        assert_eq!(original.owned().functions.as_ptr(), owner.owned().functions.as_ptr());
+        assert_eq!(original.owned().batches.as_ptr(), owner.owned().batches.as_ptr());
+        for ((key, placed), (bound_key, bound_placed)) in original.all_free().iter().zip(bound.all_free().iter()) {
+            assert_eq!(key + 500, bound_key);
+            assert_eq!(placed, bound_placed);
+        }
+        let before = bound.function(0).unwrap().expected_arguments;
+        // Mutating a detached owned copy keeps both the shared owner and binding intact.
+        let mut detached = descriptor_view_fixture(0, 0, 0);
+        detached.owned_mut().functions = original.owned().functions.clone();
+        detached.owned_mut().batches = original.owned().batches.clone();
+        detached.owned_mut().functions[0].expected_arguments += 10;
+        assert_eq!(bound.function(0).unwrap().expected_arguments, before);
+        detached.owned_mut().batches[0].clear();
+        assert_eq!(bound.batch(0).unwrap().len(), 1);
+        assert!(super::decode(&super::encode(&bound)).is_some());
     }
 
     fn descriptor_view_oracle(bytes: &[u8]) {
@@ -2812,8 +2899,8 @@ mod tests {
         assert_eq!(legacy, super::encode(&recovered));
         program.coalesced = {
             let tables = program.owned_mut();
-            tables.functions = coalesce_fixture(&[131_072, 131_072]);
-            tables.batches = super::batches(&mut tables.functions, 65_536);
+            tables.functions = coalesce_fixture(&[131_072, 131_072]).into();
+            tables.batches = super::batches(&mut tables.functions, 65_536).into();
             super::coalesce_selected(&mut tables.functions, &mut tables.batches, true)
         };
         assert!(program.coalesced);
@@ -2841,17 +2928,17 @@ mod tests {
         program.owned_mut().batches[0] = vec![0, 1];
         program.owned_mut().functions[1].candidate.start -= 1;
         assert!(super::decode(&super::encode(&program)).is_none(), "overlap/oversize");
-        program.owned_mut().functions = coalesce_fixture(&[40_000, 40_000]);
+        program.owned_mut().functions = coalesce_fixture(&[40_000, 40_000]).into();
         program.owned_mut().functions[1].candidate.start = 30_000;
         assert!(super::decode(&super::encode(&program)).is_none(), "below-cap overlapping flagged ranges");
         program.coalesced = false;
         assert!(program.matches_coalescing(true), "legitimate overlap fallback reloads under policy");
         program.coalesced = true;
-        program.owned_mut().functions = coalesce_fixture(&[129; 513]);
-        program.owned_mut().batches = vec![(0..513).collect()];
+        program.owned_mut().functions = coalesce_fixture(&[129; 513]).into();
+        program.owned_mut().batches = vec![(0..513).collect()].into();
         assert!(super::decode(&super::encode(&program)).is_none(), "function limit before allocation");
-        program.owned_mut().functions = coalesce_fixture(&[65_535, 1]);
-        program.owned_mut().batches = vec![vec![0, 1]];
+        program.owned_mut().functions = coalesce_fixture(&[65_535, 1]).into();
+        program.owned_mut().batches = vec![vec![0, 1]].into();
         assert!(super::decode(&super::encode(&program)).is_none(), "already a single default batch");
     }
 
@@ -3422,7 +3509,7 @@ mod tests {
         let key = program.key;
         for number in 1..=super::PROGRAMS + 1 {
             super::register(super::Program {
-                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Vec::new(), free: Vec::new(), batches: Vec::new() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
+                key: key.wrapping_add(number as u64), scripts: Vec::new(), tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: None, native_digest: Default::default(),
             });
         }
         assert!(std::sync::Arc::ptr_eq(program, &super::lookup(key).unwrap()));

@@ -2,7 +2,7 @@
 //! patches only the new Store's copy, without decoding the bytecode stream.
 use anyhow::{Context, Result, ensure};
 use tarnik_ast::WatModule;
-use foldhash::{HashMap, HashMapExt, HashSet};
+use foldhash::HashMap;
 pub(crate) const NAMES_SECTION: &str = "ferroscript.tier0.names.v1";
 const SECTION: &str = "ferroscript.tier0.link.v1";
 
@@ -12,30 +12,40 @@ pub(crate) struct Data {
     relocations: std::ops::Range<usize>,
 }
 
+/// The two fixed section names fit a one-byte string length. Stream payloads
+/// directly into the unit instead of allocating then copying each section.
+fn section_header(wasm: &mut Vec<u8>, name: &str, payload: usize) -> Result<()> {
+    use wasm_encoder::Encode;
+    assert!(name.len() < 128);
+    let length = payload.checked_add(name.len() + 1).context("tier0 section overflow")?;
+    wasm.push(0);
+    u32::try_from(length)?.encode(wasm);
+    name.encode(wasm);
+    Ok(())
+}
+
 pub(crate) fn append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u32, Vec<u8>)], directory: Option<(usize, usize)>) -> Result<()> {
     let Some((directory, count)) = directory else { return Ok(()) };
-    use wasm_encoder::Encode;
-    let mut bytes = Vec::with_capacity(8 + module.unit_data_relocations.len() * 8);
-    bytes.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
-    bytes.extend(u32::try_from(count)?.to_le_bytes());
-    for &(at, mask) in &module.unit_data_relocations {
-        bytes.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
-        bytes.extend(mask.to_le_bytes());
-    }
-    let wanted: HashSet<_> = names.iter().map(|&(at, _)| at).collect();
-    let mut uses = HashMap::<u32, bool>::new();
+    // One table replaces the wanted set and the separately growing use map.
+    // 0 = unused, 1 = value only, 2/3 = at least one property/binding key use.
+    let mut flags: HashMap<u32, u8> = names.iter().map(|&(at, _)| (at, 0)).collect();
     for &(at, value) in &module.unit_name_uses {
-        if wanted.contains(&at) { uses.entry(at).and_modify(|only_value| *only_value &= value).or_insert(value); }
+        if let Some(flags) = flags.get_mut(&at) { *flags |= if value { 1 } else { 2 }; }
     }
-    wasm.push(0);
-    wasm_encoder::CustomSection { name: SECTION.into(), data: bytes.into() }.encode(wasm);
+    let mut uses: Vec<_> = flags.into_iter().filter(|(_, flags)| *flags != 0).collect();
+    uses.sort_unstable_by_key(|&(at, _)| at);
+    let payload = 8 + module.unit_data_relocations.len() * 8;
+    wasm.reserve(payload + uses.len() * 5 + SECTION.len() + NAMES_SECTION.len() + 14);
+    section_header(wasm, SECTION, payload)?;
+    wasm.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
+    wasm.extend(u32::try_from(count)?.to_le_bytes());
+    for &(at, mask) in &module.unit_data_relocations {
+        wasm.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
+        wasm.extend(mask.to_le_bytes());
+    }
     if !uses.is_empty() {
-        let mut uses: Vec<_> = uses.into_iter().collect();
-        uses.sort_unstable_by_key(|&(at, _)| at);
-        let mut bytes = Vec::with_capacity(uses.len() * 5);
-        for (at, value) in uses { bytes.extend(at.to_le_bytes()); bytes.push(u8::from(value)); }
-        wasm.push(0);
-        wasm_encoder::CustomSection { name: NAMES_SECTION.into(), data: bytes.into() }.encode(wasm);
+        section_header(wasm, NAMES_SECTION, uses.len() * 5)?;
+        for (at, flags) in uses { wasm.extend(at.to_le_bytes()); wasm.push(u8::from(flags == 1)); }
     }
     Ok(())
 }
@@ -108,5 +118,56 @@ impl Data {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u32, Vec<u8>)], directory: Option<(usize, usize)>) -> Result<()> {
+    let Some((directory, count)) = directory else { return Ok(()) };
+    use wasm_encoder::Encode;
+    use foldhash::{HashSet, HashMap, HashMapExt};
+    let mut bytes = Vec::with_capacity(8 + module.unit_data_relocations.len() * 8);
+    bytes.extend(u32::try_from(directory)?.checked_sub(start).context("tier0 directory precedes data")?.to_le_bytes());
+    bytes.extend(u32::try_from(count)?.to_le_bytes());
+    for &(at, mask) in &module.unit_data_relocations {
+        bytes.extend(u32::try_from(at)?.checked_sub(start).context("tier0 relocation precedes data")?.to_le_bytes());
+        bytes.extend(mask.to_le_bytes());
+    }
+    let wanted: HashSet<_> = names.iter().map(|&(at, _)| at).collect();
+    let mut uses = HashMap::<u32, bool>::new();
+    for &(at, value) in &module.unit_name_uses {
+        if wanted.contains(&at) { uses.entry(at).and_modify(|only_value| *only_value &= value).or_insert(value); }
+    }
+    wasm.push(0);
+    wasm_encoder::CustomSection { name: SECTION.into(), data: bytes.into() }.encode(wasm);
+    if !uses.is_empty() {
+        let mut uses: Vec<_> = uses.into_iter().collect();
+        uses.sort_unstable_by_key(|&(at, _)| at);
+        let mut bytes = Vec::with_capacity(uses.len() * 5);
+        for (at, value) in uses { bytes.extend(at.to_le_bytes()); bytes.push(u8::from(value)); }
+        wasm.push(0);
+        wasm_encoder::CustomSection { name: NAMES_SECTION.into(), data: bytes.into() }.encode(wasm);
+    }
+    Ok(())
+}
+
+    #[test]
+    fn streamed_sections_match_legacy_bytes() {
+        let names = vec![(140, vec![1, 0]), (100, vec![]), (180, vec![2, 0]), (120, vec![3, 0])];
+        for uses in [vec![], vec![(140, true)], vec![(140, true), (100, false), (140, false), (120, true), (999, false)]] {
+            let mut module = WatModule::new();
+            module.unit_name_uses = uses;
+            module.unit_data_relocations = vec![(100, 0), (132, 0x8000_0000), (148, 1), (164, 2)];
+            let mut actual = b"\0asm\x01\0\0\0".to_vec();
+            let mut expected = actual.clone();
+            append(&mut actual, &module, 100, &names, Some((200, 9))).unwrap();
+            legacy_append(&mut expected, &module, 100, &names, Some((200, 9))).unwrap();
+            assert_eq!(actual, expected);
+            let parsed = Data::read(&actual).unwrap().unwrap();
+            assert_eq!((parsed.directory, parsed.count), (100, 9));
+        }
     }
 }

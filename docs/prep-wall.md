@@ -1,90 +1,91 @@
-# Preparation wall: merge main for landing
+# Preparation wall: merged memory lanes and cycle repeat
 
-Branch `agent/prep-wall`; session 5 head `92e2077b` merged with main
-`d87b2531`. This session only reconciles the two series for integration.
+Branch `agent/prep-wall`; session starts at `31d93906` and merges `36c589e1`.
 
-## Resolution
+## Integration
 
-- Keep session 5's compact deferred plans, borrowed catalog keys, inline name
-  cache, shared immutable leaf metadata, direct `SiteClosure` factory calls,
-  and bulk leaf headers.
-- Keep main's cold-cache nonce in
-  `direct_lazy_bodies_keep_bytecode_until_tierup`.
-- Apply main's contextual computed-key guard to `function_plan`: contextual
-  methods keep eager bytecode; standalone methods keep compact deferred plans.
-- Append synchronous-resource opcodes after `SiteClosure` in both enum and
-  runtime dispatch, with matching instruction lengths. Keep main's resource
-  scope cleanup and independent-corpus assertions.
-- Combined cache identity: `tier0-direct-bulk-leaf-resources-v68`.
+Conflict resolution keeps both sides:
+- The preparation probe retains repeated fresh realms and gains main's scope
+  statistics, prefix/warmup controls and optional preparation-memory release.
+- Bound descriptors retain the root `Arc<Program>`, with separate relocated free
+  names and a cold native digest. Main's owned tables still share immutable
+  function/batch vectors and compact capacities once. Rebinding flattens to the
+  root; registry accounting conservatively includes that owner.
+- The combined unit cache identity is
+  `tier0-packed-retained-oxc-native-prep-pool-v73`.
+- Main's descriptor-sharing regression now checks the bound root and mutates a
+  detached owned copy to verify copy-on-write independence.
 
-## Cost and compatibility review
-
-No additional process cache, ownership copy or retained root is introduced by
-conflict resolution. The contextual-key scan borrows the AST and runs only for
-computed keys. Resource-free scopes emit no resource instructions. Resource
-owners retain their necessary stack and cleanup semantics; async/per-iteration
-resource owners keep the existing fallback. Site closures still call the shared
-factory directly; compact leaf headers still use one aligned bulk allocation.
-
-Session 5 measured Bowser preparation at 1005.445M instructions for base.js,
-1619.439M for TypeScript and 3.696M for dom-shim. Its compile-only peak RSS
-fell from 157.25 to 135.61 MiB for base.js and 190.88 to 171.73 MiB for
-TypeScript. This merge does not independently remeasure RSS or runtime heap.
+No new runtime optimization, cache, queue or root is added by the resolution.
+The changed path retains the session-8 packed payloads and on-demand alias
+storage alongside main's source borrowing, retained oxc resources and direct
+relocation writes. Resident effects are not inferred from allocation traffic;
+RSS/page-load/Zoo remain the integrator's work.
 
 ## Validation
 
-Logs and raw receipts: `target/prep-wall/merge-main/` (uncommitted).
+Library: 364 passed, zero failures, 20 ignored.
+Corpus filter: `oxc-,tier0-` (114 files), `FERROSCRIPT_CHECK_ENCODE=1`.
+Both default and unoptimized JavaScript options are exercised by each corpus.
 
-- Full linked tier-0 corpus, default/unoptimized: 786 cases at each threshold;
-  infinity with `FERROSCRIPT_CHECK_ENCODE=1`, zero failures; threshold 2,
-  zero failures (3,597 native compilations).
-- Full ignored independent corpus at infinity and 2: 786 cases each,
-  zero regressions and zero unchanged off failures. Infinity assertions pass.
-- Full `scripts/agent-cargo.sh test --lib`: 350 passed, zero failed, 19 ignored.
-- `git diff --check` and `scripts/agents.py check --path .` pass.
+- Linked threshold 2: 228 cases, 3,981 interpreter entries, 1,785 compilations,
+  zero failures.
+- Independent threshold 2: 228 cases, zero unchanged-off failures/regressions.
+- Independent infinity: 228 cases, zero unchanged-off failures/regressions;
+  completed cases report no heat promotions/native contexts/first-call bodies.
+- `git diff --check` and `scripts/agents.py check --path .` pass after the merge
+  commit. The latter also passes with explicit base `36c589e1`. Before committing,
+  it saw main's staged merge-queue change as protected; no lane edit was made.
 
-## Preparation measurement
+Merge commit: `ac596c43`. Logs and scratch: `target/prep-wall/s9/`.
 
-One `bench/tier0/prepare-measure.py --phases=total --details=none` run, three
-repetitions, CPU 12, one compiler thread, cached fixed runtime, fresh per-source
-cache. Release probes: session 5 `bulk-headers` versus merged `candidate`.
-The wrapper's `rustc --release` entry point built the candidate under shared
-build slot 0 and a 4-GiB systemd scope. No agent scripts were changed.
-Table: Bowser medians, millions of user instructions. CLI total was
-1152.546M -> 1154.078M (+0.13%); CLI TypeScript 1620.118M -> 1621.547M (+0.09%).
-Wall times on the shared host are secondary; RSS was not rerun.
+No checkpoint gate or Test262 run was performed in this lane.
+Test262 selections for lane-check: `language/statements/function`,
+`language/statements/variable`, `language/expressions/function`,
+`language/expressions/assignment`, `language/expressions/object`,
+`language/expressions/class`, `built-ins/Map`.
 
-| Source | Session 5 | Merged | QuickJS-NG |
+## Cycle comparison
+
+Seven interleaved repetitions per source/binary, pinned to CPU 12, Bowser
+configuration, one compiler thread, fresh source caches/Stores, cached fixed
+runtimes. `perf stat` measures acknowledged `total` preparation windows with
+`instructions:u,cycles:u,page-faults`; execution, fixed-runtime startup and I/O
+are excluded. Reference is exactly
+`/data/ferro-agents/probes/tier0_prepare-main-4452f9ca`. Compared both the saved
+session-8 final binary (`31d93906` code at `e0ae6b5f`) and the merged release probe.
+Sample order rotates across the three binaries. This lane's builds/tests had
+finished; other host workloads remained active. Raw script, log and receipt:
+`target/prep-wall/s9/cycles.py`, `cycles.log`, `cycles/results.json`.
+
+| Source / binary | Least M cycles | Median M cycles | Median M instructions |
 | --- | ---: | ---: | ---: |
-| base.js | 1005.605 | 1006.834 | 1587.878 |
-| dom-shim.js | 3.697 | 3.701 | 2.460 |
-| inline0.js | 51.278 | 51.291 | 137.039 |
-| inline1.js | 12.886 | 12.900 | 36.895 |
-| inline2.js | 2.577 | 2.580 | 4.822 |
-| intersection-observer.min.js | 2.183 | 2.192 | 3.165 |
-| network.js | 6.397 | 6.402 | 9.077 |
-| scheduler.js | 3.663 | 3.668 | 5.139 |
-| spf.js | 17.712 | 17.721 | 25.448 |
-| web-animations-next-lite.min.js | 18.299 | 18.304 | 35.321 |
-| webcomponents-sd.js | 28.296 | 28.322 | 45.752 |
-| typescript.js | 1620.273 | 1621.455 | 2250.812 |
-| **YouTube sum** | **1152.594** | **1153.915** | **1892.995** |
+| typescript.js / main-4452f9ca | 1954.775 | 2051.058 | 1621.041 |
+| typescript.js / session 8 | 1746.723 | 1885.854 | 1408.021 |
+| typescript.js / merged | 1747.147 | 1797.291 | 1400.491 |
+| base.js / main-4452f9ca | 1163.582 | 1284.902 | 1006.491 |
+| base.js / session 8 | 1109.262 | 1182.473 | 897.348 |
+| base.js / merged | 1063.210 | 1200.428 | 895.466 |
 
-The merge retains session 5's preparation gains: the Bowser YouTube total moves
-+0.11% and TypeScript +0.07% against the same-run reference. These small deltas
-do not establish a separate performance change. Dom-shim still exceeds QuickJS;
-source ownership, canonical keys, root emission and link registration remain
-costs. No runtime heap or resident-memory improvement is claimed for the merge.
+Against the requested baseline, merged TypeScript improves least/median cycles
+**10.62% / 12.37%**; base improves **8.63% / 6.57%**. Session 8 itself improves
+TypeScript least/median **10.64% / 8.05%**, and base **4.67% / 7.97%**.
+The reported TypeScript +12.3% minimum-cycle regression does not reproduce;
+the evidence supports sampling noise, so no session-8 commit is reverted or
+bisected. The original receipts also show lower session-8 TypeScript medians:
+1666.330 -> 1571.355M and the separate repeat 1737.249 -> 1635.319M. Its lone
+1397.814M baseline minimum caused the earlier +12.3% figure. Those old receipts
+used the older session-8 reference, not the requested main-4452f9ca binary.
 
-## Integrator selections and next step
+This repeat does not establish a quiet-host wall-time or RSS improvement. Sample
+spread remains material (merged base has a 1868.099M-cycle outlier); report the
+least and median rather than selecting a single favorable timing. No cycle
+regression against the requested baseline remains to fix.
 
-Test262: `language/expressions/function`, `language/expressions/object`,
-`language/expressions/arrow-function`, `language/expressions/class`,
-`language/eval-code`, `language/global-code`, `language/statements/using`,
-`language/statements/for`.
+## Risks and next step
 
-No Test262 or checkpoint gates were run in this merge session. The integrator
-runs lane-check and lands the merge. Remaining semantic risks are the existing
-native fallbacks for unsupported resource owners and deferred range context;
-those need the broader integration selections above. The pre-existing
-Cargo.lock ordering edit remains uncommitted.
+Global declaration ordering, packed name aliases and root-facts guards keep
+correct general fallbacks and their existing equivalence tests. The merge adds
+no intended JavaScript behavior change. Integrator: run lane-check and the merge
+queue selections. Broader performance work should profile direct setup and root
+emission rather than introduce another representation without measurements.

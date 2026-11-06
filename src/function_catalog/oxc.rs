@@ -7,6 +7,55 @@ use oxc_span::Span;
 use oxc_syntax::scope::ScopeId;
 use foldhash::{HashMap, HashMapExt, HashSet};
 
+pub(crate) enum StaticNames {
+    Ascii(Vec<StaticName>),
+    Utf16(Vec<Vec<u16>>),
+}
+impl StaticNames {
+    pub fn len(&self) -> usize {
+        match self { Self::Ascii(names) => names.len(), Self::Utf16(names) => names.len() }
+    }
+    pub fn for_each(self, mut work: impl FnMut(&[u16], Option<([u8; 22], u8)>)) {
+        match self {
+            Self::Ascii(names) => for name in names {
+                let short = name.short().map(|(bytes, len)| (*bytes, len));
+                name.with_units(|units| work(units, short));
+            },
+            Self::Utf16(names) => for units in names { work(&units, None); },
+        }
+    }
+}
+
+// Short ASCII spellings are common in stubs. Keep them inline until data
+// placement; long names and exact UTF-16 (including lone surrogates) keep the
+// general representation. Both variants fit in 24 bytes on 64-bit hosts.
+pub(crate) enum StaticName {
+    Short { bytes: [u8; 22], len: u8 },
+    Utf16(Box<[u16]>),
+}
+impl StaticName {
+    fn ascii(text: &str) -> Self {
+        if text.len() <= 22 {
+            let mut bytes = [0; 22];
+            bytes[..text.len()].copy_from_slice(text.as_bytes());
+            Self::Short { bytes, len: text.len() as u8 }
+        } else { Self::Utf16(text.bytes().map(u16::from).collect()) }
+    }
+    pub fn with_units<R>(&self, work: impl FnOnce(&[u16]) -> R) -> R {
+        match self {
+            Self::Short { bytes, len } => {
+                let mut units = [0; 22];
+                for (unit, &byte) in units.iter_mut().zip(&bytes[..*len as usize]) { *unit = u16::from(byte); }
+                work(&units[..*len as usize])
+            }
+            Self::Utf16(units) => work(units),
+        }
+    }
+    pub fn short(&self) -> Option<(&[u8; 22], u8)> {
+        match self { Self::Short { bytes, len } => Some((bytes, *len)), _ => None }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PreparationNames<'a> {
     values: HashSet<&'a str>,
@@ -14,7 +63,7 @@ pub(crate) struct PreparationNames<'a> {
     utf16: std::collections::BTreeSet<Vec<u16>>,
 }
 impl PreparationNames<'_> {
-    pub fn into_names(self, catalog: &FunctionCatalog) -> (Vec<Vec<u16>>, HashSet<u32>) {
+    pub fn into_names(self, catalog: &FunctionCatalog) -> (StaticNames, HashSet<u32>) {
         // Deduplicate UTF-8 spellings before decoding: the catalog overlaps
         // names collected from syntax. Decode ASCII with an exact-size
         // iterator, then sort code units to preserve the static-name ABI.
@@ -25,13 +74,13 @@ impl PreparationNames<'_> {
             // comparisons can use memcmp, before allocating code-unit buffers.
             values.sort_unstable();
             values.dedup();
-            values.into_iter().map(|name| name.bytes().map(u16::from).collect()).collect()
+            StaticNames::Ascii(values.into_iter().map(StaticName::ascii).collect())
         } else {
             let mut names: Vec<_> = self.utf16.into_iter()
                 .chain(values.into_iter().map(|name| name.encode_utf16().collect())).collect();
             names.sort_unstable();
             names.dedup();
-            names
+            StaticNames::Utf16(names)
         };
         (names, self.declarations)
     }
@@ -528,7 +577,7 @@ impl FunctionCatalog {
     pub fn inherit_context(&mut self, context: crate::early_errors::Context<'_>) {
         let start = self.private_names.len() as u32;
         for name in context.private_names {
-            let id = if let Some(id) = self.names.iter().position(|s| s.as_ref() == *name) {
+            let id = if let Some(id) = self.names.iter().position(|s| s.as_str() == *name) {
                 id as u32
             } else {
                 let id = self.names.len() as u32;

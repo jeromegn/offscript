@@ -86,7 +86,7 @@ pub fn compile_lazy_script_snapshot_layout(snapshot: &LazyScriptSnapshot, previo
 }
 
 fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
-    let runtime = crate::units::runtime(snapshot.snapshot.variant, snapshot.snapshot.options)?;
+    let runtime = crate::units::runtime_metadata(snapshot.snapshot.variant, snapshot.snapshot.options)?;
     let request = &snapshot.snapshot.request;
     let (data_start, table_length) = if snapshot.snapshot.position_independent {
         runtime.independent_layout()
