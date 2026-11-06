@@ -353,6 +353,7 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
                 Err(error) => Err(format!("{error:#}")),
             });
         }
+        crate::preparation_memory::release();
         crate::load_timings::mark("link scripts");
         let linked = page.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED)?;
         for item in order {
@@ -401,6 +402,9 @@ fn guest_print(store: &mut Store<Host>, text: &str) -> Result<()> {
 }
 
 fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
+    // This standalone preparation batch is complete. Keep worker scratch
+    // between consecutive compiles, but release it before execution allocates.
+    crate::preparation_memory::release();
     let engine = engine.clone();
     let module = module.clone();
     {

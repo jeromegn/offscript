@@ -390,3 +390,8 @@ pub fn add_wat_function(
 pub fn wat_body(text: &str) -> WatInstruction {
     WatInstruction::Identifier(crate::allocator::flat_body(text))
 }
+
+/// Release unused JavaScript preparation arenas and buffers on all compiler
+/// threads. Active preparations finish normally; idle scratch also expires
+/// automatically after two seconds. Hosts may call this on memory pressure.
+pub fn release_preparation_memory() { crate::preparation_memory::release(); }

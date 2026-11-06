@@ -87,14 +87,10 @@ pub fn compile_lazy_script_snapshot_layout(snapshot: &LazyScriptSnapshot, previo
 
 fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
     let runtime = crate::units::runtime_metadata(snapshot.snapshot.variant, snapshot.snapshot.options)?;
-    let mut request = snapshot.snapshot.request.clone();
-    if snapshot.snapshot.position_independent {
-        let placement = runtime.independent_layout();
-        request.data_start = placement.0;
-        request.table_length = placement.1;
-        request.names = Default::default();
-        request.names_key = (0,0);
-    }
+    let request = &snapshot.snapshot.request;
+    let (data_start, table_length) = if snapshot.snapshot.position_independent {
+        runtime.independent_layout()
+    } else { (request.data_start, request.table_length) };
     let mut options = snapshot.lazy.clone();
     let index = snapshot.script_index;
     options.eager_prefix = usize::from(index < options.eager_prefix
@@ -102,7 +98,7 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
     options.eager_scripts = None;
     options.eager_profile = options.eager_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
     options.batch_profile = options.batch_profile.as_ref().map(|profile| Arc::new(profile.at_script(index, 0)));
-    let compiled = runtime.compile_lazy_script(&request, snapshot.snapshot.position_independent, &options)
+    let compiled = runtime.compile_lazy_script(request, snapshot.snapshot.position_independent, &options)
         .map_err(|error| match error {
             DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
             DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
@@ -111,8 +107,8 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
     let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
     Ok(LazyScriptUnit {
         unit: ScriptUnit { position_independent: snapshot.snapshot.position_independent,
-            wasm: unit.wasm, data: unit.data, names: unit.names, data_start: request.data_start,
-            table_length: request.table_length as u32, names_digest: snapshot.snapshot.names_digest,
+            wasm: unit.wasm, data: unit.data, names: unit.names, data_start,
+            table_length: table_length as u32, names_digest: snapshot.snapshot.names_digest,
             dependencies: compiled.dependencies },
         program: compiled.lazy_program.context("lazy script descriptors missing")?,
         sites: compiled.lazy_sites, tier0,

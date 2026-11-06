@@ -2863,14 +2863,24 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
             translator.module.unit_name_uses.extend(literals.iter().filter(|&&at| at >= 0).map(|&at| (at as u32, true)));
         }
         let relocatable = translator.module.unit_data_base.is_some();
-        let mut relocations = Vec::new();
-        for (at, index) in body.string_fixups {
-            if relocatable && literals[index] >= 0 { relocations.push((at, 0)); }
-            body.code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
+        // Names and literals are placed now, so the body base is final.
+        // Write relocations into their sole owner instead of growing a second
+        // per-body vector and copying its records into the unit afterwards.
+        let module = &mut translator.module;
+        let at = (module.data_offset + 3) & !3;
+        if relocatable {
+            let count = body.string_fixups.len() + body.fixups.len() + body.scope_keys.len()
+                + body.layout_fixups.len() + body.jumps.len() + 2
+                + body.layouts.iter().map(|layout| layout.bindings.len()).sum::<usize>();
+            module.unit_data_relocations.reserve(count);
         }
-        for (at, index) in body.fixups {
-            if relocatable { relocations.push((at, 0)); }
-            body.code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
+        for (operand, index) in body.string_fixups {
+            if relocatable && literals[index] >= 0 { module.unit_data_relocations.push((at + operand, 0)); }
+            body.code[operand..operand + 4].copy_from_slice(&literals[index].to_le_bytes());
+        }
+        for (operand, index) in body.fixups {
+            if relocatable { module.unit_data_relocations.push((at + operand, 0)); }
+            body.code[operand..operand + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
         }
         body.code[..4].copy_from_slice(&u32::from(body.registers).to_le_bytes());
         body.code[4..8].copy_from_slice(&u32::from(body.parameters).to_le_bytes());
@@ -2883,8 +2893,6 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         let scope_flags = scope_flags | if body.deferred.is_some() { deferred::FLAG } else { 0 };
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
-        let module = &mut translator.module;
-        let at = (module.data_offset + 3) & !3;
         ensure!(
             at.checked_add(body.code.len() + body.scope_keys.len() * 8)
                 .is_some_and(|end| end <= i32::MAX as usize),
@@ -2896,7 +2904,7 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         }
         if body.deferred.is_some() && (!body.creations.is_empty() || body.deferred_creators) {
             body.code[32..36].copy_from_slice(&((at + 36) as u32).to_le_bytes());
-            if relocatable { relocations.push((32, 0)); }
+            if relocatable { module.unit_data_relocations.push((at + 32, 0)); }
         }
         for creation in body.creations {
             let Creation { at: operand, start, end, .. } = creation;
@@ -2920,14 +2928,14 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         }
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
-        if relocatable { relocations.push((24, 0)); }
+        if relocatable { module.unit_data_relocations.push((at + 24, 0)); }
         for (slot, index) in body.scope_keys.into_iter().enumerate() {
             // Binding keys are positive word addresses. Reserve bit 31 in
             // this private initialization table for end-of-frame cleanup.
             let key = keys[index as usize] as u32;
             ensure!(key < 0x8000_0000, "tier0 binding key exceeds address space");
             let release = u32::from(body.release.get(slot).copied().unwrap_or(false)) << 31;
-            if relocatable { relocations.push((body.code.len(), 0x8000_0000)); }
+            if relocatable { module.unit_data_relocations.push((at + body.code.len(), 0x8000_0000)); }
             body.code.extend((key | release).to_le_bytes());
             body.code.extend(body.binding_flags[slot].to_le_bytes());
         }
@@ -2937,25 +2945,22 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
             body.code.extend((layout.bindings.len() as u32).to_le_bytes());
             for binding in &layout.bindings {
                 let key = keys[binding.key as usize] as u32 | (u32::from(binding.release) << 31);
-                if relocatable { relocations.push((body.code.len(), 0x8000_0000)); }
+                if relocatable { module.unit_data_relocations.push((at + body.code.len(), 0x8000_0000)); }
                 body.code.extend(key.to_le_bytes());
                 body.code.extend(binding.flags.to_le_bytes());
             }
         }
         for (operand, layout) in body.layout_fixups {
-            if relocatable { relocations.push((operand, 0)); }
+            if relocatable { module.unit_data_relocations.push((at + operand, 0)); }
             body.code[operand..operand+4].copy_from_slice(&(layouts[layout] as u32).to_le_bytes());
         }
         for jump in body.jumps {
-            if relocatable { relocations.push((jump, 0)); }
+            if relocatable { module.unit_data_relocations.push((at + jump, 0)); }
             let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
             body.code[jump..jump + 4].copy_from_slice(&(target + at as u32).to_le_bytes());
         }
         ensure!(at + body.code.len() <= i32::MAX as usize, "tier0 layouts exceed address space");
         bytes += body.code.len();
-        if module.unit_data_base.is_some() {
-            module.unit_data_relocations.extend(relocations.into_iter().map(|(offset, tag)| (at + offset, tag)));
-        }
         module.data_offset = at;
         module.add_raw_data(body.code);
         placed.insert(stub.candidate, at as u32);
