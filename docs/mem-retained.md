@@ -1,127 +1,151 @@
-# Lazy native compiler initialization and the remaining floor
+# Runtime memory attribution and retention
 
-Branch `agent/mem-retained`, base `cd7e50ac`. First win: `e1d79c0e`.
-No parsing, catalog, bytecode emission, guest layout or unit-format change;
-the tiered lazy identity remains v74.
+Base: `cc8a8585`, branch `agent/mem-retained`. Three changes: cluster cached
+runtime bootstrap code, index canonical names without decoded per-name buffers,
+and connect the CLI to its existing compiler-arena release callback.
+The tiered lazy identity is v75. No JS layout or serialized manifest change.
 
-## Implementation and cost
+## What the 32 MiB floor contains
 
-Ferroscript's Cranelift engines keep validated immutable target/flag metadata
-and prepared configuration. Actual primary and quick Compiler objects and
-context pools are constructed separately, once, on their first compilation.
-Compatibility hashing, config getters, host checks and deserialization use the
-metadata, including branch protection, without constructing either backend.
-Invalid flags and target constraints still fail at Engine creation. Bytecode
-preparation continues to use its existing worker; native compilation workers
-are not started by cache hits. Cached executable runtime code is still needed.
+Evidence: `target/mem-retained/session7/` (uncommitted). The reference library
+was rebuilt from cc8a8585; only the diagnostic example records smaps. The
+System-allocator preparation fixture warms regex/Intl/Temporal like tier0_prepare:
+`PROBE_CONFIG=bowser`, CPU 10, one compiler/Rayon thread. It differs from the CLI.
+`strace -f -k` identifies mmap callers outside timing; smaps-breakdown.py keeps
+every VMA and sums RSS/Private_Dirty.
 
-Cold Script runtime compilation packages the fixed CLI shell and both entry
-modes before publishing its native runtime artifact. Uncached/invalid native
-artifacts retain compilation fallback. Quick entries bind actual quick settings;
-without a quick compiler the two entry modes share one artifact. Bowser hosts
-using their own bootstrap/bundle path should include `prepare_tier0_entry` in
-artifact creation; no external Bowser checkout was modified.
+The following is the final peak-phase self-smaps snapshot (34,772 KiB,
+33.96 MiB in this code/file-cache cohort); values are KiB, not reservations.
+The earlier 32 MiB label is not a fixed allocation count. The CLI measured 29,800 KiB at
+its final run-phase snapshot, including 11,276 KiB host text, 5,388 KiB runtime
+text and 4,164 KiB jemalloc extents. Do not equate these two fixtures.
 
-The fixed entry's 528 encoded Wasm bytes are also stored with the runtime,
-plus an eight-byte checksum. This avoids per-process entry encoding even when
-native code was already cached. A missing or corrupt record regenerates it.
-The encoder is a separate cold function so cache hits avoid its code pages.
-The filename binds executable build, runtime version/options and runtime ID.
-The existing 48-runtime-file bound applies, with an additional 64 KiB limit
-per encoded entry. Loading truncates the checksum in place; no second payload
-copy or new process-level root cache is introduced. Existing eight-entry
-Engine/Module caching and preparation-pool limits/releases remain in force.
-
-Concurrent cold callers previously could return before another same-process
-writer published the runtime cache file, causing unexpected native compilation
-in a subsequent warmed engine. Cold runtime/shell misses now serialize and
-recheck; hits take no lock. The runtime is published last as the readiness
-marker. A host's Wasm-provider callback runs before the lock, allowing it to
-prepare dependencies. No Store or source is retained by these locks.
-
-## Measurements
-
-Evidence is under `target/mem-retained/session6/` (uncommitted). Release binaries
-were built through `scripts/agent-cargo.sh rustc --release`; the reference library
-was rebuilt from exactly `cd7e50ac`. Diagnostic source is identical for reference
-and candidate. CPU 10, one compiler thread, one Rayon thread, private per-binary
-caches, three samples per round. No checkpoint gates were run.
-
-`rss-measure.py` results below are the latest repeated round's **median** wait4
-peak/fault counts, not the helper's minimum-RSS summary. Both probes perform the
-same engine-seeding/program-wrapper startup before measuring preparation.
-
-| Source | Reference peak KiB | Final peak KiB | Reference / final minor faults |
-| --- | ---: | ---: | ---: |
-| print(0) | 32,528 | 32,352 | 2,712 / 2,732 |
-| dom-shim.js | 33,260 | 33,152 | 2,778 / 2,787 |
-| base.js | 110,400 | 110,136 | 28,491 / 28,506 |
-
-A separate fresh-cache round gave reference/final peaks of 35,496/33,200,
-36,128/33,884 and 113,360/110,984 KiB respectively. Within-round samples were
-close; cache-seeding cohorts move mapped-code RSS by several MiB. Both final
-paired rounds pass the 5% peak/fault budget; do not infer a precise small-probe
-RSS speedup from these differences. An earlier encoder placement regressed
-small-probe RSS and was replaced by the cold-function version reported here.
-
-`e2e.py`, tiered/default threshold, shared engines seeded, latest repeated round:
-
-| Metric | Reference | Final | Change |
-| --- | ---: | ---: | ---: |
-| Instructions | 1,272,702,540 | 1,216,170,069 | -4.44% |
-| Perf page faults | 28,246 | 27,021 | -4.34% |
-| wait4 peak RSS KiB | 153,984 | 148,372 | -3.64% |
-
-The other final round was 1,216,140,573 instructions, 26,969 faults and
-148,324 KiB. Both return the expected page check. The page tiers one hot body;
-it is not the infinity-threshold no-compiler test. This recovers about 5.5 MiB
-of page peak, not the requested full 10 MiB.
-
-## Live floor and next target
-
-Three source-cold standalone print snapshots, runtime/shell/entry artifacts
-seeded separately: lazy initialization alone versus final encoded-entry cache.
-These are live smaps observations, distinct from process peak measurements.
-
-| Run-phase category, KiB | Lazy initialization only | Final |
+| Mapping group | RSS KiB | Private_Dirty KiB |
 | --- | ---: | ---: |
-| RSS | 28,404 | 27,244 |
-| Host executable code | 11,388 | 10,192 |
-| Host data/rodata | 2,944 | 2,996 |
-| Native artifacts | 6,584 | 6,584 |
-| Anonymous mappings | 5,160 | 5,116 |
+| binary text | 11,660 | 0 |
+| malloc: glibc arenas | 5,092 | 5,092 |
+| Wasmtime runtime text | 4,304 | 0 |
+| binary rodata | 4,032 | 0 |
+| Wasmtime runtime rodata/metadata | 2,848 | 0 |
+| shared libraries | 2,232 | 52 |
+| Wasmtime shared engine text | 1,828 | 1,236 |
+| Wasmtime shared engine rodata/metadata | 676 | 456 |
+| binary data/RELRO | 548 | 548 |
+| malloc and library bss (mixed VMA) | 540 | 540 |
+| Wasm GC heap and metadata | 460 | 460 |
+| Wasm linear memories (file image) | 388 | 72 |
+| thread stacks | 36 | 36 |
+| thread signal stacks | 36 | 36 |
+| Wasmtime shell and entry rodata/metadata | 24 | 12 |
+| kernel vvar/vdso | 16 | 0 |
+| loader, TLS and glibc thread bookkeeping | 12 | 12 |
+| shared libraries (anonymous bss) | 12 | 12 |
+| malloc: glibc heap | 8 | 8 |
+| Wasmtime shell and entry text | 8 | 4 |
+| glibc getrandom state | 8 | 8 |
+| Wasm linear memories | 4 | 4 |
+| Total | 34,772 | 8,588 |
 
-Group medians need not sum exactly. Saving about 1.1 MiB here is principally
-code residency, not a large freed compiler allocation. The shared runtime alone
-accounts for 6,536 KiB: 5,324 executable, 820 read-only and 388 writable KiB,
-plus its header. Other shell/entry artifacts total only 48 KiB.
+One 540 KiB resident VMA merges a 52 KiB libc BSS range and a 520 KiB
+glibc allocation. Its RSS is reported jointly, without inventing a resident
+split. Requested Rust heap at this point is 5,173,172 bytes.
 
-The diagnostic now records present executable file pages through pagemap,
-without reading/faulting that code. Symbol-span attribution measures resident
-pages, not which functions executed. A separate cached-script minor-fault
-profile observed 83 distinct faulting runtime RX pages, all with guest-code
-IPs, against 5,324 KiB resident RX in smaps. This is consistent with substantial
-file fault-around; prefetched pages may subsequently execute, so 332 KiB is
-not a measured complete instruction working set. Next investigate packing
-bootstrap callees (install_globals/module_start and property helpers). Merely
-disabling fault-around may exchange RSS for faults and breach the fault gate.
-The remaining floor is mostly mapped code, not another obvious 10 MiB buffer.
+Wasm tables share allocator pages: their roughly 34 KiB of element storage is
+included in malloc, and cannot be assigned exclusive per-page RSS. The CLI
+exports 4,368 slots; its reference tables initially contain zero elements.
+The GC heap and metadata commit only about 0.45 MiB for the small probe.
+Large GC/linear reservations have zero RSS until touched. Signal stacks were
+reserved but had no resident pages in this specimen.
+
+The native artifacts already use immutable file-backed mappings shared across
+engines/processes. Their Private_Dirty above includes dirty *file-cache* pages
+from cache publication where `Anonymous: 0`; it is not evidence of private code
+copies. Anonymous RSS and logical malloc bytes are separate quantities.
+
+## Changes and cost model
+
+**Cached runtime code.** Startup executes a scattered subset of roughly 4,000
+functions; Linux's file fault-around brings neighboring code into RSS. A
+one-off instrumented bootstrap identified 450 executed functions. Instrumentation
+was removed. Runtime construction now groups these definitions, preserving
+function keys, symbols, exports, table slots, and relative order within each
+group. Other variants/options ignore absent names and keep the general order.
+Sorting and its transient set run only when building the shared runtime artifact;
+cache hits retain no profile/set and do no sorting. Both encoders use that order.
+Runtime RX RSS fell **5,388 -> 1,868 KiB** in same-fixture CLI snapshots, with
+unchanged page-rounded native text size (8,268 KiB). This is reduced residency,
+not a smaller compiled runtime. Maintain the hints when bootstrap code changes.
+
+**Canonical-name index.** Direct preparation previously decoded all runtime
+name bytes into 2,994 owned vectors and a hash table before placing a small
+script. The vectors alone requested 155,096 bytes; map capacity was 3,584.
+A sorted 47,904-byte descriptor array now searches the manifest's existing hex
+bytes, verifies full content after hashing, and preserves last-duplicate wins.
+Lookup allocates nothing. Construction reuses a 256-byte stack buffer plus one
+short-lived growable buffer for longer names. Mutable/store-name overlays keep
+priority; dependency tracking and private source-descriptor placement remain
+intact. Once a native view exists, direct preparation reuses its owned map.
+The index shares the immutable Manifest, with the existing Lookups lifetime;
+there is no new registry or source root. A prior index can retain 47 KiB after
+native promotion. Per-mapping snapshots isolated about 300 KiB less
+anonymous RSS; final process measurements below include code-layout variation.
+
+**Freed compiler capacity.** The CLI called `run_lazy_program`, passing no
+allocator reclaimer. It now supplies the existing backend-specific callback.
+For an uncached source >=1 MiB, reclamation runs on the compiler thread after
+its first native view has reused available pages, or immediately if that view
+already exists. It purges only unused arena pages; live metadata and stores
+remain owned. Small scripts/cache hits keep their existing behavior. The
+64 MiB warm pool, two-second idle release, and host release API are unchanged.
+This changes the CLI; embedders still opt into the existing reclaimer API.
+
+## Focused measurements
+
+Final small-source CLI medians: peak **29,688 -> 25,740 KiB**; instructions
+47,843,663 -> 46,932,783; perf faults 1,774 -> 1,663. This is the same
+source-cold CLI fixture on each side, distinct from the System helper above.
+
+Paired, source-cold page loads with each binary's shared engines seeded, CPU 10,
+three samples; counters and wait4 RSS are separate from smaps diagnostics.
+The integrator should repeat these on the merged head under its quiet gates.
+Absolute cycles varied substantially between rounds on this shared host; do not
+interpret the cycle delta as a precise speedup. Instructions are also below
+the supplied 1.231G main reference, within the requested 2% budget.
+
+| Page metric (median of 3) | Reference | Final | Change |
+| --- | ---: | ---: | ---: |
+| Instructions | 1,216,197,914 | 1,219,357,299 | +0.26% |
+| User cycles | 1,393,784,542 | 1,363,163,093 | -2.20% |
+| Perf page faults | 26,971 | 27,456 | +1.80% |
+| wait4 minor faults | 29,482 | 29,971 | +1.66% |
+| wait4 peak RSS KiB | 148,088 | 134,324 | -9.30% |
+
+The initial candidate (layout + index, without allocator callback) peaked at
+146,964 KiB versus 147,980 KiB reference. Adding the callback reduced the page
+peak by another roughly 13 MiB. The floor is mostly mapped code; the page peak
+has a substantial **freed preparation-capacity** component. An attribution run
+finished preparation near 108 MiB and grew during execution/native promotion;
+GC occupancy was only about 3 MiB. The purge's RSS reduction leaves live data
+untouched, establishing that this part is retained malloc capacity. Further
+reductions in preparation's working set belong with mem-prep; remaining live
+metadata/source/native-view storage and host executable residency remain here.
+
+Rejected paging hints, allocator tuning, manifest-input mapping and cold
+annotations failed the RSS/fault tradeoff; none is retained. Host text remains
+about 11 MiB, the largest remaining target. Profile execution and placement
+before changing paging/compiler policy. Host-wide paging was unchanged.
 
 ## Validation and handoff
 
-Four focused unit tests pass together: metadata/deserialization without native
-initialization, concurrent first native compilation, cached interpreter-only
-execution, standalone threshold-2/infinity semantics, and raw-entry corruption
-recovery. The concurrent cold-cache selection passed four consecutive fresh
-runs after publication was fixed. The text-encoder selection also passes.
-The final cold-function build passes all four focused tests and the filtered,
-encode-checked standalone corpus at threshold 2 (two cases, no failures) and
-independent corpus at infinity (two cases, zero native compilations).
-`git diff --check` and `scripts/agents.py check --path .` pass.
+Four name-index tests pass, including every canonical name against the native
+map. The new JS case passes default/unoptimized whole-module modes. Encode-checked
+tier 0 passes four cases at threshold 2; independent linking passes four at
+infinity with zero native compilations. A fresh-cache encoder selection and the
+release CLI threshold-2 case also pass. Diff whitespace and agents.py checks pass.
+An initial unfiltered lib invocation was interrupted; these results use explicit
+filters. No Test262 run was made.
 
-Integrator Test262 directories: `built-ins/eval`,
-`built-ins/Function/prototype/toString`, `language/expressions/arrow-function`,
-`language/statements/async-generator`. No Test262, Zoo, broad correctness gates
-or cycle measurements were run; the integrator should run those gates and
-repeat the seeded-cache RSS comparison. Runtime bootstrap code placement is
-the next supported investigation; parser/preparer work remains with mem-prep.
+Suggested integrator Test262 directories: `language/literals/string`,
+`built-ins/Object/defineProperty`, `built-ins/Function/prototype/toString`,
+`built-ins/Array/prototype/map`. Protected paths are unchanged. The integrator
+owns full correctness, cycles/fault/RSS, Zoo and output-size gates.
