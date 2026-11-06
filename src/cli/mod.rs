@@ -769,7 +769,8 @@ pub fn run() -> Result<()> {
                     lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
                     lazy.batch_bytes = 1;
                 }
-                ferroscript::run_lazy_program(&source, &lazy, run_options())?;
+                ferroscript::run_lazy_program_with_reclaimer(&source, &lazy, run_options(),
+                    Some(ferroscript::native_allocator::release_unused_memory))?;
                 return Ok(());
             }
             // A program compiled lazily otherwise runs only in this process:

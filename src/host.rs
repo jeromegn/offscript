@@ -570,6 +570,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         for (_, item) in exports {
             match item {
                 wasmtime::Extern::Memory(m) => {
+                    crate::load_timings::note(&format!("{label} linear range: {:#x} + {:#x}", m.data_ptr(&*store) as usize, m.data_size(&*store)));
                     memory += m.data_size(&*store);
                     memory_resident += crate::load_timings::mapping_resident(m.data_ptr(&*store) as usize);
                 }
@@ -587,6 +588,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         ));
     }
     let gc_resident = crate::load_timings::mapping_resident(store.gc_heap_base_address());
+    crate::load_timings::note(&format!("GC space ranges: {:?}", store.gc_heap_space_ranges()));
     crate::load_timings::note(&format!(
         "GC heap: capacity {:.2} MiB, {:.2} MiB resident, {:.2} MiB allocated",
         store.gc_heap_capacity() as f64 / (1 << 20) as f64,

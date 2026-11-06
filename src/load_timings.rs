@@ -54,7 +54,37 @@ pub fn mark(phase: &str) {
         peak as f64 / 1024.0
     );
     *last = now;
+    snapshot(phase);
 }
+
+/// Opt-in Linux mapping evidence. This runs only with load timings enabled;
+/// keep it out of performance measurements. Copy with a stack buffer so that
+/// reading smaps does not allocate a second mapping-sized String.
+#[cfg(target_os = "linux")]
+fn snapshot(phase: &str) {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static INDEX: AtomicUsize = AtomicUsize::new(0);
+    let Some(directory) = std::env::var_os("FERROSCRIPT_LOAD_SMAPS_DIR") else { return };
+    let result = (|| -> std::io::Result<()> {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory)?;
+        let index = INDEX.fetch_add(1, Ordering::Relaxed);
+        let mut input = std::fs::File::open("/proc/self/smaps")?;
+        let mut output = std::fs::File::create(directory.join(format!("{index:03}.smaps")))?;
+        let mut buffer = [0u8; 8192];
+        loop {
+            let count = input.read(&mut buffer)?;
+            if count == 0 { break; }
+            output.write_all(&buffer[..count])?;
+        }
+        std::fs::write(directory.join(format!("{index:03}.phase")), phase)
+    })();
+    if let Err(error) = result { eprintln!("ferroscript-load smaps: {error}"); }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn snapshot(_: &str) {}
 
 /// Reports a measured quantity.
 pub fn note(text: &str) {

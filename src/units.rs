@@ -18,6 +18,8 @@ use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruct
 
 pub(crate) mod script_record;
 mod entry_recipe;
+mod runtime_layout;
+mod runtime_names;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
 const VERSION: u32 = 12;
@@ -545,6 +547,7 @@ struct Lookups {
     arities: std::sync::OnceLock<crate::numeric_locals::RuntimeArities>,
     code_entries: std::sync::OnceLock<crate::function_tables::RuntimeEntries>,
     names: std::sync::OnceLock<std::sync::Arc<tarnik_ast::DataOffsets>>,
+    compact_names: std::sync::OnceLock<std::sync::Arc<runtime_names::Names>>,
 }
 
 impl Runtime {
@@ -593,6 +596,19 @@ impl Runtime {
         Ok(self.baseline_globals.get_or_init(|| baseline.module.globals.keys().cloned().collect()))
     }
 
+    fn compact_names(&self) -> Result<std::sync::Arc<dyn tarnik_ast::SharedDataLookup>> {
+        // A native view has already paid for the general owned dictionary.
+        // Reuse it for later direct/eval preparation rather than building or
+        // searching a second index on that path.
+        if let Some(names) = self.baseline.get().and_then(|baseline| baseline.module.shared_data_offsets.first()) {
+            return Ok(names.clone());
+        }
+        if let Some(names) = self.lookups.compact_names.get() { return Ok(names.clone()); }
+        let names = std::sync::Arc::new(runtime_names::Names::new(self.manifest.clone())?);
+        Ok(self.lookups.compact_names.get_or_init(|| names).clone())
+    }
+
+    #[cfg(test)]
     fn names(&self) -> Result<std::sync::Arc<tarnik_ast::DataOffsets>> {
         if let Some(names) = self.lookups.names.get() { return Ok(names.clone()); }
         if let Some(names) = self.baseline.get().and_then(|baseline| baseline.module.shared_data_offsets.first()) {
@@ -621,9 +637,9 @@ impl Runtime {
         let mut module = WatModule::new();
         module.shared_data_offsets.push(store_names(names_key, names));
         module.data_offset = start as usize;
-        let names = self.names()?;
+        let names = self.compact_names()?;
         crate::tier0::expressions::place(body, &mut module, start,
-            |bytes| names.get(bytes).copied())
+            |bytes| tarnik_ast::SharedDataLookup::offset(&*names, bytes))
     }
     fn arities(&self) -> Result<&crate::numeric_locals::RuntimeArities> {
         let baseline = self.baseline()?;
@@ -653,6 +669,7 @@ impl Runtime {
             crate::backend::Partition::Runtime(&mut state),
             |module| {
                 manifest = Some(describe(module, variant, options)?);
+                runtime_layout::pack(module);
                 Ok(())
             },
         )?;
@@ -1163,7 +1180,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     }
     let mut translator = if minimal {
         let mut module = WatModule::new();
-        module.shared_data_offsets.push(runtime.names()?);
+        module.shared_data_lookups.push(runtime.compact_names()?);
         module.data_offset = runtime.manifest.data_end as usize;
         let entry = match &runtime.manifest.entry {
             Some(entry) => entry.restore(),
@@ -1302,12 +1319,13 @@ fn unit_passes(
         // Resolve their creation metadata now, then remove guarded setup
         // programs before the numeric, suspension and local pipelines walk it.
         let offsets = private.then(|| (std::mem::take(&mut module.data_offsets),
-            std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+            std::mem::take(&mut module.shared_data_offsets), std::mem::take(&mut module.shared_data_lookups), module.data.len()));
         ensure!(time("early source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "tier0 early source descriptors exceed address space");
         if options.optimize_function_tables { time("early share lazy stubs", || crate::lazy::share_stubs(&mut module, stubs))?; }
-        if let Some((offsets, shared, first)) = offsets {
+        if let Some((offsets, shared, compact, first)) = offsets {
             module.data_offsets = offsets;
             module.shared_data_offsets = shared;
+            module.shared_data_lookups = compact;
             for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
         }
         time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, script_roots))?;
@@ -1795,7 +1813,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-arguments-shadow-independent-cli-v84\0");
+        digest.update(b" tier0-arguments-shadow-bootstrap-text-v85\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3654,10 +3672,10 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
-    let names = runtime.names()?;
+    let names = runtime.compact_names()?;
     let mut translator = time("direct data view", || {
         let mut module = WatModule::new();
-        module.shared_data_offsets.push(names);
+        module.shared_data_lookups.push(names);
         WasmTranslator::new(Interner::default(), module)
     });
     let start = data_start as usize;
@@ -3936,7 +3954,7 @@ fn compile_dynamic_unit(
     // Linked lazy descriptors are mutable at placement (namespace IDs). Never
     // canonicalize/share their blob with another script or a string literal.
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
-        std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+        std::mem::take(&mut module.shared_data_offsets), std::mem::take(&mut module.shared_data_lookups), module.data.len()));
     if early_sources {
         // The guarded early path has already placed and rewritten these.
     } else if shared || tier0.is_some() {
@@ -3946,9 +3964,10 @@ fn compile_dynamic_unit(
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     }
-    if let Some((offsets, shared_offsets, first)) = private_sources {
+    if let Some((offsets, shared_offsets, compact, first)) = private_sources {
         module.data_offsets = offsets;
         module.shared_data_offsets = shared_offsets;
+        module.shared_data_lookups = compact;
         for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
     }
     if let Some((_, _, patches)) = &mut tier0 {
