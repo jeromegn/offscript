@@ -1,5 +1,5 @@
-// This ordinary child remains native because BigInt literals do not interpret.
-// Native statistics must count its eager oxc body, even before make promotes.
+// BigInt children now interpret in tier 0 and can later promote with make.
+// Exercise eager oxc child metadata and eval-created binding contexts.
 function make(n) {
   return function add(value) {
     var exact = 0n;
