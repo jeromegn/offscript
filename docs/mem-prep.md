@@ -1,128 +1,83 @@
-# AST-free subtree handler (preparsing remains opt-in)
+# Preparsing measurement and fallback work
 
-Base: `904fb02f` on `agent/mem-prep`. This is a stable intermediate toward a
-shared syntax-only grammar handler, not a default-on preparser. The unit format
-is unchanged. The tiered cache identity advances to `syntax-handler-v76` so old
-cached units cannot bypass the restored enclosing-context validation.
+Branch `agent/mem-prep`; initial implementation `f4e92b0a`.
+Preparsing remains opt-in pending the decision below. Unit format is unchanged.
 
-## Controls
+## Baseline: before further code changes
 
-- `FERROSCRIPT_PREPARSE_SCRATCH=1` enables the existing experimental preparation
-  path, now trying the AST-free handler before scratch AST construction.
-- Also set `FERROSCRIPT_PREPARSE_AST=1` to retain the previous scratch-only driver
-  for comparisons. Unset it to use the syntax handler.
-- `FERROSCRIPT_PREPARSE_STATS=1` reports `syntax_only` alongside total summarized
-  functions. The counter includes children, and parser checkpoints rewind it.
-- Unsetting `FERROSCRIPT_PREPARSE_SCRATCH` keeps ordinary preparation unchanged.
+Measured 2026-11-06, release binaries, CPU 11, one compiler thread, five
+repetitions, serial runs, runtime cached and script caches cold. Reference is the
+supplied `/data/ferro-agents/probes/tier0_prepare-main` (`de21a758`), not current
+main (`c7ab4043`). `prepare-measure.py --events instructions:u,cycles:u,page-faults
+--phases=total --details=none`; whole-process memory uses `rss-measure.py`.
+Table: Bowser configuration; instructions/cycles in millions; cycles least/median;
+window faults are perf user faults; process faults are median minor faults.
+RSS is the RSS tool's **minimum** peak across five runs, in KiB (not median).
 
-## What changed
+| Script | Mode / paired reference | Instructions M | Cycles least / median M | Window faults | Process faults | Peak RSS KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| base.js | main (vs on) | 891.60 | 677.48 / 684.58 | 24,471 | 28,444 | 110,260 |
+| base.js | on | 978.54 | 693.97 / 721.58 | 21,613 | 26,121 | 102,572 |
+| typescript.js | main (vs on) | 1393.08 | 1051.59 / 1200.32 | 36,726 | 43,775 | 150,460 |
+| typescript.js | on | 1584.37 | 1126.75 / 1228.12 | 32,673 | 40,474 | 136,352 |
+| dom-shim.js | main (vs on) | 2.66 | 1.71 / 1.73 | 65 | 2,747 | 34,800 |
+| dom-shim.js | on | 3.08 | 1.98 / 2.00 | 56 | 3,247 | 34,052 |
+| base.js | main (vs scratch) | 891.77 | 1273.04 / 1331.26 | 24,466 | 28,452 | 112,268 |
+| base.js | scratch | 983.77 | 1164.59 / 1356.24 | 21,616 | 26,056 | 104,632 |
+| typescript.js | main (vs scratch) | 1393.37 | 1170.42 / 1577.58 | 36,724 | 43,762 | 150,724 |
+| typescript.js | scratch | 1642.77 | 1277.08 / 1348.71 | 32,718 | 40,457 | 138,328 |
+| dom-shim.js | main (vs scratch) | 2.66 | 2.58 / 2.61 | 65 | 2,736 | 35,204 |
+| dom-shim.js | scratch | 3.65 | 2.54 / 3.54 | 54 | 3,209 | 35,428 |
 
-The vendored oxc parser uses its existing lexer to recognize a closed grammar
-without constructing expression/statement AST nodes or semantic tables. It
-emits declaration, free-reference, static-name and child-header records directly.
-The outer parser materializes only the existing synthetic headers/scope packets.
-The existing semantic/catalog adapters resolve those packets against ancestors.
+Both CLI and Bowser were measured. CLI instruction totals (main/on/scratch):
+base.js 891.79/978.61/983.60 M; TypeScript 1393.14/1584.61/1640.92 M;
+dom-shim 2.66/3.09/3.65 M. Cycle results vary strongly between the two measurement
+epochs (paired main base.js median 685 M versus 1331 M). Use paired comparisons;
+do not interpret the scratch epoch as evidence of a speedup. Instructions and
+memory are stable enough to reject default-on without relying on noisy cycles.
 
-Supported subtrees include ordinary function declarations/expressions, block
-arrows and concise arrows, simple parameters, root let/const and function-scoped
-var declarations, returns/throws, arrays, calls/members, assignments/updates,
-ordinary unary/binary/logical/conditional expressions, if/else, while/do, and
-classic var/expression for loops. Parents preserve declarations and their flags
-for child captures; leaves discard locals after filtering free references.
-Function/parameter aliases merge as in the full checker. Arrow assignment
-precedence and lexical this/arguments are preserved.
+Page: `bench/tier0/e2e.py`, tiered policy, five repetitions, CPU 11. It measures
+the complete dom-shim + base + harness load, not just the preparation window.
+Page RSS and wall are medians; this harness reports instructions, not cycles.
 
-The handler checks duplicate/conflicting declarations, duplicate parameters,
-assignment targets, loop targets, ASI and throw/newline restrictions. Only
-strict-compatible body spellings are accepted, so inherited strictness cannot
-hide an error. Strict directives remain in synthetic bodies; real headers still
-receive enclosing-context validation. Strict-sensitive spellings, escapes,
-regexps, private/super context, eval, classes/methods, patterns, lexical loop
-layouts, labelled targets, try/switch and unsupported operators/productions
-rewind into the existing full grammar and semantic checker. Conservative NoIn
-handling can also fall back for valid parenthesized `in` expressions in for
-initializers. Rejected syntax-handler attempts never certify a body.
+| Mode | Instructions M | Peak RSS KiB | Wall ms (noisy) |
+| --- | ---: | ---: | ---: |
+| main | 7454.58 | 140,872 | 1077.08 |
+| on | 7545.18 | 131,080 | 1030.51 |
+| scratch | 7548.85 | 134,536 | 1034.07 |
 
-Scope packets now restore the enclosing-context checker visit for `arguments`
-references. This fixes an existing eviction bug that hid class-field/static-block
-early errors, while preserving ordinary function and computed-key uses. Other
-packet references still avoid semantic node construction.
+Baseline on vs main: base.js instructions +9.8%, process faults -8.2%,
+RSS -7.0%; TypeScript +13.7%, -7.5%, -9.4%. Page instructions +1.2%,
+RSS -7.0%. Small-script process faults increase ~18% despite lower window faults.
+The requested <=main instructions/cycles and >=15% process fault/RSS reductions
+are not met. AST-free vs scratch-only improves instruction counts, especially
+TypeScript, but does not remove enough of the summary path's recurring work.
 
-The current grammar is deliberately conservative and separately implemented in
-`vendor/oxc_parser/src/preparse/syntax.rs`; the complete parser remains the
-correctness fallback. Generalizing it into shared grammar productions is still
-required before making broad coverage/default-on claims.
+## Controls and ownership
 
-## Costs and ownership
+- `FERROSCRIPT_PREPARSE_SCRATCH=1`: AST-free handler with scratch fallback.
+- Also set `FERROSCRIPT_PREPARSE_AST=1`: scratch-only comparison.
+- `FERROSCRIPT_PREPARSE_STATS=1`: summary/arena accounting (do not time with it).
+- Unset `FERROSCRIPT_PREPARSE_SCRATCH`: ordinary preparation.
 
-Each accepted subtree avoids scratch AST allocation, parameter cloning, semantic
-construction and AST fact scans. Per-body temporary hash tables hold borrowed
-source names; only coalesced free uses and root declarations survive as vectors.
-Unescaped string names borrow their literal interiors instead of allocating a
-decoded copy. Ordinary identifier expressions test lexer lookahead before any
-arrow-header vectors/maps are allocated. Names, bindings and child records have
-script-local lifetimes; no new thread-local roots or persistent cache were added.
+Accepted subtrees avoid scratch AST/semantics; unsupported attempts rewind into
+the full parser. Per-body temporary maps borrow source names. Summary vectors
+and synthetic headers live until script preparation completes. Scratch reuse is
+script-local and capped at 2 MiB; existing 64 MiB compiler warm-pool and release
+controls are unchanged. Rejected parents can repeat token work and scratch
+parents build ASTs for descendants. Those costs remain to be profiled.
 
-The existing 32 KiB subtree source window and combined nesting guards bound
-speculation. Unsupported attempts drop their temporary maps and rewind the lexer
-before scratch parsing. Scratch reuse is still script-local and trimmed at
-2 MiB; the compiler's existing 64 MiB warm-pool budget, idle release and explicit
-host release call are unchanged. Main-arena synthetic headers and per-body
-packet vectors remain. Unsupported parents can still repeat grammar work, and
-accepted scratch parents still construct ASTs for descendants the syntax handler
-could otherwise handle. These are remaining costs, not eliminated costs.
-Deferred size estimates use token work rather than exact eager AST node counts.
+## Next step
 
-## Validation
+Count syntax-handler fallback locations, extend the largest safe grammar groups,
+remeasure, and retain the off switch. Default-on requires the stated thresholds;
+coverage alone does not justify enabling it.
 
-Focused tests compare eager and summarized captures, captured-binding mutability,
-parameter/storage flags, function kind/strictness/arguments flags, lexical
-this/new.target and the exact static-name ABI, including anonymous functions.
-A panic callback proves that a nine-function nested function/arrow subtree
-never reaches scratch AST/semantic validation. An expression matrix checks
-2,592 combinations against full parsing, including invalid arrow/assignment
-precedence. Cold early errors, source-window fallback and parser rewind have
-separate cases. The new JS regression covers execution, mapped arguments,
-closure mutation, reflection and feature-guarded eval errors.
+Integrator Test262 selections: `language/statements/function`,
+`language/expressions/arrow-function`, `language/statements/class`,
+`language/eval-code`, `language/statements/let`, `language/statements/const`,
+`annexB/language`. If default-on qualifies, run full linked corpus at 2 and
+independent corpus at inf, and all seven selections with the new default.
 
-All seven focused tests pass. The complete catalog oracle matches eager
-preparation for base.js (15,452 functions, 5,221 summarized, 3,016 AST-free) and
-TypeScript (21,454 functions, 10,039 summarized, 7,993 AST-free). These are
-structural correctness/coverage checks, not performance measurements.
-
-With preparsing and encode checking enabled, the filtered `tier0-preparse`
-linked and independent corpora pass at inf and 2: eight cases per path/setting,
-covering both optimization configurations. Independent inf reports no native
-bodies, contexts or promotions. The new JS regression passes both whole-module
-configurations. Function/arrow Test262 passes 1,426/1,426 variants in each
-optimization configuration. Standard Test262 uses the native conformance
-adapter; parser oracles and tier-0 corpora exercise experimental preparation.
-Eight focused class/arguments variants also pass in both configurations after
-the enclosing-context fix. The scratch-only switch passes the new regression
-through both linking paths at threshold 2 with encode checking.
-The focused bootstrap-tier/cache replay test passes with the new cache identity.
-The integrator's checkpoint gates and preparation/page measurements were not run.
-
-## Performance decision and next step
-
-No new instruction/cycle/fault/RSS measurements were taken, per lane instructions.
-The supplied `904fb02f` option-on baseline still misses the targets: base.js
-instructions +10.3%, faults -11.8%, RSS -7.6%; TypeScript +17.7%, -10.9%, -8.4%.
-Removing work for accepted bodies is an expected benefit, not measured evidence
-that the new path meets the requested <=main instructions/cycles and >=20%
-fault/RSS reductions. Preparsing therefore remains **off by default**.
-
-Next, measure option-on coverage and counters against main and scratch-only.
-Use `syntax_only` counts to distinguish coverage from cheaper accepted bodies.
-Profile fallback reasons, then extend shared syntax handlers for common
-unsupported productions (object/new expressions, try/switch and lexical loops),
-retaining all early errors. Add an offset/context-keyed validated skip cache so failed parents
-and first-call reparses can reuse child summaries. Then replace remaining AST
-header/layout consumers with flat records. Recheck the page and first-call cost
-before considering a default change.
-
-Integrator Test262 selections, with the option exported:
-`language/statements/function`, `language/expressions/arrow-function`,
-`language/statements/class`, `language/eval-code`, `language/statements/let`,
-`language/statements/const`, `annexB/language`.
-Run the linked/independent corpora at inf and 2 with encode checking as well.
+Raw local measurements: `target/mem-prep-session/{perf-*,rss-*,page-*}`.
+No checkpoint gates were run.
