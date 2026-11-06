@@ -525,14 +525,23 @@ pub(crate) fn emit(
 ) -> Result<Option<Emitted>> {
     let mut name_keys = NameKeys::default();
     let mut active = Vec::new();
-    let by_span: FastMap<_, _> = prepared
-        .catalog
-        .functions
-        .iter()
-        .enumerate()
-        .skip(1)
-        .map(|(id, f)| ((f.start.byte, f.end.byte), id as u32))
-        .collect();
+    // Exact-source sharing is restricted to anonymous, parameterless leaves
+    // that only return primitive literals. There are no outer captures, lexical
+    // receiver cells, private/class contexts or creation/layout dependencies.
+    // Keys borrow this request's source and are released after preparation.
+    let mut shared = FastMap::new();
+    let mut by_span = FastMap::with_capacity(prepared.catalog.functions.len().saturating_sub(1));
+    for (id, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
+        let mut canonical = id as u32;
+        if f.class.is_none() && !f.method && f.name.is_none() && f.captures.is_empty()
+            && f.end.byte - f.start.byte <= 128
+            && matches!(prepared.bodies.get(&(id as u32)), Some(PreparedBody::Leaf(leaf)) if leaf.shareable)
+        {
+            let key = (&source[f.start.byte as usize..f.end.byte as usize], f.strict);
+            canonical = *shared.entry(key).or_insert(canonical);
+        }
+        by_span.insert((f.start.byte, f.end.byte), canonical);
+    }
     let mut pending: Vec<_> = prepared
         .root
         .creations
@@ -1191,6 +1200,17 @@ mod tests {
             if threshold == u32::MAX { assert_eq!(attempts, 0, "first calls emit bytecode only"); }
             else { assert!(attempts > 0, "hot functions still tier up"); }
         }
+    }
+
+    #[test]
+    fn direct_shares_only_literal_leaf_descriptors() {
+        let source = "var a=function(){}; var b=function(){}; var c=function(){return null;}; var d=function(){return null;}; var e=function(){return this;}; var f=function(){return this;};";
+        let snapshot = crate::embedding::LazyScriptSnapshot::independent(
+            Variant::Script, Default::default(), source.into(), 0,
+            LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() },
+        );
+        let unit = crate::embedding::compile_lazy_script_snapshot(&snapshot).unwrap();
+        assert_eq!(unit.program.functions(), 4, "only the two literal pairs share");
     }
 
     #[test]

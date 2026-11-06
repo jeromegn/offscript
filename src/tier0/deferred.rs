@@ -191,6 +191,7 @@ pub(super) struct Leaf {
     pub suspension: u8,
     pub constructor: u8,
     pub estimated: usize,
+    pub shareable: bool,
 }
 pub(super) enum PreparedBody {
     Leaf(Leaf),
@@ -279,7 +280,19 @@ pub(super) fn function_plan<'a>(
         body.deferred = Some(estimated.nodes * 8);
         return Ok(body.into());
     }
-    Ok(PreparedBody::Leaf(Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8 }))
+    // These anonymous bodies cannot observe their declaration environment or
+    // expose a running frame. Exact source text and strictness can share an
+    // immutable descriptor/header; each evaluation still creates a Function.
+    let shareable = f.id.is_none() && !f.generator && !f.r#async && constructor == 0
+        && f.params.items.is_empty() && f.params.rest.is_none()
+        && f.body.as_ref().is_some_and(|body| body.statements.iter().all(|statement| match statement {
+            Statement::EmptyStatement(_) => true,
+            Statement::ReturnStatement(ret) => ret.argument.as_ref().is_none_or(|value| matches!(value,
+                Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
+                    | Expression::NumericLiteral(_) | Expression::StringLiteral(_))),
+            _ => false,
+        }));
+    Ok(PreparedBody::Leaf(Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8, shareable }))
 }
 pub(super) fn arrow_plan<'a>(
     f: &'a ArrowFunctionExpression<'a>,
@@ -298,7 +311,7 @@ pub(super) fn arrow_plan<'a>(
         body.deferred = Some(estimated.nodes * 8);
         return Ok(body.into());
     }
-    Ok(PreparedBody::Leaf(Leaf { arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, estimated: estimated.nodes * 8 }))
+    Ok(PreparedBody::Leaf(Leaf { arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, estimated: estimated.nodes * 8, shareable: false }))
 }
 
 /// Reparse only this bounded range, with the enclosing strictness and grammar
