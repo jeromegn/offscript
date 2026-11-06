@@ -338,17 +338,25 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         arrow_function_head: ArrowFunctionHead<'a>,
         allow_return_type_in_arrow_function: bool,
     ) -> Expression<'a> {
-        if self.scratch_root.is_some() { return self.unexpected(); }
         let ArrowFunctionHead { type_parameters, params, return_type, r#async, start } =
             arrow_function_head;
+        self.scratch_nested |= self.scratch_root.is_some();
+        if self.scratch_root.is_some() && (r#async || params.rest.is_some() || params.items.len() > 32
+            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))) {
+            return self.unexpected();
+        }
         let has_await = self.ctx.has_await();
         let has_yield = self.ctx.has_yield();
         self.ctx = self.ctx.and_await(r#async).and_yield(false);
 
         let body = if self.at(Kind::LCurly) {
-            ArrowFunctionBody::FunctionBody(
-                self.context_add(Context::In, Self::parse_function_body),
-            )
+            let general = self.options.preparse_function_body.is_some() && self.options.enable_ident_hashes && !self.is_ts && !r#async
+                && params.rest.is_none() && params.items.len() <= 32
+                && params.items.iter().all(|p| p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
+            let body = if general {
+                self.preparse_general_function_body(start, &params, None, crate::js::FunctionKind::Expression, self.ctx, true)
+            } else { None };
+            ArrowFunctionBody::FunctionBody(body.unwrap_or_else(|| self.context_add(Context::In, Self::parse_function_body)))
         } else {
             let allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
             let expr = self.context_remove(Context::TopLevel, |p| {

@@ -75,7 +75,7 @@ mod modifiers;
 mod module_record;
 mod state;
 mod preparse;
-pub use preparse::{FunctionBodySummary, SummaryDeclaration, SummaryReference};
+pub use preparse::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference};
 
 mod js;
 mod jsx;
@@ -293,7 +293,7 @@ pub struct ParseOptions {
     /// Engine-only literal-return leaf elision. Requires consuming `preparsed_functions`.
     pub preparse_literal_functions: bool,
 
-    /// Engine-only, bounded full-grammar leaf preparsing. A successful callback
+    /// Engine-only, bounded full-grammar subtree preparsing. A successful callback
     /// certifies semantic validation and deferred emission eligibility. The
     /// returned body is a scope summary and must never be executed as an AST.
     pub preparse_function_body: Option<fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>>,
@@ -384,6 +384,7 @@ mod parser_parse {
         params: &oxc_ast::ast::FormalParameters<'_>,
         id: Option<&oxc_ast::ast::BindingIdentifier<'_>>,
         kind: FunctionKind,
+        arrow: bool,
         callback: fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>,
     ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>)> {
         use oxc_allocator::{ArenaVec, CloneIn};
@@ -394,17 +395,24 @@ mod parser_parse {
         let mut parser = ParserImpl::new(allocator, source, source_type, options, NoTokensParserConfig, UniquePromise::new());
         parser.lexer.seek_offset(body_start);
         parser.bump_any();
-        parser.ctx = context.and_in(true).and_await(false).and_yield(false).and_new_target(true);
+        parser.ctx = context.and_in(true).and_await(false).and_yield(false).and_new_target(!arrow || context.has_new_target());
         parser.scratch_root = Some(start);
         let id = id.map(|id| id.clone_in(allocator));
         let params = oxc_allocator::ArenaBox::new_in(params.clone_in(allocator), &parser);
         let body = parser.parse_function_body();
-        let function_type = if kind == FunctionKind::Declaration { FunctionType::FunctionDeclaration } else { FunctionType::FunctionExpression };
-        let function = Function::boxed(Span::new(start, body.span.end), function_type, id, false, false, false, None, None, params, None, Some(body), &parser);
         if parser.fatal_error.is_some() || parser.errors_count() != 0 { return None; }
-        let span = function.body.as_ref()?.span;
-        let statement = if function.is_declaration() { Statement::FunctionDeclaration(function) }
-            else { Statement::ExpressionStatement(ExpressionStatement::boxed(function.span, Expression::FunctionExpression(function), &parser)) };
+        let span = body.span;
+        let function_span = Span::new(start, span.end);
+        let statement = if arrow {
+            let expression = Expression::new_arrow_function_expression(function_span, false, None, params, None,
+                ArrowFunctionBody::FunctionBody(body), &parser);
+            Statement::ExpressionStatement(ExpressionStatement::boxed(function_span, expression, &parser))
+        } else {
+            let function_type = if kind == FunctionKind::Declaration { FunctionType::FunctionDeclaration } else { FunctionType::FunctionExpression };
+            let function = Function::boxed(function_span, function_type, id, false, false, false, None, None, params, None, Some(body), &parser);
+            if function.is_declaration() { Statement::FunctionDeclaration(function) }
+            else { Statement::ExpressionStatement(ExpressionStatement::boxed(function_span, Expression::FunctionExpression(function), &parser)) }
+        };
         let mut statements = ArenaVec::new_in(&parser);
         statements.push(statement);
         let program = Program::new(Span::new(0, source.len() as u32), source_type, source,
@@ -413,12 +421,20 @@ mod parser_parse {
         let result = match callback(&program) {
             Some(summary) => Ok(summary),
             None => {
-                let function = match &program.body[0] {
-                    Statement::FunctionDeclaration(f) => f,
-                    Statement::ExpressionStatement(s) => match &s.expression { Expression::FunctionExpression(f) => f, _ => unreachable!() },
+                // An unsupported parent must let the outer parser visit its
+                // children independently; cloning the whole subtree would
+                // silently disable their summaries as well.
+                if parser.scratch_nested { return None; }
+                let body = match &program.body[0] {
+                    Statement::FunctionDeclaration(f) => f.body.as_ref().unwrap(),
+                    Statement::ExpressionStatement(s) => match &s.expression {
+                        Expression::FunctionExpression(f) => f.body.as_ref().unwrap(),
+                        Expression::ArrowFunctionExpression(f) => match &f.body { ArrowFunctionBody::FunctionBody(body) => body, _ => unreachable!() },
+                        _ => unreachable!(),
+                    },
                     _ => unreachable!(),
                 };
-                Err(function.body.as_ref().unwrap().clone_in(target))
+                Err(body.clone_in(target))
             }
         };
         Some((span, result))
@@ -726,9 +742,10 @@ struct ParserImpl<'a, C: ParserConfig> {
     preparsed_names: Vec<&'a str>,
     preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
     function_scratch: Option<Allocator>,
-    // Scratch attempts stop at the first unsupported child, avoiding repeated
-    // traversal of every descendant for each enclosing function.
+    // Scratch attempts reject unsupported child headers early. A parent that
+    // cannot be summarized must let the outer parser revisit its children.
     scratch_root: Option<u32>,
+    scratch_nested: bool,
 
     pub(crate) lexer: Lexer<'a, C::LexerConfig>,
 
@@ -798,6 +815,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             preparsed_scopes: Vec::new(),
             function_scratch: None,
             scratch_root: None,
+            scratch_nested: false,
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
             source_type,
             source_text,

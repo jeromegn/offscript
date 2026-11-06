@@ -1,106 +1,140 @@
-# Packed leaf preparation (default off)
+# Nested subtree summaries (preparser still off)
 
-Base: `397eeeb4`. Enable on independent tier-0 preparation with
-`FERROSCRIPT_PREPARSE_SCRATCH=1`. No serialized-unit format change.
+Base: main `de21a758`, merged into the leaf-summary lane. Combined tiered cache
+identity: `tier0-packed-retained-oxc-native-prep-pool-subtree-plan-v75`.
+Enable independent tier-0 preparation with `FERROSCRIPT_PREPARSE_SCRATCH=1`;
+unset it to disable. This is a stable intermediate step, **not the full
+syntax-only preparser and not ready to become the default**.
 
-This step removes repeated work from the existing ordinary synchronous leaf
-preparser. It does **not** yet implement nested-function or arrow preparsing.
+## Current implementation
 
-## Implementation and cost model
+The bounded scratch grammar driver accepts nested ordinary functions, block
+arrows and concise arrows inside accepted subtrees. Top-level block arrows
+also use the driver. Child records preserve source ranges, declaration versus
+expression kind, explicit names, simple parameters and strict directives.
+The main arena retains only headers and synthetic child creation sites, plus
+scope packets. Original executable parent statements are discarded.
 
-The scratch parser starts at the body, cloning the already parsed simple
-parameter header rather than lexing/parsing that header again. The shared
-deferred eligibility scan also collects identifier pointers, static property
-names and lexical context. After validation, a linear identifier pass extracts
-free read/write facts; there is no second fact-collection AST walk.
-Unsupported layouts fail eligibility before a separate semantic pass.
+A single fact scan per function collects its references, names, lexical context
+and immediate children. Eligibility for the complete subtree is checked before
+its one semantic validation pass. An unsupported descendant therefore cannot
+cause a full parent semantic check followed by another child check on retry.
+Accepted children reuse their eligibility facts after validation. The outer
+semantic pass checks headers and resolves coalesced external uses against real
+ancestors. The catalog consumes those same packets to compute capture facts.
 
-A valid, unsupported leaf transfers a deep clone of its full body into the
-main arena, avoiding another grammar parse. Invalid/incomplete parses, children,
-classes and attempts exceeding the 32 KiB source window retain eager retry.
-Strict-only validation failures transfer the original body and use the outer
-checker's actual strictness, preserving sloppy scripts. Regex validation stays on.
+Leaf locals need no outer semantic symbols or catalog bindings: descendants
+cannot capture them. First-call parsing reconstructs their bindings. Their
+spellings still enter the exact static-name prefix. Plain names borrow source
+spans; escaped identifiers and decoded property strings get independent copies.
 
-Accepted bodies retain packed scope records, not declaration/assignment AST
-witnesses. Records contain declaration spans/names/flags, distinct free names
-with read/write flags and reference IDs, and this/new.target bits. The outer
-semantic builder installs these facts without checking the omitted interior
-again. It still checks function headers and resolves references against the
-real enclosing scope. The function catalog consumes the same records.
-The body AST retains its source range and own-strict directive. First-call
-emission still reparses original source. Packet consumers are engine-only;
-never execute an omitted AST body directly.
+Deferred parents retain packed binding entries and explicit child ranges,
+instead of a symbolic Body, emitter maps and parallel layout vectors.
+Placement expands them after static names/descriptors have been placed and
+parsing's arenas have gone. This allocation lifetime is guarded by the same
+opt-in setting. Disabled preparation retains the original creation-plan path.
+A layout oracle compares the expanded representation against that path.
 
-Packets are source ordered; parser rewind truncates packets alongside names
-and deferred-body records. Names borrow original source where possible;
-escaped identifiers are independently copied into the main arena. Scratch
-references never escape: fallback bodies use CloneIn into the main arena.
-Packets and their buffers die with preparation. Scratch AST reuse remains
-script-local, capped at 2 MiB after an attempt; semantic pooling retains the
-existing 64 MiB per-thread budget, two-second idle release and host release API.
+The driver still builds a **temporary AST and semantic tables in scratch**.
+It is bounded to a 32 KiB source window, 64 nested summarized functions and
+the existing expression-depth guards. Classes, methods, async/generator
+children, non-simple headers, eval/with, contextual/private operations and
+nested lexical layouts retain eager fallback. Unsupported child headers abort
+speculation early. An unsupported parent retries in the outer parser, so
+its supported children can still be summarized independently. This can repeat
+grammar work; there is no offset skip cache yet. Strict-only validation failures
+also retain the actual enclosing checker's eager path.
 
-Diagnostic accounting includes packed-vector capacity separately from arena
-and semantic capacity. Fallback clones retain their main-arena allocation
-attribution. Each eligible body still allocates temporary identifier/name
-buffers and invokes the semantic builder independently. There is no new
-unbounded cache or persistent root.
+## Ownership and remaining costs
+
+Packets are source ordered. Parser checkpoints truncate summaries, names and
+scope packets together. No scratch pointer escapes: fallback bodies use CloneIn,
+while successful packets carry owned decoded spellings or source offsets.
+Scratch AST reuse is script-local and capped at 2 MiB after an attempt. Existing
+semantic/catalog pooling keeps its 64 MiB thread budget, two-second idle release
+and explicit host release API. This step adds no persistent roots.
+
+Creation-plan arrays are packed; scope packets still have per-body vectors and
+small AST headers. Eligibility scans cache subtree facts only for an attempt.
+All of this dies during preparation. Accounting now counts CompactString's
+actual inline/heap layout and avoids counting nested source ranges twice.
+Lower arena use does not itself establish lower resident memory.
 
 ## Validation
 
-Focused `scratch_summaries` Rust tests cover captures, root bindings, lexical
-context, static names, cold early errors, strict-sensitive fallbacks, regex,
-private names, escaped identifiers and source-budget fallback.
-The JS regression adds parameter/var aliasing, root let/const declarations,
-and coalesced read/write free-name uses.
+The scope/capture tests cover nested functions and arrows, root captures,
+strict-sensitive fallback, unused descendant early errors, regex/private names,
+escaped spellings and source-window fallback. The JS subtree regression adds
+hoisting/aliases, closure mutation, lexical this/arguments/new.target, exact
+source reflection and cold descendant errors. Eval checks are feature guarded.
 
-With scratch enabled and `FERROSCRIPT_CHECK_ENCODE=1`, filtered independent
-`tier0-preparse` corpus passes at inf and 2, both optimization settings
-(four cases each; zero regressions). The inf run reports zero native bodies,
-contexts and promotions. Function and arrow Test262 directories pass all
-1,426 variants at each optimization setting. The single whole-module JS regression passes both optimization settings.
+The layout oracle passes 982 base.js and 1,540 TypeScript parent plans, comparing
+code, child sites, names, storage order/flags, release policy and calling flags
+with the original syntax-driven builder. Focused direct execution/tier-up tests
+pass with preparsing both disabled and enabled.
 
-## Measurement and next step
+With preparsing and encode checking enabled, the filtered `tier0-preparse`
+linked and independent corpora pass at inf and 2 (six cases each, covering both
+optimization settings). Independent inf execution reports no native bodies,
+contexts or promotions. Function and arrow Test262 directories pass all 1,426
+variants in both optimization settings. The integrator's checkpoint scripts were not invoked.
 
-Release-probe comparison against the saved parent, CPU 10, three alternating
-samples per mode; preparation counters and whole-process wait4 RSS/faults.
-Two serial runs, six-sample medians combined. [Counters and attribution](benchmarks/mem-prep-packed.json).
+## Measurements and decision
 
-| Parent default → candidate scratch | Instructions G | Prep faults | Peak KiB |
-| --- | ---: | ---: | ---: |
-| base.js | 1.0014 → 1.0721 (+7.1%) | 26,238 → 24,819 (−5.4%) | 139,972 → 134,120 (−4.2%) |
-| typescript.js | 1.6156 → 1.7676 (+9.4%) | 38,900 → 36,014 (−7.4%) | 173,456 → 165,062 (−4.8%) |
+Measurements use the release preparation
+probe and release CLI against the integrator's saved `de21a758` binaries, CPU 10,
+two serial batches of three counter samples. Primary RSS/fault figures are
+whole-process wait4 medians of three;
+preparation counters use `bench/tier0/prepare-measure.py` with
+`--events instructions:u,cycles:u,page-faults --phases total --details none`.
+The RSS helper needs an absolute --work path to retain its runtime cache.
+Page samples use `bench/tier0/e2e.py --shared-engines --policies tiered`.
+Wall times on this shared host are too noisy to interpret.
 
-Process minor faults fall 4.5%/6.4%. Cycles are noisy: second-run scratch
-medians are +4.7%/+4.5%; first-run base.js is +43.2%, with default also
-22.2% below parent. Do not infer a cycle win from pooled TypeScript samples.
-Default instructions move −0.03%/−0.36%; default faults/RSS stay approximately
-flat. **The option still misses both targets and must remain off.**
+| Main → option on | Instructions G | Prep faults | Peak KiB | Process faults |
+| --- | ---: | ---: | ---: | ---: |
+| base.js | 0.8917 → 0.9833 (+10.3%) | 24,465 → 21,575 (−11.8%) | 109,876 → 101,480 (−7.6%) | 28,724 → 25,837 (−10.1%) |
+| typescript.js | 1.3932 → 1.6403 (+17.7%) | 36,705 → 32,706 (−10.9%) | 148,372 → 135,928 (−8.4%) | 44,017 → 40,267 (−8.5%) |
 
-Scratch still accepts 2,984/7,121 functions, covering 467,074/2,301,224 source
-bytes on base.js/TypeScript. Main AST use falls 6.1/11.5 MiB, but packed
-vectors consume 0.74/1.98 MiB. Semantic capacity falls only 0.18/0.77 MiB.
-19.6/21.2 MB of deferred body AST remains materialized. Removing leaf AST
-bytes therefore cannot establish a 15% whole-process RSS reduction.
+Repeating counters reproduces instructions within 0.03 percentage points.
+Cycle regressions range +4.7–5.0% / +8.6–9.9% across the two batches.
+Default-off instructions move +0.54% / +0.65%, cycles +1.17% / +1.59%,
+RSS +0.78% / +0.53%; process faults stay within 0.2%.
 
-Candidate parse-window instructions rise 207.9M → 309.3M and
-283.0M → 506.7M, while outer scopes fall 154.9M → 134.0M and
-208.5M → 173.8M. Scratch validation/collection and aborted parent attempts
-in the parse window overwhelm the reduced outer walk. This phase evidence
-supports amortizing validation across subtrees; it does not isolate how much
-comes from semantic-builder setup versus speculative parser prefixes.
+Release page main/on/off: instructions 1.2307G / 1.3233G / 1.2325G;
+peak RSS 143,184 / 134,736 / 144,836 KiB. On saves 5.9% page RSS but
+costs 7.5% instructions. The guarded default stays within 1.2% for page RSS.
+Generated unit lengths remain 1,608,109 / 2,406,692 bytes; host probe text
+increases 0.67%. Scratch **misses both preparation targets and remains off**.
 
-Prepared unit sizes remain 1,608,157/2,488,052 bytes in default and scratch.
-Probe text shrinks 2,584 bytes; combined text/data/BSS shrinks 4,136 bytes.
+One-sample phase attribution puts parse at 207M → 353M / 282M → 635M,
+outer scopes at 155M → 125M / 208M → 159M, reachable emission at
+203M → 178M / 254M → 214M instructions. This isolates the combined grammar,
+validation and fact-collection cost, not individual causes within that window.
+Base/TypeScript still retain about 16.6/17.2 MB of deferred body arena.
+Scope packets add 1.24/2.77 MB; packed creation plans add 0.15/0.32 MB.
+The result supports removing parent interiors and AST/semantic construction;
+packing leaf facts and headers alone cannot deliver the 25% RSS target.
 
-The 15% memory target requires removing parent interiors, not just packing
-leaf facts. Current nested deferred creation plans still inspect AST binding
-witnesses and child creation sites to construct immutable Scope layouts and
-creator tables (`emit_body`, plan mode). Their replacement needs scope packets
-for nested lexical environments plus explicit child records; discarding parent
-statements now would silently drop bindings and creators. Preserve the eager
-fallback until that consumer exists. The separate semantic-builder invocation
-per leaf and aborted parent prefixes also limit the instruction win.
+## Next session
 
-Integrator Test262 selection, option exported:
+1. Add an offset-keyed skip cache and partial-subtree reuse, so failed parents
+   do not cause repeated grammar work. Keep parser rewind and context keys exact.
+2. Replace scratch AST construction and per-subtree semantic setup with the
+   shared grammar's syntax-only handler. Write declaration/reference/capture
+   facts directly into flat packed arrays and reuse bounded scratch buffers.
+3. Replace remaining header AST consumers and root-only layouts with explicit
+   scope/child records, including nested lexical environments and contextual
+   creation sites. Evict all deferred parent interiors; preserve the general
+   fallback until each context has equivalent validation and storage metadata.
+4. Recheck first-call cost and page retention. Require >=25% lower preparation
+   faults/RSS on both large scripts, no instruction/cycle regression, and lower
+   page peak RSS before enabling by default.
+5. Before defaulting, run the full linked and independent corpora at inf and 2
+   plus Test262 function, arrow-function, class, eval-code, statements/let,
+   statements/const and annexB/language directories. The integrator runs gates.
+
+Integrator selection for this step, with the option exported:
 `language/statements/function`, `language/expressions/arrow-function`,
-`language/statements/class`, `language/eval-code`.
+`language/statements/class`, `language/eval-code`, `language/statements/let`,
+`language/statements/const`, `annexB/language`.

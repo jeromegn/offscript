@@ -2833,7 +2833,7 @@ impl PlacementBody for Body {
 impl PlacementBody for deferred::PreparedBody {
     const COMPACT_LEAVES: bool = true;
     fn leaf(&self) -> Option<deferred::Leaf> {
-        match self { Self::Leaf(leaf) => Some(*leaf), Self::Full(_) => None }
+        match self { Self::Leaf(leaf) => Some(*leaf), Self::Plan(_) | Self::Full(_) => None }
     }
     fn into_body(self) -> Body { self.into_body() }
 }

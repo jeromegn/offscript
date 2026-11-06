@@ -327,7 +327,11 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         param_kind: FormalParameterKind,
         modifiers: &Modifiers,
     ) -> ArenaBox<'a, Function<'a>> {
-        if self.scratch_root.is_some_and(|root| root != start) { return self.unexpected(); }
+        self.scratch_nested |= self.scratch_root.is_some();
+        if self.scratch_root.is_some() && (r#async || generator.is_some()
+            || !matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression)) {
+            return self.unexpected();
+        }
         let ctx = self.ctx;
         // `new.target` is allowed in a function's parameters and body (but not arrow
         // functions, which are parsed via `parse_function_body` directly).
@@ -339,6 +343,10 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             .and_new_target(true);
         let type_parameters = self.parse_ts_type_parameters();
         let (this_param, params) = self.parse_formal_parameters(func_kind, param_kind);
+        if self.scratch_root.is_some() && (params.rest.is_some() || params.items.len() > 32
+            || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)))) {
+            return self.unexpected();
+        }
         let return_type = if self.is_ts { self.parse_ts_return_type_annotation() } else { None };
         let body = if self.at(Kind::LCurly) || func_kind == FunctionKind::Expression {
             let general = self.options.preparse_function_body.is_some() && self.options.enable_ident_hashes && !self.is_ts && !r#async && generator.is_none()
@@ -348,7 +356,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             let eligible = self.options.preparse_literal_functions && !self.is_ts && !r#async && generator.is_none()
                 && matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression)
                 && params.items.is_empty() && params.rest.is_none();
-            if general && let Some(body) = self.preparse_general_function_body(start, &params, id.as_ref(), func_kind, ctx) {
+            if general && let Some(body) = self.preparse_general_function_body(start, &params, id.as_ref(), func_kind, ctx, false) {
                 Some(body)
             } else if eligible && let Some((body, nodes)) = self.preparse_literal_function_body(start) {
                 self.preparsed_functions.push((self.end_span(start), nodes, id.is_none()));

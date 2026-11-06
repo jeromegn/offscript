@@ -151,6 +151,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     names.include_preparsed(parsed.preparsed_names.drain(..));
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
+    catalog.compact_creation_plans = scratch;
     // Field initializers are internal, strictly interpreted callbacks. Their
     // source ranges identify data bodies; they are never heat-promoted.
     struct Fields<'b> {
@@ -258,15 +259,20 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         }
         drop(parsed);
         drop(arena);
-        return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, accounting);
+        return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, &[], accounting);
     }
     if account && (trivial || scratch) {
-        eprintln!("ferroscript-preparse-{}: functions={} source_bytes={}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_functions.iter().map(|(span, ..)| span.size() as usize).sum::<usize>());
+        // Summaries are source ordered, with each parent before its children.
+        // Count the union rather than charging every descendant a second time.
+        let (_, bytes) = parsed.preparsed_functions.iter().fold((0, 0usize), |(end, bytes), (span, ..)| {
+            (end.max(span.end), bytes + span.end.saturating_sub(end.max(span.start)) as usize)
+        });
+        eprintln!("ferroscript-preparse-{}: functions={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len());
     }
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
     )).collect();
-    emit_prepared(&arena, parsed.program, scopes, catalog, names, declarations, plans, accounting)
+    emit_prepared(&arena, parsed.program, scopes, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
 }
 
 fn emit_prepared<'a>(
@@ -277,6 +283,7 @@ fn emit_prepared<'a>(
     names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
     plans: FastMap<u32, super::deferred::Leaf>,
+    packets: &[oxc_ast::preparse::ScopeSummary<'_>],
     accounting: Option<super::preparse::Accounting>,
 ) -> Result<Option<Prepared>> {
     // Borrow existing statements in a synthetic root body; moving the arena
@@ -462,13 +469,12 @@ fn emit_prepared<'a>(
         by_span: FastMap<(u32, u32), u32>,
         contextual_key: Option<u32>,
         plans: FastMap<u32, super::deferred::Leaf>,
+        packets: &'s [oxc_ast::preparse::ScopeSummary<'s>],
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<PreparedBody>) -> bool {
             if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
-                if let Some(body) = body.full() {
-                    self.wanted.extend(body.creations.iter().map(|c| (c.start, c.end)));
-                }
+                body.children(|start, end| { self.wanted.insert((start, end)); });
                 self.bodies.insert(id, body);
                 true
             } else {
@@ -535,7 +541,13 @@ fn emit_prepared<'a>(
             // retain eager bytecode rather than a first-call native fallback.
             let contextual_key = self.contextual_key == Some(f.span.start);
             let deferred = if let Some(leaf) = self.plans.remove(&f.span.start) {
-                Some(PreparedBody::Leaf(leaf))
+                let body = f.body.as_deref().unwrap();
+                if body.statements.is_empty() { Some(PreparedBody::Leaf(leaf)) }
+                else {
+                    let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
+                    Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                        f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
+                }
             } else if constructor == 0 && !contextual_key {
                 super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
@@ -574,7 +586,16 @@ fn emit_prepared<'a>(
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = self.plans.remove(&f.span.start).map(PreparedBody::Leaf)
+            let body = self.plans.remove(&f.span.start).map(|mut leaf| {
+                leaf.arrow = true;
+                let ArrowFunctionBody::FunctionBody(body) = &f.body else { unreachable!("preparsed arrow body"); };
+                if body.statements.is_empty() { PreparedBody::Leaf(leaf) }
+                else {
+                    let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
+                    PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                        f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout")))
+                }
+            })
                 .or_else(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok())
                 .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
@@ -601,6 +622,7 @@ fn emit_prepared<'a>(
         contextual_key: None,
         by_span,
         plans,
+        packets,
     };
     crate::timings::time("tier0 reachable emission", || {
         functions.visit_function_body(&root_body)
@@ -675,8 +697,8 @@ pub(crate) fn emit(
         if std::mem::replace(&mut visited[id as usize], true) {
             continue;
         }
-        if let Some(body) = prepared.bodies.get(&id).and_then(PreparedBody::full) {
-            pending.extend(body.creations.iter().map(|c| by_span[&(c.start, c.end)]));
+        if let Some(body) = prepared.bodies.get(&id) {
+            body.children(|start, end| pending.push(by_span[&(start, end)]));
         }
         active.push(id);
     }
@@ -960,7 +982,11 @@ pub(crate) fn emit(
         .map(|stub| stub.id)
         .chain(std::iter::once(root_id))
     {
-        let Some(body) = bodies.get_mut(&id).and_then(PreparedBody::full_mut) else {
+        let Some(body) = bodies.get_mut(&id) else { continue; };
+        // Static names and descriptors have been placed, and parsing's arenas
+        // are gone. Expand each immutable plan at its first mutable consumer.
+        body.expand_plan();
+        let Some(body) = body.full_mut() else {
             continue;
         };
         regexps.extend(
@@ -1435,7 +1461,11 @@ mod tests {
             f.name.is_some_and(|name| prepared.catalog.name(name) == "cold")
         }).unwrap() as u32;
         assert!(matches!(prepared.bodies[&cold], super::PreparedBody::Leaf(_)), "cold function stays compact");
-        assert!(prepared.bodies.values().any(|b| b.full().is_some_and(|body| body.deferred.is_some() && !body.creations.is_empty())),
+        assert!(prepared.bodies.values().any(|b| {
+            let mut children = false;
+            b.children(|_, _| children = true);
+            b.deferred() && children
+        }),
             "factory keeps its child recipe plan");
         for threshold in [u32::MAX, 2] {
             let options = crate::JavascriptOptions::default();

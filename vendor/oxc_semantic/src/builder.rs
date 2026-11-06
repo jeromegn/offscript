@@ -2161,6 +2161,8 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
                 let reference = Reference::new(self.node_store.current_node_id, self.current_scope_id, *flags);
                 id.reference_id.set(Some(self.declare_reference(id.name, reference)));
             }
+            // Only explicit child headers remain in a summarized parent.
+            oxc_ast_visit::walk::walk_function_body(self, body);
         } else {
             oxc_ast_visit::walk::walk_function_body(self, body);
         }

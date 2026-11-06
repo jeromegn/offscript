@@ -451,6 +451,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
             for (reference, _) in &packet.references { self.visit_identifier_reference(reference); }
             if packet.this { self.lexical(|f| f.needs_this = true); }
             if packet.new_target { self.lexical(|f| f.new_target = true); }
+            walk::walk_function_body(self, body);
         } else {
             walk::walk_function_body(self, body);
         }

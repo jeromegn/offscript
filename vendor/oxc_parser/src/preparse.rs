@@ -10,33 +10,53 @@ use crate::{Context, ParserConfig, ParserImpl, js::FunctionKind};
 
 pub struct SummaryDeclaration {
     pub span: Span,
-    pub name: String,
-    pub kind: VariableDeclarationKind,
+    pub name: Option<String>,
+    pub flags: oxc_syntax::symbol::SymbolFlags,
 }
 pub struct SummaryReference {
     pub span: Span,
-    pub name: String,
+    pub name: Option<String>,
     pub read: bool,
     pub write: bool,
 }
-/// Validated leaf facts. Declarations are function-scope bindings only; a
-/// callback must fall back for layouts it cannot represent in this packet.
+/// Validated subtree facts. Each body has one root binding environment;
+/// unsupported layouts retain eager syntax. Children carry independent headers.
 pub struct FunctionBodySummary {
+    pub span: Span,
     pub declarations: Vec<SummaryDeclaration>,
     pub references: Vec<SummaryReference>,
-    pub names: Vec<String>,
+    pub names: Vec<SummaryName>,
     pub strict: Option<Span>,
     pub this: bool,
     pub new_target: bool,
     pub nodes: usize,
     pub shareable: bool,
+    pub children: Vec<SummaryChild>,
+}
+
+pub struct SummaryName { pub span: Span, pub name: Option<String> }
+impl SummaryName {
+    pub fn new(span: Span, name: &str, source: &str) -> Self {
+        Self { span, name: (source.get(span.start as usize..span.end as usize) != Some(name)).then(|| name.to_owned()) }
+    }
+}
+pub struct SummaryChild {
+    pub span: Span,
+    pub name: Option<SummaryName>,
+    pub params_span: Span,
+    pub params: Vec<SummaryName>,
+    pub arrow: bool,
+    pub declaration: bool,
+    pub body: FunctionBodySummary,
 }
 
 impl<'a, C: ParserConfig> ParserImpl<'a, C> {
-    fn summary_ident(&self, span: Span, decoded: &str) -> Ident<'a> {
+    fn summary_ident(&self, span: Span, decoded: Option<&str>) -> Ident<'a> {
         // Most spellings already belong to the caller's source. Only escaped
         // identifiers need an independently owned decoded copy in the main arena.
-        match self.source_text.get(span.start as usize..span.end as usize) {
+        let raw = &self.source_text[span.start as usize..span.end as usize];
+        let decoded = decoded.unwrap_or(raw);
+        match Some(raw) {
             Some(raw) if raw == decoded => Ident::from(raw),
             _ => Ident::from_str_in(decoded, self),
         }
@@ -49,6 +69,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         id: Option<&BindingIdentifier<'a>>,
         kind: FunctionKind,
         context: Context,
+        arrow: bool,
     ) -> Option<ArenaBox<'a, FunctionBody<'a>>> {
         let callback = self.options.preparse_function_body?;
         // A prefix, not a copied substring: all spans retain original offsets.
@@ -58,7 +79,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         let main_allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
         let mut scratch = self.function_scratch.take().unwrap_or_default();
         let summary = crate::parser_parse::summarize_function(&scratch, self.allocator(), &self.source_text[..limit],
-            self.source_type, self.options, context, start, self.cur_start(), params, id, kind, callback);
+            self.source_type, self.options, context, start, self.cur_start(), params, id, kind, arrow, callback);
         scratch.reset();
         // Script-local reuse only. No additional thread-local roots or idle
         // timers: this arena dies with ParserImpl at the end of the script.
@@ -81,22 +102,22 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
                 return Some(body);
             }
         };
+        Some(self.materialize_summary(Span::new(start, span.end), summary))
+    }
+
+    fn materialize_summary(&mut self, function_span: Span, summary: FunctionBodySummary) -> ArenaBox<'a, FunctionBody<'a>> {
+        let span = summary.span;
         let mut directives = ArenaVec::new_in(self);
         if let Some(span) = summary.strict {
             directives.push(Directive::new(span, StringLiteral::new(span, "use strict", None, self), "use strict", self));
         }
-        use oxc_syntax::{reference::ReferenceFlags, symbol::SymbolFlags};
+        use oxc_syntax::reference::ReferenceFlags;
         let declarations = summary.declarations.into_iter().map(|declaration| {
-            let name = self.summary_ident(declaration.span, &declaration.name);
-            let flags = match declaration.kind {
-                VariableDeclarationKind::Const => SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable,
-                VariableDeclarationKind::Let => SymbolFlags::BlockScopedVariable,
-                _ => SymbolFlags::FunctionScopedVariable,
-            };
-            (declaration.span, name, flags)
+            let name = self.summary_ident(declaration.span, declaration.name.as_deref());
+            (declaration.span, name, declaration.flags)
         }).collect();
         let references = summary.references.into_iter().map(|reference| {
-            let name = self.summary_ident(reference.span, &reference.name);
+            let name = self.summary_ident(reference.span, reference.name.as_deref());
             let mut flags = ReferenceFlags::empty();
             if reference.read { flags |= ReferenceFlags::Read; }
             if reference.write { flags |= ReferenceFlags::Write; }
@@ -106,9 +127,38 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             span, declarations, references, this: summary.this, new_target: summary.new_target,
         });
         for name in summary.names {
-            self.preparsed_names.push(self.allocator().alloc_str(&name));
+            let name = match name.name {
+                Some(decoded) => self.allocator().alloc_str(&decoded),
+                None => &self.source_text[name.span.start as usize..name.span.end as usize],
+            };
+            self.preparsed_names.push(name);
         }
-        self.preparsed_functions.push((Span::new(start, span.end), summary.nodes, summary.shareable));
-        Some(FunctionBody::boxed(span, directives, ArenaVec::new_in(self), self))
+        self.preparsed_functions.push((function_span, summary.nodes, summary.shareable));
+        let mut statements = ArenaVec::new_in(self);
+        for child in summary.children {
+            let body = self.materialize_summary(child.span, child.body);
+            let mut parameters = ArenaVec::new_in(self);
+            for param in child.params {
+                let name = self.summary_ident(param.span, param.name.as_deref());
+                let id = BindingIdentifier::boxed(param.span, name, self);
+                parameters.push(FormalParameter::new_plain(param.span, BindingPattern::BindingIdentifier(id), self));
+            }
+            let params = FormalParameters::boxed(child.params_span,
+                if child.arrow { FormalParameterKind::ArrowFormalParameters } else { FormalParameterKind::FormalParameter }, parameters, None, self);
+            let statement = if child.arrow {
+                let expression = Expression::new_arrow_function_expression(child.span, false, None, params, None,
+                    ArrowFunctionBody::FunctionBody(body), self);
+                Statement::ExpressionStatement(ExpressionStatement::boxed(child.span, expression, self))
+            } else {
+                let id = child.name.map(|id| BindingIdentifier::new(id.span, self.summary_ident(id.span, id.name.as_deref()), self));
+                let function = Function::boxed(child.span,
+                    if child.declaration { FunctionType::FunctionDeclaration } else { FunctionType::FunctionExpression },
+                    id, false, false, false, None, None, params, None, Some(body), self);
+                if child.declaration { Statement::FunctionDeclaration(function) }
+                else { Statement::ExpressionStatement(ExpressionStatement::boxed(child.span, Expression::FunctionExpression(function), self)) }
+            };
+            statements.push(statement);
+        }
+        FunctionBody::boxed(span, directives, statements, self)
     }
 }

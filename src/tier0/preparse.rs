@@ -1,5 +1,5 @@
 //! Opt-in lifetime spike, not a syntax-only parser. Validation and capture
-//! analysis still see every node. Only independently deferred leaf interiors
+//! analysis still see every node in bounded scratch. Deferred subtree interiors
 //! are evicted before reachable emission; their original source ranges survive.
 use super::deferred::{Leaf, PreparedBody};
 use crate::function_catalog::{FunctionCatalog, Kind};
@@ -28,7 +28,7 @@ mod scratch_tests {
         let facts = catalog.functions.iter().filter(|f| f.name.is_some()).map(|f| {
             let mut captures: Vec<_> = catalog.captures[f.captures.start as usize..f.captures.end as usize].iter().map(|c| catalog.name(c.name).to_owned()).collect();
             captures.sort();
-            let mut bindings: Vec<_> = catalog.bindings.iter().filter(|b| b.scope == f.scope).map(|b| catalog.name(b.name).to_owned()).collect();
+            let mut bindings: Vec<_> = catalog.bindings.iter().filter(|b| b.scope == f.scope && b.captured).map(|b| catalog.name(b.name).to_owned()).collect();
             bindings.sort();
             (catalog.name(f.name.unwrap()).to_owned(), captures, bindings, f.needs_this, f.new_target)
         }).collect();
@@ -52,7 +52,7 @@ mod scratch_tests {
         let scratch = inspect(source, true);
         assert!(eager.3 && scratch.3);
         assert!(scratch.2 >= 4, "nontrivial leaves were not summarized");
-        assert_eq!(scratch.0, eager.0, "captures, root bindings and lexical context");
+        assert_eq!(scratch.0, eager.0, "captures, captured bindings and lexical context");
         assert_eq!(scratch.1, eager.1, "static property/name prefix");
     }
 
@@ -86,29 +86,60 @@ mod scratch_tests {
         assert!(scratch.3);
         assert_eq!(scratch.2, 1, "budget fallback must not lose the next function");
     }
+
+    #[test]
+    fn scratch_summaries_evict_nested_functions_and_arrows() {
+        let source = r#"
+            function outer(seed) {
+                var before = seed;
+                function middle(delta) {
+                    let local = before + delta;
+                    return () => { const step = 2; return () => local += step; };
+                }
+                const read = () => before;
+                return [middle, read];
+            }
+            var factory = (seed) => { let local = seed; return () => local++; };
+        "#;
+        let eager = inspect(source, false);
+        let scratch = inspect(source, true);
+        assert!(eager.3 && scratch.3);
+        assert_eq!(scratch.2, 7, "parents and concise arrows must be summarized together");
+        assert_eq!(scratch.0, eager.0);
+        assert_eq!(scratch.1, eager.1);
+        for source in [
+            "function cold() { return () => { let x; let x; }; }",
+            "function cold() { function inner(a) { let a; } }",
+            "function cold() { return () => { break missing; }; }",
+            "function cold() { return () => { '\\7'; 'use strict'; }; }",
+            "function cold() { return () => /(/; }",
+        ] {
+            assert!(!inspect(source, true).3, "cold subtree early error: {source}");
+        }
+    }
 }
 
 /// Full grammar has already run in the parser's bounded scratch arena. Check
-/// semantic early errors before replacing this leaf by declaration/free-use
+/// semantic early errors before replacing this subtree by declaration/free-use
 /// witnesses. Strict validation is deliberately conservative: a strict-only
 /// failure retries the original eager path, where enclosing strictness is known.
 pub(super) fn summarize_function(program: &Program<'_>) -> Option<oxc_parser::FunctionBodySummary> {
-    let function = match program.body.first()? {
-        Statement::FunctionDeclaration(f) => f.as_ref(),
+    let (facts, size) = match program.body.first()? {
+        Statement::FunctionDeclaration(f) => (super::deferred::scratch_function(f)?, f.span.size()),
         Statement::ExpressionStatement(s) => match &s.expression {
-            Expression::FunctionExpression(f) => f.as_ref(),
+            Expression::FunctionExpression(f) => (super::deferred::scratch_function(f)?, f.span.size()),
+            Expression::ArrowFunctionExpression(f) => (super::deferred::scratch_arrow(f)?, f.span.size()),
             _ => return None,
         },
         _ => return None,
     };
-    let facts = super::deferred::scratch_leaf(function)?;
     let checked = crate::early_errors::semantics(crate::early_errors::Context { strict: true, ..Default::default() })
-        .with_reusable_scoping(crate::preparation_memory::scoping(function.span.size() as usize))
+        .with_reusable_scoping(crate::preparation_memory::scoping(size as usize))
         .with_stats(oxc_semantic::Stats::new(0, 16, 32, 64)).build(program);
     if !checked.diagnostics.is_empty() { return None; }
     let scoping = crate::preparation_memory::Scopes::new(checked.semantic.into_scoping());
     let scopes = &scoping;
-    facts.finish(scopes)
+    facts.finish(scopes, program.source_text)
 }
 
 /// Computed creation keys that need enclosing grammar context keep the existing
@@ -210,6 +241,7 @@ impl Accounting {
             fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
                 if let Ok(index) = self.packets.binary_search_by_key(&body.span.start, |s| s.span.start) {
                     self.counts[self.owner] += self.packets[index].references.len();
+                    walk::walk_function_body(self, body);
                 } else { walk::walk_function_body(self, body); }
             }
             fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
@@ -267,8 +299,8 @@ impl Accounting {
             + catalog.bindings.capacity() * size_of::<crate::function_catalog::Binding>()
             + catalog.captures.capacity() * size_of::<crate::function_catalog::Capture>()
             + catalog.scope_bindings.capacity() * size_of::<u32>()
-            + catalog.names.capacity() * size_of::<Box<str>>()
-            + catalog.names.iter().map(|n| n.len()).sum::<usize>();
+            + catalog.names.capacity() * size_of::<compact_str::CompactString>()
+            + catalog.names.iter().filter(|n| n.is_heap_allocated()).map(|n| n.capacity()).sum::<usize>();
         // Descriptor/capture headers and captured locals remain necessary. This
         // is attribution, not a promise that all these bytes can be removed.
         let catalog_owned = deferred.iter().filter(|&&d| d).count() * size_of::<crate::function_catalog::Function>()
@@ -276,6 +308,9 @@ impl Accounting {
             + bindings * (size_of::<crate::function_catalog::Binding>() + size_of::<u32>())
             + catalog.functions.iter().enumerate().filter(|(i, _)| deferred[*i])
                 .map(|(_, f)| f.captures.len() * size_of::<crate::function_catalog::Capture>()).sum::<usize>();
+        let packed_creation_bytes: usize = bodies.values().filter_map(|b| match b {
+            PreparedBody::Plan(plan) => Some(plan.capacity_bytes()), _ => None,
+        }).sum();
         eprintln!("ferroscript-preparse-accounting: {}", serde_json::json!({
             "arena_used_bytes": self.arena, "deferred_body_arena_bytes": bytes,
             "semantic_capacity_bytes": self.semantic, "packed_scope_capacity_bytes": self.packed_scopes,
@@ -286,6 +321,7 @@ impl Accounting {
             "deferred_scopes": scopes, "total_scopes": catalog.scopes.len(),
             "deferred_bindings": bindings, "total_bindings": catalog.bindings.len(),
             "deferred_catalog_live_bytes": catalog_owned,
+            "packed_creation_plan_bytes": packed_creation_bytes,
         }));
     }
 }
