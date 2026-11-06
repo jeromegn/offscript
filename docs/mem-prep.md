@@ -1,118 +1,105 @@
-# Tier 0 preparsing: default-on, child reuse and lexical regions
+# Preparation memory: control-flow summaries and semantic reservations
 
-Code head `db715683`, branch `agent/mem-prep`; merged main `cdc7c22e` in
-`073d196b`. Supplied measurement reference: `tier0_prepare-main` (`de21a758`),
-which predates the required native-exceptions merge. No unit format change;
-cache identity advanced to `preparse-lexical-context-v84`.
+Starting head `9a265d0d`, branch `agent/mem-prep`. Reference probe/CLI frozen at
+main `a71575b5` (no moving symlinks). Receipts, binaries and scratch diagnostic
+sources: `target/mem-prep-session11/`. No setup, placement, encoding, link or
+unit-format/cache-identity change.
 
-## Changes
+## Peak attribution
 
-- `7720a418`: preparsing defaults on within opt-in tier 0.
-  `FERROSCRIPT_PREPARSE_SCRATCH=0` disables it; `FERROSCRIPT_PREPARSE_AST=1`
-  keeps scratch-only checking. Compact/trivial diagnostic modes remain.
-- `b73b85f5`: retain completed syntax-only children after parent rejection.
-  Headers still use the normal grammar; validated bodies transfer ownership
-  without another AST/semantic pass. Rejected parents with reusable children
-  bypass the discarded scratch-parent AST. Lexer/parser errors disqualify
-  retention. Cache entries are consumed, cleared outside one 32 KiB source
-  window and released with the parser; no arena borrows or cross-script roots.
-- `2d9b857b`: represent lexical parents, declarations and child ownership
-  directly. Own-body references resolve before eviction; var/lexical conflicts
-  retain the full checker. Closing a lexical region is O(1), replacing a scan
-  over all lexical names. Packets are sorted once for source-offset lookup.
-- `db715683`: prune empty and leaf-only regions before materializing compact
-  block boundaries. Children retain their nearest lexical owner. Ordinary
-  summaries, including leaves, avoid a heap statement-bucket vector.
-- Default-on validation exposed summaries inside `with`; those contexts now
-  use complete syntax and main's guarded object-environment emitter.
-- `c6fed994`: fix the inherited default-parameter arguments failure. Body
-  shadowing preserves the implicit object only when parameters read it. The
-  existing scan is reordered, with no extra traversal or unnecessary object
-  for rest/literal defaults. Let/const/function shadowing, escaping parameter
-  arrows and native BigInt children have JS regressions.
+Decimal MB: actual arena use and vector capacities. PREPARSE_STATS now splits
+semantic arena use/capacity from flat capacity. Scratch-only System GlobalAlloc
+instrumentation is absent from shipping source and performance probes.
 
-All new scratch is script-local. The existing 64 MiB warm-pool cap, two-second
-idle release and explicit host release API are unchanged. Scratch AST fallback
-retains its 2 MiB arena cap. No new persistent roots, copied bodies or decoded
-source representations were introduced.
+| Base structure | Starting head | Final |
+| --- | ---: | ---: |
+| AST used / backing capacity | 25.381 / 33.537 | 22.400 / 33.537 |
+| Deferred-body AST unions (subset above) | 6.497 | 3.845 |
+| Other AST, headers, arena growth waste (residual) | 18.885 | 18.555 |
+| Semantic arena used / capacity | 4.418 / 5.321 | 4.180 / 5.321 |
+| Semantic flat capacity | 4.015 | 4.391 |
+| Main catalog vectors | 3.431 | 3.364 |
+| Scope packets | 2.424 | 2.599 |
+| Eager Bodies + root | 10.317 | 9.991 |
+| Compact creation plans | 0.174 | 0.184 |
+
+Catalog scratch adds about 3 MB. The probe owns two 2.659 MB source Strings;
+parsing borrows one. Native/runtime code pages, allocator bookkeeping and small
+side maps are outside these totals. Untouched arena capacity is not resident.
+Starting-head requested live heap after parse/scopes/catalog/emission is
+47.82/57.62/63.92/74.90 MB; final 47.88/58.09/64.31/74.97 MB. Maximum heap is
+75.17 -> 75.25 MB, preparation return 37.83 -> 37.82 MB, after setup
+36.12 -> 35.96 MB. The RSS win comes from touching less AST memory, not shrinking
+reserved heap. Parse allocation traffic stays 64.75 MB; emission traffic falls
+26.68 -> 26.02 MB. These heap observations include diagnostic bookkeeping.
+
+## Changes and cost model
+
+- Syntax-only summaries cover ordinary labels/labeled jumps, nullish operations,
+  try/catch/finally and simple array bindings in iterator heads. Flat facts
+  replace deferred AST. Labels use a function-local depth-bounded stack; catch
+  bindings retain the lexical region needed by child closures. Names borrow source.
+- Nullish/logical mixing retains early errors. Chained labels, catch/var aliases,
+  destructured catch parameters, array defaults/rest/nesting retain full parsing.
+- Round large semantic capacity hints to power-of-two growth boundaries. An
+  estimate of 29,166 for 29,216 symbols otherwise doubles monotonic-arena vectors,
+  retaining old buffers. After the AST cut this inflated base semantic capacity
+  to 20.09 MB; rounding restores 9.71 MB. TypeScript 25.95 -> 23.93 MB.
+  Small-script hints are unchanged. Tables still grow normally; no new cache,
+  source copy or root. The 64 MiB worker cap, two-second idle and explicit release
+  remain unchanged.
 
 ## Measurements
 
-Release `tier0_prepare`, one compiler thread, CPU 11, cached runtime, fresh script
-cache; five interleaved runs against supplied main. Cycles report least/median.
-Perf windows use instructions:u, cycles:u and page-faults; whole-process faults
-and median peak RSS use wait4. Later epochs exclude CPU 11 and SMT sibling 27
-from this lane's tests. Other lanes remain active; wall time is not a speed claim.
+Release probes, CPU 11, one compiler thread, cached runtime/fresh source cache,
+five interleaved runs. Instructions/cycles are total-window counts; faults/RSS
+are whole-process wait4 medians. Own builds/tests finished for these runs. The
+shared host still makes cycles and wall time noisy.
 
-| Step | base.js I M | TypeScript I M | Raw receipt |
-| --- | ---: | ---: | --- |
-| default-on | 941.43 | 1531.28 | `default/` |
-| child reuse | 931.82 | 1462.38 | `reuse/` |
-| lexical regions | 928.60 | 1390.54 | `scopes/` |
-| pruned/final | 927.19 | 1381.48 | `pruned-final/` |
+| Source / reference | Instructions M | Cycles least / median M | Faults | RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| base / main | 925.170 | 1291.024 / 1340.650 | 24,696 | 101,032 |
+| base / final | 848.576 | 1073.681 / 1094.612 | 21,117 | 87,984 |
+| TypeScript / main | 1377.913 | 1020.914 / 1042.616 | 33,346 | 121,228 |
+| TypeScript / final | 1334.612 | 914.992 / 949.610 | 32,115 | 117,608 |
+| dom-shim / main | 3.054 | 1.996 / 2.086 | 2,684 | 34,816 |
+| dom-shim / final | 2.952 | 2.068 / 2.156 | 2,660 | 34,860 |
 
-Main is approximately 891.6 M / 1393.1 M. Final instructions are +4.0% / -0.8%
-against main, down 1.5% / 9.8% against default-on. Earlier commits retain the
-per-step cycle/fault/RSS tables. Final two independent five-run epochs follow;
-WF = preparation-window faults, PF = whole-process minor faults, RSS in KiB.
+Against main: base instructions/faults/RSS -8.3%/-14.5%/-12.9%; TypeScript
+-3.1%/-3.7%/-3.0%. Dom-shim RSS +0.1%; no clear cycle win there.
+Against this session's head: base -4.4%/-4.2%/-2.4%; TypeScript
+-2.1%/-3.6%/-0.8%. Head-pair TypeScript median cycles +1.5% (least -3.5%).
+Dom-shim instructions unchanged from head; RSS 31,388 -> 32,996 KiB while fixed
+print(0) varies 30,800 -> 32,748 KiB. Do not claim a small-script memory win.
+Five-run repeated-worker/head comparison: base faults/RSS -6.8%/-4.4%;
+TypeScript -6.1%/+3.9%. TypeScript live peak falls 116.52 -> 115.55 MB and pooled
+semantic capacity 18.18 -> 17.64 MB. Higher RSS remains unexplained by live
+capacity; watch it. It is within 5% in these samples.
 
-| Epoch/script/mode | I M | C least/median M | WF | PF | Peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| first/base.js/main | 891.63 | 733.98/744.00 | 24,469 | 28,468 | 112,176 |
-| first/base.js/lane | 927.19 | 754.35/760.90 | 20,872 | 24,847 | 100,120 |
-| first/typescript.js/main | 1393.13 | 1392.05/1835.00 | 36,728 | 43,758 | 150,976 |
-| first/typescript.js/lane | 1381.48 | 1474.26/1602.02 | 26,796 | 33,848 | 120,072 |
-| first/dom-shim.js/main | 2.66 | 2.08/2.55 | 65 | 2,749 | 35,188 |
-| first/dom-shim.js/lane | 3.03 | 2.20/2.34 | 52 | 2,805 | 33,284 |
-| repeat/base.js/main | 891.69 | 771.37/825.40 | 24,467 | 28,518 | 110,400 |
-| repeat/base.js/lane | 927.33 | 778.91/800.61 | 20,830 | 24,847 | 101,004 |
-| repeat/typescript.js/main | 1393.07 | 1204.07/1535.14 | 36,722 | 43,810 | 148,960 |
-| repeat/typescript.js/lane | 1381.69 | 1064.64/1227.40 | 26,725 | 33,865 | 121,756 |
-| repeat/dom-shim.js/main | 2.66 | 1.83/1.85 | 64 | 2,797 | 33,168 |
-| repeat/dom-shim.js/lane | 3.03 | 2.02/2.12 | 57 | 2,787 | 35,112 |
+Page (shared engines): main 1,248.10 M instructions / 118,244 KiB (three runs),
+final 1,166.82 M / 110,348 KiB (five): -6.5%/-6.7%. Median wall 306 vs 208 ms
+in different epochs: no firm speed claim. Base/TypeScript unit bytes shrink
+1,512,499/2,018,363 -> 1,474,461/1,936,529. Native entry remains 4,096 B.
+Probe ELF text grows 6,240 B (+0.017%).
 
-Base: median cycles -3.0% to +2.3%, faults -12.7% to -12.9%, RSS -8.5% to -10.7%.
-TypeScript: median cycles -12.7% to -20.1%, faults -22.6% to -22.7%, RSS
--18.3% to -20.5%. Cycle noise precludes a firm base speedup claim. Small dom-shim
-retains +0.37 M instructions (~14%); its RSS flips by about 2 MiB between epochs,
-tracking fixed-process variation. No reliable small-script memory win is claimed.
-Probe ELF text: default 59,193,455 B -> final 59,253,683 B (+0.10%); data grows
-360 B and BSS 792 B. Resident measurements above include all fixed/runtime cost.
-Unit Wasm shrinks 1,608,109 -> 1,576,578 B on base (-2.0%) and
-2,406,692 -> 2,057,661 B on TypeScript (-14.5%). Shared native entry text remains
-4,096 B; dom-shim's 9,584 B unit is unchanged.
+## Correctness and next step
 
-## Correctness
+- Four focused syntax/early-error/precedence/catalog tests pass. Complete-source
+  base/TypeScript catalog oracles match eager capture/storage and static-name ABI.
+- Three new whole-module regressions pass. Filtered linked corpus at 2 and
+  independent corpus at inf: six variants each, zero failures. Repeated catch
+  closures and iterator bindings exercise promotion/environment identity.
+- Test262 at threshold 2, both optimization settings: 1,913 variants each,
+  1,910 pass. Three existing runtime failures also fail on main: try/completion-values.js
+  (sloppy/strict), for-of/head-await-using-fresh-binding-per-iteration.js (module).
+  Reports: target/test262-agent/20261106T224430.*, 224441.*, 224635.*, 224735.*.
+- Integrator directories: language/statements/try, language/statements/labeled,
+  language/statements/for-of, language/expressions/coalesce. Also include
+  language/expressions/assignment for nullish assignment validation.
 
-All nine final wrapper checks exited zero.
-
-- Full linked corpus at 2: 904 cases, zero failures.
-- Full independent corpus at inf and 2: 904 cases each, zero regressions.
-- Library: 376 passed, 20 ignored; four focused syntax tests and both large-source
-  catalog oracles also pass.
-- Whole-module JS regressions: 16 cases pass across default and unoptimized.
-- Test262 unoptimized: 16,084 variants, {'pass': 15935, 'runtime-failure': 141, 'unsupported-compiler': 2, 'fail-expected-runtime-error': 6}; `20261106T202714.913145562Z`.
-- Test262 optimized: 16,084 variants, {'pass': 15935, 'runtime-failure': 141, 'unsupported-compiler': 2, 'fail-expected-runtime-error': 6}; `20261106T202714.910914095Z`.
-- Test262 off: 16,084 variants, {'pass': 15935, 'runtime-failure': 141, 'unsupported-compiler': 2, 'fail-expected-runtime-error': 6}; `20261106T202928.362848882Z`.
-- unoptimized vs off: 16,084 paired variants, 0 new failures.
-- optimized vs off: 16,084 paired variants, 0 new failures.
-
-Four focused syntax/catalog oracles include 7,200 expression combinations and a
-no-AST callback for nested lexical captures. Full-source catalog oracles cover
-base (5,071 AST-free / 5,762 summaries) and TypeScript (12,163 / 12,641).
-The frozen CLI separately passed native-eager-child, parameter arguments and
-promoted lexical-parent regressions. The full independent corpus checks no
-first-use native contexts or first-call native bodies below the threshold.
-
-Test262 selection (threshold 2, both optimization configurations):
-`language/statements/function`, `language/expressions/arrow-function`,
-`language/statements/class`, `language/eval-code`, `language/statements/let`,
-`language/statements/const`, `annexB/language`, `language/expressions/object`,
-`language/statements/for-in`, `language/statements/for-of`, `language/statements/switch`.
-
-Next: integrator lane-check/page measurements at the converged head; profile
-remaining optional-chain/template/pattern fallbacks before expanding grammar.
-No checkpoint/perf gates ran here; no protected/shared ledgers changed.
-`agents.py check --path .` and diff whitespace checks pass. Raw receipts and
-frozen binaries are in `target/mem-prep-session2/`; initial controls are in
-`target/mem-prep-default/`. Superseded mutable-binary Test262 runs are excluded.
+The dominant remaining AST is the 18.55 MB residual beyond 3.85 MB deferred
+interiors. Attribute its node/list layouts before a streaming/per-top-level arena
+change; the present bump arena cannot free individual completed functions.
+Remaining fallbacks include object/rest patterns, regexes and private/super
+context. TypeScript retains 5.15 MB deferred AST and a 9.87 MB semantic arena
+working set. No checkpoint gates or protected ledger/runner/adapter/script edits.

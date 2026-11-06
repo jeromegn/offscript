@@ -17,6 +17,40 @@ mod scratch_tests {
                 return {input, ...extra, key: external, ['computed']: table.value,
                     [input]: other, 42: input, 'quoted': input, __proto__: null};
             }
+            function optionalChains(input) {
+                return [input?.field, input?.[key], input?.(argument),
+                    input?.method(argument).field, input.method?.(argument),
+                    delete input?.field, delete input.field,
+                    (input?.field).other, new C()?.field];
+            }
+            const methods = { read(input) { return input?.field + outside; },
+                get value() { return external; }, set value(input) { external = input; } };
+            class Plain { read(input) { return input + outside + this.offset; } }
+            function templates(input) {
+                return [`plain`, `value=${input}`, `${input?.value}:${outside}`, `nested=${`v=${input}`}`];
+            }
+            function nullish(input) {
+                input ??= fallback;
+                return [input ?? missing ?? other, (input || other) ?? fallback,
+                    input ?? (other && last), (input ?? other) || last];
+            }
+            function labels(input) {
+                exit: { if (input) break exit; input++; }
+                again: while (input) { if (--input) continue again; break again; }
+                return input;
+            }
+            function exceptions(input) {
+                try { if (input) throw input; }
+                catch (error) { return () => error + outside; }
+                finally { cleanup(); }
+                try { return input; } finally { cleanup(); }
+            }
+            function optionalCatch(input) { try { return input; } catch { return outside; } }
+            function entries(input) {
+                for (let [key, value] of input) { use(key, value); }
+                for (var [first,, third,] of input) { use(first, third); }
+                return () => first;
+            }
             function constructors(C, a) {
                 return [new C, new C(a), new C.member(a).value,
                     new (a ? C : D)(...values), new new C()()];
@@ -78,8 +112,8 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert_eq!(parsed.preparsed_functions.len(), 17);
-        assert_eq!(parsed.preparsed_syntax_only, 17);
+        assert_eq!(parsed.preparsed_functions.len(), 30);
+        assert_eq!(parsed.preparsed_syntax_only, 30);
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -96,12 +130,24 @@ mod scratch_tests {
             "function f() { return {__proto__: null, '__proto__': other}; }",
             "function f() { return {x = 1}; }",
             "function f() { return new +C; }",
+            "function f() { return new C?.field; }",
+            "function f() { return a?.field = value; }",
+            "function f() { return a?.field.other += value; }",
+            "function f() { return a?.field++; }",
+            "function f() { return ++a?.field; }",
+            "function f() { return (a?.field) = value; }",
+            "function f() { return a?.field`template`; }",
             "function f() { return new C++; }",
             "function f() { return new C(,...args); }",
             "function f() { return call(,...args); }",
             "function f() { for (async of list) {} }",
             "function f() { for (const x;;) {} }",
             "function f() { for (let x = 1 of list) {} }",
+            "function f() { for (let [x, x] of list) {} }",
+            "function f() { for (let [x] = list of list) {} }",
+            "function f() { for (let [x];;) {} }",
+            "function f() { for (var [x], y of list) {} }",
+            "function f() { for (const [x] of list) { var x; } }",
             "function f() { for (var x, y in list) {} }",
             "function f() { for (a + b of list) {} }",
             "function f() { if (a) { const x = 1; const x = 2; } }",
@@ -123,6 +169,19 @@ mod scratch_tests {
             "function f() { return a ** b **; }",
             "function f() { return -a ** b; }",
             "function f() { return a ?? b || c; }",
+            "function f() { return a || b ?? c; }",
+            "function f() { return a ?? b && c; }",
+            "function f() { return a && b ?? c; }",
+            "function f() { label: { continue label; } }",
+            "function f() { label: { break absent; } }",
+            "function f() { label: { label: while (a) {} } }",
+            "function f() { label: let x; }",
+            "function f() { try {} }",
+            "function f() { try {} catch () {} }",
+            "function f() { try {} catch (error) { let error; } }",
+            "function f() { 'use strict'; try {} catch (arguments) {} }",
+            "function f() { try {} finally return 1; }",
+            "function f() { label: { function g() { break label; } } }",
             "function f() { return a?.b = c; }",
             "function f() { throw\n1; }",
             "function f() { let x = 1, x = 2; }",
@@ -200,6 +259,8 @@ mod scratch_tests {
     #[test]
     fn syntax_only_expression_precedence_matches_full_grammar() {
         let expressions = [
+            "`plain`", "`${x}`", "`x=${x} y=${y}`", "x\n`template`", "x?.y\n`template`",
+            "x?.y", "x?.[y]", "x?.(y)", "x?.y.z", "(x?.y).z", "new x?.y",
             "x", "x.y", "x[y]", "(x)", "x+y", "x,y", "x?y:z", "x=y", "[x,y]",
             "()=>x", "x=>x", "()=>{}", "(x)=>x", "(x,y)=>x+y", "++x", "x++", "-x", "(x=>x)",
             "new x", "new x(y)", "new x.y(z)", "new new x()()", "new +x", "new x++",
@@ -229,6 +290,12 @@ mod scratch_tests {
             include_str!("../../tests/js/tier0-preparse-data-loops.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-summary-reuse.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-lexical-scopes.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-optional-chains.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-templates.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-methods.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-labels-nullish.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-try.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-array-heads.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
@@ -397,6 +464,12 @@ pub(super) fn contextual_summary<'a>(program: &'a Program<'a>, summaries: &[(Spa
             self.contextual |= self.summaries.get(at).is_some_and(|(span, ..)| span.end <= body.end);
             walk::walk_with_statement(self, statement);
         }
+        fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+            if method.computed && method.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {
+                self.contextual |= self.summaries.binary_search_by_key(&method.value.span.start, |(span, ..)| span.start).is_ok();
+            }
+            walk::walk_method_definition(self, method);
+        }
         fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
             if property.computed && property.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {
                 if let Expression::FunctionExpression(f) = &property.value {
@@ -478,7 +551,10 @@ pub(super) fn strip(program: &mut Program<'_>, plans: &FastMap<u32, Leaf>) {
 
 pub(super) struct Accounting {
     arena: usize,
+    arena_capacity: usize,
+    source_bytes: usize,
     semantic: usize,
+    semantic_arena: (usize, usize),
     packed_scopes: usize,
     allocations: Vec<(Span, usize)>,
     references: Vec<usize>,
@@ -514,9 +590,9 @@ impl Accounting {
         let packed_scopes = packet_capacity * size_of::<oxc_ast::preparse::ScopeSummary<'_>>()
             + packets.iter().map(|p| p.declarations.capacity() * p.declarations.first().map_or(0, std::mem::size_of_val)
                 + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
-        Self { arena: arena.used_bytes(), semantic: scopes.capacity_bytes(), packed_scopes, allocations, references: refs.counts }
+        Self { arena: arena.used_bytes(), arena_capacity: arena.capacity(), source_bytes: program.source_text.len(), semantic: scopes.capacity_bytes(), semantic_arena: scopes.arena_bytes(), packed_scopes, allocations, references: refs.counts }
     }
-    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &FastMap<u32, PreparedBody>) {
+    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &FastMap<u32, PreparedBody>, root: &super::Body) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
             i != 0 && bodies.get(&(i as u32)).is_none_or(PreparedBody::deferred)).collect();
         let mut ranges: Vec<_> = catalog.functions.iter().enumerate().filter(|(i, _)| deferred[*i])
@@ -527,6 +603,7 @@ impl Accounting {
             if let Some(last) = union.last_mut().filter(|last| start < last.1) { last.1 = last.1.max(end); }
             else { union.push((start, end)); }
         }
+        let mut largest = Vec::new();
         let mut bytes = 0;
         let mut end = 0;
         for &(span, allocation) in &self.allocations {
@@ -534,8 +611,17 @@ impl Accounting {
             let at = union.partition_point(|&(_, end)| end <= span.start);
             if union.get(at).is_some_and(|&(start, end)| start <= span.start && end >= span.end) {
                 bytes += allocation;
+                largest.push((span.start, span.end, allocation));
                 end = span.end;
             }
+        }
+        largest.sort_unstable_by_key(|&(_, _, bytes)| std::cmp::Reverse(bytes));
+        largest.truncate(12);
+        let mut body_bytes = body_capacity(root);
+        let mut full_bodies = 0;
+        for body in bodies.values().filter_map(PreparedBody::full) {
+            body_bytes += body_capacity(body);
+            full_bodies += 1;
         }
         let included: Vec<_> = catalog.scopes.iter().map(|s| deferred[s.function as usize]).collect();
         let semantic_payload = scoping.scope_payload_bytes(&included);
@@ -561,8 +647,14 @@ impl Accounting {
             PreparedBody::Plan(plan) => Some(plan.capacity_bytes()), _ => None,
         }).sum();
         eprintln!("ferroscript-preparse-accounting: {}", serde_json::json!({
-            "arena_used_bytes": self.arena, "deferred_body_arena_bytes": bytes,
-            "semantic_capacity_bytes": self.semantic, "packed_scope_capacity_bytes": self.packed_scopes,
+            "arena_used_bytes": self.arena, "arena_capacity_bytes": self.arena_capacity,
+            "borrowed_source_bytes": self.source_bytes, "full_body_capacity_bytes": body_bytes,
+            "full_bodies": full_bodies, "largest_deferred_body_allocations": largest, "deferred_body_arena_bytes": bytes,
+            "semantic_capacity_bytes": self.semantic,
+            "semantic_arena_used_bytes": self.semantic_arena.0,
+            "semantic_arena_capacity_bytes": self.semantic_arena.1,
+            "semantic_flat_capacity_bytes": self.semantic - self.semantic_arena.1,
+            "packed_scope_capacity_bytes": self.packed_scopes,
             "deferred_semantic_payload_bytes": semantic_payload, "total_semantic_payload_bytes": total_semantic_payload, "catalog_capacity_bytes": catalog_bytes,
             "functions": catalog.functions.len() - 1, "deferred_functions": deferred.iter().filter(|&&d| d).count(),
             "deferred_references": references, "total_references": self.references.iter().sum::<usize>(),
@@ -573,4 +665,24 @@ impl Accounting {
             "packed_creation_plan_bytes": packed_creation_bytes,
         }));
     }
+}
+
+// Diagnostic only. Vector capacities include their elements; count nested
+// buffers separately without charging headers twice.
+fn body_capacity(body: &super::Body) -> usize {
+    fn vec<T>(v: &Vec<T>) -> usize { v.capacity() * size_of::<T>() }
+    size_of::<super::Body>() + vec(&body.code) + vec(&body.context_ops)
+        + vec(&body.private_fixups) + body.private_fixups.iter().map(|(_, s)| s.capacity()).sum::<usize>()
+        + vec(&body.creations) + body.creations.iter().map(|c| vec(&c.environments)).sum::<usize>()
+        + vec(&body.layouts) + body.layouts.iter().map(|l| vec(&l.bindings)).sum::<usize>()
+        + vec(&body.layout_fixups) + vec(&body.patterns) + vec(&body.islands)
+        + body.islands.iter().map(|s| vec(&s.3)).sum::<usize>()
+        + vec(&body.names) + body.names.iter().filter(|n| n.is_heap_allocated()).map(|n| n.capacity()).sum::<usize>()
+        + vec(&body.fixups) + vec(&body.scope_keys) + vec(&body.binding_flags)
+        + vec(&body.release) + vec(&body.strings)
+        + body.strings.iter().map(vec).sum::<usize>() + vec(&body.string_fixups) + vec(&body.jumps)
+        + vec(&body.class_sources) + vec(&body.regexps)
+        + body.regexps.iter().map(|r| vec(&r.pattern) + vec(&r.flags)).sum::<usize>()
+        + vec(&body.templates) + body.templates.iter().map(|t| vec(&t.quasis)
+            + t.quasis.iter().map(|(raw, cooked)| vec(raw) + cooked.as_ref().map_or(0, vec)).sum::<usize>()).sum::<usize>()
 }
