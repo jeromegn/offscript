@@ -484,7 +484,7 @@ impl WasmTranslator {
             LazyKind::DerivedConstructor => ("(class extends Object {", "})"),
             _ => ("(", ")"),
         };
-        let (oxc_wrapped, oxc_owner_base) = if requests.iter().any(|&(kind, _)| matches!(kind, 1 | 12)) {
+        let (oxc_wrapped, oxc_owner_base) = if requests.iter().any(|&(kind, _)| matches!(kind, 1 | 6 | 12)) {
             body.source_span().and_then(|span| {
                 let sources = self.function_sources.as_mut()?;
                 let (base, _) = sources.byte_range(span);
@@ -492,7 +492,7 @@ impl WasmTranslator {
             }).unwrap_or_default()
         } else { Default::default() };
         let oxc_parsed = (!oxc_wrapped.is_empty()).then(|| oxc_parser::Parser::new(&oxc_arena, &oxc_wrapped, oxc_span::SourceType::script()).parse());
-        let (oxc_classes, oxc_variables) = oxc_parsed.as_ref().filter(|p| p.diagnostics.is_empty())
+        let (oxc_classes, oxc_variables, oxc_functions) = oxc_parsed.as_ref().filter(|p| p.diagnostics.is_empty())
             .map(|p| crate::oxc_classes::collect(&p.program, prefix.len() as u32)).unwrap_or_default();
         let oxc_regexps = if collect.islands.iter().any(|(_, island)| matches!(island, Island::Expression(boa_ast::Expression::RegExpLiteral(_)))) {
             body.source_span().and_then(|span| self.function_sources.as_mut()?.function_text(span))
@@ -645,9 +645,9 @@ impl WasmTranslator {
             let previous_oxc_islands = oxc_islands;
             let oxc_code = if !contextual {
                 match island {
-                    Island::Expression(e) => self.oxc_class_expression(e, &oxc_classes, oxc_owner_base, None),
-                    Island::Var(v) => self.oxc_class_variables(v.0.as_ref(), crate::VarType::Var, &oxc_classes, oxc_owner_base, oxc_variables.get(site.1 as usize)),
-                    Island::Lexical(v) => self.oxc_class_variables(v.variable_list().as_ref(), if matches!(v, boa_ast::declaration::LexicalDeclaration::Const(_)) { crate::VarType::Const } else { crate::VarType::Let }, &oxc_classes, oxc_owner_base, oxc_variables.get(site.1 as usize)),
+                    Island::Expression(e) => self.oxc_creation_expression(e, &oxc_functions, oxc_owner_base).or_else(|| self.oxc_class_expression(e, &oxc_classes, oxc_owner_base, None)),
+                    Island::Var(v) => self.oxc_class_variables(v.0.as_ref(), crate::VarType::Var, &oxc_classes, oxc_owner_base, oxc_variables.get(site.1 as usize), &oxc_functions),
+                    Island::Lexical(v) => self.oxc_class_variables(v.variable_list().as_ref(), if matches!(v, boa_ast::declaration::LexicalDeclaration::Const(_)) { crate::VarType::Const } else { crate::VarType::Let }, &oxc_classes, oxc_owner_base, oxc_variables.get(site.1 as usize), &oxc_functions),
                     _ => None,
                 }
             } else { None };

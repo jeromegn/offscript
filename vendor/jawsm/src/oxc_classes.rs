@@ -30,6 +30,7 @@ pub(crate) struct Class {
     methods: Vec<Method>,
 }
 pub(crate) type Classes = HashMap<(u32, u32), Class>;
+pub(crate) type Functions<'a> = HashMap<(u32, u32), &'a o::Function<'a>>;
 
 fn static_key(key: &o::PropertyKey<'_>) -> bool {
     match key {
@@ -109,18 +110,24 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
 pub(crate) fn collect<'a>(
     program: &o::Program<'a>,
     prefix: u32,
-) -> (Classes, Vec<&'a o::VariableDeclaration<'a>>) {
+) -> (Classes, Vec<&'a o::VariableDeclaration<'a>>, Functions<'a>) {
     struct Collect<'a> {
         root: bool,
         prefix: u32,
         classes: Classes,
         variables: Vec<&'a o::VariableDeclaration<'a>>,
+        functions: Functions<'a>,
     }
     impl<'a> Visit<'a> for Collect<'a> {
         fn visit_function(&mut self, f: &o::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.root {
                 self.root = false;
                 walk::walk_function(self, f, flags);
+            } else if let (Some(start), Some(end)) = (
+                f.span.start.checked_sub(self.prefix),
+                f.span.end.checked_sub(self.prefix),
+            ) {
+                self.functions.insert((start, end), self.alloc(f));
             }
         }
         fn visit_arrow_function_expression(&mut self, f: &o::ArrowFunctionExpression<'a>) {
@@ -134,12 +141,8 @@ pub(crate) fn collect<'a>(
                 && v.declarations.iter().any(|d| matches!(d.init.as_ref().map(|e| e.get_inner_expression()), Some(o::Expression::ClassExpression(c)) if c.id.is_none()))
             {
                 self.variables.push(self.alloc(v));
-                // Match the island collector: nested initializers own their
-                // children; only class facts are needed below this boundary.
                 for d in &v.declarations {
-                    if let Some(o::Expression::ClassExpression(c)) = d.init.as_ref().map(|e| e.get_inner_expression()) {
-                        self.visit_class(c);
-                    }
+                    if let Some(init) = &d.init { self.visit_expression(init); }
                 }
             } else {
                 walk::walk_variable_declaration(self, v);
@@ -162,9 +165,10 @@ pub(crate) fn collect<'a>(
         prefix,
         classes: Classes::new(),
         variables: Vec::new(),
+        functions: Functions::new(),
     };
     collect.visit_program(program);
-    (collect.classes, collect.variables)
+    (collect.classes, collect.variables, collect.functions)
 }
 
 fn class_expression(e: &Expression) -> Option<&ClassExpression> {
@@ -232,6 +236,109 @@ impl WasmTranslator {
         Some(plan)
     }
 
+    fn oxc_creation_plan<'a>(
+        &mut self,
+        e: &'a Expression,
+        functions: &Functions<'_>,
+        base: u32,
+    ) -> Option<(
+        Option<crate::Identifier>,
+        &'a boa_ast::function::FormalParameterList,
+        &'a boa_ast::function::FunctionBody,
+        u8,
+    )> {
+        let (name, params, body, suspension) = match e {
+            Expression::Parenthesized(p) => {
+                return self.oxc_creation_plan(p.expression(), functions, base)
+            }
+            Expression::FunctionExpression(f) => (f.name(), f.parameters(), f.body(), 0),
+            Expression::GeneratorExpression(f) => (f.name(), f.parameters(), f.body(), 1),
+            Expression::AsyncFunctionExpression(f) => (f.name(), f.parameters(), f.body(), 2),
+            Expression::AsyncGeneratorExpression(f) => (f.name(), f.parameters(), f.body(), 3),
+            _ => return None,
+        };
+        let span = body.source_span()?;
+        let (start, end) = self.function_sources.as_mut()?.byte_range(span);
+        let key = (start.checked_sub(base)?, end.checked_sub(base)?);
+        let f = functions.get(&key)?;
+        if suspension != u8::from(f.generator) | (u8::from(f.r#async) << 1)
+            || name.is_some() != f.id.is_some()
+            || !name.as_ref().zip(f.id.as_ref()).is_none_or(|(b, o)| {
+                self.interner
+                    .resolve_expect(b.sym())
+                    .utf16()
+                    .iter()
+                    .copied()
+                    .eq(o.name.as_str().encode_utf16())
+            })
+            || !(self.oxc_selected_child(body)
+                || (self.oxc_creation_context() && crate::oxc::leaf_function(f)))
+        {
+            return None;
+        }
+        Some((name, params, body, suspension))
+    }
+
+    fn oxc_selected_child(&self, body: &boa_ast::function::FunctionBody) -> bool {
+        body.source_span()
+            .and_then(|span| {
+                self.lazy_candidates.get(&BodyKey {
+                    script: self.lazy_script,
+                    span,
+                })
+            })
+            .is_some_and(|candidate| candidate.tier0 && !candidate.initializers)
+            && !self
+                .function_hints
+                .contains_key(&(std::ptr::from_ref(body) as usize))
+            && self.oxc_creation_context()
+    }
+
+    fn oxc_creation_context(&self) -> bool {
+        self.with_depth == 0
+            && !self.in_field_initializer
+            && !self.in_static_initialization
+            && !self.module_code
+            && !self.module_wrapper
+            && !self.pending_derived_arrow_context
+            && !self.pending_derived_constructor
+            && !self.pending_derived_super_cell
+            && self.source_override.is_none()
+    }
+
+    pub(crate) fn oxc_creation_expression(
+        &mut self,
+        e: &Expression,
+        functions: &Functions<'_>,
+        base: u32,
+    ) -> Option<InstructionsList> {
+        let (name, params, body, suspension) = self.oxc_creation_plan(e, functions, base)?;
+        if !self.oxc_selected_child(body) {
+            let span = body.source_span().expect("prechecked source");
+            let sources = self.function_sources.as_mut().unwrap();
+            let (start, end) = sources.byte_range(span);
+            let f = functions[&(start - base, end - base)];
+            let arity = f
+                .params
+                .items
+                .iter()
+                .take_while(|p| p.initializer.is_none())
+                .count() as i32;
+            let site = sources.placeholder(&mut self.source_table, span, arity);
+            return Some(self.oxc_leaf_creation(f, site));
+        }
+        let mut code = self
+            .translate_lazy_stub(name, params, body)
+            .expect("prechecked creation stub");
+        match suspension {
+            1 => code.push(W::call("$fs_generator_function")),
+            2 => code.push(W::call("$fs_async_function")),
+            3 => code.push(W::call("$fs_async_generator_function")),
+            _ => {}
+        }
+        Some(self.translate_named_function_expression(name, code))
+    }
+
     pub(crate) fn oxc_class_expression(
         &mut self,
         e: &Expression,
@@ -251,6 +358,7 @@ impl WasmTranslator {
         classes: &Classes,
         base: u32,
         variables: Option<&&o::VariableDeclaration<'_>>,
+        functions: &Functions<'_>,
     ) -> Option<InstructionsList> {
         let variables = variables?;
         if variables.declarations.len() != list.len() {
@@ -268,6 +376,8 @@ impl WasmTranslator {
             if let Some(init) = v.init() {
                 if let Some(c) = class_expression(init) {
                     self.oxc_class_plan(c, classes, base)?;
+                } else if self.oxc_creation_plan(init, functions, base).is_some() {
+                    // A selected child needs only a creation header here.
                 } else if !d
                     .init
                     .as_ref()
@@ -293,6 +403,17 @@ impl WasmTranslator {
                 code.extend(if class_expression(init).is_some() {
                     self.oxc_class_expression(init, classes, base, Some(&name))
                         .expect("prechecked class")
+                } else if let Some((own_name, _, _, _)) =
+                    self.oxc_creation_plan(init, functions, base)
+                {
+                    let creation = self
+                        .oxc_creation_expression(init, functions, base)
+                        .expect("prechecked creation");
+                    if own_name.is_none() {
+                        self.with_declared_function_name(creation, &id)
+                    } else {
+                        creation
+                    }
                 } else {
                     self.oxc_expression(d.init.as_ref().expect("prechecked initializer"))
                 });

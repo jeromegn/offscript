@@ -329,6 +329,20 @@ pub(crate) fn simple_island_expression(e: &Expression<'_>) -> bool {
     check.0 && expression(e)
 }
 
+/// Native leaf creations need no retained child plan or compatibility body.
+pub(crate) fn leaf_function(f: &oxc_ast::ast::Function<'_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Children(bool);
+    impl<'a> Visit<'a> for Children {
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.0 = true; }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.0 = true; }
+        fn visit_class(&mut self, _: &Class<'a>) { self.0 = true; }
+    }
+    let mut children = Children(false);
+    walk::walk_function(&mut children, f, oxc_syntax::scope::ScopeFlags::empty());
+    !children.0 && ordinary_function(f)
+}
+
 fn binary(op: B) -> Option<&'static str> {
     Some(match op {
         B::Addition => "$add",
@@ -701,6 +715,29 @@ impl WasmTranslator {
         self.strict = previous_strict;
         code
     }
+    pub(crate) fn oxc_leaf_creation(&mut self, f: &oxc_ast::ast::Function<'_>, site: i32) -> InstructionsList {
+        use oxc_ast_visit::Visit;
+        struct Arguments(bool);
+        impl<'a> Visit<'a> for Arguments {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) { self.0 |= id.name == "arguments"; }
+        }
+        let mut arguments = Arguments(false);
+        arguments.visit_function(f, oxc_syntax::scope::ScopeFlags::empty());
+        let strict = self.strict || f.body.as_ref().is_some_and(|b| b.directives.iter().any(|d| d.directive == "use strict"));
+        let name = f.id.as_ref().map(|id| self.interner.get_or_intern(id.name.as_str()));
+        let plans = std::mem::replace(&mut self.oxc_plans, vec![Plan {
+            start: f.span.start, strict, own_arguments: arguments.0,
+            mapped_arguments: arguments.0 && !strict && simple_parameters(&f.params),
+            name, site, constructor: false, derived: false,
+        }]);
+        let code = self.oxc_closure(&Function {
+            params: &f.params, body: f.body.as_deref(), expression: None, arrow: false,
+            suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
+        }, f.span.start, true);
+        self.oxc_plans = plans;
+        code
+    }
+
     fn oxc_closure(&mut self, f: &Function<'_, '_>, start: u32, named: bool) -> InstructionsList {
         let at = self
             .oxc_plans
