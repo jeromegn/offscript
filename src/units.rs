@@ -1598,7 +1598,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-data-islands-script-record-direct-catalog-eval-roots-v48\0");
+        digest.update(b" tier0-data-islands-script-record-oxc-eval-context-v49\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3250,36 +3250,19 @@ pub enum DynamicError {
 fn parse_source(
     source: &str,
     interner: &mut Interner,
+    validated: bool,
 ) -> std::result::Result<boa_ast::Script, DynamicError> {
+    if !validated { crate::early_errors::validate(source, false, Default::default()).map_err(DynamicError::Syntax)?; }
     Parser::new(Source::from_bytes(source))
         .parse_script(&Scope::default(), interner)
-        .map_err(|error| DynamicError::Syntax(error.to_string()))
+        .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))
 }
 
 /// CreateDynamicFunction parses the parameters and the body on their own,
 /// so neither can close the other's syntax early: each must form exactly one
 /// function expression of the requested kind.
 fn check_function_text(kind: DynamicKind, source: &str) -> std::result::Result<(), DynamicError> {
-    use boa_ast::{Expression as E, StatementListItem, statement::Statement};
-    let script = parse_source(source, &mut Interner::default())?;
-    let items = script.statements().statements();
-    let single = match items {
-        [StatementListItem::Statement(Statement::Expression(E::Parenthesized(inner)))] => {
-            matches!(
-                (kind, inner.expression()),
-                (DynamicKind::Function, E::FunctionExpression(_))
-                    | (DynamicKind::Generator, E::GeneratorExpression(_))
-                    | (DynamicKind::AsyncFunction, E::AsyncFunctionExpression(_))
-                    | (DynamicKind::AsyncGenerator, E::AsyncGeneratorExpression(_))
-            )
-        }
-        _ => false,
-    };
-    if single {
-        Ok(())
-    } else {
-        Err(DynamicError::Syntax("invalid dynamic function source".into()))
-    }
+    crate::early_errors::function(source, kind).map_err(DynamicError::Syntax)
 }
 
 impl Runtime {
@@ -3315,6 +3298,25 @@ impl Runtime {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
+            let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
+            let context = crate::early_errors::Context {
+                private_names: &private_names,
+                forbid_arguments_var: request.in_parameters,
+                strict: request.strict_caller,
+                new_target: request.in_function || request.has_new_target,
+                super_property: request.in_method,
+                super_call: request.in_derived_constructor,
+                no_arguments: request.in_field_initializer,
+                ..Default::default()
+            };
+            let eval_catalog = if lazy.is_some() {
+                let catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
+                catalog.validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
+                Some(catalog)
+            } else {
+                crate::early_errors::validate(&request.body, false, context).map_err(DynamicError::Syntax)?;
+                None
+            };
             let mut interner = Interner::default();
             let mut parser = Parser::new(Source::from_bytes(&request.body));
             if request.strict_caller {
@@ -3322,47 +3324,7 @@ impl Runtime {
             }
             let script = parser
                 .parse_eval(true, &mut interner)
-                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            // A using declaration may not be a direct child of eval code: its
-            // resources belong to a block or function body (ScriptBody has no
-            // resource scope of its own).
-            if script.statements().statements().iter().any(|statement| {
-                matches!(
-                    statement,
-                    boa_ast::StatementListItem::Declaration(boa_ast::Declaration::Lexical(
-                        boa_ast::declaration::LexicalDeclaration::Using(_)
-                            | boa_ast::declaration::LexicalDeclaration::AwaitUsing(_)
-                    ))
-                )
-            }) {
-                return Err(DynamicError::Syntax("using declaration at the top level of eval".into()));
-            }
-            // PerformEval's early errors for the caller's context.
-            if contains(&script, ContainsSymbol::NewTarget) && !request.in_function {
-                return Err(DynamicError::Syntax("new.target outside a function".into()));
-            }
-            if contains(&script, ContainsSymbol::SuperProperty) && !request.in_method {
-                return Err(DynamicError::Syntax("super property outside a method".into()));
-            }
-            if contains(&script, ContainsSymbol::SuperCall) && !request.in_derived_constructor {
-                return Err(DynamicError::Syntax("super call outside a derived constructor".into()));
-            }
-            if request.in_field_initializer && boa_ast::operations::contains_arguments(&script) {
-                return Err(DynamicError::Syntax("arguments in a class field initializer".into()));
-            }
-            if !all_private_identifiers_valid(&script, Vec::new()) && !request.in_class {
-                return Err(DynamicError::Syntax("undeclared private name".into()));
-            }
-            // A sloppy direct eval in parameter expressions may not declare
-            // `arguments`, which the function's own arguments object owns.
-            if request.in_parameters
-                && !script.strict()
-                && boa_ast::operations::var_declared_names(&script)
-                    .iter()
-                    .any(|name| name.sym() == boa_interner::Sym::ARGUMENTS)
-            {
-                return Err(DynamicError::Syntax("eval in parameters declares arguments".into()));
-            }
+                .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))?;
             // These need the caller's function or class context, which a
             // unit does not receive yet.
             if (contains(&script, ContainsSymbol::NewTarget) && !request.has_new_target)
@@ -3373,20 +3335,23 @@ impl Runtime {
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
-            let unit = if lazy.is_some() {
-                Unit::PreparedScript(&script, vec![crate::tier0::Catalog::direct_eval(&request.body, script.strict())], Default::default())
+            let unit = if let Some(catalog) = eval_catalog {
+                Unit::PreparedScript(&script, vec![catalog], Default::default())
             } else { Unit::Script(&script) };
             return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
+            crate::early_errors::validate(&request.body, true, Default::default()).map_err(DynamicError::Syntax)?;
             let module = Parser::new(Source::from_bytes(&request.body))
                 .parse_module(&Scope::default(), &mut interner)
-                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+                .map_err(|error| DynamicError::Unsupported(format!("Boa lowering: {error}")))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             let text = Text { parsed: &request.body, shown: None };
             return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner, track, relocatable, lazy).map_err(unsupported);
         }
+        let prepare = shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator)
+            && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0));
         let source: std::borrow::Cow<'_, str> = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.as_str().into(),
             kind => {
@@ -3396,20 +3361,22 @@ impl Runtime {
                 check_function_text(kind, &format!("({prefix} ({}\n) {{\n}})", request.parameters))?;
                 check_function_text(kind, &format!("({prefix} () {{\n{}\n}})", request.body))?;
                 let source = format!("({prefix} ({}\n) {{\n{}\n}})", request.parameters, request.body);
-                check_function_text(kind, &source)?;
+                // The catalog checks the combined parameter/body early errors
+                // in its existing full-source parse; avoid parsing it twice.
+                if !prepare { check_function_text(kind, &source)?; }
                 source.into()
             }
         };
-        let prepared = if shell && matches!(request.kind, DynamicKind::Script | DynamicKind::Eval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator)
-            && lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
+        let prepared = if prepare {
             let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![crate::tier0::Catalog::prepare(&source)]);
+            catalogs[0].validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
             let (mut scripts, interner, elided) = crate::script_frontend::parse_tiered_scripts(&[&source], &mut catalogs, lazy.unwrap())
-                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+                .map_err(|error| DynamicError::Unsupported(error.to_string()))?;
             Some((scripts.remove(0), interner, catalogs, elided))
         } else { None };
         let (script, interner, catalogs, elided) = if let Some(prepared) = prepared { prepared } else {
             let mut interner = Interner::default();
-            let script = crate::timings::time("parse source", || parse_source(&source, &mut interner))?;
+            let script = crate::timings::time("parse source", || parse_source(&source, &mut interner, !matches!(request.kind, DynamicKind::Eval | DynamicKind::Script)))?;
             (script, interner, Vec::new(), Default::default())
         };
         crate::timings::time("syntax support", || crate::syntax_support::check_with(&script, &interner, true)).map_err(unsupported)?;
@@ -5018,9 +4985,7 @@ fn cached_lazy_module_for_with_tier(
 pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
     let path = std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
     let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    Parser::new(Source::from_bytes(source.as_str()))
-        .parse_module(&Scope::default(), &mut Interner::default())
-        .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+    crate::early_errors::module(&source).with_context(|| path.display().to_string())?;
     let link = format!(
         "__es.module_set_file_urls(); __es.module_link_entry({}, {});",
         serde_json::to_string(&path.to_string_lossy())?,

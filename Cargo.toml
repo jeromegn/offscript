@@ -21,13 +21,14 @@ foldhash = "0.2"
 sha2 = "0.10"
 num-bigint = "0.4.8"
 rand = "0.8.5"
-# Tier-0 emits directly from oxc; tier 1 retains Boa and its early errors.
+# oxc validates source; tier 1 retains Boa for lowering.
 oxc_allocator = "=0.157.0"
+oxc_diagnostics = "=0.157.0"
 oxc_ast = "=0.157.0"
 oxc_ast_visit = { path = "vendor/oxc_ast_visit" }
 oxc_semantic = { path = "vendor/oxc_semantic" }
 oxc_syntax = "=0.157.0"
-oxc_parser = "=0.157.0"
+oxc_parser = { path = "vendor/oxc_parser" }
 oxc_span = "=0.157.0"
 boa_ast = "0.20"
 boa_interner = "0.20"
@@ -118,6 +119,9 @@ tarnik-ast = { path = "vendor/tarnik-ast" }
 tarnik = { path = "vendor/tarnik" }
 
 [patch.crates-io]
+oxc_ast = { path = "vendor/oxc_ast" }
+oxc_ast_macros = { path = "vendor/oxc_ast_macros" }
+unicode-id-start = { path = "vendor/unicode-id-start" }
 oxc_ast_visit = { path = "vendor/oxc_ast_visit" }
 wast = { path = "vendor/wast" }
 boa_ast = { path = "vendor/boa-ast" }

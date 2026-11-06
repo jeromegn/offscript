@@ -184,9 +184,7 @@ fn parse_entry(path: &str, source: &str, language: Language) -> Result<P<SourceF
     if language == Language::JavaScript
         && !(file.diagnostics().is_empty() && file.js_diagnostics().is_empty())
         && !tsrs_ast::is_external_module(file)
-        && boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
-            .parse_script(&boa_ast::scope::Scope::default(), &mut boa_interner::Interner::default())
-            .is_ok()
+        && crate::early_errors::script(source).is_ok()
     {
         return Ok(file);
     }

@@ -83,6 +83,7 @@ impl Repl {
     }
 
     fn evaluate_inner(&mut self, source: &str) -> Result<()> {
+        crate::early_errors::script(source)?;
         let first = self.shared.is_empty();
         let literals = self.literals.clone();
         let raw_data = self.raw_data.clone();

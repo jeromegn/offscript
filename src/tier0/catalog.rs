@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(crate) struct Catalog {
+    early_error: Option<String>,
     rows: Vec<Row>,
     by_end: HashMap<u32, Vec<usize>>,
     pub coverage: Coverage,
@@ -55,20 +56,28 @@ struct CensusRow {
     details: super::census::Details,
 }
 impl Catalog {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        match &self.early_error {
+            Some(error) => anyhow::bail!("JavaScript parse: {error}"),
+            None => Ok(()),
+        }
+    }
     pub fn parse(source: &str) -> Self {
-        Self::parse_with_summaries(source, false, false)
+        Self::parse_with_summaries(source, false, Default::default())
     }
     pub fn prepare(source: &str) -> Self {
-        Self::parse_with_summaries(source, true, false)
+        Self::parse_with_summaries(source, true, Default::default())
     }
-    pub(crate) fn direct_eval(source: &str, strict: bool) -> Self {
-        Self::parse_with_summaries(source, false, strict)
+    pub(crate) fn direct_eval(source: &str, context: crate::early_errors::Context<'_>) -> Self {
+        Self::parse_with_summaries(source, false, context)
     }
-    fn parse_with_summaries(source: &str, summarize: bool, strict: bool) -> Self {
+    fn parse_with_summaries(source: &str, summarize: bool, context: crate::early_errors::Context<'_>) -> Self {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = crate::timings::time("oxc parse", ||
-            oxc_parser::Parser::new(&allocator, source, if strict { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::cjs() }).parse());
+            oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::script())
+                .with_options(crate::early_errors::options(context)).parse());
         let mut result = Self {
+            early_error: None,
             rows: Vec::new(),
             by_end: HashMap::new(),
             coverage: Coverage::default(),
@@ -80,12 +89,23 @@ impl Catalog {
             retain_witnesses: false,
         };
         if !parsed.diagnostics.is_empty() {
+            result.early_error = Some(crate::early_errors::diagnostic(source, &parsed.diagnostics[0]));
             result.coverage.diagnostics = parsed.diagnostics.len();
             return result;
         }
         // Compiler mode does not retain an AstNodes mirror or CFG/JSDoc tables.
-        let semantic = crate::timings::time("oxc scopes", || oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program));
+        let semantic = crate::timings::time("oxc scopes", || crate::early_errors::semantics(context).build(&parsed.program));
+        if let Some(error) = semantic.diagnostics.first() {
+            result.early_error = Some(crate::early_errors::diagnostic(source, error));
+            result.coverage.diagnostics = semantic.diagnostics.len();
+            return result;
+        }
         let scopes = semantic.semantic.scoping();
+        if let Some(error) = crate::early_errors::contextual_error(&parsed.program, scopes, context) {
+            result.early_error = Some(error);
+            result.coverage.diagnostics = 1;
+            return result;
+        }
         result.coverage.scopes = scopes.scopes_len();
         result.coverage.symbols = scopes.symbols_len();
         result.coverage.references = scopes.references_len();
@@ -100,6 +120,7 @@ impl Catalog {
             constructors: HashMap<u32, u8>,
             methods: HashMap<u32, u32>,
             blocked: usize,
+            class_depth: usize,
             summarize: bool,
             pending: Vec<(usize, Pending<'a>)>,
         }
@@ -112,6 +133,7 @@ impl Catalog {
                         if let Expression::FunctionExpression(function) = &property.value { self.methods.insert(function.span.end, property.span.start); }
                     }
                     AstKind::Class(class) => {
+                        self.class_depth += 1;
                         let constructor = class.body.body.iter().find_map(|element| match element {
                             ClassElement::MethodDefinition(method) if method.kind == MethodDefinitionKind::Constructor => Some((method.value.span.start, method.value.span.end)),
                             _ => None,
@@ -125,6 +147,7 @@ impl Catalog {
                         let expression = function.r#type != FunctionType::FunctionDeclaration;
                         let (body, reason) =
                             match super::emit_function(function, expression, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0)) {
+                                Ok(body) if self.class_depth > 0 && body.has_direct_eval => (None, "direct eval private environment"),
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
@@ -143,7 +166,8 @@ impl Catalog {
                     }
                     AstKind::ArrowFunctionExpression(function) => {
                         let (body, reason) = match super::emit_arrow(function, self.scopes, self.field_captures) {
-                            Ok(body) => (Some(body), "selection context"),
+                            Ok(body) if self.class_depth > 0 && body.has_direct_eval => (None, "direct eval private environment"),
+                                Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
                         let index = self.catalog.rows.len();
@@ -163,6 +187,7 @@ impl Catalog {
                 }
             }
             fn leave_node(&mut self, node: AstKind<'a>) {
+                if matches!(node, AstKind::Class(_)) { self.class_depth -= 1; }
                 if matches!(node, AstKind::PropertyDefinition(_) | AstKind::StaticBlock(_) | AstKind::WithStatement(_)) { self.blocked -= 1; }
             }
         }
@@ -173,7 +198,7 @@ impl Catalog {
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
             constructors: HashMap::new(),
             methods: HashMap::new(),
-            blocked: 0,
+            blocked: 0, class_depth: 0,
             summarize,
             pending: Vec::new(),
         };

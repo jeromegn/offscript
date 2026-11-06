@@ -681,6 +681,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ("$var_scope", T::r#ref("$Scope")),
             ("$this", T::Anyref),
             ("$new_target", T::Anyref),
+            ("$private_names", T::I32),
+            ("$private_length", T::I32),
             ("$flags", T::I32),
         ],
         Some(T::Anyref),
@@ -699,7 +701,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              global.get $current_home_object ref.is_null i32.eqz i32.const 6 i32.shl
              local.get $flags i32.or local.set $flags
              i32.const 5 local.get $flags i32.const 8 i32.shl i32.or
-             i32.const -1 i32.const 0 call $new_static_string local.get $x
+             local.get $private_names local.get $private_length call $new_static_string local.get $x
              call $fs_dynamic_compile return
            end
          end
@@ -719,6 +721,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ("$var_scope", T::r#ref("$Scope")),
             ("$this", T::Anyref),
             ("$new_target", T::Anyref),
+            ("$private_names", T::I32),
+            ("$private_length", T::I32),
             ("$flags", T::I32),
         ],
         Some(T::Anyref),
@@ -736,7 +740,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            end
          end
          local.get $callee local.get $arguments local.get $scope local.get $var_scope
-         local.get $this local.get $new_target local.get $flags call $fs_direct_eval",
+         local.get $this local.get $new_target local.get $private_names local.get $private_length local.get $flags call $fs_direct_eval",
     );
     // EvalDeclarationInstantiation: a sloppy direct eval's var may not hoist
     // over a let, const or class declared between the call and the variable
@@ -1840,6 +1844,11 @@ fn compile<T: crate::embedding::Host>(
                 .find(|unit| !is_white_space(*unit)) == Some(u16::from(b'/')) {
             let units = read_units(body, 0, body.len() / 2)?;
             if let Some((pattern, flags)) = regexp_literal(&units) {
+                // Validate before the value-only fast path, including patterns
+                // that contain raw UTF-16 surrogates. Replacement characters
+                // preserve grammar here; execution retains the original units.
+                crate::early_errors::validate(&String::from_utf16_lossy(&units), false, Default::default())
+                    .map_err(|_| Failure::Report(SYNTAX_ERROR))?;
                 let literal = Literal::RegExp(pattern.to_vec(), flags.to_vec());
                 return literal_entry(caller, runtime, literal);
             }
@@ -3133,7 +3142,6 @@ enum Literal {
     String(Vec<u16>),
     Boolean(bool),
     Null,
-    Undefined,
     /// Pattern and flags; the runtime validates and compiles them.
     RegExp(Vec<u16>, Vec<u16>),
 }
@@ -3205,52 +3213,34 @@ fn regexp_literal(source: &[u16]) -> Option<(&[u16], &[u16])> {
 /// has no effects and a known completion value, so it needs no unit. This
 /// parses exactly as the unit compiler would, so errors still go there.
 fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
-    use boa_ast::{
-        Expression as E, StatementListItem,
-        expression::{literal::Literal as L, operator::unary::UnaryOp},
-        statement::Statement,
-    };
+    use oxc_ast::ast::{Expression as E, Statement};
     // Cheap rejection before parsing: most eval code is not a literal.
     let first = source.trim_start().chars().next()?;
     if !(first.is_ascii_digit() || "'\"-.(tfn".contains(first)) {
         return None;
     }
-    let mut interner = boa_interner::Interner::default();
-    let mut parser = boa_parser::Parser::new(boa_parser::Source::from_bytes(source));
-    if strict {
-        parser.set_strict();
+    let arena = oxc_allocator::Allocator::default();
+    let program = crate::early_errors::checked(&arena, source, false,
+        crate::early_errors::Context { strict: direct && strict, ..Default::default() }).ok()?;
+    // oxc stores an initial string literal in the directive vector.
+    if program.body.is_empty() && program.directives.len() == 1 {
+        return Some(Literal::String(program.directives[0].expression.value.encode_utf16().collect()));
     }
-    let script = parser.parse_eval(direct, &mut interner).ok()?;
-    let [StatementListItem::Statement(Statement::Expression(expression))] =
-        script.statements().statements()
-    else {
-        return None;
-    };
-    let mut expression = expression;
+    if !program.directives.is_empty() { return None; }
+    let [Statement::ExpressionStatement(statement)] = program.body.as_slice() else { return None; };
+    let mut expression = statement.expression.without_parentheses();
     let mut negate = false;
-    loop {
-        match expression {
-            E::Parenthesized(inner) => expression = inner.expression(),
-            E::Unary(unary) if !negate && matches!(unary.op(), UnaryOp::Minus) => {
-                negate = true;
-                expression = unary.target();
-            }
-            _ => break,
-        }
+    if let E::UnaryExpression(unary) = expression {
+        if unary.operator != oxc_syntax::operator::UnaryOperator::UnaryNegation { return None; }
+        negate = true;
+        expression = unary.argument.without_parentheses();
     }
-    let E::Literal(literal) = expression else { return None };
-    let value = match literal {
-        L::Num(number) => Literal::Number(*number),
-        L::Int(integer) => Literal::Number(f64::from(*integer)),
-        L::String(sym) if !negate => Literal::String(interner.resolve_expect(*sym).utf16().to_vec()),
-        L::Bool(value) if !negate => Literal::Boolean(*value),
-        L::Null if !negate => Literal::Null,
-        L::Undefined if !negate => Literal::Undefined,
+    Some(match expression {
+        E::NumericLiteral(number) => Literal::Number(if negate { -number.value } else { number.value }),
+        E::StringLiteral(string) if !negate => Literal::String(string.value.encode_utf16().collect()),
+        E::BooleanLiteral(boolean) if !negate => Literal::Boolean(boolean.value),
+        E::NullLiteral(_) if !negate => Literal::Null,
         _ => return None,
-    };
-    Some(match value {
-        Literal::Number(number) if negate => Literal::Number(-number),
-        value => value,
     })
 }
 
@@ -3312,7 +3302,6 @@ fn literal_entry<T: crate::embedding::Host>(
         // The runtime's encoding: false 0, true 1, null 2 (i31); undefined null.
         Literal::Boolean(value) => wasmtime::Val::AnyRef(Some(i31(caller, u32::from(value)))),
         Literal::Null => wasmtime::Val::AnyRef(Some(i31(caller, 2))),
-        Literal::Undefined => wasmtime::Val::AnyRef(None),
     };
     runtime
         .get_global(&mut *caller, "global/fs_dynamic_value")
