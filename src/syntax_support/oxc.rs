@@ -4,8 +4,17 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 
 pub(crate) fn check(program: &Program<'_>, units: bool) -> anyhow::Result<()> {
+    check_node(program, units, units)
+}
+
+pub(crate) fn check_module(program: &Program<'_>, units: bool) -> anyhow::Result<()> {
+    check_node(program, units, true)
+}
+
+fn check_node(program: &Program<'_>, units: bool, modules: bool) -> anyhow::Result<()> {
     let mut check = Check {
         units,
+        modules,
         missing: None,
         derived_class: false,
         instance_elements: false,
@@ -21,6 +30,7 @@ pub(crate) fn check(program: &Program<'_>, units: bool) -> anyhow::Result<()> {
 
 struct Check {
     units: bool,
+    modules: bool,
     missing: Option<&'static str>,
     derived_class: bool,
     instance_elements: bool,
@@ -40,10 +50,10 @@ impl<'a> Visit<'a> for Check {
             return;
         }
         match expression {
-            Expression::ImportExpression(_) if !self.units => {
+            Expression::ImportExpression(_) if !self.modules => {
                 self.missing = Some("dynamic import()")
             }
-            Expression::ImportMeta(_) if !self.units => {
+            Expression::ImportMeta(_) if !self.modules => {
                 self.missing = Some("import.meta");
             }
             _ => walk::walk_expression(self, expression),

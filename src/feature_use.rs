@@ -34,6 +34,9 @@
 //!   of constants;
 //! - dynamic code: `with`, `import()`, `eval`, `Function`, or a call of a
 //!   property named `constructor`.
+mod oxc;
+pub(crate) use oxc::features as oxc_features;
+
 use boa_ast::{
     declaration::{Binding, LexicalDeclaration, VarDeclaration, Variable},
     expression::{
@@ -198,12 +201,6 @@ pub(crate) fn may_use_regexp(scripts: &[&Script], interner: &Interner) -> bool {
 /// Whether the scripts may call `normalize` or `localeCompare`.
 pub(crate) fn may_use_normalizer(scripts: &[&Script], interner: &Interner) -> bool {
     may_use(scripts, interner, Feature::Normalizer)
-}
-
-/// Whether the modules of a statically bundled graph (src/module_bundle.rs)
-/// may use `feature`. The bundle's module support is trusted runtime code.
-pub(crate) fn may_use_in_module(module: &boa_ast::Module, interner: &Interner, feature: Feature) -> bool {
-    !Analyzer::run(&[module], interner, false, feature).reasons.is_empty()
 }
 
 pub(crate) fn may_use(scripts: &[&Script], interner: &Interner, feature: Feature) -> bool {

@@ -6,7 +6,7 @@ use oxc_span::{GetSpan, SPAN};
 use oxc_syntax::module_record::*;
 use serde_json::{Value, json};
 
-fn attributes(clause: Option<&WithClause<'_>>) -> u8 {
+pub(crate) fn attributes(clause: Option<&WithClause<'_>>) -> u8 {
     let mut kind = 0;
     for entry in clause.into_iter().flat_map(|c| &c.with_entries) {
         let name = match &entry.key {
