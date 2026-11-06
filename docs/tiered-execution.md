@@ -4506,3 +4506,39 @@ and a 23.6% reduction in the setup/outlining compiler phase in its diagnostic
 profile. See [the lane report](tier0-no-native.md) and its
 [receipt](benchmarks/tier0-no-native-2026-11-05.json) for provenance, noisy wall-time
 repeats, memory accounting, remaining native census and next-checkpoint work.
+
+
+## No-native preparation lane: shared script entry checkpoint (2026-11-05)
+
+The third no-native checkpoint, production `9978ede3` after merging integration
+`222b563b`, encodes the remaining measured class/object/template islands as guarded
+data and uses a source-independent script-record entry Module for ten of eleven
+YouTube corpus scripts. The Module cache is bounded to eight Engine/configuration
+entries and retains no source or Store roots. Completion lives in the private
+recipe window; strictness, exception and same-instance reentrancy tests pass.
+Initial combined native code is only init/run: **two carriers, 1,348 Full / 1,713
+quick body bytes, 289 Wasm code bytes**, versus twelve functions and 13,402 /
+16,286 body bytes at the combined starting head. Final native text is 8 KiB.
+
+Source-cold/shared-runtime load is **4.902G / 0.712 s Full** and **4.955G / 0.728 s
+quick**, versus starting paired **4.985G / 0.734 s** and **5.024G / 0.732 s**.
+QuickJS-NG compile-only for the combined control is **1.563G / 0.135 s**. All eleven
+independent sources reduce instructions against the starting head. DOM shim is
+**89.526M → 69.390M Full**, versus **2.461M** QuickJS; base is **5.658G → 5.531G**,
+versus **1.588G** QuickJS. Per-phase and per-script instruction/time tables,
+retained-memory accounting and protocol limitations are in
+[the lane report](tier0-no-native.md) and
+[receipt](benchmarks/tier0-no-native3-2026-11-05.json).
+
+The final corpus passes **726/726** at infinity and 2 in both configurations;
+infinity CHECK_ENCODE bytes match. Targeted shipping Test262 off/2 have the exact
+same **24,275/24,307** passing set and identical nonpassing outcomes. Embedding,
+background, independent, linked and eval checks pass. Seven default-off outputs
+are byte-identical; Zoo instructions stay within 5% (worst Richards +4.409%).
+
+This is a partial preparation checkpoint. Setup still follows native lowering and
+binding analysis; moving it earlier must reuse lazy-parse's direct oxc catalog and
+binding plan. About 4.600G frontend instructions remain, including Boa and native
+passes. The oxc-only/QuickJS preparation goal is not achieved. Baseline body
+filtering reduces fresh-thread reconstruction **45.039M → 34.145M** instructions;
+whole-process RSS samples do not establish lower resident memory.

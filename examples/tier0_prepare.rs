@@ -12,7 +12,7 @@ use support::{Host, error, linker};
 use wasmtime::{Engine, Module, Store};
 
 fn native(engine: &Engine, wasm: &[u8], quick: bool) -> Result<Module> {
-    if quick { units::quick_module(engine, wasm) } else { Module::new(engine, wasm).map_err(error) }
+    units::script_module(engine, wasm, !quick)
 }
 fn start(engine: &Engine, base: &Module, module: &Module) -> Result<(Store<Host>, wasmtime::Instance)> {
     let mut store = Store::new(engine, Host::default());
@@ -48,6 +48,8 @@ fn run() -> Result<()> {
     drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
     let empty = runtime.compile_lazy_program(&["", "__fsDrain();"], &policy)?;
     let (mut store, instance) = start(&engine, &base, &native(&engine, &empty.wasm, quick)?)?;
+    // Fixed entry code is shared runtime work; leave the compiler worker cold.
+    drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
     let counters = Arc::new(Mutex::new(counters::Counters::open()?));
     let samples = Arc::new(Mutex::new(Vec::new()));
     let active = Arc::new(Mutex::new(Vec::new()));
@@ -83,7 +85,7 @@ fn run() -> Result<()> {
     timings::set_phase_completion_observer(None);
     let _ = entry;
     println!("{}", serde_json::json!({"phase":phase, "configuration":if quick {"bowser"} else {"cli"}, "source_bytes":source_bytes,
-        "seconds":*samples.lock().unwrap(), "compile_only":template.is_none(), "template":template, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
+        "seconds":*samples.lock().unwrap(), "compile_only":template.is_none(), "shared_entry":unit.uses_shared_entry()?, "template":template, "wasm_bytes":unit.unit.wasm.len(), "native_text_bytes":module.text().len(),
         "frontend":frontend.iter().map(|r|serde_json::json!({"name":r.name,"ms":r.duration_ms,"depth":r.depth})).collect::<Vec<_>>()}));
     Ok(())
 }

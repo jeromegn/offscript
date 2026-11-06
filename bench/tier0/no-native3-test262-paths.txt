@@ -1,0 +1,15 @@
+language/expressions/class
+language/statements/class
+language/expressions/arrow-function
+language/expressions/async-function
+language/expressions/generators
+language/expressions/async-generator
+language/global-code
+language/function-code
+language/statements/variable
+language/statements/let
+language/statements/const
+language/literals/regexp
+language/expressions/object
+language/expressions/new
+language/expressions/template-literal
