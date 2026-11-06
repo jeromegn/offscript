@@ -70,10 +70,10 @@ struct EngineInner {
     features: WasmFeatures,
     tunables: Tunables,
     #[cfg(any(feature = "cranelift", feature = "winch"))]
-    compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
+    compiler: Option<LazyCompiler>,
     /// Ferroscript: see `Config::ferroscript_quick_compiler`.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
-    quick_compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
+    quick_compiler: Option<LazyCompiler>,
     #[cfg(feature = "runtime")]
     allocator: Box<dyn crate::runtime::vm::InstanceAllocator + Send + Sync>,
     #[cfg(feature = "runtime")]
@@ -94,6 +94,27 @@ struct EngineInner {
     /// heap.
     #[cfg(feature = "runtime")]
     empty_module_runtime_info: ModuleRuntimeInfo,
+}
+
+/// Configuration is eager so invalid settings still fail Engine::new. Backend
+/// contexts and their retained pools exist only after the first compilation.
+#[cfg(any(feature = "cranelift", feature = "winch"))]
+struct LazyCompiler {
+    builder: Box<dyn wasmtime_environ::CompilerBuilder>,
+    metadata: wasmtime_environ::CompilerMetadata,
+    compiler: crate::sync::OnceLock<Box<dyn wasmtime_environ::Compiler>>,
+}
+
+#[cfg(any(feature = "cranelift", feature = "winch"))]
+impl LazyCompiler {
+    fn new(builder: Box<dyn wasmtime_environ::CompilerBuilder>) -> Result<Self> {
+        let metadata = builder.metadata()?;
+        Ok(Self { builder, metadata, compiler: Default::default() })
+    }
+
+    fn get(&self) -> Result<&dyn wasmtime_environ::Compiler> {
+        self.compiler.get_or_try_init(|| self.builder.build()).map(|c| &**c)
+    }
 }
 
 impl core::fmt::Debug for Engine {
@@ -146,14 +167,14 @@ impl Engine {
 
         #[cfg(any(feature = "cranelift", feature = "winch"))]
         let (config, compiler) = if config.has_compiler() {
-            let (config, compiler) = config.build_compiler(&mut tunables, features)?;
-            (config, Some(compiler))
+            let (config, compiler) = config.prepare_compiler(&mut tunables, features)?;
+            (config, Some(LazyCompiler::new(compiler)?))
         } else {
             (config.clone(), None)
         };
         #[cfg(any(feature = "cranelift", feature = "winch"))]
         let quick_compiler = if compiler.is_some() {
-            config.build_quick_compiler(&tunables, features)?
+            config.prepare_quick_compiler(&tunables, features)?.map(LazyCompiler::new).transpose()?
         } else {
             None
         };
@@ -404,7 +425,7 @@ impl Engine {
 
         #[cfg(any(feature = "cranelift", feature = "winch"))]
         {
-            if let Some(compiler) = self.compiler() {
+            if let Some(compiler) = self.compiler_metadata() {
                 // Also double-check all compiler settings
                 for (key, value) in compiler.flags().iter() {
                     self.check_compatible_with_shared_flag(key, value)?;
@@ -704,20 +725,27 @@ information about this check\
 
 #[cfg(any(feature = "cranelift", feature = "winch"))]
 impl Engine {
-    pub(crate) fn compiler(&self) -> Option<&dyn wasmtime_environ::Compiler> {
-        self.inner.compiler.as_deref()
+    pub(crate) fn compiler_metadata(&self) -> Option<&wasmtime_environ::CompilerMetadata> {
+        self.inner.compiler.as_ref().map(|c| &c.metadata)
     }
 
     pub(crate) fn try_compiler(&self) -> Result<&dyn wasmtime_environ::Compiler> {
-        self.compiler()
-            .ok_or_else(|| format_err!("Engine was not configured with a compiler"))
+        self.inner.compiler.as_ref()
+            .ok_or_else(|| format_err!("Engine was not configured with a compiler"))?.get()
+    }
+
+    /// Whether native compilation has initialized either backend. Metadata,
+    /// compatibility hashing, deserialization and config getters do not do so.
+    pub fn ferroscript_compiler_initialized(&self) -> bool {
+        self.inner.compiler.iter().chain(self.inner.quick_compiler.iter())
+            .any(|c| c.compiler.get().is_some())
     }
 
     /// Ferroscript: the compiler for a module, its quick one when `quick`
     /// and the engine has one (`Config::ferroscript_quick_compiler`).
     pub(crate) fn try_compiler_for(&self, quick: bool) -> Result<&dyn wasmtime_environ::Compiler> {
         match &self.inner.quick_compiler {
-            Some(compiler) if quick => Ok(&**compiler),
+            Some(compiler) if quick => compiler.get(),
             _ => self.try_compiler(),
         }
     }
@@ -794,8 +822,8 @@ impl Engine {
             object::SectionKind::ReadOnlyData,
         );
         let contents = if self
-            .compiler()
-            .is_some_and(|c| c.is_branch_protection_enabled())
+            .compiler_metadata()
+            .is_some_and(|c| c.branch_protection)
         {
             1
         } else {

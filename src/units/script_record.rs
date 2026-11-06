@@ -113,44 +113,88 @@ fn root(module: &WatModule) -> Option<u32> {
     address.i32_identity().and_then(|at| u32::try_from(at).ok())
 }
 
+/// The fixed entry's encoded Wasm belongs with the runtime, just like its
+/// native artifact. Loading it avoids bringing WAT encoding and native IR
+/// support into every source-cold interpreter-only process.
+fn template_cache(runtime: &Runtime) -> Option<(FileStore, String)> {
+    let files = FileStore::open()?;
+    let stem = stored_name(runtime.variant, runtime.options)?;
+    Some((files, format!("{stem}-{}-tier0-entry.wasm", runtime.manifest.id)))
+}
+
+const TEMPLATE_LIMIT: u64 = 64 << 10;
+
+// Keep the compiler/encoder initialization off the cached entry path's code
+// pages as well as off its allocation path.
+#[cold]
+#[inline(never)]
+fn encode_template(runtime: &Runtime) -> Result<Vec<u8>> {
+    let mut template = WatModule::new();
+    template.unit_data_base = Some(0);
+    for name in ["$fs_unit_record", "$fs_unit_policy_threshold"] {
+        template.globals.insert(
+            name.into(),
+            Global {
+                name: name.into(),
+                ty: T::I32,
+                mutable: false,
+                init: vec![W::i32_const(0)],
+            },
+        );
+    }
+    crate::ecmascript::raw(
+        &mut template,
+        "fs_dynamic_link",
+        &[],
+        None,
+        &[],
+        "global.get $fs_unit_policy_threshold global.set $fs_tier0_policy_threshold",
+    );
+    crate::ecmascript::raw(
+        &mut template,
+        "fs_dynamic_run",
+        &[],
+        Some(T::Anyref),
+        &[],
+        "global.get $fs_unit_record call $fs_tier0_script_record",
+    );
+    let (_, wasm) = emit_unit(
+        &template,
+        &runtime.manifest,
+        &HashSet::new(),
+        Entry::Dynamic,
+    )?;
+    crate::wasm_names::prune(wasm)
+}
+
 pub(super) fn template(runtime: &Runtime, root: u32, threshold: u32) -> Result<Vec<u8>> {
-    if runtime.lookups.script_entry.get().is_none() {
-        let mut template = WatModule::new();
-        template.unit_data_base = Some(0);
-        for name in ["$fs_unit_record", "$fs_unit_policy_threshold"] {
-            template.globals.insert(
-                name.into(),
-                Global {
-                    name: name.into(),
-                    ty: T::I32,
-                    mutable: false,
-                    init: vec![W::i32_const(0)],
-                },
-            );
+    let cache = if runtime.lookups.script_entry.get().is_none() {
+        let cache = template_cache(runtime);
+        if let Some((files, name)) = &cache {
+            if let Some(mut wasm) = files.read(name, TEMPLATE_LIMIT) {
+                if wasm.len() >= 16 && wasm.starts_with(b"\0asm\x01\0\0\0") {
+                    let end = wasm.len() - 8;
+                    let expected = u64::from_le_bytes(wasm[end..].try_into().unwrap());
+                    if fnv(&wasm[..end]) == expected {
+                        wasm.truncate(end);
+                        let _ = runtime.lookups.script_entry.set(wasm);
+                    }
+                }
+            }
         }
-        crate::ecmascript::raw(
-            &mut template,
-            "fs_dynamic_link",
-            &[],
-            None,
-            &[],
-            "global.get $fs_unit_policy_threshold global.set $fs_tier0_policy_threshold",
-        );
-        crate::ecmascript::raw(
-            &mut template,
-            "fs_dynamic_run",
-            &[],
-            Some(T::Anyref),
-            &[],
-            "global.get $fs_unit_record call $fs_tier0_script_record",
-        );
-        let (_, wasm) = emit_unit(
-            &template,
-            &runtime.manifest,
-            &HashSet::new(),
-            Entry::Dynamic,
-        )?;
-        let wasm = crate::wasm_names::prune(wasm)?;
+        cache
+    } else { None };
+    if runtime.lookups.script_entry.get().is_none() {
+        let mut wasm = encode_template(runtime)?;
+        if let Some((files, name)) = cache {
+            if wasm.len() as u64 + 8 <= TEMPLATE_LIMIT {
+                let end = wasm.len();
+                let check = fnv(&wasm);
+                wasm.extend_from_slice(&check.to_le_bytes());
+                let _ = files.write(&name, &wasm);
+                wasm.truncate(end);
+            }
+        }
         let _ = runtime.lookups.script_entry.set(wasm);
     }
     let mut wasm = runtime
@@ -184,6 +228,9 @@ pub(super) fn module(
     let Some(record) = read(wasm)? else {
         return Ok(None);
     };
+    // The quick path falls back to the primary compiler when absent. Share
+    // its artifact too, rather than compiling identical fixed code twice.
+    let full = full || !engine.ferroscript_has_quick_compiler();
     type Cached = (wasmtime::Engine, bool, Vec<u8>, wasmtime::Module);
     static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
     let code = &wasm[..record.code_end];
@@ -201,7 +248,7 @@ pub(super) fn module(
     let name = build_tokens().map(|(_, current)| {
         format!(
             "runtime-tier0-entry-{}{current}-{}-{:016x}.cwasm",
-            if full { "full" } else { "quick" },
+            if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())) },
             sha256(code),
             engine_hash(engine)
         )
@@ -235,4 +282,38 @@ pub(super) fn module(
     }
     cache.push((engine.clone(), full, code.to_vec(), module.clone()));
     Ok(Some(module))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_entry_wasm_cache_loads_and_repairs_corruption() {
+        on_compiler_thread(|| {
+            let shared = runtime_metadata(Variant::Script, Default::default())?;
+            let fresh = || Runtime {
+                variant: shared.variant, options: shared.options,
+                wasm: Vec::new(), manifest: shared.manifest.clone(),
+                fingerprint: shared.fingerprint.clone(),
+                baseline: Default::default(), release_after_native_view: Default::default(),
+                shared_baseline: Default::default(), baseline_globals: Default::default(),
+                lookups: Default::default(),
+            };
+            let first = fresh();
+            let Some((files, name)) = template_cache(&first) else { return Ok(()); };
+            let expected = template(&first, 17, 19)?;
+            let (loaded, trace) = crate::timings::capture(|| template(&fresh(), 17, 19));
+            assert_eq!(loaded?, expected);
+            assert!(!trace.iter().any(|row| row.name == "print"), "cache hit must skip entry encoding");
+            let mut invalid = files.read(&name, TEMPLATE_LIMIT).context("stored entry")?;
+            invalid[8] ^= 1;
+            files.write(&name, &invalid)?;
+            let (repaired, trace) = crate::timings::capture(|| template(&fresh(), 17, 19));
+            assert_eq!(repaired?, expected);
+            assert!(trace.iter().any(|row| row.name == "print"), "corrupt entry must be regenerated");
+            assert_ne!(files.read(&name, TEMPLATE_LIMIT).unwrap(), invalid);
+            Ok(())
+        }).unwrap();
+    }
 }
