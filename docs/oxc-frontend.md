@@ -97,6 +97,46 @@ Validation: `target/oxc-layout/` (uncommitted).
 Additional Test262 paths for lane-check: `language/module-code` and
 `language/expressions/dynamic-import`.
 
-Next: preludes, then hints/analysis, non-tiered eval/Function, and vendor Boa
-removal. Ordinary lazy selection and compatibility fallback references still
-need migration before deletion. Start no new step after 18:40 EST.
+## Stage 4: runtime preludes
+
+- Runtime scripts, including dynamic/module helpers and configured browser
+  bindings, now prepare and lower with oxc. Optional async-iteration, Temporal
+  and Intl preludes use the same path. Compatibility syntax retains the
+  source-ordered interner barrier and remains available behind the A/B switch.
+- A compile-local frontend packet distinguishes oxc syntax from remaining Boa
+  consumers. Runtime optional engines stay included without analyzing helper
+  implementation details. Async-iteration detection uses oxc syntax and with
+  detection reuses catalog scope facts.
+- Native-code closures use packed arity/strictness without source descriptors,
+  hashing or retained source. User closures keep their original descriptors.
+  Metadata appends directly into the creation buffer, avoiding a temporary
+  instruction vector per function. Native classes skip source-offset scans.
+
+Preparation cost: runtime sources previously built both an oxc catalog and a
+Boa compatibility tree. They now keep one oxc tree/catalog until lowering;
+all syntax, catalogs and the arena are released at the compilation boundary.
+The shared arena retains parsed prelude syntax through that boundary, while
+catalogs drop as each script lowers. No new process cache or guest allocations.
+Expected parse/copy savings and generated-code performance are unmeasured;
+the integrator owns instruction/RSS/Zoo/output checks. No unit format changes.
+
+Validation: `target/oxc-preludes/` (uncommitted).
+
+- Full final-source library suite: 391 passed, 20 ignored.
+- Runtime source-embedding check also passes with Boa fallback forbidden
+  (`FERROSCRIPT_OXC_NATIVE_STATS=assert`).
+- Prelude/declaration JS regressions: 4/4 pass, both optimization settings.
+- Filtered declaration corpus at threshold inf: 2 variants, 70 interpreter
+  entries, zero native compilations, no failures.
+- Function/prototype/toString + AsyncGeneratorFunction Test262: 206/206 at
+  both settings. Step-relative agents check and diff whitespace check pass.
+- An earlier overlapping rebuild invalidated subprocess tests; the stable
+  rerun exposed the declaration-site bug above. Its correction restores all
+  tier/background tests. No temporary diagnostics remain in source.
+
+Additional Test262 paths: `built-ins/Function/prototype/toString` and
+`built-ins/AsyncGeneratorFunction`.
+
+Next: hints/analysis, non-tiered eval/Function, then vendor Boa removal.
+Ordinary lazy selection and compatibility fallback references still need
+migration before deletion. Start no new step after 18:40 EST.

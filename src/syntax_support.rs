@@ -2,7 +2,7 @@
 //! This is capability reporting, never a substitute for frontend syntax errors.
 #[path = "syntax_support/oxc.rs"]
 mod oxc;
-pub(crate) use oxc::{check as check_oxc, check_module as check_module_oxc};
+pub(crate) use oxc::{check as check_oxc, check_module as check_module_oxc, uses_async_iteration as uses_async_iteration_oxc};
 
 use boa_ast::{
     expression::{

@@ -326,3 +326,23 @@ mod tests {
         }
     }
 }
+
+/// Async generators and for-await loops anywhere in a checked script need the
+/// shared driver, including when they occur inside an otherwise cold body.
+pub(crate) fn uses_async_iteration(program: &Program<'_>) -> bool {
+    struct Detect(bool);
+    impl<'a> oxc_ast_visit::Visit<'a> for Detect {
+        fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            self.0 |= f.r#async && f.generator;
+            if !self.0 { oxc_ast_visit::walk::walk_function(self, f, flags); }
+        }
+        fn visit_for_of_statement(&mut self, s: &ForOfStatement<'a>) {
+            self.0 |= s.r#await;
+            if !self.0 { oxc_ast_visit::walk::walk_for_of_statement(self, s); }
+        }
+    }
+    use oxc_ast_visit::Visit;
+    let mut detect = Detect(false);
+    detect.visit_program(program);
+    detect.0
+}

@@ -609,6 +609,7 @@ pub struct Plan {
     pub new_target: bool,
     pub super_cell: bool,
     pub name: Option<boa_interner::Sym>,
+    /// Negative source descriptor placeholder, or native-code arity.
     pub site: i32,
     pub constructor: bool,
     pub derived: bool,
@@ -1316,11 +1317,13 @@ impl WasmTranslator {
                 name: None, non_global: None, undefined_constant: false,
             });
             self.insert_class_constructor_check(&body);
-            self.source_table.record_function(&body, site);
-            vec![W::local_get("$scope"), W::ref_func(format!("${body}")), W::ref_null_any(), W::call("$new_function"),
-                W::i32_const(1), W::i32_const(site), W::call("$fs_function_with_site")]
+            let mut code = vec![W::local_get("$scope"), W::ref_func(format!("${body}")), W::ref_null_any(), W::call("$new_function")];
+            self.oxc_source_metadata(&mut code, Some(&body), true, site);
+            code
         } else {
-            vec![W::local_get("$scope"), W::ref_null_any(), W::call(if class.heritage.is_some() { "$fs_tier0_default_derived_function" } else { "$fs_tier0_default_base_function" }), W::i32_const(1), W::i32_const(site), W::call("$fs_function_with_site")]
+            let mut code = vec![W::local_get("$scope"), W::ref_null_any(), W::call(if class.heritage.is_some() { "$fs_tier0_default_derived_function" } else { "$fs_tier0_default_base_function" })];
+            self.oxc_source_metadata(&mut code, None, true, site);
+            code
         };
         self.oxc_constructor_initializer = previous_initializer;
         if let Some(initializer) = initializer {
@@ -1643,6 +1646,16 @@ impl WasmTranslator {
         start
     }
 
+    fn oxc_source_metadata(&mut self, code: &mut InstructionsList, body: Option<&str>, strict: bool, site: i32) {
+        if site < 0 {
+            if let Some(body) = body { self.source_table.record_function(body, site); }
+            code.extend([W::i32_const(i32::from(strict)), W::i32_const(site), W::call("$fs_function_with_site")]);
+        } else {
+            code.extend([W::i32_const(i32::from(strict)), W::call("$fs_function_with_strict"),
+                W::i32_const(site), W::call("$fs_function_with_length")]);
+        }
+    }
+
     pub(crate) fn oxc_leaf_creation(
         &mut self,
         f: &oxc_ast::ast::Function<'_>,
@@ -1792,16 +1805,12 @@ impl WasmTranslator {
         if plan.constructor {
             self.finish_oxc_constructor(&body, false, plan.derived);
         }
-        self.source_table.record_function(&body, plan.site);
-        let mut code = vec![
-            W::local_get("$scope"),
-            W::ref_func(format!("${body}")),
-            W::ref_null_any(),
-            W::call("$new_function"),
-            W::i32_const(i32::from(plan.strict)),
-            W::i32_const(plan.site),
-            W::call("$fs_function_with_site"),
-        ];
+        let mut code = Vec::with_capacity(8);
+        code.extend([
+            W::local_get("$scope"), W::ref_func(format!("${body}")),
+            W::ref_null_any(), W::call("$new_function"),
+        ]);
+        self.oxc_source_metadata(&mut code, Some(&body), plan.strict, plan.site);
         match f.suspension {
             1 => code.push(W::call("$fs_generator_function")),
             2 => code.push(W::call("$fs_async_function")),

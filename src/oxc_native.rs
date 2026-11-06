@@ -36,11 +36,19 @@ pub(crate) struct Script<'a> {
     catalog: FunctionCatalog,
     source: &'a str,
     pub static_names: Option<crate::function_catalog::StaticNames>,
+    retain_source: bool,
 }
 
 impl<'a> Script<'a> {
     pub fn prepare(arena: &'a oxc_allocator::Allocator, source: &'a str) -> Result<Option<Self>> {
         Self::prepare_tracked(arena, source, false)
+    }
+
+    pub fn prepare_runtime(arena: &'a oxc_allocator::Allocator, source: &'a str) -> Result<Option<Self>> {
+        Ok(Self::prepare(arena, source)?.map(|mut script| {
+            script.retain_source = false;
+            script
+        }))
     }
 
     pub fn prepare_tracked(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool) -> Result<Option<Self>> {
@@ -63,18 +71,20 @@ impl<'a> Script<'a> {
             let (names, _) = names.into_names(&catalog);
             (catalog, Some(names))
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
-        Ok(Some(Self { program: parsed.program, catalog, source, static_names }))
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true }))
     }
+
+    pub fn uses_with(&self) -> bool { self.catalog.scopes.iter().any(|scope| scope.in_with) }
 
     pub fn translate(&mut self, translator: &mut jawsm::WasmTranslator, arena: &'a oxc_allocator::Allocator) -> Result<()> {
         let source = self.source;
         let catalog = &self.catalog;
-        let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
+        let source_sites = self.retain_source && (catalog.functions.len() > 1 || !catalog.classes.is_empty());
         // Data-only scripts have no source descriptors: avoid hashing their bytes.
         let identity = if source_sites { jawsm::script_identity(source) } else { (0, 0) };
         let source_info = jawsm::lazy::LazySource { text: source, identity, base_unit: 0, prefix_units: 0 };
         if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
-        let metadata = metadata(translator, source_info, catalog, 0, None, Some(&self.program));
+        let metadata = metadata(translator, source_info, catalog, 0, None, Some(&self.program), self.retain_source);
         let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
         let non_global = (!dynamic).then(|| catalog.bindings.iter().filter(|b| b.scope != 0)
             .map(|b| translator.interner.get_or_intern(catalog.name(b.name))).collect());
@@ -146,7 +156,7 @@ pub(crate) fn translate(
                     .chain(outer.iter().map(String::as_str))
                     .collect()
             });
-            let metadata = metadata(translator, source, catalog, root, Some(native), None);
+            let metadata = metadata(translator, source, catalog, root, Some(native), None, true);
             let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
@@ -206,6 +216,7 @@ pub(crate) fn metadata(
     root: usize,
     native: Option<&jawsm::oxc::Function<'_, '_>>,
     program: Option<&Program<'_>>,
+    retain_source: bool,
 ) -> jawsm::oxc::Metadata {
     // Convert ordered class endpoints in one source scan. Slicing the
     // prefix independently for every class would be quadratic on bundles.
@@ -219,12 +230,9 @@ pub(crate) fn metadata(
             class_arity[f.class.expect("constructor class") as usize] = f.length as i32;
         }
     }
-    let mut endpoints: Vec<_> = catalog
-        .classes
-        .iter()
-        .filter(nested_class)
-        .flat_map(|c| [c.start, c.end])
-        .collect();
+    let mut endpoints: Vec<_> = if retain_source {
+        catalog.classes.iter().filter(nested_class).flat_map(|c| [c.start, c.end]).collect()
+    } else { Vec::new() };
     // Only sources containing template syntax need this short-lived
     // offset list. Class and template endpoints share one UTF-16 scan.
     let mut templates = Vec::new();
@@ -266,12 +274,9 @@ pub(crate) fn metadata(
         .filter(|(_, c)| nested_class(c))
         .map(|(index, c)| jawsm::oxc::ClassSite {
             start: c.start,
-            site: translator.source_table.oxc_site(
-                source.identity,
-                at(units[&c.start]),
-                at(units[&c.end]),
-                class_arity[index],
-            ),
+            site: if retain_source { translator.source_table.oxc_site(
+                source.identity, at(units[&c.start]), at(units[&c.end]), class_arity[index],
+            ) } else { class_arity[index] },
         })
         .collect();
     classes.sort_unstable_by_key(|c| c.start);
@@ -303,7 +308,7 @@ pub(crate) fn metadata(
                 |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
             let constructor =
                 matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
-            let (start, end) = if constructor {
+            let (start, end) = if constructor && retain_source {
                 let c = &catalog.classes[f.class.expect("constructor class") as usize];
                 (units[&c.start], units[&c.end])
             } else {
@@ -326,12 +331,9 @@ pub(crate) fn metadata(
                 name: f
                     .name
                     .map(|name| translator.interner.get_or_intern(catalog.name(name))),
-                site: translator.source_table.oxc_site(
-                    source.identity,
-                    at(start),
-                    at(end),
-                    f.length as i32,
-                ),
+                site: if retain_source { translator.source_table.oxc_site(
+                    source.identity, at(start), at(end), f.length as i32,
+                ) } else { f.length as i32 },
             }
         })
         .collect();
@@ -363,7 +365,7 @@ pub(crate) fn eager_metadata(
     // The first function is the borrowed owner wrapper. Only its children
     // create native closures here, so do not allocate an unused owner site.
     let root = catalog.functions.iter().position(|f| f.kind != Kind::Script)?;
-    Some(metadata(translator, source, &catalog, root, None, Some(program)))
+    Some(metadata(translator, source, &catalog, root, None, Some(program), true))
 }
 
 fn rejected<T>(reason: &'static str) -> Result<Option<T>> {

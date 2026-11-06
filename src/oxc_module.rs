@@ -317,6 +317,7 @@ pub(crate) fn with_module<T>(
             0,
             Some(&function),
             None,
+            true,
         );
         // Module exports must remain Scope bindings for the runtime linker.
         metadata.captured.extend(
