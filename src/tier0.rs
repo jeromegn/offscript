@@ -3018,11 +3018,12 @@ pub(crate) fn place(
     place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: FastMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: direct::Bodies, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
 }
 
 trait PlacementStub {
+    const UNIQUE: bool = false;
     fn id(&self) -> u32;
     fn candidate(&self) -> u32;
     fn context(&self) -> Option<&jawsm::lazy::BodyContext>;
@@ -3033,6 +3034,7 @@ impl PlacementStub for jawsm::lazy::LazyStub {
     fn context(&self) -> Option<&jawsm::lazy::BodyContext> { self.context.as_deref() }
 }
 impl PlacementStub for direct::Stub {
+    const UNIQUE: bool = true;
     fn id(&self) -> u32 { self.id }
     fn candidate(&self) -> u32 { self.id }
     fn context(&self) -> Option<&jawsm::lazy::BodyContext> { self.context.as_deref() }
@@ -3054,13 +3056,24 @@ impl PlacementBody for deferred::PreparedBody {
     fn into_body(self) -> Body { self.into_body() }
 }
 
-fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: HashMap<u32, B, S>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+trait PlacementBodies<B> {
+    fn len(&self) -> usize;
+    fn get(&self, id: &u32) -> Option<&B>;
+    fn remove(&mut self, id: &u32) -> Option<B>;
+}
+impl<B, S: std::hash::BuildHasher> PlacementBodies<B> for HashMap<u32, B, S> {
+    fn len(&self) -> usize { self.len() }
+    fn get(&self, id: &u32) -> Option<&B> { self.get(id) }
+    fn remove(&mut self, id: &u32) -> Option<B> { self.remove(id) }
+}
+
+fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: impl PlacementBodies<B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
         return Ok((threshold != 0).then(|| (translator.module.data_offset, 0, Vec::new())));
     }
-    let mut directory = Vec::with_capacity(stubs.len() * 4);
+    let mut directory = vec![0; stubs.len() * 4];
     let mut patches = Vec::new();
     let mut creators = HashMap::<_, Vec<_>>::new();
     for creator in &translator.tier0_creators {
@@ -3071,7 +3084,7 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
         .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     let mut bytes = 0;
-    let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(bodies.len(), Default::default());
+    let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(if P::UNIQUE { 0 } else { bodies.len() }, Default::default());
     if B::COMPACT_LEAVES {
         // Leaf headers have no names, layouts or operands to lower. Put them
         // in one aligned raw block, with independent counters/forwarding cells.
@@ -3081,9 +3094,9 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
         let capacity = bodies.len().checked_mul(36).context("tier0 header size overflow")?;
         ensure!(at.checked_add(capacity).is_some_and(|end| end <= i32::MAX as usize), "tier0 bytecode exceeds address space");
         let mut code = Vec::new();
-        for stub in stubs {
+        for (index, stub) in stubs.iter().enumerate() {
             let Some(leaf) = bodies.get(&stub.candidate()).and_then(PlacementBody::leaf) else { continue; };
-            placed.entry(stub.candidate()).or_insert_with(|| {
+            let mut write = || {
                 if code.is_empty() { code.reserve(capacity); }
                 let start = code.len();
                 let offset = at + start;
@@ -3093,26 +3106,38 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
                 if module.unit_data_base.is_some() { module.unit_data_relocations.push((offset + 24, 0)); }
                 bytes += 36;
                 offset as u32
-            });
+            };
+            if P::UNIQUE {
+                directory[index * 4..index * 4 + 4].copy_from_slice(&write().to_le_bytes());
+            } else {
+                placed.entry(stub.candidate()).or_insert_with(write);
+            }
         }
         if !code.is_empty() {
             module.data_offset = at;
             module.add_raw_data(code);
         }
     }
-    for stub in stubs {
-        if let Some(offset) = placed.get(&stub.candidate()) {
-            if islands.contains_key(&(stub.candidate(), jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
-                translator.source_table.record_tier0_initializer(stub.id(), *offset);
+    // Reuse small operand tables across bodies in this placement request.
+    // Large outliers are dropped after their body; at most 16 KiB survives
+    // between bodies, and none survives this call.
+    let mut keys = Vec::new();
+    let mut literals = Vec::new();
+    let mut layouts = Vec::new();
+    for (index, stub) in stubs.iter().enumerate() {
+        if P::UNIQUE && directory[index * 4..index * 4 + 4] != [0; 4] { continue; }
+        if !P::UNIQUE {
+            if let Some(offset) = placed.get(&stub.candidate()) {
+                if islands.contains_key(&(stub.candidate(), jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+                    translator.source_table.record_tier0_initializer(stub.id(), *offset);
+                }
+                directory[index * 4..index * 4 + 4].copy_from_slice(&offset.to_le_bytes());
+                continue;
             }
-            directory.extend(offset.to_le_bytes());
-            continue;
         }
-        if native && !bodies.contains_key(&stub.candidate()) {
-            directory.extend(0u32.to_le_bytes());
-            continue;
-        }
-        let body = bodies.remove(&stub.candidate()).context("tier0 stub without bytecode")?;
+        let body = bodies.remove(&stub.candidate());
+        if native && body.is_none() { continue; }
+        let body = body.context("tier0 stub without bytecode")?;
         let mut body = body.into_body();
         let lexical = stub.context().is_some_and(|c| c.lexical_cell);
         if lexical {
@@ -3153,22 +3178,16 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
             body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
             body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
         }
-        let keys: Vec<_> = body
-            .names
-            .iter()
-            .map(|name| name_key(translator, name))
-            .collect();
-        let literals: Vec<_> = body
-            .strings
-            .iter()
-            .map(|units| {
-                if units.is_empty() {
-                    -1
-                } else {
-                    translator.insert_data(units).0
-                }
-            })
-            .collect();
+        keys.clear();
+        keys.extend(body.names.iter().map(|name| name_key(translator, name)));
+        literals.clear();
+        literals.extend(body.strings.iter().map(|units| {
+            if units.is_empty() {
+                -1
+            } else {
+                translator.insert_data(units).0
+            }
+        }));
         if translator.module.unit_lazy_sites.is_some() {
             translator.module.unit_name_uses.extend(keys.iter().map(|&key| (key as u32, false)));
             translator.module.unit_name_uses.extend(literals.iter().filter(|&&at| at >= 0).map(|&at| (at as u32, true)));
@@ -3250,7 +3269,8 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
             body.code.extend((key | release).to_le_bytes());
             body.code.extend(body.binding_flags[slot].to_le_bytes());
         }
-        let mut layouts = Vec::with_capacity(body.layouts.len());
+        layouts.clear();
+        layouts.reserve(body.layouts.len());
         for layout in &body.layouts {
             layouts.push(at + body.code.len());
             body.code.extend((layout.bindings.len() as u32).to_le_bytes());
@@ -3274,8 +3294,11 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
         bytes += body.code.len();
         module.data_offset = at;
         module.add_raw_data(body.code);
-        placed.insert(stub.candidate(), at as u32);
-        directory.extend((at as u32).to_le_bytes());
+        if !P::UNIQUE { placed.insert(stub.candidate(), at as u32); }
+        directory[index * 4..index * 4 + 4].copy_from_slice(&(at as u32).to_le_bytes());
+        if keys.capacity() > 1024 { keys = Vec::new(); }
+        if literals.capacity() > 1024 { literals = Vec::new(); }
+        if layouts.capacity() > 1024 { layouts = Vec::new(); }
     }
     let module = &mut translator.module;
     let at = (module.data_offset + 3) & !3;
