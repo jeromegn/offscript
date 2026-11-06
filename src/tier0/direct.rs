@@ -1187,8 +1187,8 @@ mod tests {
             assert!(
                 unit.unit.data[at..at + directory.count as usize * 4]
                     .chunks_exact(4)
-                    .any(|word| word == [0, 0, 0, 0]),
-                "cold native child must have a zero bytecode entry"
+                    .all(|word| word != [0, 0, 0, 0]),
+                "regexp child now has bytecode, so every descriptor interprets"
             );
             let (initial, phases) = units::on_compiler_thread(|| {
                 let runtime = units::runtime(Variant::Script, options)?;

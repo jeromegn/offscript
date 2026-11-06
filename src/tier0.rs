@@ -2998,11 +2998,11 @@ mod tests {
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             let policy = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
             let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
-            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 1, "factory selected, unsupported child stays native");
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 2, "factory and first-call-native child both have descriptors");
             let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
             assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-native-child.stdout"));
-            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(3));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(5));
         }
     }
 
@@ -3015,7 +3015,7 @@ mod tests {
             let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
             assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-once-loop.stdout"));
-            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(1));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(3));
             assert_eq!(store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
                 "a single invocation cannot use its compiled body without OSR");
         }
@@ -3078,7 +3078,13 @@ mod tests {
                     if threshold != 0 {
                         assert!(program.functions() > 0, "non-vacuous selection");
                         if source.contains("tier0 class context ok") {
-                            assert!((0..program.functions()).filter(|&id| program.function(id).unwrap().candidate.initializers).count() >= 4, "constructors with field hooks selected");
+                            // The data entry defers this contextual script as one
+                            // preparation recipe, rather than native constructor stubs.
+                            assert_eq!(program.functions(), 1);
+                            let root = program.function(0).unwrap();
+                            assert_eq!((root.candidate.start, root.candidate.end), (0, source.len() as u32));
+                            assert!(!root.candidate.initializers);
+                            assert_eq!(program.contexts.get(&0).unwrap().preparation, Some(0));
                         }
                         if source.contains("tier0 class body context ok") {
                             for snippet in ["operations(o)", "#method(v)", "outer()", "constructor(n) {\n    var self", "() => super(...[n])"] {
@@ -3098,8 +3104,16 @@ mod tests {
                             assert!((0..program.functions()).any(|id| program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::BaseConstructor), "base constructors selected");
                         }
                     }
-                    let (mut store, instance, result) =
-                        testing::start(options, &artifact.wasm, true);
+                    // Enable profiling before execution so cold native-only
+                    // descriptors can be distinguished from heat promotion.
+                    let linked = testing::linked(Variant::Script, options);
+                    let module = wasmtime::Module::new(testing::engine(), &artifact.wasm).unwrap();
+                    let linker = crate::host::linker(testing::engine()).unwrap();
+                    let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+                    let (instance, entry) = units::instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+                    crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+                    store.data_mut().embedded.enable_lazy_profiling(true);
+                    let result = entry.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ());
                     assert_eq!(
                         result.unwrap_or_else(|error| panic!("{error:#}; stdout: {}", String::from_utf8_lossy(&store.data().stdout))),
                         0,
@@ -3135,7 +3149,22 @@ mod tests {
                     if threshold == 2 {
                         assert!(attempts > 0, "actual tier-1 compilation: {attempts}");
                     } else {
-                        assert_eq!(attempts, 0, "no unexpected compilation");
+                        let preparation = u64::from(threshold != 0 && source.contains("tier0 class context ok"));
+                        let native_body = u64::from(threshold != 0 && source.contains("tier0 fallback ok"));
+                        assert_eq!(attempts as u64, preparation + native_body, "exact first-use native work");
+                        let totals = &store.data().embedded.lazy_totals;
+                        assert_eq!(totals.heat_promotions, 0, "no below-threshold promotion");
+                        assert_eq!(totals.first_use_body_compilations, native_body, "only the existing native-only duplicate-parameter body");
+                        assert_eq!(totals.first_use_compilations, preparation + native_body);
+                        let profiles = store.data_mut().embedded.take_lazy_profiles();
+                        let directory = read(&mut store, "global/fs_tier0_directory") as usize;
+                        let memory = instance.get_memory(&mut store, "memory").unwrap();
+                        let bytes = memory.data(&store);
+                        for profile in profiles {
+                            let at = directory + (profile.namespace + profile.function) as usize * 4;
+                            assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 0,
+                                "bytecode-backed functions must never compile below threshold");
+                        }
                     }
                     eprintln!("tier0 focused evidence: entries={entries} compilations={attempts}");
                     if source.contains("tier0 pattern bindings ok") {
