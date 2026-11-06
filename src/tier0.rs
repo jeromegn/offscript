@@ -209,6 +209,7 @@ enum Op {
     ResourceAdd,
     ResourceDispose,
     NamedSiteClosure,
+    BigInt,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1471,6 +1472,13 @@ impl<'a> Emitter<'a, '_> {
                         }
                     }
                 }
+            }
+            Expression::BigIntLiteral(n) => {
+                // Oxc normalizes radix and separators to decimal digits. Reuse
+                // static-data placement, without creating a guest String.
+                let at = self.body.code.len();
+                self.string(n.value.encode_utf16().collect());
+                self.body.code[at] = Op::BigInt as u8;
             }
             Expression::NumericLiteral(n) => {
                 self.op(Op::Number);

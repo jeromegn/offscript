@@ -701,6 +701,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} local.get $acc call $fs_add_disposable_resource", get(1)));
     handlers.push(format!("{} local.get $pc i32.load8_u offset=3 local.get $acc call $fs_dispose_resources", get(1)));
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 local.tee $creator i32.load local.tee $index i32.load offset=20 local.get $index call {} local.get $creator i32.load offset=4 local.get $creator i32.load offset=8 call $new_static_string call $fs_set_function_name local.set $acc", crate::lazy::SHARED_FACTORY));
+    crate::ecmascript::raw(module, "fs_tier0_bigint_literal",
+        &[("$digits", T::I32), ("$length", T::I32)], Some(T::Anyref),
+        &[("$array", T::r#ref("$I32Array")), ("$i", T::I32)],
+        "i32.const 0 local.get $length array.new $I32Array local.set $array
+         block $done loop $copy
+           local.get $i local.get $length i32.ge_u br_if $done
+           local.get $array local.get $i
+           local.get $digits local.get $i i32.const 1 i32.shl i32.add i32.load16_u i32.const 48 i32.sub array.set $I32Array
+           local.get $i i32.const 1 i32.add local.set $i br $copy
+         end end
+         local.get $array i32.const 10 i32.const 0 call $bigint_from_digits");
+    handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $fs_tier0_bigint_literal local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -712,7 +724,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
         5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
-        1, 3, 4, 5,
+        1, 3, 4, 5, 9,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
