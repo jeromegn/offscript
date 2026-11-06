@@ -308,6 +308,27 @@ fn expression(e: &Expression<'_>) -> bool {
         _ => false,
     }
 }
+/// Borrowed-frame expressions cannot own native children or suspension state.
+/// This guard runs before any translator mutation.
+pub(crate) fn simple_island_expression(e: &Expression<'_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Check(bool);
+    impl<'a> Visit<'a> for Check {
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.0 = false; }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if matches!(e, Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+                | Expression::ClassExpression(_) | Expression::YieldExpression(_)
+                | Expression::AwaitExpression(_) | Expression::Super(_)
+                | Expression::PrivateFieldExpression(_) | Expression::PrivateInExpression(_)) {
+                self.0 = false;
+            } else { walk::walk_expression(self, e); }
+        }
+    }
+    let mut check = Check(true);
+    check.visit_expression(e);
+    check.0 && expression(e)
+}
+
 fn binary(op: B) -> Option<&'static str> {
     Some(match op {
         B::Addition => "$add",
@@ -2290,7 +2311,7 @@ impl WasmTranslator {
         }
         code
     }
-    fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
+    pub(crate) fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
         match e {
             Expression::RegExpLiteral(e) => self.emit_regexp_literal(&regexp(e)),
             Expression::NewExpression(e) => self.oxc_new(e),

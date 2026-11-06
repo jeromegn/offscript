@@ -106,24 +106,17 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
     })
 }
 
-pub(crate) fn collect(source: &str, kind: LazyKind) -> Classes {
-    let arena = oxc_allocator::Allocator::default();
-    let (prefix, suffix) = match kind {
-        LazyKind::Method | LazyKind::BaseConstructor => ("({", "})"),
-        LazyKind::DerivedConstructor => ("(class extends Object {", "})"),
-        _ => ("(", ")"),
-    };
-    let wrapped = format!("{prefix}{source}{suffix}");
-    let parsed = oxc_parser::Parser::new(&arena, &wrapped, oxc_span::SourceType::script()).parse();
-    if !parsed.diagnostics.is_empty() {
-        return Classes::new();
-    }
-    struct Collect {
+pub(crate) fn collect<'a>(
+    program: &o::Program<'a>,
+    prefix: u32,
+) -> (Classes, Vec<&'a o::VariableDeclaration<'a>>) {
+    struct Collect<'a> {
         root: bool,
         prefix: u32,
         classes: Classes,
+        variables: Vec<&'a o::VariableDeclaration<'a>>,
     }
-    impl<'a> Visit<'a> for Collect {
+    impl<'a> Visit<'a> for Collect<'a> {
         fn visit_function(&mut self, f: &o::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.root {
                 self.root = false;
@@ -134,6 +127,22 @@ pub(crate) fn collect(source: &str, kind: LazyKind) -> Classes {
             if self.root {
                 self.root = false;
                 walk::walk_arrow_function_expression(self, f);
+            }
+        }
+        fn visit_variable_declaration(&mut self, v: &o::VariableDeclaration<'a>) {
+            if v.declarations.iter().all(|d| matches!(d.id, o::BindingPattern::BindingIdentifier(_)))
+                && v.declarations.iter().any(|d| matches!(d.init.as_ref().map(|e| e.get_inner_expression()), Some(o::Expression::ClassExpression(c)) if c.id.is_none()))
+            {
+                self.variables.push(self.alloc(v));
+                // Match the island collector: nested initializers own their
+                // children; only class facts are needed below this boundary.
+                for d in &v.declarations {
+                    if let Some(o::Expression::ClassExpression(c)) = d.init.as_ref().map(|e| e.get_inner_expression()) {
+                        self.visit_class(c);
+                    }
+                }
+            } else {
+                walk::walk_variable_declaration(self, v);
             }
         }
         fn visit_class(&mut self, c: &o::Class<'a>) {
@@ -150,11 +159,12 @@ pub(crate) fn collect(source: &str, kind: LazyKind) -> Classes {
     }
     let mut collect = Collect {
         root: true,
-        prefix: prefix.len() as u32,
+        prefix,
         classes: Classes::new(),
+        variables: Vec::new(),
     };
-    collect.visit_program(&parsed.program);
-    collect.classes
+    collect.visit_program(program);
+    (collect.classes, collect.variables)
 }
 
 fn class_expression(e: &Expression) -> Option<&ClassExpression> {
@@ -240,31 +250,52 @@ impl WasmTranslator {
         kind: VarType,
         classes: &Classes,
         base: u32,
+        variables: Option<&&o::VariableDeclaration<'_>>,
     ) -> Option<InstructionsList> {
+        let variables = variables?;
+        if variables.declarations.len() != list.len() {
+            return None;
+        }
         // Check the entire list before emitting stubs, globals or data.
-        for v in list {
-            if !matches!(v.binding(), boa_ast::declaration::Binding::Identifier(_)) {
+        for (v, d) in list.iter().zip(&variables.declarations) {
+            let o::BindingPattern::BindingIdentifier(id) = &d.id else {
+                return None;
+            };
+            if !matches!(v.binding(), boa_ast::declaration::Binding::Identifier(b) if self.interner.resolve_expect(b.sym()).utf16().iter().copied().eq(id.name.as_str().encode_utf16()))
+            {
                 return None;
             }
             if let Some(init) = v.init() {
-                self.oxc_class_plan(class_expression(init)?, classes, base)?;
+                if let Some(c) = class_expression(init) {
+                    self.oxc_class_plan(c, classes, base)?;
+                } else if !d
+                    .init
+                    .as_ref()
+                    .is_some_and(crate::oxc::simple_island_expression)
+                {
+                    return None;
+                }
+            } else if d.init.is_some() {
+                return None;
             }
         }
         let value = self
             .current_function()
             .add_local("$oxc_class_initializer", T::Anyref);
         let mut code = Vec::new();
-        for v in list {
+        for (v, d) in list.iter().zip(&variables.declarations) {
             let boa_ast::declaration::Binding::Identifier(id) = v.binding() else {
                 unreachable!()
             };
             let name = self.interner.resolve_expect(id.sym()).to_string();
             let key = self.add_identifier(id);
             if let Some(init) = v.init() {
-                code.extend(
+                code.extend(if class_expression(init).is_some() {
                     self.oxc_class_expression(init, classes, base, Some(&name))
-                        .expect("prechecked class"),
-                );
+                        .expect("prechecked class")
+                } else {
+                    self.oxc_expression(d.init.as_ref().expect("prechecked initializer"))
+                });
                 code.push(W::local_set(&value));
             }
             code.extend([W::local_get("$scope"), self.module.data_address(key)]);
