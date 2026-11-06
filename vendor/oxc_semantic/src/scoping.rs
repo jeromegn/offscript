@@ -382,10 +382,40 @@ impl Scoping {
     /// Backing capacity retained after `clear_for_reuse`, in bytes.
     pub fn reusable_capacity_bytes(&self) -> usize {
         debug_assert!(self.symbols_is_empty() && self.scopes_len() == 0);
+        self.capacity_bytes()
+    }
+
+    /// Total backing capacity, including the live semantic arena.
+    pub fn capacity_bytes(&self) -> usize {
         self.symbol_table.capacity_bytes() + self.scope_table.capacity_bytes()
             + self.references.raw.capacity() * std::mem::size_of::<Reference>()
             + self.cell.allocator_capacity()
             + self.cell.borrow_dependent().bindings.raw.capacity() * std::mem::size_of::<Bindings<'static>>()
+    }
+
+    /// Diagnostic attribution of live table payload to a set of scopes.
+    /// Excludes spare capacity, hash control bytes, arena growth waste and
+    /// optional side tables; these cannot be uniquely assigned to a scope.
+    pub fn scope_payload_bytes(&self, included: &[bool]) -> usize {
+        let cell = self.cell.borrow_dependent();
+        let mut bytes = self.references.iter().filter(|r| included[r.scope_id().index()]).count()
+            * std::mem::size_of::<Reference>();
+        for scope in self.scope_descendants_from_root() {
+            if included[scope.index()] {
+                bytes += std::mem::size_of::<Option<ScopeId>>() + std::mem::size_of::<NodeId>()
+                    + std::mem::size_of::<ScopeFlags>() + std::mem::size_of::<Bindings<'_>>()
+                    + cell.bindings[scope].len() * std::mem::size_of::<(Ident<'_>, SymbolId)>();
+            }
+        }
+        for symbol in self.symbol_ids() {
+            if included[self.symbol_scope_id(symbol).index()] {
+                bytes += std::mem::size_of::<Span>() + std::mem::size_of::<SymbolFlags>()
+                    + std::mem::size_of::<ScopeId>() + std::mem::size_of::<NodeId>()
+                    + std::mem::size_of::<Ident<'_>>() + std::mem::size_of::<ArenaVec<'_, ReferenceId>>()
+                    + cell.resolved_references[symbol.index()].len() * std::mem::size_of::<ReferenceId>();
+            }
+        }
+        bytes
     }
 
     /// Returns the number of symbols in this table.

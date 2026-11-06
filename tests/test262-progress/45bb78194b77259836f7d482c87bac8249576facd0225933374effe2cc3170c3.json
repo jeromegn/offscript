@@ -1,0 +1,27 @@
+{
+  "id": "45bb78194b77259836f7d482c87bac8249576facd0225933374effe2cc3170c3",
+  "label": "Opt-in validated leaf body eviction: Function toString and arrow syntax",
+  "reference_only": false,
+  "source_revision": "introducing-commit",
+  "recorded_utc": "2026-11-06T15:16:06.483996+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "7720148446ebfcdb5095876196a7564552c520ee2f421bd31d0383b8c5ed0698",
+    "adapter": "e87bd64690d22de66eeeb2bea312426afcf27cf9c99fdfffad6c4fbc9c238614",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "target/test262-agent/20261106T151351.694782364Z",
+  "binary_sha256": "340f818b3b7cae5c97233b17d4b39d0647a00a71a6a40da37e511f5979ee42e6",
+  "result_integrity": "sha256",
+  "files": 87,
+  "variants": 170,
+  "statuses": {
+    "pass": 170
+  },
+  "positive": {
+    "pass": 170
+  },
+  "files_all_variants_pass": 87
+}

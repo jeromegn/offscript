@@ -132,6 +132,8 @@ pub(crate) struct FunctionCatalog {
     /// Target call policy, used only during direct bytecode emission.
     pub legacy_timers: bool,
     pub direct: bool,
+    /// Opt-in preparation policy; materialize layouts after releasing syntax.
+    pub compact_creation_plans: bool,
     pub initializer_names: std::collections::HashSet<u32>,
     pub native_classes: std::collections::HashSet<u32>,
     pub field_initializers: std::collections::HashMap<(u32, u32), u32>,
