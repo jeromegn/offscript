@@ -1,86 +1,94 @@
-# Oxc native loop-exit performance repair
+# Oxc native class fields and instance brands
 
-Branch `agent/oxc-frontend`; session base `928463b7` (session 16).
-This session fixes the session 15 Zoo failure and rechecks session 16.
-No Boa fallback, runtime helper, unit format or cache identity changed.
+Branch `agent/oxc-frontend`, based on `de21a758` (fast-forward merged).
+This deliverable removes the uncomputed-field/instance-branding native guard.
+Preparation, tier-0 emission, runtime helpers, unit formats and cache identities
+are unchanged. Boa remains reachable; this is not its deletion checkpoint.
 
-## Cause and fix
+## Implementation
 
-The newly accepted `break` statements let oxc lower SplayTree's hot `splay_`
-function. `oxc_scope_target` saved/restored `$scope` for every escaping branch,
-even when the body could not change it. Its nullable snapshot and restoring
-cast made binding analysis opaque. The entire function lost local/scalar
-binding optimization: 68 name-keyed operations remained, including 41 reads,
-and a function Scope allocation. Boa's equivalent body had zero reads and zero
-Scope allocations.
+- Oxc class plans describe instance/static private fields, methods and accessor
+  pairs. Descriptor indices and instance/static storage indices remain separate;
+  getter/setter pairs share one descriptor. Private method keys have one owned
+  UTF-16 representation rather than duplicate method/descriptor buffers.
+- One raw initializer helper per class handles instance fields and brands
+  instance private methods/accessors before the first field initializer.
+  Base constructors call it after the construct-only check and before parameter
+  defaults. Derived constructors call it after successful BindThisValue.
+- Default constructors needing initialization have native bodies, including
+  superclass forwarding and superclass-returned replacement objects.
+- Lexical constructor arrows call the same initializer through the constructor
+  retained in their super cell. This also supplies the correct class-side Scope
+  for parameter/block arrows and arrows called after construction returns.
+  The compiler carries the helper name only along lexical constructor edges;
+  ordinary child functions and independent class constructors do not inherit it.
+- Static fields and blocks run after all methods and the inner class binding are
+  installed. Each static block has its own function/var scope. Protected cleanup
+  restores the home object and class scope; a throwing static initializer clears
+  its temporary constructor root. Instance-only base class setup adds no try.
+- NamedEvaluation precedes static initialization and preserves UTF-16 keys,
+  including lone surrogates. Field `this`, `super`, and `new.target` retain their
+  initializer contexts; ordinary nested functions establish independent ones.
+- The existing tier-up base-constructor hook now also follows the constructor
+  call check, so calling a class without `new` cannot run field side effects.
 
-The oxc lowering now checks scope mutations in the emitted body before creating
-a snapshot. Scope-preserving exits keep ordinary binding optimization, and
-iterations still emit their continue target. Bodies that may change scope,
-including raw instructions, retain the general restoration/cleanup path.
-Nested instructions are borrowed during this compiler-only scan; no payloads,
-containers or ASTs are copied. The scan runs only for escaping branches and
-stops at the first possible mutation.
+## Cost and memory
 
-Fixed oxc `splay_` has zero name-keyed reads, zero Scope allocations and no loop
-snapshot, matching Boa's fast path. The actual printed function bodies occupy
-18,972 bytes before and 15,363 after (Boa: 16,237); these are **WAT text** sizes,
-not binary Wasm or Cranelift code sizes. No aggregate RSS claim is made.
-The removed Scope/entry storage and snapshot root reduce live runtime state;
-scoped loops retain their previous costs. No new cache, queue, host crossing
-or persistent representation was introduced.
+All AST references and class plans die with the native compile. No AST cache,
+retained request state, global pool or runtime format is added. The compiler has
+one optional helper-name field, restored after each constructor compile.
 
-## Measurements
+Instance initialization adds one direct Wasm helper call, using the class-side
+Scope and shared empty arguments; it allocates no Function or argument wrapper.
+Field values/closures and private brand storage still allocate as semantics
+require. Static initialization adds one direct call per class evaluation and
+one per static block; captured block declarations retain their own Scope.
+Uncomputed keys need no per-instance conversion or computed-key storage.
 
-`bench/tier0/steady.py`, restricted to the four requested Zoo workloads by a
-scratch import wrapper; shipping release probe, CPU 10, three repetitions,
-three warmups, one compiler/Rayon thread. Compilation and tier-up occur outside
-the counted window; every sample checks zero steady-window compilations.
-All percentages below compare linked threshold 2 against linked eager execution.
-Two warmups give a different splay result; these runs match the integrator's
-three-warmup setting.
+Expected benefit: these promotions avoid Boa parse/scope/lowering allocations.
+No preparation-RSS, page-fault, binary-text or print(0)-RSS reduction is claimed:
+Boa still serves eager compilation and remaining native fallbacks. Per the lane
+instructions, checkpoint measurements and the four-workload Zoo check are left
+to the integrator. Ordinary function lowering emits no new instructions when
+there is no class initializer context.
 
-| Workload | Session 15 before | Session 15 fixed | Session 16 before | Session 16 fixed |
-| --- | ---: | ---: | ---: | ---: |
-| splay | +50.803% | +1.206% | +50.801% | +1.205% |
-| raytrace | -1.565% | -1.565% | -1.565% | -1.565% |
-| richards | -0.064% | -0.064% | -0.064% | -0.064% |
-| deltablue | +0.309% | +0.309% | +0.309% | +0.309% |
+## Validation
 
-Session 16 splay falls from 2,582,612,326 to 1,733,239,826 counted instructions
-(32.89% fewer). Its eager reference is 1,712,598,617 instructions.
+All runs use threshold 2 where applicable and agent build/test wrappers.
+Receipts are under `target/oxc-fields/` (not committed).
 
-Session 15's reference probe was copied from the read-only check worktree at
-`2f398840`. Its fixed probe was rebuilt from that revision's three changed
-compiler files plus this fix, with session 16 sources restored afterwards.
-Session 16 was measured before and after the fix at `928463b7`.
-Receipts, matched binaries and generated WAT: `target/splay-fix/`;
-JSON files: `session15-before.json`, `session15-final.json`,
-`session16-before-warm3.json`, `session16-final.json`.
+- Final encode-checked filtered linked corpus: 16 variants, 58 promotions,
+  **56 oxc / 2 Boa**, zero failures (`selection-final.log`). Selection:
+  `oxc-native-instance-fields,oxc-native-static-fields,class-field-,`
+  `class-static-block-var-scope,tier0-class-field-captures`.
+  Both Boa requests are the existing `for-in` rejection in the capture fixture,
+  once per compiler configuration. No global remaining-fallback count was run.
+- New regression independent corpus, encode checked and
+  `FERROSCRIPT_OXC_NATIVE_STATS=assert`: four variants, **46 oxc / 0 Boa**, zero
+  regressions (`independent-final.log`). Ten heat promotions in each run;
+  zero first-use native contexts or first-call native bodies.
+- Ordinary whole-module regressions: four variants, all pass, default and
+  unoptimized (`ordinary-final3.log`). Coverage includes field/parameter order,
+  branding/accessor pairs, replacement receivers, closure captures, names,
+  reflection/order, static block scopes, and exceptional home/scope restoration.
+- Extra scratch native checks cover constructor-arrow initialization (including
+  escaped/nested arrows) and lone-surrogate inferred names: CLI linked lazy
+  execution with encode checking and assert stats, **15 oxc / 0 Boa**, exit 0
+  (`native-extra.js`, `native-extra.log`). These checks cannot be ordinary JS
+  regressions yet: the eager syntax gate rejects field-bearing super arrows,
+  and eager field-name lowering mishandles lone-surrogate inferred names.
+- Test262 `language/statements/class/elements/private-methods` and
+  `language/statements/class/elements/evaluation-error`: **22/22**, repeated
+  with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: **22/22**. Logs:
+  `test262.log`, `test262-optimized.log`.
+- `git diff --check` and `scripts/agents.py check --path .` pass.
 
-## Correctness and handoff
+## Next step and risks
 
-- Expanded `oxc-native-loop-control.js` with scope-preserving continue, nested
-  break, labelled break and parameter/var checks; ordinary whole-module
-  execution passes default and unoptimized configurations (2/2).
-- Encode-checked linked and independent threshold-2 selections each pass 10/10
-  variants, both compiler configurations: loop control, scope restoration,
-  switch, script ABI and class binding cases.
-- Test262 `language/statements/while` and `language/statements/break`:
-  112/112 at threshold 2, repeated with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`:
-  112/112. The CLI was rebuilt before both runs.
-- An initial test-wrapper invocation misplaced its filter before `--`, launching
-  unrelated ignored diagnostics. It was stopped and excluded; the reported
-  clean runs each executed exactly the requested corpus test.
-
-Diff checks and `scripts/agents.py check --path .` pass.
-
-Integrator Test262 directories: `language/statements/while`,
-`language/statements/break`, `language/statements/continue`. Run the standard
-lane check after this commit.
-
-Remaining risk: bodies that actually change scope still use conservative
-snapshots and may retain name-keyed bindings. This repair deliberately leaves
-that general path intact. Broader Scope snapshot analysis is a separate change.
-Fields and instance private branding remain the next frontend work; they were
-not started in this regression-repair session.
+Run the standard lane check before integration, particularly Zoo and the complete
+native request counter. Computed keys and complex heritage remain guarded;
+continue there next, followed by eager eval children and streaming wide calls.
+The focused existing selection also demonstrates a remaining `for-in` request.
+Broader assert-on-all-tests and stage-4 Boa removal have not been achieved.
+Preserve the general fallback while removing the next guards. Eager arrow-field
+support and surrogate-name repair are separate remaining compatibility work.
