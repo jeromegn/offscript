@@ -5,6 +5,21 @@ use oxc_ast_visit::{Visit, walk};
 use std::collections::BTreeSet;
 use foldhash::{HashMap as FastMap, HashMapExt, HashSet, HashSetExt};
 
+// Plain `this` arrows in derived constructors share the TDZ binding too.
+// Stop at the first non-arrow: ordinary nested functions own their receiver.
+fn lexical_cell(catalog: &FunctionCatalog, f: &crate::function_catalog::Function) -> bool {
+    if f.kind != Kind::Arrow { return false; }
+    if f.new_target || f.super_property || f.super_call { return true; }
+    if !f.needs_this { return false; }
+    let mut parent = f.parent;
+    while let Some(id) = parent {
+        let owner = &catalog.functions[id as usize];
+        if owner.kind != Kind::Arrow { return owner.kind == Kind::DerivedConstructor; }
+        parent = owner.parent;
+    }
+    false
+}
+
 #[derive(Debug)]
 pub(crate) struct Syntax(pub String);
 impl std::fmt::Display for Syntax {
@@ -648,7 +663,7 @@ pub(crate) fn emit(
             recipe.global("$current_home_object");
             recipe.call("$fs_set_function_home_object");
             recipe.local(1);
-            recipe.call(if f.new_target || f.super_property || f.super_call {
+            recipe.call(if lexical_cell(&prepared.catalog, f) {
                 "$bind_derived_this_cell"
             } else {
                 "$bind_this"
@@ -686,8 +701,7 @@ pub(crate) fn emit(
         let id = index as u32 + id_base;
         let f = &prepared.catalog.functions[record as usize];
         let mut stub = stub(id, f.strict, f.length);
-        let lexical_cell =
-            f.kind == Kind::Arrow && (f.new_target || f.super_property || f.super_call);
+        let lexical_cell = lexical_cell(&prepared.catalog, f);
         let context_key = (f.class, lexical_cell, f.super_call);
         if let Some(context) = body_contexts.get(&context_key) {
             stub.context = Some(context.clone());
@@ -771,7 +785,7 @@ pub(crate) fn emit(
             let f = &prepared.catalog.functions[record as usize];
             patches.push((id, creation.at, recipes[&record]));
             body.code[creation.at - 1] =
-                if f.kind == Kind::Arrow && (f.new_target || f.super_property || f.super_call) {
+                if lexical_cell(&prepared.catalog, f) {
                     Op::DerivedRecipeClosure
                 } else {
                     Op::RecipeClosure
