@@ -3064,15 +3064,15 @@ fn link_independent_script<T:crate::embedding::Host>(
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
         let hash = fallback.is_none().then(|| name_hash(text));
         let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
-        addresses.push((*offset,resolved,text.len() as u32));
+        // Only aliases differ from the ordinary data-base translation. Keep
+        // the relocation search proportional to aliases, not every new name.
+        if resolved != physical { addresses.push((*offset,resolved,text.len() as u32)); }
         if key_table {keys.push(resolved);}
         if resolved==physical {added.push(AddedName { physical, virtual_address: *offset, text, hash });}
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
-    // Headers, bytecode and recipes follow the names in direct units. Raw
-    // addresses beyond the last name cannot be canonical aliases: avoid a
-    // binary search for every such relocation. Interleaved/older units still
-    // use the exact range lookup below.
+    // Addresses beyond the last aliased name use the ordinary translation.
+    // Interleaved/older units retain the exact alias range lookup below.
     let names_end = addresses.last().map_or(0, |(offset, _, length)| u64::from(*offset) + u64::from(*length));
     let address=|virtual_address:u32|->Result<u32>{
         let relative=virtual_address.checked_sub(unit.data_start).context("relocation precedes unit data")?;

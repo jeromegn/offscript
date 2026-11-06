@@ -2524,6 +2524,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         track_vars: bool,
     }
     impl<'a> Visit<'a> for Hoist<'_, 'a, '_> {
+        // Expressions cannot introduce vars in this function. Function/class
+        // expressions own their declarations; eval is handled dynamically.
+        fn visit_expression(&mut self, _: &Expression<'a>) {}
         fn visit_class(&mut self, _: &Class<'a>) {}
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
