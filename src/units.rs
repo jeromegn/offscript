@@ -3924,8 +3924,8 @@ fn lazy_function(
 fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
     let offset = u32::try_from(offset).ok()?;
     let at = names.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
-    let units: Vec<u16> = names[at].1.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-    String::from_utf16(&units).ok()
+    char::decode_utf16(names[at].1.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
+        .collect::<std::result::Result<String, _>>().ok()
 }
 
 fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool, background_ids: Option<&[u32]>) -> Result<CompiledLazyUnit> {
@@ -3935,8 +3935,24 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let ids = background_ids.map(crate::lazy::BatchIds::Owned).unwrap_or(batch_ids);
     // Each function's text, wrapped to parse on its own, with the
     // strictness of the code around it.
-    let mut interner = Interner::default();
-    let mut parsed = Vec::with_capacity(ids.len());
+    let manifest = &runtime.manifest;
+    let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(Interner::default()));
+    if background_ids.is_some() {
+        translator.module.unit_data_base = Some(request.data_start as usize);
+        translator.module.unit_table_base = Some(request.table_length);
+    }
+    let lookups = track.then(|| translator.module.track_data_lookups());
+    {
+        let module = &mut translator.module;
+        detach_runtime_bodies(module);
+        let start = request.data_start as usize;
+        ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
+        module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+        module.data_offset = start;
+    }
+    translator.direct_eval = true;
+    let mut direct = Vec::new();
+    let mut parsed = Vec::new();
     let parsing = crate::timings::phase("lazy parse");
     for id in ids.iter() {
         let function = program.function(id as usize).context("lazy function")?;
@@ -3974,38 +3990,34 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             contextual.push(';');
             wrapped = contextual;
         }
+        if program.tiered {
+            let outer_names = || script.nested.then(|| program.free(id).iter()
+                .map(|(key, _)| store_name(&request.names, key))
+                .collect::<Option<Vec<_>>>()).flatten();
+            if let Some(wat) = crate::oxc_native::translate(
+                &mut translator, &wrapped, &function, program.contexts.get(&id).is_some(),
+                script.undefined_constant, outer_names,
+            )? {
+                direct.push((id, wat));
+                continue;
+            }
+        }
         let mut parser = Parser::new(Source::from_bytes(wrapped.as_str()));
         if function.enclosing_strict {
             parser.set_strict();
         }
-        let mut script = parser.parse_script_syntax(&mut interner).map_err(|error| {
+        let mut script = parser.parse_script_syntax(&mut translator.interner).map_err(|error| {
             let head: String = text.chars().take(80).collect();
             let tail: String = text.chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
             anyhow::anyhow!("lazy function {id} (bytes {}..{}): {error}: {head:?} ... {tail:?}", function.candidate.start, function.candidate.end)
         })?;
         let catalog = crate::function_catalog::FunctionCatalog::parse_context(&wrapped, false, crate::early_errors::Context { strict: function.enclosing_strict, ..Default::default() })?;
-        crate::script_frontend::materialize_scopes(&mut script, &interner, &catalog)?;
+        crate::script_frontend::materialize_scopes(&mut script, &translator.interner, &catalog)?;
         parsed.push((id, wrapped, prefix, script));
     }
     drop(parsing);
-    let manifest = &runtime.manifest;
-    let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
-    if background_ids.is_some() {
-        translator.module.unit_data_base = Some(request.data_start as usize);
-        translator.module.unit_table_base = Some(request.table_length);
-    }
-    let lookups = track.then(|| translator.module.track_data_lookups());
-    {
-        let module = &mut translator.module;
-        detach_runtime_bodies(module);
-        let start = request.data_start as usize;
-        ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
-        module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
-        module.data_offset = start;
-    }
-    translator.direct_eval = true;
     let lowering = crate::timings::phase("lazy lower");
-    let mut installs = Vec::with_capacity(parsed.len());
+    let mut installs = Vec::with_capacity(ids.len());
     let mut outer = BTreeMap::new();
     for (id, wrapped, prefix, script) in &parsed {
         let function = program.function(*id as usize).context("lazy function")?;
@@ -4062,6 +4074,15 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             free.iter().filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
         outer.insert(wat.clone(), table);
         installs.push((*id, wat, function.strict, function.expected_arguments));
+    }
+    if crate::oxc_native::stats() {
+        eprintln!("ferroscript-oxc-native: tierups={} oxc={} boa={}", direct.len() + parsed.len(), direct.len(), parsed.len());
+    }
+    for (id, wat) in direct {
+        let function = program.function(id as usize).context("oxc lazy function")?;
+        let table = program.free(id).iter().filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
+        outer.insert(wat.clone(), table);
+        installs.push((id, wat, function.strict, function.expected_arguments));
     }
     drop(lowering);
     drop(parsed);

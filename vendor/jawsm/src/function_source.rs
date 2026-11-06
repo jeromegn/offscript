@@ -214,6 +214,13 @@ impl FunctionSources {
         (offsets.byte(&self.source, span.start()), offsets.byte(&self.source, span.end()))
     }
 
+    /// Original syntax for a native island owner. Borrow until its compact
+    /// island facts have been collected; never clone the complete script.
+    pub(crate) fn function_text(&mut self, span: Span) -> Option<&str> {
+        let (start, end) = self.byte_range(span);
+        self.source.get(start as usize..end as usize)
+    }
+
     pub(crate) fn lazy_placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32, id: NonZeroU32) -> i32 {
         self.placeholder_kind(table, span, arity, Some(id))
     }

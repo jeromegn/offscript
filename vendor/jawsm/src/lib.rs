@@ -317,6 +317,7 @@ pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
 pub mod intrinsics;
 pub mod lazy;
+pub mod oxc;
 pub mod object_environments;
 pub mod tail_call_transformer;
 pub mod type_hints;
@@ -9389,28 +9390,12 @@ impl WasmTranslator {
     // RegExpCreate for a literal: the site's global caches the compiled
     // record, so each evaluation allocates only the RegExp object.
     fn translate_regexp_literal(&mut self, literal: &boa_ast::expression::RegExpLiteral) -> InstructionsList {
-        let site = format!("$fs_regexp_site_{}_{}", self.tagged_template_namespace, self.regexp_literal_sites);
-        self.regexp_literal_sites += 1;
-        self.module.globals.insert(site.clone().into(), Global {
-            name: site.clone().into(), ty: WasmType::Anyref,
-            init: vec![W::ref_null_any()], mutable: true,
-        });
-        let pattern = self.interner.resolve_expect(literal.pattern()).utf16().to_vec();
-        let flags = self.interner.resolve_expect(literal.flags()).utf16().to_vec();
-        let (pattern_offset, pattern_length) = if pattern.is_empty() { (-1, 0) } else { self.insert_data(&pattern) };
-        let (flags_offset, flags_length) = if flags.is_empty() { (-1, 0) } else { self.insert_data(&flags) };
-        // Straight-line code: generator lowering splits functions at control flow.
-        vec![
-            W::global_get(&site),
-            self.module.data_address(pattern_offset),
-            W::i32_const(pattern_length),
-            self.module.data_address(flags_offset),
-            W::i32_const(flags_length),
-            W::call("$fs_regexp_literal_record"),
-            W::global_set(&site),
-            W::global_get(&site),
-            W::call("$fs_regexp_from_record"),
-        ]
+        // Compatibility syntax adapter; both front ends use one Wasm emitter.
+        let literal = oxc::RegExp {
+            pattern: self.interner.resolve_expect(literal.pattern()).utf16().to_vec(),
+            flags: self.interner.resolve_expect(literal.flags()).utf16().to_vec(),
+        };
+        self.emit_regexp_literal(&literal)
     }
 
     fn translate_literal(&mut self, lit: &Literal) -> InstructionsList {

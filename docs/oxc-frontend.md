@@ -1,123 +1,134 @@
-# Catalog-owned scope storage (stage 2)
+# Guarded oxc native lowering (stage 3a)
 
-Branch `agent/oxc-frontend`; parent `4d21c7cf`. Stage-1 oxc validation remains
-in force. This deliverable removes production Boa reference/escape analysis.
+This is the first native lowering slice, with explicit Boa fallback; it is not
+complete removal of Boa. Parent: `3114f752`. Stage-2 catalog-owned storage and
+zero analyzer fallbacks remain in force on the compatibility path.
 
-## Ownership and native compatibility
+## Native compile boundary
 
-`FunctionCatalog` supplies explicit binding storage, captured implicit arguments,
-self-name environment storage, global storage, and dynamic-access requirements.
-The native adapter assigns **every** visited binding; it never retains or selects
-Boa's escape decision. Legacy layouts are read only for audit diagnostics.
+`src/oxc_native.rs` parses a deferred function's existing source wrapper with
+oxc, checks the entire supported grammar, builds the engine catalog from that
+same AST/scoping, and lowers directly through `vendor/jawsm/src/oxc.rs`.
+No Boa AST, structural collector, scope adapter or AST converter is constructed
+for an accepted body. A guard rejection precedes translator mutation.
 
-Native preparation now performs these steps:
+`units::compile_lazy_unit` tries this for tiered programs. Synchronous tier-ups,
+`compile_background_tier_up` and first-call native functions share that entry.
+The `agent/prep-no-boa` worktree's direct preparation still uses this entry; no
+preparation code, serialized tables, runner, adapter or agent script changed.
+The lane was read at its original branch head and again during its stage-2
+merge. Keep the authoritative stage-2 `materialize_scopes` call on Boa fallback
+when resolving its compile-boundary conflict.
 
-1. Parse Boa syntax for the lowering AST.
-2. Collect its environment shapes and declaration order, without reference walks.
-3. Project catalog storage into those native environment cells.
-4. Reorder slots and number environments after storage assignment.
+The supported environment plan is one ordinary function environment: simple
+identifier parameters and var-only bodies, with implicit/mapped arguments and
+strictness supplied by the catalog. Outer cells use the existing Scope ABI and
+binding pass. Own declarations, free-name metadata and catalog names retain the
+existing global-read specialization; incomplete name metadata uses by-name
+resolution. No new reference/escape analyzer runs.
 
-The collector and index visitor remain native AST construction machinery in
-`vendor/boa-ast/src/scope_analyzer.rs`. They are still needed until stage 3 ports
-lowering. `BindingEscapeAnalyzer` is no longer called by production preparation.
-Protected `src/conformance.rs` preflight and legacy differential tests still call
-Boa's public analyzed parsers; they were intentionally left unchanged.
+Supported syntax includes ordinary functions, arrows and ordinary object/class
+methods; primitives including lone-surrogate strings; var hoisting; blocks with
+no lexical declarations; if/while/for; return/throw; regexp literals; arithmetic, comparisons,
+bitwise/logical/conditional/sequence/unary expressions; ordinary calls up to six
+arguments; property reads; identifier/named-property assignments and updates;
+and computed writes with primitive literal keys. Strict ordinary returns retain
+guarded self tail calls through conditional, sequence and logical expressions.
+Calls honor both scalar and unoptimized JSArgs ABIs and receiver/evaluation order.
 
-The catalog path covers serial/parallel scripts, tiered native shells, promotion
-wrappers, dynamic scripts/functions/direct eval, modules, selective runtime
-preludes and REPL lowering. REPL expression inspection and generated probe syntax
-no longer request scope analysis. Module construction now creates the synthetic
-`*default*` cell during collection instead of relying on the escape pass.
-Context-aware catalog construction replaces validation where those paths need
-scope facts; dynamic functions no longer validate the combined source twice.
+## Islands
 
-## Environment categories and the former differences
+Regexp literal plans are collected from the original owner's source with oxc.
+The borrowed-frame helper uses a shared, source-neutral Wasm emitter. Complete
+UTF-16 pattern/flag matching guards the transitional structural seam. Each helper
+keeps a separate cached regexp record; evaluated objects/lastIndex remain fresh.
+The old Boa collector still selects/outlines helpers and constructs their borrowed
+frame. Other island kinds and unparsable contextual owners use Boa lowering.
+This is direct regexp lowering, not complete oxc structural island construction.
 
-- Exact semantic binding sets use catalog storage. Ambiguous same-name sets
-  conservatively use environment storage if any matching declaration requires it.
-- Separate parameter/body copies and TDZ/iteration shapes project the
-  same-function name policy when their binding sets are split. Native environment
-  identities, copies, creation points and declaration order remain distinct.
-- Implicit arguments uses a dedicated capture bit plus dynamic-access policy.
-  Its owning native function/parameter environment is explicit: a block-local
-  `arguments` cannot supply the implicit object's layout. Ordinary local uses
-  remain local. Arguments-only environments avoid temporary matching buffers.
-- Named function/class environments and unknown synthetic cells remain
-  addressable in Scope storage under the catalog's synthetic-binding policy.
-- Static blocks and initializer environments are assigned too; there is no
-  missing-current-function escape hatch for synthetic initializer scopes.
+`RegExp` is an arena-free plan usable by future direct preparation. Reusing plans
+from the original tier-0 parse will remove the temporary owner reparse; the current
+port deliberately leaves preparation ownership with the parallel lane.
 
-The prior **24 differences** are accepted conservative Scope placements:
-23 iteration/TDZ or parameter/body-copy visits, plus `within` in nested eval.
-Changing storage does not merge their environments or change binding lifetime.
-Existing regression files covering these cases were selected at both thresholds;
-`oxc-catalog-layouts.js` also covers parameter copies, iteration lifetime, catch
-shadowing, recursive self names, mapped/captured arguments, lexical arguments
-shadows, default-parameter arguments, class initializers and nested eval.
+## Cost and lifetime
 
-The prior **5,032 analyzer fallbacks are removed**. The final frontend audit covers
-380 files / 5,907,940 bytes (tests/js plus YouTube), 21,172 explicit functions and
-74,033 visited native bindings. Unmatched function identities: **0**.
+Accepted tier-ups avoid Boa parsing, native environment collection/indexing and
+catalog-to-Boa projection. They retain only final native IR; oxc AST, semantic
+state, catalog, temporary name sets and regex plans die within the compile or
+owner-outline call. No process cache, persistent AST or additional queue exists.
+Direct results use a vector, not one tree allocation per accepted function.
+Global/undefined reads keep their fast paths. Free-name decoding streams UTF-16
+units into the final string without a temporary code-unit vector. Ordinary calls create a receiver
+local only for member calls. Negative numeric literals fold at compile time;
+discarded updates avoid postfix-result conversion. Owners with more than eight
+regex plans use a temporary borrowed index to avoid quadratic matching. Var-only loops need no per-iteration Scope object.
 
-| Assigned ordinary native environment category | Visits | Analyzer fallback |
-|---|---:|---:|
-| Exact semantic binding set | 17,616 | 0 |
-| Arguments-only / no explicit semantic binding set | 5,864 | 0 |
-| Split or unmatched semantic binding set | 685 | 0 |
+Fallback bodies pay an extra oxc parse/support walk, and supported bodies pay one
+semantic/catalog pass. Regexp outlining adds a bounded owner parse while the
+legacy AST is live; nested-function regex plans are not materialized. This can
+increase temporary peak memory. Runtime/code fixed costs, catalog vectors, IR
+capacity, encoded output and parser scratch all still count. No RSS, instruction,
+compile-time, Wasm-size or runtime-speed improvement is claimed here; lane-check
+owns those gates. The expected saved work and remaining extra work above are not
+measurements.
 
-These are current assignment counts, not a partition of the old fallback count;
-coverage now includes more synthetic visits. Self-name/global cells use the
-explicit synthetic policy outside these ordinary-environment counters.
-There are 89 differences against legacy decisions, **all Register to Scope**;
-this includes conservative ambiguous/split cases previously left unaudited.
-The audit asserts zero unmatched identities and zero retained analyzer layouts.
-A unit comparison also proves fresh, unanalyzed ASTs receive the same layouts
-as previously analyzed ASTs for its strictness/parameter/shared-end fixture.
+## Coverage and validation
 
-## Physical layouts and cost
+`FERROSCRIPT_OXC_NATIVE_STATS=1` reports actual lowered tier-up/body requests and
+islands as `total`, `oxc`, `boa` counts. Sum lines separately for each category;
+islands are counted at outlining, tier-ups at lowering, before final encoding.
+Full executed-corpus coverage is left to integrator lane-check under the binding
+instruction not to run checkpoint gates here.
 
-Bytecode physical ABI layouts remain in `Body`. Moving them is unnecessary for
-removing native escape decisions: bytecode's conservative environment ABI and
-native storage are separate projections of the catalog's semantic facts.
-No serialized unit format or cache identity changed.
+A focused ignored unit, `oxc_native::tests::coverage`, uses the production guard
+without compiling or executing Wasm. It enumerates all explicit functions in
+`tests/js` and optional `FERROSCRIPT_OXC_NATIVE_BASE`. Island eligibility enumerates
+requests from bytecode-supported bodies, before reachability/selection. These
+static ratios are distinct from threshold-2 execution-weighted request coverage.
 
-The added arguments-capture bit fits the existing **96-byte function record**.
-Scope/binding/capture/class records remain 24/20/20/32 bytes. The final audit's
-aggregate retained catalog estimate is 6,130,791 bytes, including vector capacity
-and approximate hash buckets; this is not peak RSS. Adapter indexes, per-function
-name policies and matching buffers die after materialization. ASCII names borrow
-existing bytes; there is no per-reference conversion or process cache.
+Static eligibility (all explicit functions / all requested bytecode islands):
 
-Expected benefit: remove one native reference/escape traversal, and avoid matching
-buffer allocations on common arguments-only environments. Remaining costs include
-Boa syntax, environment collection/indexing, temporary adapter maps, and extra
-Scope storage in ambiguous cases. Promotion wrappers now need context-aware oxc
-catalog construction as well as their temporary Boa AST; stage 3 should consume
-original engine identities instead. No runtime speed, RSS, instruction-count or
-output-size improvement is claimed. Checkpoint measurements belong to lane-check.
+| Source | Native function guard | Regexp-island guard |
+| --- | ---: | ---: |
+| tests/js | 2,265 / 4,256 (53.2%) | 25 / 214 (11.7%) |
+| base.js | 7,649 / 15,451 (49.5%) | 242 / 1,611 (15.0%) |
 
-## Validation and integration
+The seven-file focused corpus at threshold 2 (both optimization settings) lowered
+72 / 108 requests through oxc (66.7%), and 6 / 48 islands through oxc (12.5%).
+These are the measured executed-request counts for that selection, not the full
+corpus or a browser execution of base.js.
 
-- Catalog unit tests: 3 passing, including fresh-vs-legacy materialization.
-- Native module default-export/capture construction comparison: passing.
-- New JS regression: passing with default and unoptimized ordinary-module options.
-- Selected existing difference regressions: 34 cases at threshold 2; 38 at inf
-  including direct eval. Follow-up arguments/direct-eval selection: 6 cases at
-  each threshold, covering the final environment-role fix.
-- Test262 threshold 2, `language/function-code` and
-  `language/statements/for-of`: 1,722/1,723 in each optimization setting.
-  `head-await-using-fresh-binding-per-iteration.js` fails with the existing
-  native-lowering resource-declaration rejection. The saved baseline executable
-  reproduces that failure and diagnostic.
-- `scripts/agents.py check --path .` and whitespace checks pass.
+- Check: `scripts/agent-cargo.sh check --lib` passes.
+- Encode-checked focused corpus: 14 cases at each of thresholds 2 and inf, no
+  failures; includes deep scalar/numeric/shared tail calls, catalog layouts and
+  existing islands. Inf has zero native compilations.
+- Test262 at threshold 2: selected while/addition directories, 167/167 passing
+  with each optimization setting.
+- Background installation with old closures/frames: passing, including mixed
+  oxc/Boa batches (10/18 body requests lowered through oxc).
+- New ordinary-module JS regression: passing in default and unoptimized modes.
+- Static coverage audit, agent workflow check and whitespace check: passing.
 
-Integrator: run lane-check. Suggested Test262 directories beyond the development
-selection: `language/expressions/{function,arrow-function,class}`,
-`language/statements/{for-in,try,with}`, and `annexB/language/functions`.
+Integrator Test262 selection: `language/statements/while`,
+`language/expressions/addition`; broaden to `language/expressions/{assignment,
+compound-assignment,logical-and,logical-or,coalesce-expression,call,function,
+arrow-function}`, `language/statements/{for,return,throw}`, and
+`built-ins/RegExp` for the island seam. Run lane-check with native stats enabled
+to collect executed coverage. No checkpoint performance gates were run here.
 
-Stage 3 remains the native compiler port: replace Boa syntax and structural
-collector/index consumers with oxc AST ranges and engine environment identities;
-port jawsm lowering and its helper visitors, selection/bindings/unit consumers;
-then remove the compatibility projection, wrappers, legacy preflight/audits and
-vendored Boa AST/parser/interner. Exact environment identities can also eliminate
-conservative same-name storage without restoring a second escape analyzer.
+## Remaining lowering and default mode
+
+Next port catalog-owned lexical/iteration/parameter-copy environments, declaration
+instantiation and nested function creation. Then patterns/default/rest parameters,
+classes/super/private/constructors, arrays/objects/templates,
+optional chains, spread/new/eval, switch/labels/break/continue, try/finally/with,
+and async/generator/resource lowering. General computed references need one shared
+ToPropertyKey plan. Remaining islands need direct borrowed-frame construction.
+The Boa interner currently remains the shared native name-key encoder.
+
+Tiering-off still uses Boa lowering. Extend the same oxc adapter and engine-owned
+environment plans to script/module roots and native creation paths, then migrate
+backend/dynamic/unit consumers. Remove the compatibility collector/indexer,
+projection, wrappers and vendored Boa only after those consumers and the guarded
+fallback are gone. Full-source recompilation should not acquire a second oxc AST
+mirror or preserve two front ends permanently.

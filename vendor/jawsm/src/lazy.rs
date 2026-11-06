@@ -478,6 +478,17 @@ impl WasmTranslator {
             initialize.add_instruction(W::Identifier("local.get $flags i32.const 4 i32.and if local.get $flags i32.const 32 i32.and i32.eqz if local.get $function_scope local.get $key local.get $value call $fs_put_binding_reference end else local.get $scope local.get $key local.get $value local.get $flags call $declare_variable end".into()));
             self.module.add_function(initialize);
         }
+        let oxc_regexps = if collect.islands.iter().any(|(_, island)| matches!(island, Island::Expression(boa_ast::Expression::RegExpLiteral(_)))) {
+            body.source_span().and_then(|span| self.function_sources.as_mut()?.function_text(span))
+                .map(|source| crate::oxc::regexp_islands(source, kind)).unwrap_or_default()
+        } else { Vec::new() };
+        // Most owners have one literal. Larger owners use a borrowed index so
+        // matching m requests against n literal plans cannot become quadratic.
+        let oxc_regex_index = (oxc_regexps.len() > 8).then(|| oxc_regexps.iter()
+            .map(|plan| ((plan.pattern.as_slice(), plan.flags.as_slice()), plan))
+            .collect::<std::collections::HashMap<_, _>>());
+        let mut oxc_islands = 0usize;
+        let island_count = collect.islands.len();
         for creation in collect.creations {
             let derived_context = (kind == LazyKind::DerivedConstructor || lexical_cell) && match creation {
                 Creation::Arrow(f) => Self::arrow_contains_lexical_context(f.parameters()) || Self::arrow_contains_lexical_context(f.body()),
@@ -608,6 +619,18 @@ impl WasmTranslator {
                     let (site, mut code) = self.translate_template_object(template);
                     code.push(W::global_get(site)); code
                 }
+                Island::Expression(boa_ast::Expression::RegExpLiteral(literal)) => {
+                    let pattern = self.interner.resolve_expect(literal.pattern());
+                    let flags = self.interner.resolve_expect(literal.flags());
+                    let plan = match &oxc_regex_index {
+                        Some(index) => index.get(&(pattern.utf16(), flags.utf16())).copied(),
+                        None => oxc_regexps.iter().find(|plan| plan.pattern.as_slice() == pattern.utf16() && plan.flags.as_slice() == flags.utf16()),
+                    };
+                    if let Some(plan) = plan {
+                        oxc_islands += 1;
+                        self.emit_regexp_literal(plan)
+                    } else { self.translate_regexp_literal(literal) }
+                }
                 Island::Expression(e) => self.translate_expression(e, true),
                 Island::Declaration(d) => { let mut code = self.translate_declaration(d); code.push(W::ref_null_any()); code }
                 Island::Statement(s) => { let mut code = self.translate_statement(s); code.push(W::ref_null_any()); code }
@@ -633,5 +656,14 @@ impl WasmTranslator {
             }
             self.tier0_creators.push(Tier0Creator { owner, start: 0, end: 0, helper, child: String::new(), private_name: None, declaration: None, island: Some(site), derived_context: contextual });
         }
+        if oxc_native_stats() && island_count > 0 {
+            eprintln!("ferroscript-oxc-native: islands={} oxc={} boa={}", island_count, oxc_islands, island_count - oxc_islands);
+        }
+
     }
+}
+
+fn oxc_native_stats() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_some())
 }
