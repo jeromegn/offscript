@@ -191,7 +191,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         for child in summary.children {
             let scope = child.scope as usize;
             let body = self.materialize_summary(child.span, child.body);
-            let mut parameters = ArenaVec::new_in(self);
+            let mut parameters = ArenaVec::with_capacity_in(child.params.len(), self);
             for param in child.params {
                 let name = self.summary_ident(param.span, param.name.as_deref());
                 let id = BindingIdentifier::boxed(param.span, name, self);
