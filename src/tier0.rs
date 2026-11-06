@@ -314,7 +314,7 @@ enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
 struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
 
 #[derive(Clone)]
-enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16), Resources(u16) }
+enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16), Resources(u16, bool) }
 #[derive(Clone)]
 struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
 
@@ -507,7 +507,7 @@ impl<'a> Emitter<'a, '_> {
     fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for declaration in declarations {
-            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using => 1, VariableDeclarationKind::Var => continue, _ => return self.unsupported("resource binding") };
+            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
             for declarator in &declaration.declarations {
                 for id in pattern_names(&declarator.id) {
                     if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
@@ -606,7 +606,7 @@ impl<'a> Emitter<'a, '_> {
             let catches = self.catch_names.split_off(cleanup.catches);
             match cleanup.kind {
                 CleanupKind::Handler => {},
-                CleanupKind::Resources(resources) => self.dispose_resources(resources, false),
+                CleanupKind::Resources(resources, asynchronous) => self.dispose_resources(resources, asynchronous, false)?,
                 CleanupKind::Finally(block) => self.finalizer(block)?,
                 CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
                 CleanupKind::AsyncIterator(iterator) => self.async_close(iterator, false)?,
@@ -718,9 +718,6 @@ impl<'a> Emitter<'a, '_> {
         if asynchronous && self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
         let mark = self.next;
         let declaration = if let ForStatementLeft::VariableDeclaration(v) = &statement.left { Some(v.as_ref()) } else { None };
-        if declaration.is_some_and(|v| matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
-            return self.unsupported("per-iteration resource binding");
-        }
         // The TDZ environment covers RHS evaluation, but iterator methods run
         // in the outer environment. Each item receives a fresh lexical Scope.
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
@@ -744,16 +741,19 @@ impl<'a> Emitter<'a, '_> {
         let cleanup_depth = self.cleanups.len();
         let depth = self.environments.len();
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+        let resources = self.begin_resources(declaration)?;
         self.reg_op(Op::Load, value);
+        if let Some(v) = declaration { self.add_resource(v.kind)?; }
         self.clear(value);
         if let Some(v) = declaration {
             let d = v.declarations.first()?;
-            self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+            self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
         } else {
             self.target(Target::Assignment(statement.left.as_assignment_target()?))?;
         }
         self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: cleanup_depth });
         self.statement(&statement.body)?;
+        self.end_resources(resources)?;
         self.leave_block(entered)?;
         let continue_to = self.body.code.len();
         self.end_handler(slot);
@@ -802,7 +802,7 @@ impl<'a> Emitter<'a, '_> {
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
         self.reg_op(Op::Load, value); self.clear(value);
         if let Some(v) = declaration {
-            self.target(Target::Binding(&v.declarations.first()?.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+            self.target(Target::Binding(&v.declarations.first()?.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
         } else { self.target(Target::Assignment(statement.left.as_assignment_target()?))?; }
         self.branches.push(Branch { breaks: vec![exhausted], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: self.cleanups.len() });
         self.statement(&statement.body)?;
@@ -1009,29 +1009,23 @@ impl<'a> Emitter<'a, '_> {
             return self.island(v.span.start);
         }
 
-        if v.kind == VariableDeclarationKind::AwaitUsing { return self.unsupported("async resource binding"); }
         for d in &v.declarations {
             let BindingPattern::BindingIdentifier(id) = &d.id else {
                 self.expr(d.init.as_ref()?)?;
-                self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+                self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
                 continue;
             };
             if let Some(init) = &d.init {
                 self.named_expr(init, id.name.as_str())?;
-                if v.kind == VariableDeclarationKind::Using {
-                    let resources = self.cleanups.iter().rev().find_map(|cleanup| {
-                        if let CleanupKind::Resources(resources) = cleanup.kind { Some(resources) } else { None }
-                    })?;
-                    self.reg_op(Op::ResourceAdd, resources);
-                }
+                self.add_resource(v.kind)?;
                 if v.kind != VariableDeclarationKind::Var {
                     self.name(Op::InitLexical, id.name.as_str());
-                    self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using) { 1 } else { 2 });
+                    self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 });
                 } else { self.write_var(id)?; }
             } else if v.kind != VariableDeclarationKind::Var {
                 self.op(Op::Undefined);
                 self.name(Op::InitLexical, id.name.as_str());
-                self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using) { 1 } else { 2 });
+                self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 });
             }
         }
         Some(())
@@ -2603,7 +2597,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 *emitter.body.binding_flags.last_mut()? = 2;
             }
             if let Statement::VariableDeclaration(v) = statement {
-                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using => 1, VariableDeclarationKind::Var => continue, _ => return None };
+                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
                 for d in &v.declarations {
                     for id in pattern_names(&d.id) {
                         let previous = emitter.body.scope_keys.len();

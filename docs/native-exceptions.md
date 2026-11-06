@@ -25,5 +25,24 @@ at infinity (zero first-use compiles) and threshold 2 (heat promotions observed)
 BigInt Test262 at threshold 2 passes all 154 variants. Tiering-off optimized
 Test262 is also selected for the same directory.
 
-Remaining: direct-eval preparation contexts, unsupported initializers, async
-resource scopes/for-of heads, and global zero-counter assertions.
+Async resource scopes now use the native disposal helpers in bytecode, with
+suspension in the caller's existing frame. Nullish entries, plain synchronous
+entries, async-from-sync fallback, thrown calls, rejected results, and suppressed
+errors follow native ordering. Both resource kinds work in for-of heads with
+per-iteration bindings and cleanup before iterator closing. Synchronous scopes
+keep their compact opcodes and do not acquire async bookkeeping.
+
+The three resource independent cases pass at infinity with zero first-use
+compiles and at 2 with promotions. The new whole-module regression passes.
+Await-using/using Test262: 332/342 pass at threshold 2 and tiering off; the same
+six module cases and four async-generator variants fail in both settings.
+The optimized threshold-2 selection is being rerun after an overlapping build
+invalidated its executable snapshot.
+
+Async disposal adds bounded frame registers and inline bytecode per cleanup
+exit. Resource records are detached as consumed, completed frames clear roots,
+and there is no additional disposal Promise/await. No runtime benchmark was run.
+
+Remaining: direct-eval preparation contexts, unsupported initializers, with
+object environments required by the pinned class-context fixture, and global
+zero-counter assertions.
