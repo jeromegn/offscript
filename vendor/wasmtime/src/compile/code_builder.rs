@@ -866,7 +866,7 @@ pub struct HashedEngineCompileEnv<'a>(pub &'a Engine);
 impl std::hash::Hash for HashedEngineCompileEnv<'_> {
     fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
         // Hash the compiler's state based on its target and configuration.
-        if let Some(compiler) = self.0.compiler() {
+        if let Some(compiler) = self.0.compiler_metadata() {
             compiler.triple().hash(hasher);
             compiler.flags().hash(hasher);
             compiler.isa_flags().hash(hasher);
