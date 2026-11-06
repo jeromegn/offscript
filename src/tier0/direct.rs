@@ -831,7 +831,7 @@ pub(crate) fn emit(
     for (index, &record) in active.iter().enumerate() {
         let id = index as u32 + id_base;
         let f = &prepared.catalog.functions[record as usize];
-        let mut stub = stub(id, f.strict, f.length);
+        let mut stub = stub(id, f.strict);
         let lexical_cell = lexical_cell(&prepared.catalog, f);
         let context_key = (f.class, lexical_cell, f.super_call);
         if let Some(context) = body_contexts.get(&context_key) {
@@ -1121,7 +1121,7 @@ pub(crate) fn emit(
         recipe.address(site as u32);
         recipe.call("$fs_tier0_deferred");
         patches.push((owner, operand, recipe.finish(&mut translator.module)?));
-        stubs.push(stub(id, strict, 0));
+        stubs.push(stub(id, strict));
     }
     let root = bodies.remove(&root_id).unwrap();
     let root_id = id_base + functions.len() as u32;
@@ -1131,7 +1131,7 @@ pub(crate) fn emit(
             *owner = root_id;
         }
     }
-    stubs.push(stub(root_id, prepared.catalog.functions[0].strict, 0));
+    stubs.push(stub(root_id, prepared.catalog.functions[0].strict));
     let root_body = bodies.get_mut(&root_id).unwrap().full_mut().unwrap();
     let root_bindings: Vec<_> = root_body.scope_keys
         .iter()
@@ -1253,20 +1253,14 @@ pub(crate) fn emit(
     }))
 }
 
-fn stub(id: u32, strict: bool, length: u32) -> jawsm::lazy::LazyStub {
-    jawsm::lazy::LazyStub {
-        id,
-        candidate: id,
-        function: String::new(),
-        free: Vec::new(),
-        free_ids: Vec::new(),
-        enclosing_strict: strict,
-        strict,
-        expected_arguments: length as i32,
-        initializers: false,
-        context: None,
-    }
+// Direct data preparation has no native symbol, free-name IDs or native
+// function flags. Keep only the fields placement actually reads.
+pub(super) struct Stub {
+    pub id: u32,
+    pub strict: bool,
+    pub context: Option<std::sync::Arc<jawsm::lazy::BodyContext>>,
 }
+fn stub(id: u32, strict: bool) -> Stub { Stub { id, strict, context: None } }
 
 fn is_declaration(catalog: &FunctionCatalog, declarations: &HashSet<u32>, id: u32) -> bool {
     // The catalog preserves syntax kind separately from constructibility.
@@ -1315,6 +1309,7 @@ mod tests {
     #[test]
     fn direct_shares_only_literal_leaf_descriptors() {
         eprintln!("direct layouts: Body={} PreparedBody={} Leaf={}", std::mem::size_of::<super::Body>(), std::mem::size_of::<super::PreparedBody>(), std::mem::size_of::<super::super::deferred::Leaf>());
+        eprintln!("direct compact layouts: native-stub={} direct-stub={} inline-name={}", std::mem::size_of::<jawsm::lazy::LazyStub>(), std::mem::size_of::<super::Stub>(), std::mem::size_of::<compact_str::CompactString>());
         let source = "var a=function(){}; var b=function(){}; var c=function(){return null;}; var d=function(){return null;}; var e=function(){return this;}; var f=function(){return this;};";
         let snapshot = crate::embedding::LazyScriptSnapshot::independent(
             Variant::Script, Default::default(), source.into(), 0,

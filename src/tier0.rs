@@ -237,7 +237,7 @@ pub(crate) struct Body {
     layout_fixups: Vec<(usize, usize)>,
     patterns: Vec<(usize, u32)>,
     islands: Vec<(usize, u8, u32, Vec<usize>, (u32, u32))>,
-    names: Vec<String>,
+    names: Vec<compact_str::CompactString>,
     fixups: Vec<(usize, u32)>,
     scope_keys: Vec<u32>,
     binding_flags: Vec<u32>,
@@ -2744,8 +2744,24 @@ pub(crate) fn place(
     place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: FastMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[direct::Stub], bodies: FastMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
+}
+
+trait PlacementStub {
+    fn id(&self) -> u32;
+    fn candidate(&self) -> u32;
+    fn context(&self) -> Option<&jawsm::lazy::BodyContext>;
+}
+impl PlacementStub for jawsm::lazy::LazyStub {
+    fn id(&self) -> u32 { self.id }
+    fn candidate(&self) -> u32 { self.candidate }
+    fn context(&self) -> Option<&jawsm::lazy::BodyContext> { self.context.as_deref() }
+}
+impl PlacementStub for direct::Stub {
+    fn id(&self) -> u32 { self.id }
+    fn candidate(&self) -> u32 { self.id }
+    fn context(&self) -> Option<&jawsm::lazy::BodyContext> { self.context.as_deref() }
 }
 
 trait PlacementBody {
@@ -2764,7 +2780,7 @@ impl PlacementBody for deferred::PreparedBody {
     fn into_body(self) -> Body { self.into_body() }
 }
 
-fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, B, S>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(translator: &mut jawsm::WasmTranslator, stubs: &[P], mut bodies: HashMap<u32, B, S>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -2792,14 +2808,14 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         ensure!(at.checked_add(capacity).is_some_and(|end| end <= i32::MAX as usize), "tier0 bytecode exceeds address space");
         let mut code = Vec::new();
         for stub in stubs {
-            let Some(leaf) = bodies.get(&stub.candidate).and_then(PlacementBody::leaf) else { continue; };
-            placed.entry(stub.candidate).or_insert_with(|| {
+            let Some(leaf) = bodies.get(&stub.candidate()).and_then(PlacementBody::leaf) else { continue; };
+            placed.entry(stub.candidate()).or_insert_with(|| {
                 if code.is_empty() { code.reserve(capacity); }
                 let start = code.len();
                 let offset = at + start;
                 code.resize(start + 36, 0);
-                leaf.write(&mut code[start..], stub.candidate, threshold, offset,
-                    stub.context.as_ref().is_some_and(|c| c.lexical_cell));
+                leaf.write(&mut code[start..], stub.candidate(), threshold, offset,
+                    stub.context().is_some_and(|c| c.lexical_cell));
                 if module.unit_data_base.is_some() { module.unit_data_relocations.push((offset + 24, 0)); }
                 bytes += 36;
                 offset as u32
@@ -2811,20 +2827,20 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         }
     }
     for stub in stubs {
-        if let Some(offset) = placed.get(&stub.candidate) {
-            if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
-                translator.source_table.record_tier0_initializer(stub.id, *offset);
+        if let Some(offset) = placed.get(&stub.candidate()) {
+            if islands.contains_key(&(stub.candidate(), jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+                translator.source_table.record_tier0_initializer(stub.id(), *offset);
             }
             directory.extend(offset.to_le_bytes());
             continue;
         }
-        if native && !bodies.contains_key(&stub.candidate) {
+        if native && !bodies.contains_key(&stub.candidate()) {
             directory.extend(0u32.to_le_bytes());
             continue;
         }
-        let body = bodies.remove(&stub.candidate).context("tier0 stub without bytecode")?;
+        let body = bodies.remove(&stub.candidate()).context("tier0 stub without bytecode")?;
         let mut body = body.into_body();
-        let lexical = stub.context.as_ref().is_some_and(|c| c.lexical_cell);
+        let lexical = stub.context().is_some_and(|c| c.lexical_cell);
         if lexical {
             for &at in &body.context_ops {
                 body.code[at] = match body.code[at] {
@@ -2839,7 +2855,7 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
             }
         }
         for (at, name) in &body.private_fixups {
-            let (depth, slot) = stub.context.as_ref().and_then(|c| c.private(name)).context("missing private layout")?;
+            let (depth, slot) = stub.context().and_then(|c| c.private(name)).context("missing private layout")?;
             body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
             body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
         }
@@ -2878,7 +2894,7 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         body.code[12..16].copy_from_slice(&(if body.no_tierup { u32::MAX } else { threshold }).to_le_bytes());
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
-        body.code[16..20].copy_from_slice(&stub.candidate.to_le_bytes());
+        body.code[16..20].copy_from_slice(&stub.candidate().to_le_bytes());
         let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         let scope_flags = scope_flags | if body.deferred.is_some() { deferred::FLAG } else { 0 };
@@ -2891,8 +2907,8 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
                 .is_some_and(|end| end <= i32::MAX as usize),
             "tier0 bytecode exceeds address space"
         );
-        if let Some(helper) = islands.get(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
-            translator.source_table.record_tier0_initializer(stub.id, at as u32);
+        if let Some(helper) = islands.get(&(stub.candidate(), jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
+            translator.source_table.record_tier0_initializer(stub.id(), at as u32);
             patches.push(((at + 32) as u32, helper.clone()));
         }
         if body.deferred.is_some() && (!body.creations.is_empty() || body.deferred_creators) {
@@ -2901,7 +2917,7 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         }
         for creation in body.creations {
             let Creation { at: operand, start, end, .. } = creation;
-            let creator = creators.get(&(stub.candidate, end)).into_iter().flatten()
+            let creator = creators.get(&(stub.candidate(), end)).into_iter().flatten()
                 .filter(|creator| creator.0 <= start)
                 .min_by_key(|creator| start - creator.0)
                 .with_context(|| format!("missing tier0 creator for {start}..{end}"))?;
@@ -2909,12 +2925,12 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
             patches.push(((at + operand) as u32, creator.1.clone()));
         }
         for (operand, ordinal) in body.patterns {
-            let helper = patterns.get(&(stub.candidate, ordinal)).with_context(|| format!("missing tier0 pattern declaration {ordinal}"))?;
+            let helper = patterns.get(&(stub.candidate(), ordinal)).with_context(|| format!("missing tier0 pattern declaration {ordinal}"))?;
             patches.push(((at + operand) as u32, helper.clone()));
         }
         for (operand, kind, ordinal, _, _) in body.islands {
-            let helper = islands.get(&(stub.candidate, kind, ordinal)).context("missing tier0 native island")?;
-            if contextual_islands.contains(&(stub.candidate, kind, ordinal)) {
+            let helper = islands.get(&(stub.candidate(), kind, ordinal)).context("missing tier0 native island")?;
+            if contextual_islands.contains(&(stub.candidate(), kind, ordinal)) {
                 body.code[operand - 1] = if matches!(kind, 11 | 12) { Op::DerivedPattern } else { Op::DerivedClosure } as u8;
             }
             patches.push(((at + operand) as u32, helper.clone()));
@@ -2959,7 +2975,7 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jaw
         }
         module.data_offset = at;
         module.add_raw_data(body.code);
-        placed.insert(stub.candidate, at as u32);
+        placed.insert(stub.candidate(), at as u32);
         directory.extend((at as u32).to_le_bytes());
     }
     let module = &mut translator.module;

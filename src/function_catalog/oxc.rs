@@ -560,7 +560,7 @@ impl FunctionCatalog {
     pub fn inherit_context(&mut self, context: crate::early_errors::Context<'_>) {
         let start = self.private_names.len() as u32;
         for name in context.private_names {
-            let id = if let Some(id) = self.names.iter().position(|s| s.as_ref() == *name) {
+            let id = if let Some(id) = self.names.iter().position(|s| s.as_str() == *name) {
                 id as u32
             } else {
                 let id = self.names.len() as u32;
