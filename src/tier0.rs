@@ -2178,7 +2178,26 @@ fn statement_reason(statement: &Statement<'_>) -> &'static str {
 
 // A declaration island borrows lexical state; it cannot introduce a child
 // with its own context or observe constructor/suspension metadata.
-fn pattern_names<'a, 'p>(pattern: &'p BindingPattern<'a>) -> Vec<&'p BindingIdentifier<'a>> {
+// Almost every parameter/var here is one identifier. Keep that common case
+// on the stack; destructuring retains the declaration-order general collector.
+struct PatternNames<'a, 'p> {
+    single: Option<&'p BindingIdentifier<'a>>,
+    multiple: Vec<&'p BindingIdentifier<'a>>,
+}
+impl<'a, 'p> PatternNames<'a, 'p> {
+    fn iter(&self) -> impl Iterator<Item = &&'p BindingIdentifier<'a>> {
+        self.single.iter().chain(self.multiple.iter())
+    }
+}
+impl<'a, 'p> IntoIterator for PatternNames<'a, 'p> {
+    type Item = &'p BindingIdentifier<'a>;
+    type IntoIter = std::iter::Chain<std::option::IntoIter<Self::Item>, std::vec::IntoIter<Self::Item>>;
+    fn into_iter(self) -> Self::IntoIter { self.single.into_iter().chain(self.multiple) }
+}
+fn pattern_names<'a, 'p>(pattern: &'p BindingPattern<'a>) -> PatternNames<'a, 'p> {
+    if let BindingPattern::BindingIdentifier(id) = pattern {
+        return PatternNames { single: Some(id), multiple: Vec::new() };
+    }
     fn collect<'a, 'p>(pattern: &'p BindingPattern<'a>, names: &mut Vec<&'p BindingIdentifier<'a>>) {
         match pattern {
             BindingPattern::BindingIdentifier(id) => names.push(id),
@@ -2193,7 +2212,8 @@ fn pattern_names<'a, 'p>(pattern: &'p BindingPattern<'a>) -> Vec<&'p BindingIden
             }
         }
     }
-    let mut names = Vec::new(); collect(pattern, &mut names); names
+    let mut names = Vec::new(); collect(pattern, &mut names);
+    PatternNames { single: None, multiple: names }
 }
 
 /// oxc owns the complete AST and scope pass; emitted bytecode owns no AST data.
@@ -2319,59 +2339,72 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
-    if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
-    if let Some(expression) = expression { arguments.visit_expression(expression); }
-    arguments.visit_formal_parameters(params);
-    struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
-    impl<'a> Visit<'a> for Creations {
-        fn visit_statement(&mut self, s: &Statement<'a>) {
-            if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
-            else { oxc_ast_visit::walk::walk_statement(self, s); }
-        }
-        fn visit_expression(&mut self, e: &Expression<'a>) {
-            if let Some(kind) = islands::expression_kind(e).filter(|&kind| kind != 14) { self.closures |= kind != 0; }
-            else { oxc_ast_visit::walk::walk_expression(self, e); }
-        }
-        fn visit_class(&mut self, _: &Class<'a>) { self.closures = true; }
-        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.closures = true; }
-        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.closures = true; }
-        fn visit_catch_clause(&mut self, c: &CatchClause<'a>) {
-            self.lexical |= c.param.is_some();
-            oxc_ast_visit::walk::walk_catch_clause(self, c);
-        }
-        fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-            let ordinal = self.declarations.len() as u32;
-            self.declarations.insert(v.span.start, ordinal);
-            if islands::variable_island(v) { self.closures = true; return; }
-            self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
-            self.lexical |= v.kind != VariableDeclarationKind::Var;
-            oxc_ast_visit::walk::walk_variable_declaration(self, v);
-        }
+    // Arrows (including script roots) never own arguments. Every consumer
+    // of these facts is guarded by !arrow, so their scan would be unused.
+    if !arrow {
+        if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
+        if let Some(expression) = expression { arguments.visit_expression(expression); }
+        arguments.visit_formal_parameters(params);
     }
-    let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
-    if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); } }
-
-    if let Some(expression) = expression { creations.visit_expression(expression); }
-    // Parameter-created closures must see only the parameter environment.
-    // Until a separate var environment is emitted, conservatively retain
-    // native execution for defaults containing closures and body vars.
-    let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
-    parameter_creations.visit_formal_parameters(params);
-    let parameter_closures = parameter_creations.closures;
-    creations.closures |= parameter_closures;
-
+    // Collect layout/creation facts during the existing island walk. Facts
+    // stop at maximal islands; their execution-context keys still get sites.
     let mut island_plan = islands::Plan::new();
     island_plan.direct = fields.direct;
     island_plan.visit_formal_parameters(params);
+    let parameter_closures = island_plan.closures;
     if let Some(statements) = statements { for statement in statements { island_plan.visit_statement(statement); }; }
     if let Some(expression) = expression { island_plan.visit_expression(expression); }
+    #[cfg(test)] {
+        struct Creations { closures: bool, lexical: bool, patterns: bool, declarations: FastMap<u32, u32> }
+        impl<'a> Visit<'a> for Creations {
+            fn visit_statement(&mut self, s: &Statement<'a>) {
+                if islands::statement_kind(s).is_some() && islands::safe_statement(s) { self.closures = true; }
+                else { oxc_ast_visit::walk::walk_statement(self, s); }
+            }
+            fn visit_expression(&mut self, e: &Expression<'a>) {
+                if let Some(kind) = islands::expression_kind(e).filter(|&kind| kind != 14) { self.closures |= kind != 0; }
+                else { oxc_ast_visit::walk::walk_expression(self, e); }
+            }
+            fn visit_class(&mut self, _: &Class<'a>) { self.closures = true; }
+            fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.closures = true; }
+            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.closures = true; }
+            fn visit_catch_clause(&mut self, c: &CatchClause<'a>) {
+                self.lexical |= c.param.is_some();
+                oxc_ast_visit::walk::walk_catch_clause(self, c);
+            }
+            fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+                let ordinal = self.declarations.len() as u32;
+                self.declarations.insert(v.span.start, ordinal);
+                if islands::variable_island(v) { self.closures = true; return; }
+                self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
+                self.lexical |= v.kind != VariableDeclarationKind::Var;
+                oxc_ast_visit::walk::walk_variable_declaration(self, v);
+            }
+        }
+        let mut creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+        if let Some(statements) = statements { for statement in statements { creations.visit_statement(statement); } }
+
+        if let Some(expression) = expression { creations.visit_expression(expression); }
+        // Parameter-created closures must see only the parameter environment.
+        // Until a separate var environment is emitted, conservatively retain
+        // native execution for defaults containing closures and body vars.
+        let mut parameter_creations = Creations { closures: false, lexical: false, patterns: false, declarations: FastMap::new() };
+        parameter_creations.visit_formal_parameters(params);
+        assert_eq!(parameter_closures, parameter_creations.closures);
+        creations.closures |= parameter_closures;
+
+        assert_eq!(island_plan.closures, creations.closures);
+        assert_eq!(island_plan.lexical, creations.lexical);
+        assert_eq!(island_plan.patterns, creations.patterns);
+        assert_eq!(island_plan.declarations, creations.declarations);
+    }
     // Regexp creation reads no borrowed bindings. Keep a leaf's register
     // locals and avoid allocating a Scope just to create the literal.
     let has_islands = island_plan.sites.values().any(|&(kind, _, _)| !matches!(kind, 0 | 14));
     // Regexp/template site helpers borrow no constructor state. Other
     // contextual expression islands retain the complete native fallback.
 
-    if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || creations.patterns || constructor != 0) { return None; }
+    if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || island_plan.patterns || constructor != 0) { return None; }
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
@@ -2402,7 +2435,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             release: Vec::new(),
             release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured,
             dynamic_bindings: dynamic.0,
-            own_scope: script || dynamic.0 || non_simple || has_islands || creations.closures || creations.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
             arguments: !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
@@ -2424,7 +2457,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         catch_names: Vec::new(),
         declarations: FastSet::new(),
         environments: Vec::new(),
-        declaration_ordinals: std::mem::take(&mut creations.declarations),
+        declaration_ordinals: std::mem::take(&mut island_plan.declarations),
         island_sites: island_plan.sites,
         name_indices: FastMap::new(),
         next: 0,
@@ -2646,7 +2679,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         emitter.body.deferred = Some(span.size() as usize);
     }
     for flag in emitter.body.binding_flags.iter_mut().take(emitter.body.parameters as usize) { *flag = 8; }
-    if emitter.body.own_scope && (creations.closures || emitter.body.arguments) {
+    if emitter.body.own_scope && (island_plan.closures || emitter.body.arguments) {
         emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
             // Mapped arguments can escape even without an explicit closure.
             // Their parameter aliases keep the same cells after this return.

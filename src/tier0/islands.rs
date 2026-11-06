@@ -221,6 +221,11 @@ pub(super) struct Plan {
     pub direct: bool,
     pub sites: HashMap<u32, (u8, u32, u32)>,
     counts: [u32; 15],
+    pub closures: bool,
+    pub lexical: bool,
+    pub patterns: bool,
+    pub declarations: HashMap<u32, u32>,
+    facts: bool,
 }
 impl Plan {
     pub fn new() -> Self {
@@ -228,6 +233,8 @@ impl Plan {
             direct: false,
             sites: HashMap::new(),
             counts: [0; 15],
+            closures: false, lexical: false, patterns: false,
+            declarations: HashMap::new(), facts: true,
         }
     }
     fn site(&mut self, span: oxc_span::Span, kind: u8) {
@@ -240,12 +247,20 @@ impl<'a> Visit<'a> for Plan {
     fn visit_expression(&mut self, e: &Expression<'a>) {
         if let Some(kind) = expression_kind(e) {
             self.site(e.span(), kind);
-            if kind == 14 || self.direct && matches!(kind, 1 | 2 | 13) { walk::walk_expression(self, e); }
+            if self.facts && kind != 14 { self.closures |= kind != 0; }
+            if kind == 14 || self.direct && matches!(kind, 1 | 2 | 13) {
+                let facts = self.facts;
+                self.facts &= kind == 14;
+                walk::walk_expression(self, e);
+                self.facts = facts;
+            }
         } else {
             walk::walk_expression(self, e);
         }
     }
     fn visit_class(&mut self, class: &Class<'a>) {
+        self.closures |= self.facts;
+        let facts = std::mem::replace(&mut self.facts, false);
         if let Some(heritage) = &class.heritage { self.visit_expression(&heritage.expression); }
         for element in &class.body.body {
             let key = match element {
@@ -255,25 +270,46 @@ impl<'a> Visit<'a> for Plan {
             };
             if let Some(expression) = key.and_then(PropertyKey::as_expression) { self.visit_expression(expression); }
         }
+        self.facts = facts;
     }
-    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
-    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.closures |= self.facts; }
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.closures |= self.facts; }
+    fn visit_catch_clause(&mut self, c: &CatchClause<'a>) {
+        self.lexical |= self.facts && c.param.is_some();
+        walk::walk_catch_clause(self, c);
+    }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-        if !self.direct && variable_island(v) {
-            self.site(v.span, 12);
-            return;
+        let island = variable_island(v);
+        if self.facts {
+            let ordinal = self.declarations.len() as u32;
+            self.declarations.insert(v.span.start, ordinal);
+            if island { self.closures = true; }
+            else {
+                self.patterns |= v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
+                self.lexical |= v.kind != VariableDeclarationKind::Var;
+            }
         }
+        if !self.direct && island { self.site(v.span, 12); return; }
+        let facts = self.facts;
+        self.facts &= !island;
         walk::walk_variable_declaration(self, v);
+        self.facts = facts;
     }
     fn visit_statement(&mut self, s: &Statement<'a>) {
         if let Some(kind) = statement_kind(s) {
             self.site(s.span(), kind);
             if !safe_statement(s) { walk::walk_statement(self, s); }
+            else { self.closures |= self.facts; }
             return;
         }
         match s {
-            Statement::ClassDeclaration(c) => { self.site(c.span, 7); if self.direct { self.visit_class(c); } },
+            Statement::ClassDeclaration(c) => {
+                self.closures |= self.facts;
+                self.site(c.span, 7);
+                if self.direct { self.visit_class(c); }
+            },
             Statement::FunctionDeclaration(f) if f.generator || f.r#async => {
+                self.closures |= self.facts;
                 self.site(f.span, 8)
             }
             _ => walk::walk_statement(self, s),

@@ -3066,14 +3066,21 @@ fn link_independent_script<T:crate::embedding::Host>(
         if resolved==physical {added.push((physical,text.as_slice()));virtual_added.push((*offset,text.as_slice()));}
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
+    // Headers, bytecode and recipes follow the names in direct units. Raw
+    // addresses beyond the last name cannot be canonical aliases: avoid a
+    // binary search for every such relocation. Interleaved/older units still
+    // use the exact range lookup below.
+    let names_end = addresses.last().map_or(0, |(offset, _, length)| u64::from(*offset) + u64::from(*length));
     let address=|virtual_address:u32|->Result<u32>{
         let relative=virtual_address.checked_sub(unit.data_start).context("relocation precedes unit data")?;
         ensure!((relative as usize)<unit.data.len(),"relocation outside unit data");
-        let upper = addresses.partition_point(|(offset,_,_)| *offset <= virtual_address);
-        if upper != 0 {
-            let (start,resolved,length) = addresses[upper-1];
-            let within=virtual_address-start;
-            if within<length {return resolved.checked_add(within).context("canonical relocation overflow");}
+        if u64::from(virtual_address) < names_end {
+            let upper = addresses.partition_point(|(offset,_,_)| *offset <= virtual_address);
+            if upper != 0 {
+                let (start,resolved,length) = addresses[upper-1];
+                let within=virtual_address-start;
+                if within<length {return resolved.checked_add(within).context("canonical relocation overflow");}
+            }
         }
         data_start.checked_add(relative).context("relocation overflow")
     };
