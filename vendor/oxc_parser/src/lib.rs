@@ -225,6 +225,10 @@ pub struct ParserReturn<'a> {
 
     /// Static property spellings retained by the engine's body summaries.
     pub preparsed_names: Vec<&'a str>,
+
+    /// Validated body facts, consumed by engine-only scope/catalog adapters.
+    /// Sorted by body start; no scratch arena reference survives here.
+    pub preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
 }
 
 /// Parse options
@@ -361,36 +365,42 @@ impl<'a, C: ParserConfig> Parser<'a, C> {
 
 mod parser_parse {
     use super::*;
-    use crate::{js::FunctionKind, modifiers::Modifiers};
+    use crate::js::FunctionKind;
 
     /// The parent is suspended for this call. This parser owns all its cursor
-    /// state and returns only owned facts and byte spans, never SourcePositions,
-    /// tokens, diagnostics or arena borrows. Thus the two Sources cannot exchange
-    /// positions (the reason for UniquePromise's normal single-parser rule).
-    pub(super) fn summarize_function(
+    /// state and returns owned facts or a deep-cloned body in the target arena.
+    /// No SourcePositions, tokens, diagnostics or scratch arena borrows escape.
+    /// Thus the two Sources cannot exchange positions (the reason for
+    /// UniquePromise's normal single-parser rule).
+    pub(super) fn summarize_function<'main>(
         allocator: &Allocator,
+        target: &'main Allocator,
         source: &str,
         source_type: SourceType,
         mut options: ParseOptions,
         context: Context,
         start: u32,
-        parameters_start: u32,
+        body_start: u32,
+        params: &oxc_ast::ast::FormalParameters<'_>,
         id: Option<&oxc_ast::ast::BindingIdentifier<'_>>,
         kind: FunctionKind,
         callback: fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>,
-    ) -> Option<(Span, FunctionBodySummary)> {
+    ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>)> {
         use oxc_allocator::{ArenaVec, CloneIn};
         use oxc_ast::ast::*;
         options.preparse_function_body = None;
         options.preparse_literal_functions = false;
         options.measure_function_bodies = false;
         let mut parser = ParserImpl::new(allocator, source, source_type, options, NoTokensParserConfig, UniquePromise::new());
-        parser.lexer.seek_offset(parameters_start);
+        parser.lexer.seek_offset(body_start);
         parser.bump_any();
-        parser.ctx = context;
+        parser.ctx = context.and_in(true).and_await(false).and_yield(false).and_new_target(true);
         parser.scratch_root = Some(start);
         let id = id.map(|id| id.clone_in(allocator));
-        let function = parser.parse_function(start, id, false, None, kind, FormalParameterKind::FormalParameter, &Modifiers::empty());
+        let params = oxc_allocator::ArenaBox::new_in(params.clone_in(allocator), &parser);
+        let body = parser.parse_function_body();
+        let function_type = if kind == FunctionKind::Declaration { FunctionType::FunctionDeclaration } else { FunctionType::FunctionExpression };
+        let function = Function::boxed(Span::new(start, body.span.end), function_type, id, false, false, false, None, None, params, None, Some(body), &parser);
         if parser.fatal_error.is_some() || parser.errors_count() != 0 { return None; }
         let span = function.body.as_ref()?.span;
         let statement = if function.is_declaration() { Statement::FunctionDeclaration(function) }
@@ -400,7 +410,18 @@ mod parser_parse {
         let program = Program::new(Span::new(0, source.len() as u32), source_type, source,
             ArenaVec::new_in(&parser), None, ArenaVec::new_in(&parser), statements, &parser);
         program.node_id.set(oxc_syntax::node::NodeId::new(0));
-        callback(&program).map(|summary| (span, summary))
+        let result = match callback(&program) {
+            Some(summary) => Ok(summary),
+            None => {
+                let function = match &program.body[0] {
+                    Statement::FunctionDeclaration(f) => f,
+                    Statement::ExpressionStatement(s) => match &s.expression { Expression::FunctionExpression(f) => f, _ => unreachable!() },
+                    _ => unreachable!(),
+                };
+                Err(function.body.as_ref().unwrap().clone_in(target))
+            }
+        };
+        Some((span, result))
     }
 
     /// `UniquePromise` is a way to use the type system to enforce the invariant that only
@@ -412,8 +433,8 @@ mod parser_parse {
     /// to be provided to them. `UniquePromise::new` is not visible outside this module, so only
     /// `Parser::parse` can create one, and it only calls `ParserImpl::new` once.
     /// The isolated `summarize_function` driver above also creates one while its
-    /// parent is suspended. Its byte-only interface prevents exchanging source
-    /// positions between the two parsers.
+    /// parent is suspended. Only byte spans and independently cloned AST values
+    /// cross the boundary, never source cursor positions.
     ///
     /// `UniquePromise` is a zero-sized type and has no runtime cost. It's purely for the type-checker.
     ///
@@ -703,6 +724,7 @@ struct ParserImpl<'a, C: ParserConfig> {
     function_body_allocations: Vec<(Span, usize)>,
     preparsed_functions: Vec<(Span, usize, bool)>,
     preparsed_names: Vec<&'a str>,
+    preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
     function_scratch: Option<Allocator>,
     // Scratch attempts stop at the first unsupported child, avoiding repeated
     // traversal of every descendant for each enclosing function.
@@ -773,6 +795,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             function_body_allocations: Vec::new(),
             preparsed_functions: Vec::new(),
             preparsed_names: Vec::new(),
+            preparsed_scopes: Vec::new(),
             function_scratch: None,
             scratch_root: None,
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
@@ -884,6 +907,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             function_body_allocations: self.function_body_allocations,
             preparsed_functions: self.preparsed_functions,
             preparsed_names: self.preparsed_names,
+            preparsed_scopes: self.preparsed_scopes,
         }
     }
 

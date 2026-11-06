@@ -11,7 +11,8 @@ pub(crate) const FLAG: u32 = 1 << 31;
 const MAX_SOURCE: u32 = 32 * 1024;
 
 #[derive(Default)]
-struct Scan<'a> {
+struct Scan<'a, const SUMMARY: bool = false> {
+    facts: Option<ScratchFacts<'a>>,
     private_name: Option<&'a str>,
     blocked: Option<&'static str>,
     nodes: usize,
@@ -20,6 +21,13 @@ struct Scan<'a> {
     complex_layout: bool,
     statement_depth: usize,
     root_lexical: Option<u32>,
+}
+struct ScratchFacts<'a> {
+    references: Vec<&'a IdentifierReference<'a>>,
+    names: foldhash::HashSet<&'a str>,
+    utf16: bool,
+    this: bool,
+    new_target: bool,
 }
 struct Nesting {
     depth: usize,
@@ -36,7 +44,7 @@ impl<'a> Visit<'a> for Nesting {
         self.depth -= 1;
     }
 }
-impl<'a> Visit<'a> for Scan<'a> {
+impl<'a, const SUMMARY: bool> Visit<'a> for Scan<'a, SUMMARY> {
     fn enter_node(&mut self, node: AstKind<'a>) {
         // Assignment targets and property keys do not always pass through
         // visit_expression. Inspect their shared node kinds as well.
@@ -101,9 +109,37 @@ impl<'a> Visit<'a> for Scan<'a> {
         if id.name == "arguments" || id.name == "eval" { self.blocked.get_or_insert("special binding"); }
     }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if SUMMARY { let id = self.alloc(id); self.facts.as_mut().unwrap().references.push(id); }
         // Direct eval can capture otherwise unobserved parent bindings.
         if id.name == "eval" { self.blocked.get_or_insert("eval reference"); }
         if Some(id.name.as_str()) == self.private_name { self.blocked.get_or_insert("named expression binding"); }
+    }
+    fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
+        if SUMMARY { self.facts.as_mut().unwrap().names.insert(id.name.as_str()); }
+    }
+    fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        if SUMMARY && let PropertyKey::StringLiteral(literal) = key {
+            let facts = self.facts.as_mut().unwrap();
+            if let Some(name) = literal.value.as_str() { facts.names.insert(name); }
+            else { facts.utf16 = true; }
+        }
+        walk::walk_property_key(self, key);
+    }
+    fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
+        if SUMMARY && e.operator == oxc_syntax::operator::BinaryOperator::In {
+            if let Expression::StringLiteral(literal) = &e.left {
+                let facts = self.facts.as_mut().unwrap();
+                if let Some(name) = literal.value.as_str() { facts.names.insert(name); }
+                else { facts.utf16 = true; }
+            }
+        }
+        walk::walk_binary_expression(self, e);
+    }
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        if SUMMARY { self.facts.as_mut().unwrap().this = true; }
+    }
+    fn visit_new_target(&mut self, _: &NewTarget) {
+        if SUMMARY { self.facts.as_mut().unwrap().new_target = true; }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
         // For-head declarations also need the resource-owner layout.
@@ -150,10 +186,20 @@ fn scan<'a>(
     expression: Option<&'a Expression<'a>>,
     private_name: Option<&'a str>,
 ) -> std::result::Result<Scan<'a>, &'static str> {
+    scan_facts::<false>(span, params, body, expression, private_name, None)
+}
+fn scan_facts<'a, const SUMMARY: bool>(
+    span: oxc_span::Span,
+    params: &'a FormalParameters<'a>,
+    body: Option<&'a FunctionBody<'a>>,
+    expression: Option<&'a Expression<'a>>,
+    private_name: Option<&'a str>,
+    facts: Option<ScratchFacts<'a>>,
+) -> std::result::Result<Scan<'a, SUMMARY>, &'static str> {
     if span.size() > MAX_SOURCE {
         return Err("source size limit");
     }
-    let mut scan = Scan { private_name, ..Scan::default() };
+    let mut scan = Scan { private_name, facts, ..Scan::default() };
     // Keep the common duplicate check allocation-free and bounded. Larger
     // signatures use ordinary eager eligibility/emission, not a native stub.
     if params.items.len() > 32 { return Err("parameter count limit"); }
@@ -309,11 +355,54 @@ pub(super) fn function_plan<'a>(
 /// Scratch leaves use precisely the same deferred grammar guards, with an
 /// additional restriction to a single binding layout until scope packets grow
 /// support for nested lexical environments and child functions.
-pub(super) fn scratch_leaf<'a>(f: &'a Function<'a>) -> Option<(usize, bool)> {
+pub(super) struct ScratchLeaf<'a> {
+    function: &'a Function<'a>,
+    scanned: Scan<'a, true>,
+}
+pub(super) fn scratch_leaf<'a>(f: &'a Function<'a>) -> Option<ScratchLeaf<'a>> {
+    let block = f.body.as_deref()?;
+    let facts = ScratchFacts { references: Vec::new(), names: Default::default(), utf16: false, this: false, new_target: false };
     let private_name = (f.r#type != FunctionType::FunctionDeclaration).then(|| f.id.as_ref().map(|id| id.name.as_str())).flatten();
-    let scanned = scan(f.span, &f.params, f.body.as_deref(), None, private_name).ok()?;
-    if scanned.children != 0 || scanned.complex_layout || non_simple(&f.params) { return None; }
-    Some((scanned.nodes, shareable_leaf(f, 0)))
+    let scanned = scan_facts::<true>(f.span, &f.params, Some(block), None, private_name, Some(facts)).ok()?;
+    if scanned.children != 0 || scanned.complex_layout || non_simple(&f.params) || scanned.facts.as_ref()?.utf16 { return None; }
+    Some(ScratchLeaf { function: f, scanned })
+}
+impl ScratchLeaf<'_> {
+    pub(super) fn finish(self, scopes: &oxc_semantic::Scoping) -> Option<oxc_parser::FunctionBodySummary> {
+        let f = self.function;
+        let scanned = self.scanned;
+        let root = f.scope_id.get()?;
+        let block = f.body.as_deref()?;
+        let uses = scanned.facts?;
+        let mut declarations = Vec::new();
+        for symbol in scopes.symbol_ids() {
+            let span = scopes.symbol_span(symbol);
+            if span.start < block.span.start { continue; }
+            if scopes.symbol_scope_id(symbol) != root { return None; }
+            let flags = scopes.symbol_flags(symbol);
+            let kind = if flags.is_const_variable() { VariableDeclarationKind::Const }
+                else if flags.is_block_scoped() { VariableDeclarationKind::Let }
+                else { VariableDeclarationKind::Var };
+            declarations.push(oxc_parser::SummaryDeclaration { span, name: scopes.symbol_name(symbol).to_owned(), kind });
+        }
+        let mut free: foldhash::HashMap<&str, (oxc_span::Span, bool, bool)> = Default::default();
+        for id in uses.references {
+            let reference = scopes.get_reference(id.reference_id.get().unwrap());
+            if reference.symbol_id().is_some_and(|symbol| scopes.symbol_scope_id(symbol) == root) { continue; }
+            free.entry(id.name.as_str()).and_modify(|(_, read, write)| {
+                *read |= reference.is_read(); *write |= reference.is_write();
+            }).or_insert((id.span, reference.is_read(), reference.is_write()));
+        }
+        let mut references: Vec<_> = free.into_iter().map(|(name, (span, read, write))| oxc_parser::SummaryReference { span, name: name.to_owned(), read, write }).collect();
+        references.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Some(oxc_parser::FunctionBodySummary {
+            declarations,
+            references,
+            names: uses.names.into_iter().map(str::to_owned).collect(),
+            strict: block.directives.iter().find(|d| d.directive == "use strict").map(|d| d.span),
+            this: uses.this, new_target: uses.new_target, nodes: scanned.nodes, shareable: shareable_leaf(f, 0),
+        })
+    }
 }
 
 fn shareable_leaf(f: &Function<'_>, constructor: u8) -> bool {

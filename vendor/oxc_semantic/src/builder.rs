@@ -105,6 +105,7 @@ pub struct SemanticBuilder<'a> {
     #[cfg(feature = "jsdoc")]
     jsdoc: JSDocBuilder<'a>,
     stats: Option<Stats>,
+    preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
     excess_capacity: f64,
 
     /// Should enum member values be evaluated?
@@ -170,6 +171,7 @@ impl<'a> SemanticBuilder<'a> {
             #[cfg(feature = "jsdoc")]
             jsdoc: JSDocBuilder::default(),
             stats: None,
+            preparsed_scopes: &[],
             excess_capacity: 0.0,
             enum_eval: false,
             check_syntax_error: false,
@@ -186,6 +188,14 @@ impl<'a> SemanticBuilder<'a> {
             #[cfg(feature = "cfg")]
             ast_node_records: Vec::new(),
         }
+    }
+
+    /// Consume validated scope packets instead of walking omitted bodies.
+    /// Packets must be sorted by body start and belong to this AST session.
+    #[must_use]
+    pub fn with_preparsed_scopes(mut self, scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> Self {
+        self.preparsed_scopes = scopes;
+        self
     }
 
     /// Configure the enclosing context of classic script or direct eval code.
@@ -363,6 +373,15 @@ impl<'a> SemanticBuilder<'a> {
         // If user did not provide existing `Stats`, calculate them by visiting AST.
         #[cfg_attr(not(debug_assertions), expect(unused_variables))]
         let (stats, check_stats) = if let Some(stats) = self.stats {
+            (stats, None)
+        } else if !self.preparsed_scopes.is_empty() {
+            let mut stats = Stats::count(program);
+            for packet in self.preparsed_scopes {
+                stats.symbols += packet.declarations.len() as u32;
+                stats.references += packet.references.len() as u32;
+            }
+            // Header aliases can merge with packet declarations. These are
+            // capacities, not exact AST counts, so do not assert equality.
             (stats, None)
         } else {
             let stats = Stats::count(program);
@@ -2128,6 +2147,23 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
 
         self.leave_scope();
         self.leave_node(kind);
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&body.span.start, |s| s.span.start) {
+            let packet = &self.preparsed_scopes[index];
+            for &(span, name, flags) in &packet.declarations {
+                // Internal conflicts were checked before eviction. Parameter
+                // aliases still merge with the header's symbols here.
+                self.declare_symbol(span, name, flags, SymbolFlags::empty());
+            }
+            for (id, flags) in &packet.references {
+                let reference = Reference::new(self.node_store.current_node_id, self.current_scope_id, *flags);
+                id.reference_id.set(Some(self.declare_reference(id.name, reference)));
+            }
+        } else {
+            oxc_ast_visit::walk::walk_function_body(self, body);
+        }
     }
 
     fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {

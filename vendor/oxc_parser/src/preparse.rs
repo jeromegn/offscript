@@ -1,5 +1,6 @@
-//! Isolated, bounded parse-then-discard driver. Owned summaries are the only
-//! values allowed to escape the scratch parser/allocator lifetime.
+//! Isolated, bounded parse-then-discard driver. Summaries own their data.
+//! Unsupported bodies cross the scratch lifetime only through a deep clone
+//! into the main arena.
 use oxc_allocator::{ArenaBox, ArenaVec, GetAllocator};
 use oxc_ast::ast::*;
 use oxc_span::Span;
@@ -44,7 +45,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
     pub(crate) fn preparse_general_function_body(
         &mut self,
         start: u32,
-        parameters_start: u32,
+        params: &FormalParameters<'a>,
         id: Option<&BindingIdentifier<'a>>,
         kind: FunctionKind,
         context: Context,
@@ -53,10 +54,11 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // A prefix, not a copied substring: all spans retain original offsets.
         // EOF within a token/production fails speculation and uses eager parsing.
         let limit = self.source_text.floor_char_boundary((start as usize).saturating_add(32 * 1024).min(self.source_text.len()));
-        if parameters_start as usize >= limit { return None; }
+        if self.cur_start() as usize >= limit { return None; }
+        let main_allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
         let mut scratch = self.function_scratch.take().unwrap_or_default();
-        let summary = crate::parser_parse::summarize_function(&scratch, &self.source_text[..limit],
-            self.source_type, self.options, context, start, parameters_start, id, kind, callback);
+        let summary = crate::parser_parse::summarize_function(&scratch, self.allocator(), &self.source_text[..limit],
+            self.source_type, self.options, context, start, self.cur_start(), params, id, kind, callback);
         scratch.reset();
         // Script-local reuse only. No additional thread-local roots or idle
         // timers: this arena dies with ParserImpl at the end of the script.
@@ -68,45 +70,45 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         self.prev_token_end = span.end;
         self.token = self.lexer.next_token();
 
+        // A valid but unsupported leaf has already been parsed. Transfer its
+        // cloned full AST rather than paying for lexing/grammar a second time.
+        let summary = match summary {
+            Ok(summary) => summary,
+            Err(body) => {
+                if let Some(allocated) = main_allocated {
+                    self.function_body_allocations.push((span, self.allocator().used_bytes() - allocated));
+                }
+                return Some(body);
+            }
+        };
         let mut directives = ArenaVec::new_in(self);
         if let Some(span) = summary.strict {
             directives.push(Directive::new(span, StringLiteral::new(span, "use strict", None, self), "use strict", self));
         }
-        let mut statements = ArenaVec::with_capacity_in(summary.declarations.len() + summary.references.len() + 2, self);
-        for declaration in summary.declarations {
+        use oxc_syntax::{reference::ReferenceFlags, symbol::SymbolFlags};
+        let declarations = summary.declarations.into_iter().map(|declaration| {
             let name = self.summary_ident(declaration.span, &declaration.name);
-            let pattern = BindingPattern::BindingIdentifier(BindingIdentifier::boxed(declaration.span, name, self));
-            // Initializer expressions never execute. Const still needs a
-            // syntactically valid witness for the outer semantic checker.
-            let init = (declaration.kind == VariableDeclarationKind::Const)
-                .then(|| Expression::BooleanLiteral(BooleanLiteral::boxed(declaration.span, true, self)));
-            let mut bindings = ArenaVec::with_capacity_in(1, self);
-            bindings.push(VariableDeclarator::new(declaration.span, pattern, None, init, false, self));
-            statements.push(Statement::VariableDeclaration(VariableDeclaration::boxed(declaration.span, declaration.kind, bindings, false, self)));
-        }
-        for reference in summary.references {
+            let flags = match declaration.kind {
+                VariableDeclarationKind::Const => SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable,
+                VariableDeclarationKind::Let => SymbolFlags::BlockScopedVariable,
+                _ => SymbolFlags::FunctionScopedVariable,
+            };
+            (declaration.span, name, flags)
+        }).collect();
+        let references = summary.references.into_iter().map(|reference| {
             let name = self.summary_ident(reference.span, &reference.name);
-            let id = IdentifierReference::boxed(reference.span, name, self);
-            let expression = if reference.write {
-                Expression::AssignmentExpression(AssignmentExpression::boxed(reference.span,
-                    if reference.read { oxc_syntax::operator::AssignmentOperator::Addition } else { oxc_syntax::operator::AssignmentOperator::Assign },
-                    AssignmentTarget::AssignmentTargetIdentifier(id),
-                    Expression::BooleanLiteral(BooleanLiteral::boxed(reference.span, true, self)), self))
-            } else { Expression::Identifier(id) };
-            statements.push(Statement::ExpressionStatement(ExpressionStatement::boxed(reference.span, expression, self)));
-        }
-        if summary.this {
-            statements.push(Statement::ExpressionStatement(ExpressionStatement::boxed(span,
-                Expression::ThisExpression(ThisExpression::boxed(span, self)), self)));
-        }
-        if summary.new_target {
-            statements.push(Statement::ExpressionStatement(ExpressionStatement::boxed(span,
-                Expression::NewTarget(NewTarget::boxed(span, self)), self)));
-        }
+            let mut flags = ReferenceFlags::empty();
+            if reference.read { flags |= ReferenceFlags::Read; }
+            if reference.write { flags |= ReferenceFlags::Write; }
+            (IdentifierReference::new(reference.span, name, self), flags)
+        }).collect();
+        self.preparsed_scopes.push(oxc_ast::preparse::ScopeSummary {
+            span, declarations, references, this: summary.this, new_target: summary.new_target,
+        });
         for name in summary.names {
             self.preparsed_names.push(self.allocator().alloc_str(&name));
         }
         self.preparsed_functions.push((Span::new(start, span.end), summary.nodes, summary.shareable));
-        Some(FunctionBody::boxed(span, directives, statements, self))
+        Some(FunctionBody::boxed(span, directives, ArenaVec::new_in(self), self))
     }
 }

@@ -24,6 +24,17 @@ check(b[1].call({offset: 1}), 21);
 check(a[0].toString().indexOf('captured += twice') >= 0, true);
 function mapped(x) { arguments[0] = x + 4; return x; }
 check(mapped(3), 7);
+var packetOuter = 1;
+function packetAlias(a) {
+    var a;
+    let increment = 2;
+    const extra = 3;
+    packetOuter += increment;
+    packetOuter = packetOuter + extra;
+    return a + packetOuter;
+}
+check(packetAlias(4), 10);
+check(packetAlias(1), 12);
 function target() { return new.target; }
 check(target(), undefined);
 check(new target(), target);

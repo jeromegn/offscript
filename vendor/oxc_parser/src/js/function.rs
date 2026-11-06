@@ -338,7 +338,6 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             .and_yield(generator.is_some())
             .and_new_target(true);
         let type_parameters = self.parse_ts_type_parameters();
-        let parameters_start = self.cur_start();
         let (this_param, params) = self.parse_formal_parameters(func_kind, param_kind);
         let return_type = if self.is_ts { self.parse_ts_return_type_annotation() } else { None };
         let body = if self.at(Kind::LCurly) || func_kind == FunctionKind::Expression {
@@ -349,7 +348,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             let eligible = self.options.preparse_literal_functions && !self.is_ts && !r#async && generator.is_none()
                 && matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression)
                 && params.items.is_empty() && params.rest.is_none();
-            if general && let Some(body) = self.preparse_general_function_body(start, parameters_start, id.as_ref(), func_kind, ctx) {
+            if general && let Some(body) = self.preparse_general_function_body(start, &params, id.as_ref(), func_kind, ctx) {
                 Some(body)
             } else if eligible && let Some((body, nodes)) = self.preparse_literal_function_body(start) {
                 self.preparsed_functions.push((self.end_span(start), nodes, id.is_none()));

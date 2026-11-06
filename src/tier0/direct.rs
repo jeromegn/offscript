@@ -134,7 +134,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
@@ -147,7 +147,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         return Err(Syntax(error).into());
     }
     let (mut catalog, mut names) = crate::timings::time("oxc function catalog", || {
-        FunctionCatalog::build_with_names(source, &parsed.program, scopes)
+        FunctionCatalog::build_with_preparsed(source, &parsed.program, scopes, &parsed.preparsed_scopes)
     });
     names.include_preparsed(parsed.preparsed_names.drain(..));
     catalog.legacy_timers = legacy_timers;
@@ -239,7 +239,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
     let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
     let accounting = account.then(|| super::preparse::Accounting::new(
-        &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program,
+        &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program, &parsed.preparsed_scopes, parsed.preparsed_scopes.capacity(),
     ));
     if compact {
         use oxc_allocator::CloneIn;

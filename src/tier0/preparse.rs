@@ -18,9 +18,9 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         if !parsed.diagnostics.is_empty() { return (Vec::new(), Vec::new(), 0, false); }
-        let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
+        let checked = crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         if !checked.diagnostics.is_empty() { return (Vec::new(), Vec::new(), 0, false); }
-        let (catalog, mut names) = crate::function_catalog::FunctionCatalog::build_with_names(source, &parsed.program, checked.semantic.scoping());
+        let (catalog, mut names) = crate::function_catalog::FunctionCatalog::build_with_preparsed(source, &parsed.program, checked.semantic.scoping(), &parsed.preparsed_scopes);
         names.include_preparsed(parsed.preparsed_names);
         let (names, _) = names.into_names(&catalog);
         let facts = catalog.functions.iter().filter(|f| f.name.is_some()).map(|f| {
@@ -99,72 +99,14 @@ pub(super) fn summarize_function(program: &Program<'_>) -> Option<oxc_parser::Fu
         },
         _ => return None,
     };
-    let (nodes, shareable) = super::deferred::scratch_leaf(function)?;
+    let facts = super::deferred::scratch_leaf(function)?;
     let checked = crate::early_errors::semantics(crate::early_errors::Context { strict: true, ..Default::default() })
         .with_reusable_scoping(crate::preparation_memory::scoping(function.span.size() as usize))
         .with_stats(oxc_semantic::Stats::new(0, 16, 32, 64)).build(program);
     if !checked.diagnostics.is_empty() { return None; }
     let scoping = crate::preparation_memory::Scopes::new(checked.semantic.into_scoping());
     let scopes = &scoping;
-    let root = function.scope_id.get()?;
-    let block = function.body.as_ref()?;
-    let mut declarations = Vec::new();
-    for symbol in scopes.symbol_ids() {
-        let span = scopes.symbol_span(symbol);
-        if span.start < block.span.start { continue; } // parameters and self-name
-        if scopes.symbol_scope_id(symbol) != root { return None; }
-        let flags = scopes.symbol_flags(symbol);
-        let kind = if flags.is_const_variable() { VariableDeclarationKind::Const }
-            else if flags.is_block_scoped() { VariableDeclarationKind::Let }
-            else { VariableDeclarationKind::Var };
-        declarations.push(oxc_parser::SummaryDeclaration { span, name: scopes.symbol_name(symbol).to_owned(), kind });
-    }
-    struct Uses<'s, 'a> {
-        scopes: &'s oxc_semantic::Scoping,
-        root: oxc_syntax::scope::ScopeId,
-        references: std::collections::BTreeMap<&'a str, (Span, bool, bool)>,
-        names: std::collections::BTreeSet<&'a str>,
-        utf16: bool,
-        this: bool,
-        new_target: bool,
-    }
-    impl<'a> Uses<'_, 'a> {
-        fn key(&mut self, literal: &StringLiteral<'a>) {
-            if let Some(name) = literal.value.as_str() { self.names.insert(name); }
-            else { self.utf16 = true; }
-        }
-    }
-    impl<'a> Visit<'a> for Uses<'_, 'a> {
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            let reference = self.scopes.get_reference(id.reference_id.get().unwrap());
-            if reference.symbol_id().is_some_and(|symbol| self.scopes.symbol_scope_id(symbol) == self.root) { return; }
-            self.references.entry(id.name.as_str()).and_modify(|(_, read, write)| { *read |= reference.is_read(); *write |= reference.is_write(); })
-                .or_insert((id.span, reference.is_read(), reference.is_write()));
-        }
-        fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) { self.names.insert(id.name.as_str()); }
-        fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-            if let PropertyKey::StringLiteral(s) = key { self.key(s); }
-            walk::walk_property_key(self, key);
-        }
-        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            if e.operator == oxc_syntax::operator::BinaryOperator::In {
-                if let Expression::StringLiteral(s) = &e.left { self.key(s); }
-            }
-            walk::walk_binary_expression(self, e);
-        }
-        fn visit_this_expression(&mut self, _: &ThisExpression) { self.this = true; }
-        fn visit_new_target(&mut self, _: &NewTarget) { self.new_target = true; }
-    }
-    let mut uses = Uses { scopes, root, references: Default::default(), names: Default::default(), utf16: false, this: false, new_target: false };
-    uses.visit_function_body(block);
-    if uses.utf16 { return None; }
-    Some(oxc_parser::FunctionBodySummary {
-        declarations,
-        references: uses.references.into_iter().map(|(name, (span, read, write))| oxc_parser::SummaryReference { span, name: name.to_owned(), read, write }).collect(),
-        names: uses.names.into_iter().map(str::to_owned).collect(),
-        strict: block.directives.iter().find(|d| d.directive == "use strict").map(|d| d.span),
-        this: uses.this, new_target: uses.new_target, nodes, shareable,
-    })
+    facts.finish(scopes)
 }
 
 /// Computed creation keys that need enclosing grammar context keep the existing
@@ -255,13 +197,19 @@ pub(super) fn strip(program: &mut Program<'_>, plans: &FastMap<u32, Leaf>) {
 pub(super) struct Accounting {
     arena: usize,
     semantic: usize,
+    packed_scopes: usize,
     allocations: Vec<(Span, usize)>,
     references: Vec<usize>,
 }
 impl Accounting {
-    pub fn new<'a>(arena: &oxc_allocator::Allocator, scopes: &oxc_semantic::Scoping, catalog: &FunctionCatalog, allocations: &[(Span, usize)], program: &'a Program<'a>) -> Self {
-        struct Refs<'s> { catalog: &'s FunctionCatalog, owner: usize, counts: Vec<usize> }
-        impl<'a> Visit<'a> for Refs<'_> {
+    pub fn new<'a>(arena: &oxc_allocator::Allocator, scopes: &oxc_semantic::Scoping, catalog: &FunctionCatalog, allocations: &[(Span, usize)], program: &'a Program<'a>, packets: &'a [oxc_ast::preparse::ScopeSummary<'a>], packet_capacity: usize) -> Self {
+        struct Refs<'s, 'a> { catalog: &'s FunctionCatalog, owner: usize, counts: Vec<usize>, packets: &'a [oxc_ast::preparse::ScopeSummary<'a>] }
+        impl<'a> Visit<'a> for Refs<'_, 'a> {
+            fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+                if let Ok(index) = self.packets.binary_search_by_key(&body.span.start, |s| s.span.start) {
+                    self.counts[self.owner] += self.packets[index].references.len();
+                } else { walk::walk_function_body(self, body); }
+            }
             fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
                 let owner = self.owner;
                 self.owner = self.catalog.scopes[f.scope_id.get().unwrap().index()].function as usize;
@@ -276,11 +224,14 @@ impl Accounting {
             }
             fn visit_identifier_reference(&mut self, _: &IdentifierReference<'a>) { self.counts[self.owner] += 1; }
         }
-        let mut refs = Refs { catalog, owner: 0, counts: vec![0; catalog.functions.len()] };
+        let mut refs = Refs { catalog, owner: 0, counts: vec![0; catalog.functions.len()], packets };
         refs.visit_program(program);
         let mut allocations = allocations.to_vec();
         allocations.sort_unstable_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));
-        Self { arena: arena.used_bytes(), semantic: scopes.capacity_bytes(), allocations, references: refs.counts }
+        let packed_scopes = packet_capacity * size_of::<oxc_ast::preparse::ScopeSummary<'_>>()
+            + packets.iter().map(|p| p.declarations.capacity() * p.declarations.first().map_or(0, std::mem::size_of_val)
+                + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
+        Self { arena: arena.used_bytes(), semantic: scopes.capacity_bytes(), packed_scopes, allocations, references: refs.counts }
     }
     pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &FastMap<u32, PreparedBody>) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
@@ -325,7 +276,7 @@ impl Accounting {
                 .map(|(_, f)| f.captures.len() * size_of::<crate::function_catalog::Capture>()).sum::<usize>();
         eprintln!("ferroscript-preparse-accounting: {}", serde_json::json!({
             "arena_used_bytes": self.arena, "deferred_body_arena_bytes": bytes,
-            "semantic_capacity_bytes": self.semantic,
+            "semantic_capacity_bytes": self.semantic, "packed_scope_capacity_bytes": self.packed_scopes,
             "deferred_semantic_payload_bytes": semantic_payload, "total_semantic_payload_bytes": total_semantic_payload, "catalog_capacity_bytes": catalog_bytes,
             "functions": catalog.functions.len() - 1, "deferred_functions": deferred.iter().filter(|&&d| d).count(),
             "deferred_references": references, "total_references": self.references.iter().sum::<usize>(),

@@ -59,6 +59,7 @@ struct Build<'s, 'a> {
     // Captures are assembled once, then flattened without per-function maps.
     buffers: crate::preparation_memory::Catalog,
     static_names: Option<PreparationNames<'a>>,
+    preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
 }
 impl<'s, 'a: 's> Build<'s, 'a> {
     fn static_name(&mut self, name: &'a str) {
@@ -395,6 +396,16 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
         if let PropertyKey::StringLiteral(s) = key { self.static_string(s); }
         walk::walk_property_key(self, key);
     }
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&body.span.start, |s| s.span.start) {
+            let packet = &self.preparsed_scopes[index];
+            for (reference, _) in &packet.references { self.visit_identifier_reference(reference); }
+            if packet.this { self.lexical(|f| f.needs_this = true); }
+            if packet.new_target { self.lexical(|f| f.new_target = true); }
+        } else {
+            walk::walk_function_body(self, body);
+        }
+    }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         let reference = self.semantic.get_reference(id.reference_id.get().unwrap());
         let symbol = reference.symbol_id();
@@ -610,15 +621,19 @@ impl FunctionCatalog {
         false
     }
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
-        Self::build_inner(source, program, semantic, None, false).0
+        Self::build_inner(source, program, semantic, None, false, &[]).0
     }
     /// Preparation also needs names from cold bodies. Borrow and deduplicate
     /// their spellings during the catalog walk; no strings escape the arena.
     pub fn build_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
-        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true);
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, &[]);
         (catalog, names.unwrap())
     }
-    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool) -> (Self, Option<PreparationNames<'a>>) {
+    pub fn build_with_preparsed<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, packets: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> (Self, PreparationNames<'a>) {
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()), true, packets);
+        (catalog, names.unwrap())
+    }
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>, direct: bool, preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>]) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         // These are distinct semantic names at most; cap the initial
@@ -637,6 +652,7 @@ impl FunctionCatalog {
             synthetic_scopes: Vec::new(),
             buffers: crate::preparation_memory::Catalog::new(),
             static_names,
+            preparsed_scopes,
         };
         // One cross-closure capture record at most per semantic reference.
         // Bound the cold reservation; warm workers already have the exact
