@@ -51,6 +51,20 @@ struct Syntax<'p, 'a, C: ParserConfig> {
     shareable: bool,
 }
 
+impl<C: ParserConfig> Drop for Syntax<'_, '_, C> {
+    fn drop(&mut self) {
+        // Only failed handlers still own children. A lexer/parser error makes
+        // the speculative window untrustworthy; the eager retry reports it.
+        if self.parser.errors_count() == 0 && self.parser.fatal_error.is_none() {
+            for child in self.children.drain(..) {
+                if child.span.end <= self.parser.summary_cache.end {
+                    self.parser.summary_cache.children.insert(child.body.span.start, child);
+                }
+            }
+        }
+    }
+}
+
 struct ArrowHeader<'a> {
     start: u32,
     params_span: Span,
@@ -143,7 +157,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         self.finish(span)
     }
 
-    fn finish(self, span: Span) -> Option<FunctionBodySummary> {
+    fn finish(mut self, span: Span) -> Option<FunctionBodySummary> {
         if !self.block_bindings.is_empty() {
             if !self.children.is_empty() {
                 self.rejection.set("lexical-child-layout");
@@ -160,7 +174,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         }
         let mut references: Vec<_> = self
             .references
-            .into_iter()
+            .drain()
             .filter(|(name, _)| {
                 !self.bindings.contains_key(name) && !self.block_bindings.contains_key(name)
             })
@@ -174,7 +188,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         references.sort_unstable_by_key(|r| r.span.start);
         let mut declarations = Vec::new();
         if !self.children.is_empty() {
-            for binding in self.bindings.into_values() {
+            for binding in self.bindings.values().copied() {
                 if let Binding::Var(span, flags) | Binding::Lexical(span, flags) = binding {
                     declarations.push(SummaryDeclaration {
                         span,
@@ -193,7 +207,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             references,
             names: self
                 .names
-                .into_iter()
+                .drain()
                 .map(|(name, span)| SummaryName::new(span, name, self.parser.source_text))
                 .collect(),
             strict: self.strict,
@@ -201,7 +215,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             new_target: false,
             nodes: self.nodes,
             shareable: self.shareable,
-            children: self.children,
+            children: std::mem::take(&mut self.children),
         })
     }
 
@@ -388,7 +402,11 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             return None;
         }
         let body_start = self.parser.cur_start();
-        let child = Syntax {
+        let cached = self.parser.summary_cache.take(body_start, start, false);
+        let child = if let Some(child) = cached {
+            self.parser.seek_summary_end(child.span.end);
+            child
+        } else { Syntax {
             end: self.end,
             bindings,
             references: FxHashMap::default(),
@@ -411,7 +429,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             shareable: id.is_none() && params.is_empty(),
             parser: &mut *self.parser,
         }
-        .body(body_start)?;
+        .body(body_start)? };
         self.children.push(SummaryChild {
             span: Span::new(start, child.span.end),
             name: id.map(|span| SummaryName { span, name: None }),

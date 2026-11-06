@@ -6,7 +6,7 @@ use crate::function_catalog::{FunctionCatalog, Kind};
 use foldhash::HashMap as FastMap;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
-use oxc_span::Span;
+use oxc_span::{GetSpan, Span};
 
 #[cfg(test)]
 mod scratch_tests {
@@ -223,6 +223,7 @@ mod scratch_tests {
             include_str!("../../tests/js/tier0-preparse-subtrees.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-syntax-leaf.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-data-loops.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-summary-reuse.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
@@ -383,6 +384,13 @@ pub(super) fn summarize_function(program: &Program<'_>) -> Option<oxc_parser::Fu
 pub(super) fn contextual_summary<'a>(program: &'a Program<'a>, summaries: &[(Span, usize, bool)]) -> bool {
     struct Keys<'s> { summaries: &'s [(Span, usize, bool)], contextual: bool }
     impl<'a> Visit<'a> for Keys<'_> {
+        fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
+            // Scope packets cannot represent dynamic with-object resolution.
+            // Keep complete syntax so the guarded emitter preserves its scope.
+            self.contextual |= self.summaries.iter().any(|(span, ..)|
+                span.start >= statement.body.span().start && span.end <= statement.body.span().end);
+            walk::walk_with_statement(self, statement);
+        }
         fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
             if property.computed && property.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {
                 if let Expression::FunctionExpression(f) = &property.value {

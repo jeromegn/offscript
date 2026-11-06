@@ -52,6 +52,24 @@ pub struct SummaryChild {
     pub body: FunctionBodySummary,
 }
 
+// One failed syntax window at a time (at most 32 KiB of source). Entries
+// transfer ownership; successful parents consume their children without copies.
+// The cache is owned by this script's parser and never enters the warm pool.
+#[derive(Default)]
+pub(crate) struct SummaryCache {
+    children: rustc_hash::FxHashMap<u32, SummaryChild>,
+    end: u32,
+}
+impl SummaryCache {
+    pub(crate) fn has_child_in(&self, start: u32, end: u32) -> bool {
+        self.children.values().any(|child| child.span.start >= start && child.span.end <= end)
+    }
+    fn take(&mut self, body: u32, start: u32, arrow: bool) -> Option<FunctionBodySummary> {
+        let child = self.children.remove(&body)?;
+        (child.span.start == start && child.arrow == arrow).then_some(child.body)
+    }
+}
+
 impl<'a, C: ParserConfig> ParserImpl<'a, C> {
     fn summary_ident(&self, span: Span, decoded: Option<&str>) -> Ident<'a> {
         // Most spellings already belong to the caller's source. Only escaped
@@ -78,10 +96,21 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // EOF within a token/production fails speculation and uses eager parsing.
         let limit = self.source_text.floor_char_boundary((start as usize).saturating_add(32 * 1024).min(self.source_text.len()));
         if self.cur_start() as usize >= limit { return None; }
+        if start >= self.summary_cache.end {
+            self.summary_cache.children.clear();
+            self.summary_cache.end = limit as u32;
+        }
+        if let Some(summary) = self.summary_cache.take(self.cur_start(), start, arrow) {
+            self.seek_summary_end(summary.span.end);
+            let before = self.preparsed_functions.len();
+            let body = self.materialize_summary(Span::new(start, summary.span.end), summary);
+            self.preparsed_syntax_only += self.preparsed_functions.len() - before;
+            return Some(body);
+        }
         let main_allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
         let mut scratch = self.function_scratch.take().unwrap_or_default();
         let summary = crate::parser_parse::summarize_function(&scratch, self.allocator(), &self.source_text[..limit],
-            self.source_type, self.options, context, start, self.cur_start(), params, id, kind, arrow, callback);
+            self.source_type, self.options, context, start, self.cur_start(), params, id, kind, arrow, callback, &mut self.summary_cache);
         scratch.reset();
         // Script-local reuse only. No additional thread-local roots or idle
         // timers: this arena dies with ParserImpl at the end of the script.
@@ -89,9 +118,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         let (span, summary, syntax_only) = summary?;
         // Leave outside-body lexing to the main lexer: the next token can own
         // an escaped spelling which must live in the main allocator.
-        self.lexer.seek_offset(span.end);
-        self.prev_token_end = span.end;
-        self.token = self.lexer.next_token();
+        self.seek_summary_end(span.end);
 
         // A valid but unsupported leaf has already been parsed. Transfer its
         // cloned full AST rather than paying for lexing/grammar a second time.
@@ -108,6 +135,12 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         let body = self.materialize_summary(Span::new(start, span.end), summary);
         if syntax_only { self.preparsed_syntax_only += self.preparsed_functions.len() - before; }
         Some(body)
+    }
+
+    fn seek_summary_end(&mut self, end: u32) {
+        self.lexer.seek_offset(end);
+        self.prev_token_end = end;
+        self.token = self.lexer.next_token();
     }
 
     fn materialize_summary(&mut self, function_span: Span, summary: FunctionBodySummary) -> ArenaBox<'a, FunctionBody<'a>> {

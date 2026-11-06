@@ -394,6 +394,7 @@ mod parser_parse {
         kind: FunctionKind,
         arrow: bool,
         callback: fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>,
+        cache: &mut preparse::SummaryCache,
     ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>, bool)> {
         use oxc_allocator::{ArenaVec, CloneIn};
         use oxc_ast::ast::*;
@@ -406,6 +407,8 @@ mod parser_parse {
         parser.bump_any();
         parser.ctx = context.and_in(true).and_await(false).and_yield(false).and_new_target(!arrow || context.has_new_target());
         parser.scratch_root = Some(start);
+        parser.summary_cache = std::mem::take(cache);
+        let result = (|| {
         if options.preparse_syntax_only {
             let checkpoint = parser.checkpoint();
             let errors = parser.errors_count();
@@ -417,6 +420,12 @@ mod parser_parse {
             }
             if profile {
                 eprintln!("preparse syntax fallback start={start} offset={} token={:?} reason={}", parser.cur_start(), parser.cur_kind(), rejection.get());
+            }
+            // A failed parent must be retried by the enclosing full parser.
+            // Reuse the validated children there instead of building a scratch
+            // tree which would immediately be discarded with its parent.
+            if parser.summary_cache.has_child_in(body_start, parser.cur_start()) {
+                return None;
             }
             parser.rewind(checkpoint);
         }
@@ -462,6 +471,9 @@ mod parser_parse {
             }
         };
         Some((span, result, false))
+        })();
+        *cache = std::mem::take(&mut parser.summary_cache);
+        result
     }
 
     /// `UniquePromise` is a way to use the type system to enforce the invariant that only
@@ -767,6 +779,7 @@ struct ParserImpl<'a, C: ParserConfig> {
     preparsed_names: Vec<&'a str>,
     preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
     function_scratch: Option<Allocator>,
+    summary_cache: preparse::SummaryCache,
     // Scratch attempts reject unsupported child headers early. A parent that
     // cannot be summarized must let the outer parser revisit its children.
     scratch_root: Option<u32>,
@@ -840,6 +853,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             preparsed_names: Vec::new(),
             preparsed_scopes: Vec::new(),
             function_scratch: None,
+            summary_cache: preparse::SummaryCache::default(),
             scratch_root: None,
             scratch_nested: false,
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
