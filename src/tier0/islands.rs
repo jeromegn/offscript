@@ -239,7 +239,7 @@ impl<'a> Visit<'a> for Plan {
     fn visit_expression(&mut self, e: &Expression<'a>) {
         if let Some(kind) = expression_kind(e) {
             self.site(e.span(), kind);
-            if kind == 14 || self.direct && matches!(kind, 1 | 13) { walk::walk_expression(self, e); }
+            if kind == 14 || self.direct && matches!(kind, 1 | 2 | 13) { walk::walk_expression(self, e); }
         } else {
             walk::walk_expression(self, e);
         }

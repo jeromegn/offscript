@@ -1,7 +1,7 @@
 # Direct tier-0 creation and evaluation
 
 Base: `5ecb6039`, branch `agent/prep-no-boa`. No Boa parsing or native
-lowering during direct script preparation. Cache identity: v56.
+lowering during direct script preparation. Cache identity: v57.
 
 ## Class evaluation
 
@@ -39,6 +39,17 @@ contains a class, and visits heritage/computed-key expressions. Missing those
 sites silently forced the enclosing 2.66 MB base function native in the first
 measurement; the corrected result below is the useful class checkpoint.
 
+## Object methods and accessors
+
+Literal methods/accessors use the same fixed intrinsic dispatch and existing
+literal-property helpers. Computed keys precede function creation; source order,
+enumerability, method names and home objects are preserved. Computed property
+names reach anonymous class constructors before their static initialization.
+Suspending object methods retain their creation fallback until the suspension
+creator step. No argument vector, native helper Function, cache or global root
+is added for these definitions. Focused object checks pass at inf and 2.
+The page first-use batch falls to 401 functions / 53,102 source bytes.
+
 ## Compiler telemetry
 
 `LazyTotals` preserves `compilations` and adds `heat_promotions` and
@@ -57,6 +68,7 @@ Historical baseline supplied by integrator: 84.2G instructions, 23 batches,
 | Step | Page instructions | Native batches | First-use membership |
 | --- | ---: | ---: | --- |
 | Classes, corrected | 22,354,468,036 | 2 | 0 classes; 16 objects; 3 templates; 149 suspension creators; 249 regexps |
+| Object methods/accessors | 22,097,410,942 | 2 | 0 classes/objects; 3 templates; 149 suspension creators; 249 regexps |
 
 The first-use batch contains 417 functions / 55,884 source bytes; the other batch
 is one heat promotion (46 bytes). Page time 3.04 s, peak RSS 242,952 KiB.

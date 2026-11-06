@@ -25,6 +25,7 @@ const CALLS: &[&str] = &[
     "$fs_async_function",
     "$fs_generator_function",
     "$fs_async_generator_function",
+    "$fs_define_literal_accessor",
 ];
 
 pub(super) fn install(module: &mut WatModule) {
@@ -263,12 +264,67 @@ impl<'a> Emitter<'a, '_> {
         self.reg_op(Op::Store, register);
         Some(register)
     }
+    pub(super) fn direct_object_method(
+        &mut self,
+        property: &'a ObjectProperty<'a>,
+        object: u16,
+    ) -> Option<()> {
+        let mark = self.next;
+        let key = self.class_key(&property.key, property.computed)?;
+        let Expression::FunctionExpression(function) = &property.value else {
+            return self.unsupported("literal method body");
+        };
+        self.method_closure(function)?;
+        let function = self.temp()?;
+        self.reg_op(Op::Store, function);
+        self.intrinsic(
+            "$fs_nonconstructible_without_prototype",
+            &[Arg::Register(function)],
+        )?;
+        self.reg_op(Op::Store, function);
+        if property.kind == PropertyKind::Init {
+            self.intrinsic(
+                "$fs_define_literal_method",
+                &[
+                    Arg::Register(object),
+                    Arg::Register(key),
+                    Arg::Register(function),
+                ],
+            )?;
+        } else {
+            self.intrinsic(
+                "$fs_define_literal_accessor",
+                &[
+                    Arg::Register(object),
+                    Arg::Register(key),
+                    Arg::Register(function),
+                    Arg::Integer(u32::from(property.kind == PropertyKind::Set)),
+                ],
+            )?;
+        }
+        for register in mark..self.next {
+            self.clear(register);
+        }
+        self.next = mark;
+        Some(())
+    }
+    pub(super) fn direct_key_expr(
+        &mut self,
+        expression: &'a Expression<'a>,
+        key: u16,
+    ) -> Option<()> {
+        match expression {
+            Expression::ParenthesizedExpression(p) => self.direct_key_expr(&p.expression, key),
+            Expression::ClassExpression(class) => self.direct_class_inner(class, None, Some(key)),
+            _ => self.expr(expression),
+        }
+    }
     pub(super) fn direct_class(
         &mut self,
         class: &'a Class<'a>,
         inferred: Option<&str>,
     ) -> Option<()> {
-        let result = self.direct_class_inner(class, inferred);
+        let result = self.direct_class_inner(class, inferred, None);
         if result.is_none() && crate::lazy::stats() {
             eprintln!(
                 "ferroscript-direct-class-blocker: {}..{}",
@@ -277,9 +333,14 @@ impl<'a> Emitter<'a, '_> {
         }
         result
     }
-    fn direct_class_inner(&mut self, class: &'a Class<'a>, inferred: Option<&str>) -> Option<()> {
+    fn direct_class_inner(
+        &mut self,
+        class: &'a Class<'a>,
+        inferred: Option<&str>,
+        inferred_key: Option<u16>,
+    ) -> Option<()> {
         // Unsupported elements retain the complete class evaluation context.
-        if inferred.is_some()
+        if (inferred.is_some() || inferred_key.is_some())
             && self
                 .field_captures
                 .native_classes
@@ -392,6 +453,8 @@ impl<'a> Emitter<'a, '_> {
         self.body.code.extend(0u32.to_le_bytes());
         if let Some(name) = class.id.as_ref().map(|id| id.name.as_str()).or(inferred) {
             self.function_name(name);
+        } else if let Some(key) = inferred_key {
+            self.reg_op(Op::FunctionKey, key);
         }
         self.reg_op(Op::Store, constructor);
         self.intrinsic(

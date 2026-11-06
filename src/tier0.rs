@@ -1364,7 +1364,8 @@ impl<'a> Emitter<'a, '_> {
         if self.field_captures.direct {
             if let Expression::ClassExpression(class) = expr { return self.direct_class(class, None); }
         }
-        if islands::expression_kind(expr).is_some_and(|kind| kind != 14 && !(self.field_captures.direct && kind == 13)) {
+        let direct_object = self.field_captures.direct && matches!(expr, Expression::ObjectExpression(object) if !object.properties.iter().any(|p| matches!(p, ObjectPropertyKind::ObjectProperty(p) if p.method && matches!(&p.value, Expression::FunctionExpression(f) if f.generator || f.r#async))));
+        if islands::expression_kind(expr).is_some_and(|kind| kind != 14 && !(self.field_captures.direct && kind == 13) && !(direct_object && kind == 2)) {
             if !islands::safe(expr) { return self.unsupported("native island context"); }
             return self.island(oxc_span::GetSpan::span(expr).start);
         }
@@ -1599,6 +1600,7 @@ impl<'a> Emitter<'a, '_> {
                         continue;
                     };
                     if property.method || property.kind != PropertyKind::Init {
+                        if self.field_captures.direct { self.direct_object_method(property, object)?; continue; }
                         return self.unsupported("object method/accessor");
                     }
                     if !property.computed {
@@ -1620,7 +1622,8 @@ impl<'a> Emitter<'a, '_> {
                     self.op(Op::PropertyKey);
                     let key = self.temp()?;
                     self.reg_op(Op::Store, key);
-                    self.expr(&property.value)?;
+                    if self.field_captures.direct { self.direct_key_expr(&property.value, key)?; }
+                    else { self.expr(&property.value)?; }
                     if Self::anonymous(&property.value) && (property.computed || !matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")) { self.reg_op(Op::FunctionKey, key); }
                     if !property.computed
                         && matches!(&property.key, PropertyKey::StringLiteral(k) if k.value == "__proto__")
