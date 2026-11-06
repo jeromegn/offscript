@@ -256,6 +256,7 @@ fn expression(e: &Expression<'_>) -> bool {
             ArrayExpressionElement::SpreadElement(e) => expression(&e.argument),
             e => e.as_expression().is_some_and(expression),
         }),
+        Expression::ClassExpression(c) => crate::oxc_classes::supports(c),
         Expression::ObjectExpression(o) => o.properties.iter().all(object_property),
         Expression::TemplateLiteral(t) => {
             t.quasis.len() + t.expressions.len() <= u16::MAX as usize
@@ -343,7 +344,13 @@ pub struct Plan {
     pub mapped_arguments: bool,
     pub name: Option<boa_interner::Sym>,
     pub site: i32,
+    pub constructor: bool,
+    pub derived: bool,
 }
+
+#[derive(Clone, Copy)]
+pub struct ClassSite { pub start: u32, pub site: i32 }
+
 
 /// Catalog-owned instantiation facts. Captured cells retain the normal Scope
 /// ABI; the binding pass may localize uncaptured declarations.
@@ -381,6 +388,7 @@ impl WasmTranslator {
         f: &Function<'_, '_>,
         mut env: Environment<'_>,
         plans: Vec<Plan>,
+        classes: Vec<ClassSite>,
         captured: std::collections::HashSet<u32>,
         context: Option<&crate::lazy::BodyContext>,
     ) -> String {
@@ -399,6 +407,7 @@ impl WasmTranslator {
             env.undefined_constant
                 .then(|| self.interner.get_or_intern("undefined")),
         );
+        let previous_classes = std::mem::replace(&mut self.oxc_classes, classes);
         let previous_plans = std::mem::replace(&mut self.oxc_plans, plans);
         let previous_captured = std::mem::replace(&mut self.oxc_captured, captured);
         let previous_private = std::mem::take(&mut self.private_name_environments);
@@ -425,6 +434,7 @@ impl WasmTranslator {
         let name = self.oxc_body(f, env);
         self.private_name_environments = previous_private;
         self.oxc_plans = previous_plans;
+        self.oxc_classes = previous_classes;
         self.oxc_captured = previous_captured;
         self.nested_names = previous_nested;
         self.undefined_reads = previous_undefined;
@@ -646,6 +656,30 @@ impl WasmTranslator {
         self.translated_functions.push(name.clone());
         name
     }
+    fn oxc_class(&mut self, class: &Class<'_>, inferred: Option<&str>) -> InstructionsList {
+        let plan = crate::oxc_classes::plan(class).expect("guarded class");
+        let site = self.oxc_classes[self.oxc_classes.binary_search_by_key(&class.span.start, |p| p.start).expect("class source plan")].site;
+        let previous_strict = std::mem::replace(&mut self.strict, true);
+        let constructor = class.body.body.iter().find_map(|element| match element {
+            ClassElement::MethodDefinition(m) if m.kind == MethodDefinitionKind::Constructor => Some(m),
+            _ => None,
+        });
+        let code = if let Some(m) = constructor {
+            self.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: 0 }, m.span.start, false)
+        } else {
+            vec![W::local_get("$scope"), W::ref_null_any(), W::call(if class.heritage.is_some() { "$fs_tier0_default_derived_function" } else { "$fs_tier0_default_base_function" }), W::i32_const(1), W::i32_const(site), W::call("$fs_function_with_site")]
+        };
+        let methods: Vec<_> = class.body.body.iter().filter_map(|e| match e {
+            ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => Some(m),
+            _ => None,
+        }).collect();
+        let code = self.oxc_class_setup(&plan, inferred, code, |translator, index| {
+            let m = methods[index];
+            translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, m.span.start, false)
+        });
+        self.strict = previous_strict;
+        code
+    }
     fn oxc_closure(&mut self, f: &Function<'_, '_>, start: u32, named: bool) -> InstructionsList {
         let at = self
             .oxc_plans
@@ -659,7 +693,7 @@ impl WasmTranslator {
             f,
             Environment {
                 strict: plan.strict,
-                derived: false,
+                derived: plan.derived,
                 own_arguments: plan.own_arguments,
                 mapped_arguments: plan.mapped_arguments,
                 name: name.as_deref(),
@@ -667,6 +701,7 @@ impl WasmTranslator {
                 undefined_constant: false,
             },
         );
+        if plan.constructor { self.finish_oxc_constructor(&body, false, plan.derived); }
         self.source_table.record_function(&body, plan.site);
         let mut code = vec![
             W::local_get("$scope"),
@@ -691,13 +726,16 @@ impl WasmTranslator {
                 W::call("$bind_this"),
                 W::call("$fs_nonconstructible_without_prototype"),
             ]);
-        } else if named {
+        } else if named && !plan.constructor {
             let id = plan.name.map(crate::Identifier::new);
             code = self.translate_named_function_expression(id, code);
         }
         code
     }
     fn oxc_named_expression(&mut self, e: &Expression<'_>, name: Option<&str>) -> InstructionsList {
+        if let Expression::ClassExpression(c) = e.get_inner_expression() {
+            return self.oxc_class(c, name);
+        }
         let mut code = self.oxc_expression(e);
         if matches!(
             e.get_inner_expression(),
@@ -894,7 +932,7 @@ impl WasmTranslator {
         (code, scope)
     }
 
-    fn oxc_read(&mut self, name: &str, typeof_: bool) -> InstructionsList {
+    pub(crate) fn oxc_read(&mut self, name: &str, typeof_: bool) -> InstructionsList {
         let sym = self.interner.get_or_intern(name);
         if self.undefined_reads == Some(sym) {
             return vec![W::ref_null_any()];
@@ -1815,7 +1853,8 @@ impl WasmTranslator {
                 code.extend(self.oxc_expression(&p.value));
             }
             code.push(W::local_set(&value));
-            let anonymous = matches!(p.value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
+            let anonymous = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())
+                || matches!(p.value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
                 || matches!(
                     p.value.get_inner_expression(),
                     Expression::ArrowFunctionExpression(_)
@@ -2274,6 +2313,7 @@ impl WasmTranslator {
                     W::call("$new_static_string"),
                 ]
             }
+            Expression::ClassExpression(c) => self.oxc_class(c, None),
             Expression::FunctionExpression(f) => {
                 let native = Function {
                     params: &f.params,

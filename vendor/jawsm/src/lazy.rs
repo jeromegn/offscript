@@ -478,6 +478,13 @@ impl WasmTranslator {
             initialize.add_instruction(W::Identifier("local.get $flags i32.const 4 i32.and if local.get $flags i32.const 32 i32.and i32.eqz if local.get $function_scope local.get $key local.get $value call $fs_put_binding_reference end else local.get $scope local.get $key local.get $value local.get $flags call $declare_variable end".into()));
             self.module.add_function(initialize);
         }
+        let (oxc_classes, oxc_owner_base) = if requests.iter().any(|&(kind, _)| matches!(kind, 1 | 12)) {
+            body.source_span().and_then(|span| {
+                let sources = self.function_sources.as_mut()?;
+                let (base, _) = sources.byte_range(span);
+                Some((crate::oxc_classes::collect(sources.function_text(span)?, kind), base))
+            }).unwrap_or_default()
+        } else { Default::default() };
         let oxc_regexps = if collect.islands.iter().any(|(_, island)| matches!(island, Island::Expression(boa_ast::Expression::RegExpLiteral(_)))) {
             body.source_span().and_then(|span| self.function_sources.as_mut()?.function_text(span))
                 .map(|source| crate::oxc::regexp_islands(source, kind)).unwrap_or_default()
@@ -615,7 +622,15 @@ impl WasmTranslator {
             let previous = self.strict; self.strict = strict;
             let pending = self.pending_body_scope.take();
             let previous_oxc_islands = oxc_islands;
-            let mut code = match island {
+            let oxc_code = if !contextual {
+                match island {
+                    Island::Expression(e) => self.oxc_class_expression(e, &oxc_classes, oxc_owner_base, None),
+                    Island::Var(v) => self.oxc_class_variables(v.0.as_ref(), crate::VarType::Var, &oxc_classes, oxc_owner_base),
+                    Island::Lexical(v) => self.oxc_class_variables(v.variable_list().as_ref(), if matches!(v, boa_ast::declaration::LexicalDeclaration::Const(_)) { crate::VarType::Const } else { crate::VarType::Let }, &oxc_classes, oxc_owner_base),
+                    _ => None,
+                }
+            } else { None };
+            let mut code = if let Some(code) = oxc_code { oxc_islands += 1; code } else { match island {
                 Island::Expression(boa_ast::Expression::TaggedTemplate(template)) => {
                     let (site, mut code) = self.translate_template_object(template);
                     code.push(W::global_get(site)); code
@@ -637,7 +652,7 @@ impl WasmTranslator {
                 Island::Statement(s) => { let mut code = self.translate_statement(s); code.push(W::ref_null_any()); code }
                 Island::Var(v) => { let mut code = self.translate_var(v); code.push(W::ref_null_any()); code }
                 Island::Lexical(v) => { let mut code = self.translate_lexical(v); code.push(W::ref_null_any()); code }
-            };
+            }};
             if oxc_native_stats() && oxc_islands == previous_oxc_islands {
                 eprintln!("ferroscript-oxc-native: fallback=island owner={owner} kind={} ordinal={}", site.0, site.1);
                 assert!(

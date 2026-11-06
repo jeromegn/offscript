@@ -35,6 +35,50 @@ pub(crate) fn translate(
                     .chain(outer.iter().map(String::as_str))
                     .collect()
             });
+            // Convert ordered class endpoints in one source scan. Slicing the
+            // prefix independently for every class would be quadratic on bundles.
+            let record = &catalog.functions[root];
+            let nested_class = |c: &&crate::function_catalog::Class| {
+                c.start > record.start.byte && c.end <= record.end.byte
+            };
+            let mut class_arity = vec![0; catalog.classes.len()];
+            for f in catalog.functions.iter().skip(root + 1) {
+                if matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor) {
+                    class_arity[f.class.expect("constructor class") as usize] = f.length as i32;
+                }
+            }
+            let mut endpoints: Vec<_> = catalog
+                .classes
+                .iter()
+                .filter(nested_class)
+                .flat_map(|c| [c.start, c.end])
+                .collect();
+            endpoints.sort_unstable();
+            endpoints.dedup();
+            let mut units = std::collections::BTreeMap::new();
+            let (mut byte, mut unit) = (0usize, 0u32);
+            for end in endpoints {
+                unit += source.text[byte..end as usize].encode_utf16().count() as u32;
+                byte = end as usize;
+                units.insert(end, unit);
+            }
+            let at = |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
+            let mut classes: Vec<_> = catalog
+                .classes
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| nested_class(c))
+                .map(|(index, c)| jawsm::oxc::ClassSite {
+                    start: c.start,
+                    site: translator.source_table.oxc_site(
+                        source.identity,
+                        at(units[&c.start]),
+                        at(units[&c.end]),
+                        class_arity[index],
+                    ),
+                })
+                .collect();
+            classes.sort_unstable_by_key(|c| c.start);
             let mut plans: Vec<_> = catalog
                 .functions
                 .iter()
@@ -42,8 +86,18 @@ pub(crate) fn translate(
                 .map(|f| {
                     let at =
                         |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
+                    let constructor =
+                        matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor);
+                    let (start, end) = if constructor {
+                        let c = &catalog.classes[f.class.expect("constructor class") as usize];
+                        (units[&c.start], units[&c.end])
+                    } else {
+                        (f.start.utf16, f.end.utf16)
+                    };
                     jawsm::oxc::Plan {
                         start: f.start.byte,
+                        constructor,
+                        derived: f.kind == Kind::DerivedConstructor,
                         strict: f.strict,
                         own_arguments: f.kind != Kind::Arrow && f.implicit_arguments,
                         mapped_arguments: f.mapped_arguments && f.needs_arguments,
@@ -52,8 +106,8 @@ pub(crate) fn translate(
                             .map(|name| translator.interner.get_or_intern(catalog.name(name))),
                         site: translator.source_table.oxc_site(
                             source.identity,
-                            at(f.start.utf16),
-                            at(f.end.utf16),
+                            at(start),
+                            at(end),
                             f.length as i32,
                         ),
                     }
@@ -78,6 +132,7 @@ pub(crate) fn translate(
                     ..environment
                 },
                 plans,
+                classes,
                 captured,
                 context,
             );
@@ -262,9 +317,7 @@ fn with_function<T>(
         f.direct_eval
             || f.with
             || (f.new_target && f.kind == Kind::Arrow)
-            || (f.super_call
-                && (f.start.byte != start
-                    || function.candidate.kind != jawsm::lazy::LazyKind::DerivedConstructor))
+            || (f.super_call && f.kind != Kind::DerivedConstructor)
             || !matches!(
                 f.kind,
                 Kind::Function
@@ -275,6 +328,7 @@ fn with_function<T>(
                     | Kind::Method
                     | Kind::Getter
                     | Kind::Setter
+                    | Kind::BaseConstructor
                     | Kind::DerivedConstructor
             )
     }) {

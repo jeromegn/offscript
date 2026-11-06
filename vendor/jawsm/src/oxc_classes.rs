@@ -1,0 +1,513 @@
+//! Transitional class setup seam. Oxc owns class shape and heritage facts;
+//! existing selected child stubs keep source descriptors and the lazy ABI.
+//! No child body is lowered here. Facts die after outlining one owner.
+use crate::{
+    lazy::{BodyKey, LazyKind},
+    VarType, WasmTranslator,
+};
+use boa_ast::{
+    function::{ClassElement, ClassExpression},
+    Expression,
+};
+use oxc_ast::ast as o;
+use oxc_ast_visit::{walk, Visit};
+use std::collections::HashMap;
+use tarnik_ast::{InstructionsList, WasmType as T, WatInstruction as W};
+
+pub(crate) enum Heritage {
+    Identifier(String),
+    Null,
+}
+pub(crate) struct Method {
+    key: Vec<u16>,
+    is_static: bool,
+    kind: u8,
+}
+pub(crate) struct Class {
+    heritage: Option<Heritage>,
+    constructor: bool,
+    methods: Vec<Method>,
+}
+pub(crate) type Classes = HashMap<(u32, u32), Class>;
+
+fn static_key(key: &o::PropertyKey<'_>) -> bool {
+    match key {
+        o::PropertyKey::StaticIdentifier(_) | o::PropertyKey::StringLiteral(_) => true,
+        // Match the exact integer spelling used by the ordinary oxc emitter.
+        // Rust's floating formatting and raw BigInt text are not JS key conversion.
+        o::PropertyKey::NumericLiteral(n) => {
+            n.value >= 0.0 && n.value <= 9_007_199_254_740_991.0 && n.value.fract() == 0.0
+        }
+        _ => false,
+    }
+}
+
+fn shape(class: &o::Class<'_>) -> bool {
+    class.id.is_none()
+        && class.heritage.as_ref().is_none_or(|h| {
+            matches!(
+                h.expression.get_inner_expression(),
+                o::Expression::Identifier(_) | o::Expression::NullLiteral(_)
+            )
+        })
+        && class.body.body.iter().all(|element| match element {
+            o::ClassElement::MethodDefinition(m) => !m.computed && static_key(&m.key),
+            _ => false,
+        })
+}
+
+pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
+    if !shape(class) {
+        return None;
+    }
+    let heritage = match class
+        .heritage
+        .as_ref()
+        .map(|h| h.expression.get_inner_expression())
+    {
+        None => None,
+        Some(o::Expression::Identifier(id)) => Some(Heritage::Identifier(id.name.to_string())),
+        Some(o::Expression::NullLiteral(_)) => Some(Heritage::Null),
+        _ => return None,
+    };
+    let mut methods = Vec::new();
+    let mut constructor = false;
+    for element in &class.body.body {
+        let o::ClassElement::MethodDefinition(m) = element else {
+            return None;
+        };
+        if m.computed {
+            return None;
+        }
+        if m.kind == o::MethodDefinitionKind::Constructor {
+            constructor = true;
+            continue;
+        }
+        let name = m.key.static_name()?;
+        let kind = match m.kind {
+            o::MethodDefinitionKind::Get => 1,
+            o::MethodDefinitionKind::Set => 2,
+            _ if m.value.generator && m.value.r#async => 5,
+            _ if m.value.generator => 3,
+            _ if m.value.r#async => 4,
+            _ => 0,
+        };
+        methods.push(Method {
+            key: name.as_js_str().encode_utf16().collect(),
+            is_static: m.r#static,
+            kind,
+        });
+    }
+    Some(Class {
+        heritage,
+        constructor,
+        methods,
+    })
+}
+
+pub(crate) fn collect(source: &str, kind: LazyKind) -> Classes {
+    let arena = oxc_allocator::Allocator::default();
+    let (prefix, suffix) = match kind {
+        LazyKind::Method | LazyKind::BaseConstructor => ("({", "})"),
+        LazyKind::DerivedConstructor => ("(class extends Object {", "})"),
+        _ => ("(", ")"),
+    };
+    let wrapped = format!("{prefix}{source}{suffix}");
+    let parsed = oxc_parser::Parser::new(&arena, &wrapped, oxc_span::SourceType::script()).parse();
+    if !parsed.diagnostics.is_empty() {
+        return Classes::new();
+    }
+    struct Collect {
+        root: bool,
+        prefix: u32,
+        classes: Classes,
+    }
+    impl<'a> Visit<'a> for Collect {
+        fn visit_function(&mut self, f: &o::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+            if self.root {
+                self.root = false;
+                walk::walk_function(self, f, flags);
+            }
+        }
+        fn visit_arrow_function_expression(&mut self, f: &o::ArrowFunctionExpression<'a>) {
+            if self.root {
+                self.root = false;
+                walk::walk_arrow_function_expression(self, f);
+            }
+        }
+        fn visit_class(&mut self, c: &o::Class<'a>) {
+            // The derived constructor wrapper is context, not a source class.
+            if c.span.start < self.prefix {
+                walk::walk_class(self, c);
+                return;
+            }
+            if let Some(plan) = plan(c) {
+                self.classes
+                    .insert((c.span.start - self.prefix, c.span.end - self.prefix), plan);
+            }
+        }
+    }
+    let mut collect = Collect {
+        root: true,
+        prefix: prefix.len() as u32,
+        classes: Classes::new(),
+    };
+    collect.visit_program(&parsed.program);
+    collect.classes
+}
+
+fn class_expression(e: &Expression) -> Option<&ClassExpression> {
+    match e {
+        Expression::ClassExpression(c) => Some(c),
+        Expression::Parenthesized(p) => class_expression(p.expression()),
+        _ => None,
+    }
+}
+
+impl WasmTranslator {
+    fn oxc_class_plan<'a>(
+        &mut self,
+        c: &ClassExpression,
+        classes: &'a Classes,
+        base: u32,
+    ) -> Option<&'a Class> {
+        let span = c.source_span()?;
+        let (start, end) = self.function_sources.as_mut()?.byte_range(span);
+        let plan = classes.get(&(start.checked_sub(base)?, end.checked_sub(base)?))?;
+        if c.name().is_some()
+            || plan.constructor != c.constructor().is_some()
+            || plan.methods.len() != c.elements().len()
+        {
+            return None;
+        }
+        // The compatibility tree supplies only selected stub headers. Reject
+        // before mutation if any child could enter the legacy body compiler.
+        let eligible = |body: &boa_ast::function::FunctionBody| {
+            body.source_span()
+                .and_then(|span| {
+                    self.lazy_candidates.get(&BodyKey {
+                        script: self.lazy_script,
+                        span,
+                    })
+                })
+                .is_some_and(|candidate| candidate.tier0 && !candidate.initializers)
+                && !self
+                    .function_hints
+                    .contains_key(&(std::ptr::from_ref(body) as usize))
+        };
+        if c.constructor().is_some_and(|c| !eligible(c.body())) {
+            return None;
+        }
+        for element in c.elements() {
+            let ClassElement::MethodDefinition(m) = element else {
+                return None;
+            };
+            if !eligible(m.body()) {
+                return None;
+            }
+        }
+        if self.with_depth > 0
+            || self.in_field_initializer
+            || self.in_static_initialization
+            || self.module_code
+            || self.module_wrapper
+            || self.pending_derived_arrow_context
+            || self.pending_derived_constructor
+            || self.pending_derived_super_cell
+            || self.source_override.is_some()
+        {
+            return None;
+        }
+        Some(plan)
+    }
+
+    pub(crate) fn oxc_class_expression(
+        &mut self,
+        e: &Expression,
+        classes: &Classes,
+        base: u32,
+        inferred: Option<&str>,
+    ) -> Option<InstructionsList> {
+        let c = class_expression(e)?;
+        let plan = self.oxc_class_plan(c, classes, base)?;
+        Some(self.emit_oxc_class(c, plan, inferred))
+    }
+
+    pub(crate) fn oxc_class_variables(
+        &mut self,
+        list: &[boa_ast::declaration::Variable],
+        kind: VarType,
+        classes: &Classes,
+        base: u32,
+    ) -> Option<InstructionsList> {
+        // Check the entire list before emitting stubs, globals or data.
+        for v in list {
+            if !matches!(v.binding(), boa_ast::declaration::Binding::Identifier(_)) {
+                return None;
+            }
+            if let Some(init) = v.init() {
+                self.oxc_class_plan(class_expression(init)?, classes, base)?;
+            }
+        }
+        let value = self
+            .current_function()
+            .add_local("$oxc_class_initializer", T::Anyref);
+        let mut code = Vec::new();
+        for v in list {
+            let boa_ast::declaration::Binding::Identifier(id) = v.binding() else {
+                unreachable!()
+            };
+            let name = self.interner.resolve_expect(id.sym()).to_string();
+            let key = self.add_identifier(id);
+            if let Some(init) = v.init() {
+                code.extend(
+                    self.oxc_class_expression(init, classes, base, Some(&name))
+                        .expect("prechecked class"),
+                );
+                code.push(W::local_set(&value));
+            }
+            code.extend([W::local_get("$scope"), self.module.data_address(key)]);
+            code.push(if v.init().is_some() {
+                W::local_get(&value)
+            } else {
+                W::ref_null_any()
+            });
+            code.extend([
+                W::i32_const(if v.init().is_none() && matches!(kind, VarType::Var) {
+                    crate::VAR_WITHOUT_INITIALIZER
+                } else {
+                    kind.to_i32()
+                }),
+                W::call("$declare_variable"),
+                W::ref_null_any(),
+                W::local_set(&value),
+            ]);
+        }
+        code.push(W::ref_null_any());
+        Some(code)
+    }
+
+    fn emit_oxc_class(
+        &mut self,
+        c: &ClassExpression,
+        plan: &Class,
+        inferred: Option<&str>,
+    ) -> InstructionsList {
+        let previous_strict = std::mem::replace(&mut self.strict, true);
+        let code = if let Some(f) = c.constructor() {
+            self.source_override = c.source_span();
+            let first = self.lazy_stubs.len();
+            let code = self
+                .translate_lazy_stub(None, f.parameters(), f.body())
+                .expect("selected oxc constructor stub");
+            let body = self.lazy_stubs[first].function.clone();
+            self.insert_class_constructor_check(&body);
+            code
+        } else {
+            let site = self.function_sources.as_mut().unwrap().placeholder(
+                &mut self.source_table,
+                c.source_span().unwrap(),
+                0,
+            );
+            vec![
+                W::local_get("$scope"),
+                W::ref_null_any(),
+                W::call(if plan.heritage.is_some() {
+                    "$fs_tier0_default_derived_function"
+                } else {
+                    "$fs_tier0_default_base_function"
+                }),
+                W::i32_const(1),
+                W::i32_const(site),
+                W::call("$fs_function_with_site"),
+            ]
+        };
+        let code = self.oxc_class_setup(plan, inferred, code, |translator, index| {
+            let ClassElement::MethodDefinition(m) = &c.elements()[index] else {
+                unreachable!()
+            };
+            let mut code = translator
+                .translate_lazy_stub(None, m.parameters(), m.body())
+                .expect("selected oxc method stub");
+            match plan.methods[index].kind {
+                3 => code.push(W::call("$fs_generator_function")),
+                4 => code.push(W::call("$fs_async_function")),
+                5 => code.push(W::call("$fs_async_generator_function")),
+                _ => {}
+            }
+            code
+        });
+        self.strict = previous_strict;
+        code
+    }
+
+    pub(crate) fn oxc_class_setup(
+        &mut self,
+        plan: &Class,
+        inferred: Option<&str>,
+        mut code: InstructionsList,
+        mut method_code: impl FnMut(&mut Self, usize) -> InstructionsList,
+    ) -> InstructionsList {
+        let constructor = self.current_function().add_local("$oxc_class", T::Anyref);
+        let prototype = self
+            .current_function()
+            .add_local("$oxc_class_prototype", T::Anyref);
+        let prototype_key = self.name_key("prototype");
+        code.push(W::local_set(&constructor));
+        if plan.heritage.is_some() {
+            code.extend([
+                W::local_get(&constructor),
+                W::ref_cast(T::r#ref("$Function")),
+                W::call("$fs_mark_derived_class_constructor"),
+            ]);
+        }
+        code.extend([
+            W::local_get(&constructor),
+            self.module.data_address(prototype_key),
+            W::call("$get_property_value"),
+            W::local_set(&prototype),
+        ]);
+        if let Some(heritage) = &plan.heritage {
+            let superclass = self
+                .current_function()
+                .add_local("$oxc_superclass", T::Anyref);
+            code.extend(match heritage {
+                Heritage::Identifier(name) => self.oxc_read(name, false),
+                Heritage::Null => vec![W::i32_const(2), W::ref_i31()],
+            });
+            code.extend([
+                W::local_set(&superclass),
+                W::local_get(&superclass),
+                W::call("$is_null"),
+                W::r#if(
+                    vec![W::i32_const(2), W::ref_i31(), W::local_set(&prototype)],
+                    Some(vec![
+                        W::local_get(&superclass),
+                        W::call("$fs_require_constructor"),
+                        W::Drop,
+                        W::local_get(&superclass),
+                        W::call("$fs_check_superclass"),
+                        W::local_get(&superclass),
+                        self.module.data_address(prototype_key),
+                        W::call("$get_property_value"),
+                        W::local_tee(&prototype),
+                        W::call("$fs_check_superclass_prototype"),
+                    ]),
+                ),
+            ]);
+            code.extend([
+                W::local_get(&constructor),
+                self.module.data_address(prototype_key),
+                W::local_get(&prototype),
+                W::call("$Object_create_simple"),
+                W::local_tee(&prototype),
+                W::call("$set_property_value"),
+                W::local_get(&prototype),
+                W::local_get(&constructor),
+                W::call("$fs_define_class_constructor_link"),
+                W::local_get(&constructor),
+                W::local_get(&superclass),
+                W::call("$fs_set_class_heritage_prototype"),
+                W::ref_null_any(),
+                W::local_set(&superclass),
+            ]);
+        }
+        code.extend([
+            W::local_get(&constructor),
+            W::call("$fs_class_prototype_readonly"),
+            W::local_get(&constructor),
+            W::ref_cast(T::r#ref("$Function")),
+            W::local_get(&prototype),
+            W::call("$fs_set_function_home_object"),
+            W::Drop,
+        ]);
+        // All supported classes are anonymous. NamedEvaluation must precede
+        // later observable use; no static initializers occur on this path.
+        if let Some(name) = inferred {
+            let (offset, length) = self.insert_data_string(name);
+            code.extend([
+                W::local_get(&constructor),
+                self.module.data_address(offset),
+                W::i32_const(length),
+                W::call("$new_static_string"),
+                W::call("$fs_set_function_name"),
+                W::Drop,
+            ]);
+        } else {
+            let (offset, length) = self.insert_data_string("");
+            code.extend([
+                W::local_get(&constructor),
+                self.module.data_address(offset),
+                W::i32_const(length),
+                W::call("$new_static_string"),
+                W::call("$fs_set_function_name"),
+                W::Drop,
+            ]);
+        }
+        for (index, method) in plan.methods.iter().enumerate() {
+            let key = self.interner.get_or_intern(method.key.as_slice());
+            let key = self.add_symbol(key);
+            code.extend([
+                W::local_get(if method.is_static {
+                    &constructor
+                } else {
+                    &prototype
+                }),
+                self.module.data_address(key),
+            ]);
+            code.extend(method_code(self, index));
+            if method.kind != 3 && method.kind != 5 {
+                code.push(W::call("$fs_nonconstructible_without_prototype"));
+            }
+            if method.kind == 1 || method.kind == 2 {
+                code.extend([
+                    W::i32_const(i32::from(method.kind == 2)),
+                    W::call("$fs_define_class_accessor_named"),
+                ]);
+            } else {
+                code.push(W::call("$fs_define_class_method_named"));
+            }
+        }
+        code.extend([
+            W::local_get(&constructor),
+            W::ref_null_any(),
+            W::local_set(&constructor),
+            W::ref_null_any(),
+            W::local_set(&prototype),
+        ]);
+        code
+    }
+}
+
+pub(crate) fn supports(class: &o::Class<'_>) -> bool {
+    shape(class)
+        && class.body.body.iter().all(|element| {
+            let o::ClassElement::MethodDefinition(method) = element else {
+                return false;
+            };
+            if method.kind == o::MethodDefinitionKind::Constructor && class.heritage.is_some() {
+                struct Arrows(bool);
+                impl<'a> Visit<'a> for Arrows {
+                    fn visit_arrow_function_expression(
+                        &mut self,
+                        _: &o::ArrowFunctionExpression<'a>,
+                    ) {
+                        self.0 = true;
+                    }
+                }
+                let mut arrows = Arrows(false);
+                arrows.visit_function(&method.value, oxc_syntax::scope::ScopeFlags::empty());
+                if arrows.0 {
+                    return false;
+                }
+            }
+            crate::oxc::supports(&crate::oxc::Function {
+                params: &method.value.params,
+                body: method.value.body.as_deref(),
+                expression: None,
+                arrow: false,
+                suspension: u8::from(method.value.generator)
+                    | (u8::from(method.value.r#async) << 1),
+            })
+        })
+}

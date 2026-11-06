@@ -318,6 +318,7 @@ pub mod hoisting_transformer;
 pub mod intrinsics;
 pub mod lazy;
 pub mod oxc;
+mod oxc_classes;
 pub mod object_environments;
 pub mod tail_call_transformer;
 pub mod type_hints;
@@ -1542,6 +1543,7 @@ pub struct WasmTranslator {
     // Root oxc compile scratch, restored/dropped after translating its subtree.
     // Capture positions are wrapper-local declaration byte offsets.
     oxc_plans: Vec<oxc::Plan>,
+    oxc_classes: Vec<oxc::ClassSite>,
     oxc_captured: HashSet<u32>,
     /// The name `undefined` while translating a script in which every
     /// reference to it reads the global object's immutable property
@@ -1737,6 +1739,7 @@ impl WasmTranslator {
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
             oxc_plans: Vec::new(),
+            oxc_classes: Vec::new(),
             oxc_captured: HashSet::new(),
             pending_body_scope: None,
             optimize_scalar_arguments: false,
