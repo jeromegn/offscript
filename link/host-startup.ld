@@ -1,6 +1,10 @@
 /* Generated startup placement hints; see docs/mem-retained.md.
  * Compiler hashes are wildcards. Unmatched sections retain their normal order.
  * Regenerate with bench/tier0/host-text-profile.py. */
+/* The dynamic loader has consumed these immutable records before main.
+ * Keep their bounds so the CLI can discard resident input pages afterward. */
+HIDDEN(__ferroscript_rela_start = ADDR(.rela.dyn));
+HIDDEN(__ferroscript_rela_end = ADDR(.rela.dyn) + SIZEOF(.rela.dyn));
 SECTIONS { .text.ferroscript_startup : {
   *(.text._start)
   *(.text._RNvNvNtNtNtNtCs*_3std3sys4args4unix3imp15ARGV_INIT_ARRAY12init_wrapper)

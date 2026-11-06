@@ -32,25 +32,45 @@ vectors, tables and native-only fields remain owned. The mapping retains its
 full virtual range, but unused pages are reclaimable. This adds no unbounded
 cache: indexes belong to their existing manifest/module and die with it.
 
+## Loader input
+
+The optimized Linux x86-64 CLI now discards complete file-backed pages of
+`.rela.dyn` at main entry. The loader has already applied these dynamic
+relocations. Read-only bytes and virtual addresses remain intact, so later
+introspection can fault them back in; lazy PLT records are separate. This is
+one madvise call, with no allocations or per-script work. Advice failure is a
+no-op. Other executable/library paths do not call it. The existing
+`FERROSCRIPT_HOST_STARTUP_LAYOUT=0` build opt-out disables it with the linker
+placement hints. The glibc requirement remains 2.34; RELR compression was
+rejected because it would require 2.36.
+
 ## Measurements
 
 Release CLIs, CPU 10, one compiler/Rayon thread, fixed cached runtime and engine
 artifacts, private source-cold cache per run. Runtime artifacts were copied and
 rekeyed only because their Wasm and serialized formats are identical. Page is
 the dom-shim + base source used by `bench/tier0/e2e.py`, with its exact expected
-output. Five alternating pairs, direct-child wait4 medians:
+output. Seven alternating baseline/final pairs, direct-child wait4 medians:
 
-| Workload | Peak RSS KiB before -> metadata | Minor faults before -> metadata |
+| Workload | Peak RSS KiB before -> final | Minor faults before -> final |
 | --- | ---: | ---: |
-| print(0) | 20,900 -> 20,892 | 1,865 -> 1,571 |
-| dom-shim.js | 21,968 -> 21,856 | 1,967 -> 1,656 |
-| dom + base page | 130,580 -> 130,920 | 28,330 -> 28,129 |
+| print(0) | 20,884 -> **18,800** | 1,865 -> **1,575** |
+| dom-shim.js | 22,160 -> **20,036** | 1,969 -> **1,656** |
+| dom + base page | 130,556 -> **128,448** | 28,399 -> **28,115** |
 
-Page perf medians: instructions 1,220,385,187 -> 1,220,857,570 (**+0.04%**),
-user cycles 935,311,120 -> 944,071,043 (+0.94%). This is evidence of lower faults
-and live anonymous memory, not a reliable total peak-RSS win. Host activity
-and the allocator's one-second decay make page RSS and cycles variable.
-The integrator owns quiet main-relative gates; none were run here.
+Page instructions 1,220,269,288 -> 1,220,954,443 (**+0.06%**); user cycles
+1,079,653,765 -> 1,048,474,020 (-2.9%). Host activity and the allocator's
+one-second decay make page RSS and cycles variable. Integrator quiet
+main-relative gates remain outstanding; none were run here.
+
+Isolated metadata five-pair results: print/dom/page faults
+1,865/1,967/28,330 -> 1,571/1,656/28,129; peak RSS KiB
+20,900/21,968/130,580 -> 20,892/21,856/130,920; page instructions +0.04%.
+This primarily improves faults and live anonymous memory. Isolated loader
+release: print/dom/page RSS KiB 20,628/21,724/125,984 ->
+18,944/19,928/128,384; faults 1,573/1,655/28,099 -> 1,573/1,652/28,096.
+The page RSS increase in that first short run did not reproduce in the
+seven-pair baseline comparison above; no precise page-RSS speedup is claimed.
 
 ## Attribution
 
@@ -59,18 +79,18 @@ without timing/preload instrumentation. Both binaries use the same source.
 Copied cache files were fsynced before sampling so file dirtiness is not
 mistaken for private COW data. Values are **Rss / Private_Dirty KiB**:
 
-| Group | Base | Metadata |
-| --- | ---: | ---: |
-| Host executable text, after startup clustering | 6,712 / 0 | 7,328 / 0 |
-| Host rodata and ELF tables | 3,348 / 0 | 3,396 / 0 |
-| Host data, RELRO and GOT | 1,268 / 1,264 | 1,264 / 1,264 |
-| Malloc and writable anonymous mappings | 4,484 / 4,484 | 3,176 / 3,176 |
-| Runtime native text | 1,932 / 0 | 1,932 / 0 |
-| Runtime native metadata/data | 1,216 / 76 | 1,216 / 76 |
-| Mapped manifest | 0 / 0 | 372 / 0 |
-| Engine/entry artifacts | 48 / 0 | 48 / 0 |
-| Shared libraries | 2,292 / 52 | 2,276 / 52 |
-| Stacks and other mappings | 44 / 28 | 44 / 28 |
+| Group | Base | Metadata | + Loader release |
+| --- | ---: | ---: | ---: |
+| Host executable text, after startup clustering | 6,712 / 0 | 7,328 / 0 | 7,480 / 0 |
+| Host rodata and ELF tables | 3,348 / 0 | 3,396 / 0 | 1,568 / 0 |
+| Host data, RELRO and GOT | 1,268 / 1,264 | 1,264 / 1,264 | 1,264 / 1,264 |
+| Malloc and writable anonymous mappings | 4,484 / 4,484 | 3,176 / 3,176 | 3,180 / 3,180 |
+| Runtime native text | 1,932 / 0 | 1,932 / 0 | 1,932 / 0 |
+| Runtime native metadata/data | 1,216 / 76 | 1,216 / 76 | 1,216 / 76 |
+| Mapped manifest | 0 / 0 | 372 / 0 | 372 / 0 |
+| Engine/entry artifacts | 48 / 0 | 48 / 0 | 48 / 0 |
+| Shared libraries | 2,292 / 52 | 2,276 / 52 | 2,276 / 52 |
+| Stacks and other mappings | 44 / 28 | 44 / 28 | 44 / 28 |
 
 Anonymous memory falls 1,308 KiB. The manifest's retained mapping is 372 KiB
 of a 1,164 KiB file. Host code residency rises with the changed deserializers;
@@ -79,9 +99,8 @@ The tiny script still instantiates no embedded RegExp/Intl/Temporal engine.
 The 48 KiB entry artifact is not evidence of an eager embedded-engine load.
 
 A separate pagemap/ELF-section sample attributes **1,668 KiB** of baseline
-residency to `.rela.dyn`, the loader's relocation input. This is the next
-movable item. RELR compression would raise the glibc requirement from 2.34 to
-2.36, so it is not a compatible default.
+residency to `.rela.dyn`, the loader's relocation input. These consumed
+pages are now discarded; the remaining host text is the largest group.
 
 ## Validation and handoff
 
@@ -96,7 +115,6 @@ Integrator selections: `language/expressions/call`, `language/expressions/new`,
 `intl402/NumberFormat`.
 
 Remaining costs: native manifest fields, Wasmtime strings/type/instance data,
-allocator slack, and host text/rodata. The next experiment discards the ELF
-loader's already-consumed relocation input without changing mapped bytes or
-raising the loader requirement. Shared library/public Wasmtime APIs and the
-library's allocator selection are unchanged.
+allocator slack, and host text/rodata. New deserializers increased touched host text; a
+small placement refresh is being measured next. Shared library/public
+Wasmtime APIs and the library's allocator selection are unchanged.

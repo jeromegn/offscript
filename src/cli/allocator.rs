@@ -33,6 +33,39 @@ mod configuration {
     // dirty pages have already decayed.
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
-    static CONFIG: Config =
-        Config(c"background_thread:true,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:4194304".as_ptr());
+    static CONFIG: Config = Config(
+        c"background_thread:true,dirty_decay_ms:1000,tcache_max:4096,oversize_threshold:4194304"
+            .as_ptr(),
+    );
+}
+
+/// The ELF loader consumes dynamic relocation records before entering main.
+/// Discard only their complete file-backed pages; introspection can fault the
+/// unchanged records back in, and lazy PLT relocations are a separate section.
+/// This avoids retaining the loader's large input alongside the live runtime.
+pub fn release_loader_metadata() {
+    #[cfg(ferroscript_cli_startup_layout)]
+    {
+        unsafe extern "C" {
+            static __ferroscript_rela_start: u8;
+            static __ferroscript_rela_end: u8;
+        }
+        let page = rustix::param::page_size();
+        let start = (&raw const __ferroscript_rela_start) as usize;
+        let end = (&raw const __ferroscript_rela_end) as usize;
+        let start = start.next_multiple_of(page);
+        let end = end / page * page;
+        if start < end {
+            // SAFETY: the linker defines these bounds over the main image's
+            // immutable .rela.dyn. Discarding read-only file pages preserves
+            // their content and every virtual address, including loader refs.
+            let _ = unsafe {
+                rustix::mm::madvise(
+                    start as *mut _,
+                    end - start,
+                    rustix::mm::Advice::LinuxDontNeed,
+                )
+            };
+        }
+    }
 }
