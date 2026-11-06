@@ -771,6 +771,8 @@ impl WasmTranslator {
 
     fn oxc_body_with_fields(&mut self, f: &Function<'_, '_>, env: Environment<'_>, class_body: Option<ClassBody<'_, '_>>) -> String {
         let (direct_eval, block_functions) = function_facts(f);
+        // A creator's finally/resource regions cannot protect a child call.
+        let outer_barrier = std::mem::replace(&mut self.tail_call_barrier_depth, 0);
         let outer_annex = std::mem::take(&mut self.oxc_annex);
         self.oxc_annex = annex::plan(self, f, env.strict, env.own_arguments, block_functions);
         let inherit_initializer = f.arrow || env.derived;
@@ -1085,6 +1087,7 @@ impl WasmTranslator {
             );
         }
         self.oxc_annex = outer_annex;
+        self.tail_call_barrier_depth = outer_barrier;
         self.parameter_context = outer_parameter_context;
         self.suspending_function_stack.pop();
         self.async_function_scopes.pop();

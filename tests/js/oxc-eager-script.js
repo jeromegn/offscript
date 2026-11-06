@@ -23,4 +23,10 @@ assert(new Fields(29).x === 29 && new Fields(29).value === 31);
 let template;
 function tag(strings) { if (template) assert(template === strings); template = strings; }
 for (let i = 0; i < 3; ++i) tag`cached`;
+function makeTail() {
+  try {
+    return function loop(n) { 'use strict'; return n ? loop(n - 1) : 37; };
+  } finally {}
+}
+assert(makeTail()(50000) === 37);
 print('oxc eager script ok');
