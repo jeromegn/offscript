@@ -23,6 +23,9 @@ enum Binding {
 enum Expr {
     Name(Span),
     Member,
+    // A chain is a value, never an assignment/update target. Parentheses
+    // preserve that restriction; a new outer member can be a target again.
+    Chain,
     String(Span),
     Literal,
     Value,
@@ -809,7 +812,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         }
     }
 
-    // Pratt grammar. `**`, `??`, optional chains, patterns and
+    // Pratt grammar. `**`, `??`, patterns and
     // contextual/private syntax deliberately have no production here.
     fn expression(&mut self, min: u8, depth: usize) -> Option<Expr> {
         if self.base_depth + depth > 64 {
@@ -1011,6 +1014,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                     | Kind::Tilde
                     | Kind::Typeof
                     | Kind::Void
+                    | Kind::Delete
                     | Kind::Plus2
                     | Kind::Minus2
             )
@@ -1025,6 +1029,8 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                     return None;
                 }
                 let constructor = self.primary_with_calls(depth + 1, false, false)?;
+                // An unparenthesized optional chain cannot be a new callee.
+                if self.parser.at(Kind::QuestionDot) { return None; }
                 self.read(constructor)?;
                 if self.parser.at(Kind::LParen) {
                     self.arguments(depth + 1)?;
@@ -1040,6 +1046,14 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 let value = self.primary(depth + 1, false)?;
                 self.read(value)?;
                 // Unary expressions cannot become call/member/update targets.
+                return Some(Expr::Value);
+            }
+            Kind::Delete => {
+                self.bump()?;
+                let value = self.primary(depth + 1, false)?;
+                // Bare names are strict-sensitive; let the full checker decide.
+                if matches!(value, Expr::Name(_)) { return None; }
+                self.read(value)?;
                 return Some(Expr::Value);
             }
             Kind::Plus2 | Kind::Minus2 => {
@@ -1109,8 +1123,31 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             kind if kind.is_identifier() => Expr::Name(self.identifier()?),
             _ => return None,
         };
+        let mut optional = false;
         loop {
             match self.parser.cur_kind() {
+                Kind::QuestionDot if calls => {
+                    self.read(expression)?;
+                    self.bump()?;
+                    match self.parser.cur_kind() {
+                        Kind::LParen => self.arguments(depth + 1)?,
+                        Kind::LBrack => {
+                            self.bump()?;
+                            self.value(1, depth + 1)?;
+                            self.expect(Kind::RBrack)?;
+                        }
+                        _ => {
+                            let token = self.parser.cur_token();
+                            if !token.kind().is_identifier_name() || token.escaped() {
+                                return None;
+                            }
+                            self.names.insert(self.text(token.span()), token.span());
+                            self.bump()?;
+                        }
+                    }
+                    optional = true;
+                    expression = Expr::Chain;
+                }
                 Kind::Dot => {
                     self.read(expression)?;
                     self.bump()?;
@@ -1137,6 +1174,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 Kind::Plus2 | Kind::Minus2
                     if calls && !self.parser.cur_token().is_on_new_line() =>
                 {
+                    if optional { return None; }
                     self.write(expression, true)?;
                     self.bump()?;
                     return Some(Expr::Value);
@@ -1144,6 +1182,6 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 _ => break,
             }
         }
-        Some(expression)
+        Some(if optional { Expr::Chain } else { expression })
     }
 }

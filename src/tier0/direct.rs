@@ -626,7 +626,7 @@ fn emit_prepared<'a>(
         functions.visit_function_body(&root_body)
     });
     let bodies = functions.bodies;
-    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies); }
+    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies, &root); }
     Ok(Some(Prepared {
         catalog,
         root,
