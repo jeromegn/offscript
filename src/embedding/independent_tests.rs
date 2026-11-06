@@ -405,6 +405,30 @@ fn script_metadata_bulk_decode_capacity_and_legacy_wire() {
 }
 
 #[test]
+fn tier0_small_preparation_reuses_compiler_context() {
+    use super::*;
+    crate::target::on_compiler_thread("small-preparation", |_| {
+        let options = crate::JavascriptOptions::default();
+        let _runtime = crate::units::runtime(Variant::Script, options)?;
+        let source = include_str!("../../tests/js/tier0-small-script-preparation.js");
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, options, source.into(), 0,
+            crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() });
+        let (unit, phases) = crate::timings::capture(|| compile_lazy_script_snapshot(&snapshot));
+        let unit = unit?;
+        assert!(phases.iter().any(|phase| phase.name == "fork runtime view"), "preparation stayed on the caller's compiler stack");
+        assert!(!phases.iter().any(|phase| matches!(phase.name, "generate" | "install")), "the warmed runtime was reused");
+        let isolated = crate::units::on_compiler_thread(|| compile_lazy_script_snapshot(&snapshot))?;
+        assert_eq!(unit.unit.wasm, isolated.unit.wasm);
+        assert_eq!(unit.unit.data, isolated.unit.data);
+        assert_eq!(unit.unit.names, isolated.unit.names);
+        let (in_layout, _) = crate::layout::session(None, || compile_lazy_script_snapshot(&snapshot))?;
+        assert_eq!(unit.unit.wasm, in_layout.unit.wasm, "the snapshot does not inherit the caller's layout session");
+        assert_eq!(unit.unit.data, in_layout.unit.data);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn tier0_data_entry_reuses_code_and_keeps_completion_private() {
     use super::*;
     eprintln!("data entry layouts: Runtime={} Record={} LinkData={} LazyScriptUnit={} DynamicState={} EmbeddingState={} OnceCellVec={} NativeCacheEntry={}",

@@ -1824,6 +1824,7 @@ fn compile<T: crate::embedding::Host>(
     let kind_and_flags = kind;
     let flags = kind >> 8;
     if kind & 0xff == crate::lazy::LAZY_KIND {
+        if flags & 1 != 0 { return emit_tier0(caller, runtime, at as u32, parameters as u32); }
         return compile_lazy(caller, runtime, variant, options, at as u32);
     }
     let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
@@ -2254,6 +2255,80 @@ fn release_units<T: crate::embedding::Host>(
         restore(caller, kept);
         Ok(())
     })
+}
+
+/// Materialize a bounded source range on the calling thread. No compiler
+/// worker admission, runtime construction, native compilation or file I/O.
+fn emit_tier0<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, id: u32, record: u32,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let _phase = crate::timings::phase("tier0 first-call emission");
+    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let (program, local_id) = {
+        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let at = state.lazy_scripts.partition_point(|script| script.base <= id);
+        if let Some(script) = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at))
+            .filter(|script| (id - script.base) < script.program.functions() as u32) {
+            (script.program.clone(), id - script.base)
+        } else {
+            (state.lazy.clone().context("deferred bytecode program")?, id)
+        }
+    };
+    let function = program.function(local_id as usize).context("deferred function descriptor")?;
+    let candidate = &function.candidate;
+    let source = program.scripts.get(candidate.script as usize).context("deferred script")?.text
+        .get(candidate.start as usize..candidate.end as usize).context("deferred function range")?;
+    let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
+        .context("deferred function header")?.try_into().context("deferred header length")?;
+    let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict);
+    if let Some(body) = emitted {
+        let bound = crate::tier0::deferred::storage_bound(&body);
+        let start = unit_arena(caller, memory, bound)?;
+        let static_table = global_i32(caller, runtime, "data_offsets_offset")? as usize;
+        let static_index = global_i32(caller, runtime, "fs_string_index_offset")? as usize;
+        let static_slots = global_i32(caller, runtime, "fs_string_index_size")? as usize;
+        let (table, count) = name_table(caller, runtime, memory)?;
+        let index = global_i32(caller, runtime, "fs_unit_index_offset")? as usize;
+        let slots = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
+        let indexed = global_i32(caller, runtime, "fs_unit_index_count")? as u32;
+        let data = memory.data(&*caller);
+        let baseline = CanonicalNames { data, table: static_table, count: read_u32(data, static_table)? as usize, index: static_index, slots: static_slots };
+        let linked = CanonicalNames { data, table: table as usize, count: count as usize, index, slots: if indexed == count { slots } else { 0 } };
+        let creators_at = u32::from_le_bytes(header[32..36].try_into().unwrap());
+        let creators = if creators_at == u32::MAX { &[][..] } else {
+            let count = read_u32(data, creators_at as usize)? as usize;
+            data.get(creators_at as usize + 4..creators_at as usize + 4 + count * 9).context("deferred creator table")?
+        };
+        let unit = crate::tier0::deferred::place(&body, start, &header, creators, |text| {
+            let hash = name_hash(text);
+            Ok(match baseline.find(text, hash)? { Some(at) => Some(at), None => linked.find(text, hash)? })
+        })?;
+        if unit.data.len() > bound { return Err(anyhow::anyhow!("deferred storage bound").into()); }
+        let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
+        if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_ok() {
+            let (_, end) = arena_bounds(caller, runtime)?;
+            memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+            set_arena(caller, runtime, start + unit.data.len() as u32, end)?;
+            register_names(caller, runtime, memory, borrowed_names(&unit.names))?;
+            // Duplicate function descriptors share their original placeholder.
+            // Publish a forwarding address in it, then patch this directory
+            // entry. Other identities resolve the same emitted body on entry.
+            memory.write(&mut *caller, record as usize + 20, &(crate::tier0::deferred::FLAG | (1 << 30)).to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+            memory.write(&mut *caller, record as usize + 24, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+            let directory = global_i32(caller, runtime, "fs_tier0_directory")? as u32;
+            memory.write(&mut *caller, (directory + id * 4) as usize, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        } else {
+            // Map-local name collisions keep the native general fallback.
+            memory.write(&mut *caller, record as usize + 12, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+            memory.write(&mut *caller, record as usize + 20, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        }
+    } else {
+        memory.write(&mut *caller, record as usize + 12, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        memory.write(&mut *caller, record as usize + 20, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    }
+    // The bytecode request uses the dynamic compiler's existing result type;
+    // fs_lazy_enter discards it and reads the published directory record.
+    runtime.get_func(&mut *caller, "func/fs_tier0_eval_data").context("deferred compiler result").map_err(Into::into)
 }
 
 /// Compile and link the batch holding lazy function `id` of the store's
