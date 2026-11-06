@@ -4109,6 +4109,64 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
+// A method's computed key belongs to its creation context, not its body.
+// Parse that header in a permissive suspension context, then erase only the
+// already-evaluated key. Keep UTF-16 offsets and line breaks for source mapping.
+fn neutralize_computed_method_key(text: &str, wrapped: &mut String, prefix: u32) -> Result<()> {
+    // Inspect only the header of ordinary methods, without allocating or
+    // reparsing their bodies. Trivia can contain parentheses or brackets.
+    let mut header = text;
+    let computed = loop {
+        if let Some(rest) = header.strip_prefix("/*") {
+            header = &rest[rest.find("*/").context("method comment")? + 2..];
+        } else if let Some(rest) = header.strip_prefix("//") {
+            header = &rest[rest.find(['\r', '\n', '\u{2028}', '\u{2029}']).unwrap_or(rest.len())..];
+        } else {
+            match header.chars().next() {
+                Some('[') => break true,
+                Some('(' | '\'' | '"') | None => break false,
+                Some(c) => header = &header[c.len_utf8()..],
+            }
+        }
+    };
+    if !computed { return Ok(()); }
+    use oxc_ast_visit::Visit;
+    struct Key(Option<oxc_span::Span>);
+    impl<'a> Visit<'a> for Key {
+        fn visit_object_property(&mut self, p: &oxc_ast::ast::ObjectProperty<'a>) {
+            if p.computed && self.0.is_none() {
+                self.0 = Some(oxc_span::GetSpan::span(&p.key));
+            }
+        }
+    }
+    let mut key_span = None;
+    // `await` and `yield` may also be identifiers in the creation context.
+    // Try ordinary syntax first, then the two suspension grammars.
+    for shell in ["function __method_key__(){return ({", "function* __method_key__(){return ({", "async function* __method_key__(){return ({"] {
+        let contextual = format!("{shell}{text}\n}});}}");
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, &contextual, oxc_span::SourceType::script())
+            .with_options(oxc_parser::ParseOptions { enable_ident_hashes: false, ..Default::default() }).parse();
+        if !parsed.diagnostics.is_empty() { continue; }
+        let mut key = Key(None);
+        key.visit_program(&parsed.program);
+        key_span = key.0.map(|span| (span.start as usize - shell.len(), span.end as usize - shell.len()));
+        break;
+    }
+    let (start, end) = key_span.context("cannot parse computed method header")?;
+    let mut neutral = String::with_capacity(end - start);
+    // The expression's first code unit becomes zero; the rest is padding.
+    // Parenthesized computed keys include their parentheses in this span.
+    for c in text[start..end].chars() {
+        if matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}') { neutral.push(c); }
+        else { for _ in 0..c.len_utf16() { neutral.push(' '); } }
+    }
+    let at = neutral.find(' ').context("empty computed method key")?;
+    neutral.replace_range(at..at + 1, "0");
+    wrapped.replace_range(prefix as usize + start..prefix as usize + end, &neutral);
+    Ok(())
+}
+
 fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool, background_ids: Option<&[u32]>) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let program = &request.program;
@@ -4139,6 +4197,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             // wrapper: only their parameters/body are translated. Preserve all
             // source columns by replacing the sigil with one space.
             if function.candidate.kind == jawsm::lazy::LazyKind::Method {
+                neutralize_computed_method_key(text, &mut wrapped, prefix)?;
                 let end = wrapped.find('(').unwrap_or(wrapped.len());
                 // The wrapper's leading parenthesis is not the parameter list.
                 let end = wrapped[2..].find('(').map_or(end, |at| at + 2);
