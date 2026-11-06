@@ -11,7 +11,7 @@ use oxc_syntax::operator::{
 use tarnik_ast::{InstructionsList, Signature, WasmType, WatFunction, WatInstruction as W};
 
 enum ClassBody<'a, 'b> {
-    Fields(&'b Class<'a>, bool),
+    Fields(&'b Class<'a>, bool, &'b [(u32, i32)]),
     StaticBlock(&'b StaticBlock<'a>),
 }
 
@@ -865,7 +865,7 @@ impl WasmTranslator {
         }
         if let Some(class_body) = class_body {
             let code = match class_body {
-                ClassBody::Fields(class, is_static) => self.oxc_field_initializers(class, is_static),
+                ClassBody::Fields(class, is_static, keys) => self.oxc_field_initializers(class, is_static, keys),
                 ClassBody::StaticBlock(block) => {
                     let previous = std::mem::replace(&mut self.in_static_initialization, true);
                     let frame = std::mem::replace(&mut self.static_initialization_frame, self.function_stack.len());
@@ -1016,12 +1016,22 @@ impl WasmTranslator {
         self.oxc_class_with_key(class, inferred, None)
     }
 
-    fn oxc_class_with_key(&mut self, class: &Class<'_>, inferred: Option<&str>, inferred_key: Option<i32>) -> InstructionsList {
+    fn oxc_class_with_key(&mut self, class: &Class<'_>, inferred: Option<&str>, inferred_key: Option<crate::oxc_classes::InferredKey>) -> InstructionsList {
         let inner_name = class.id.as_ref().map(|id| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())));
         if let Some(name) = inner_name { self.push_lexical_shadows([name]); }
         let plan = crate::oxc_classes::native_plan(class).expect("guarded class");
         let private = plan.private_layout(self);
         let has_private = !private.is_empty();
+        // Raw offsets cannot alias source identifiers or enter the public name directory.
+        let field_keys: Vec<_> = class.body.body.iter().filter_map(|e| {
+            let ClassElement::PropertyDefinition(f) = e else { return None; };
+            f.computed.then(|| {
+                let name = format!("$__oxc_field_{}_{}", class.span.start, f.span.start);
+                let key = self.module.add_raw_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect()) as i32;
+                (f.span.start, key)
+            })
+        }).collect();
+        let has_field_keys = !field_keys.is_empty();
 
         let site = self.oxc_classes[self.oxc_classes.binary_search_by_key(&class.span.start, |p| p.start).expect("class source plan")].site;
         let previous_strict = std::mem::replace(&mut self.strict, true);
@@ -1041,12 +1051,12 @@ impl WasmTranslator {
             preparation: Some(1), strict: true, derived: false, lexical_cell: false, constructor_hooks: false,
             super_cell: false, new_target: false, own_arguments: false, mapped_arguments: false,
             name: None, non_global: None, undefined_constant: false,
-        }, Some(ClassBody::Fields(class, false))));
+        }, Some(ClassBody::Fields(class, false, &field_keys))));
         let static_initializer = has_static_fields.then(|| self.oxc_body_with_fields(&empty, Environment {
             preparation: Some(1), strict: true, derived: false, lexical_cell: false, constructor_hooks: false,
             super_cell: false, new_target: false, own_arguments: false, mapped_arguments: false,
             name: None, non_global: None, undefined_constant: false,
-        }, Some(ClassBody::Fields(class, true))));
+        }, Some(ClassBody::Fields(class, true, &field_keys))));
         let previous_initializer = std::mem::replace(&mut self.oxc_constructor_initializer, initializer.clone());
         let code = if let Some(m) = constructor {
             self.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: 0 }, m.span.start, false)
@@ -1097,12 +1107,37 @@ impl WasmTranslator {
             _ => None,
         }).collect();
         let heritage_code = class.heritage.as_ref().map(|h| self.oxc_expression(&h.expression));
-        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), inferred_key.filter(|_| class.id.is_none()), heritage_code, code, |translator, index| {
+        // Interleave field-key evaluation with method creation in source order.
+        // Initializer bodies execute only after every key has been evaluated.
+        let elements = (has_field_keys || methods.iter().any(|m| m.computed)).then(|| {
+            let mut prefixes = Vec::with_capacity(methods.len());
+            let mut pending = Vec::new();
+            for element in &class.body.body {
+                match element {
+                    ClassElement::PropertyDefinition(f) if f.computed => {
+                        let key = field_keys[field_keys.binary_search_by_key(&f.span.start, |(start, _)| *start).unwrap()].1;
+                        pending.extend([W::local_get("$scope"), self.module.data_address(key)]);
+                        pending.extend(self.oxc_expression(f.key.as_expression().unwrap()));
+                        pending.extend([W::call("$ToPropertyKey"), W::i32_const(VarType::Const.to_i32()), W::call("$declare_variable")]);
+                    }
+                    ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => {
+                        if m.computed {
+                            pending.extend(self.oxc_expression(m.key.as_expression().unwrap()));
+                            pending.push(W::call("$ToPropertyKey"));
+                        }
+                        prefixes.push(std::mem::take(&mut pending));
+                    }
+                    _ => {}
+                }
+            }
+            (prefixes, pending)
+        });
+        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), inferred_key.filter(|_| class.id.is_none()), heritage_code, elements, code, |translator, index| {
             let m = methods[index];
             translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, translator.oxc_method_start(m), false)
         });
         if has_private { self.private_name_environments.pop(); }
-        if class.id.is_none() && !has_private {
+        if class.id.is_none() && !has_private && !has_field_keys {
             if let Some(helper) = &static_initializer {
                 let value = self.current_function().add_local("$oxc_static_class", WasmType::Anyref);
                 code.push(W::local_set(&value));
@@ -1110,7 +1145,7 @@ impl WasmTranslator {
                 code.extend([W::local_get(&value), W::ref_null_any(), W::local_set(value)]);
             }
         }
-        if class.id.is_some() || has_private {
+        if class.id.is_some() || has_private || has_field_keys {
             let key = class.id.as_ref().map(|id| self.oxc_key(id.name.as_str()));
             let outer = self.current_function().add_local("$oxc_outer_class_scope", WasmType::ref_null("$Scope"));
             let value = self.current_function().add_local("$oxc_named_class", WasmType::Anyref);
@@ -1129,7 +1164,7 @@ impl WasmTranslator {
             let cleanup = vec![W::local_get(&outer), W::ref_cast(WasmType::r#ref("$Scope")), W::local_set("$scope"),
                 W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&outer)];
             code = vec![W::local_get("$scope"), W::local_set(&outer)];
-            if class.heritage.is_some() || has_static_fields {
+            if class.heritage.is_some() || has_static_fields || has_field_keys || methods.iter().any(|m| m.computed) {
                 code.extend(crate::finally::lower(self.current_function(), body, cleanup));
             } else {
                 code.extend(body); code.extend(cleanup);
@@ -1179,7 +1214,7 @@ impl WasmTranslator {
         ));
         code
     }
-    fn oxc_field_initializers(&mut self, class: &Class<'_>, is_static: bool) -> InstructionsList {
+    fn oxc_field_initializers(&mut self, class: &Class<'_>, is_static: bool, keys: &[(u32, i32)]) -> InstructionsList {
         let mut code = Vec::new();
         // Methods/accessors are branded before any field initializer executes.
         let own_private = class.body.body.iter().any(|e| match e {
@@ -1283,19 +1318,37 @@ impl WasmTranslator {
                     .expect("field private descriptor");
                 code.extend(self.private_environment_instructions(depth));
                 code.push(W::i32_const(slot));
+            } else if field.computed {
+                let key = keys[keys.binary_search_by_key(&field.span.start, |(start, _)| *start).unwrap()].1;
+                code.extend([W::local_get("$parentScope"), self.module.data_address(key), W::call("$get_variable")]);
             } else {
                 let key = self.oxc_property_key(public_name.as_ref().unwrap());
                 code.push(self.module.data_address(key));
             }
             let previous = std::mem::replace(&mut self.in_field_initializer, true);
             if let Some(value) = field.value.as_ref() {
-                if name.is_none() {
+                if field.computed {
+                    let key = keys[keys.binary_search_by_key(&field.span.start, |(start, _)| *start).unwrap()].1;
+                    if let Expression::ClassExpression(class) = value.get_inner_expression() {
+                        code.extend(self.oxc_class_with_key(class, None, Some(crate::oxc_classes::InferredKey::Computed(key))));
+                    } else {
+                        code.extend(self.oxc_expression(value));
+                        if matches!(value.get_inner_expression(), Expression::ArrowFunctionExpression(_))
+                            || matches!(value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none()) {
+                            let function = self.current_function().add_local("$oxc_field_function", WasmType::Anyref);
+                            code.extend([W::local_tee(&function), W::ref_cast(WasmType::r#ref("$Function")),
+                                W::local_get("$parentScope"), self.module.data_address(key), W::call("$get_variable"),
+                                W::i32_const(0), W::call("$fs_literal_function_name"), W::local_get(&function),
+                                W::ref_null_any(), W::local_set(function)]);
+                        }
+                    }
+                } else if name.is_none() {
                     // A lone surrogate is a valid property/function name. Keep
                     // its UTF-16 key through NamedEvaluation, before a class's
                     // static initializers can observe its name.
                     let key = self.oxc_property_key(public_name.as_ref().unwrap());
                     if let Expression::ClassExpression(class) = value.get_inner_expression() {
-                        code.extend(self.oxc_class_with_key(class, None, Some(key)));
+                        code.extend(self.oxc_class_with_key(class, None, Some(crate::oxc_classes::InferredKey::Static(key))));
                     } else {
                         code.extend(self.oxc_expression(value));
                         if matches!(
@@ -1319,6 +1372,8 @@ impl WasmTranslator {
             self.in_field_initializer = previous;
             code.push(W::call(if private.is_some() {
                 "$fs_define_private_field"
+            } else if field.computed {
+                "$fs_define_class_field"
             } else {
                 "$fs_define_field"
             }));

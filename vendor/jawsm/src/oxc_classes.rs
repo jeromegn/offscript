@@ -15,6 +15,10 @@ use oxc_ast_visit::{walk, Visit};
 use std::collections::HashMap;
 use tarnik_ast::{InstructionsList, WasmType as T, WatInstruction as W};
 
+pub(crate) enum InferredKey {
+    Static(i32),
+    Computed(i32),
+}
 pub(crate) enum Heritage {
     Identifier(String),
     Null,
@@ -22,6 +26,7 @@ pub(crate) enum Heritage {
 }
 pub(crate) struct Method {
     key: Vec<u16>,
+    computed: bool,
     is_static: bool,
     kind: u8,
     private: Option<i32>,
@@ -74,20 +79,19 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
     build_plan(class)
 }
 fn native_shape(class: &o::Class<'_>) -> bool {
-    class.heritage.as_ref().is_none_or(|h| {
-        crate::oxc::expression(&h.expression)
-    }) && class.body.body.iter().all(|element| match element {
-        o::ClassElement::MethodDefinition(m) => {
-            !m.computed
-                && (static_key(&m.key) || matches!(m.key, o::PropertyKey::PrivateIdentifier(_)))
-        }
-        o::ClassElement::PropertyDefinition(f) => {
-            !f.computed
-                && (static_key(&f.key) || matches!(f.key, o::PropertyKey::PrivateIdentifier(_)))
-        }
-        o::ClassElement::StaticBlock(_) => true,
-        _ => false,
-    })
+    class.heritage.as_ref().is_none_or(|h| crate::oxc::expression(&h.expression))
+        && class.body.body.iter().all(|element| match element {
+            o::ClassElement::MethodDefinition(m) => {
+                if m.computed { m.key.as_expression().is_some_and(crate::oxc::expression) }
+                else { static_key(&m.key) || matches!(m.key, o::PropertyKey::PrivateIdentifier(_)) }
+            }
+            o::ClassElement::PropertyDefinition(f) => {
+                if f.computed { f.key.as_expression().is_some_and(crate::oxc::expression) }
+                else { static_key(&f.key) || matches!(f.key, o::PropertyKey::PrivateIdentifier(_)) }
+            }
+            o::ClassElement::StaticBlock(_) => true,
+            _ => false,
+        })
 }
 
 pub(crate) fn native_plan(class: &o::Class<'_>) -> Option<Class> {
@@ -161,9 +165,6 @@ fn build_plan(class: &o::Class<'_>) -> Option<Class> {
         let o::ClassElement::MethodDefinition(m) = element else {
             continue;
         };
-        if m.computed {
-            return None;
-        }
         if m.kind == o::MethodDefinitionKind::Constructor {
             constructor = true;
             continue;
@@ -173,7 +174,7 @@ fn build_plan(class: &o::Class<'_>) -> Option<Class> {
             _ => None,
         };
         let private_slot = private_name.map(|name| private_slots[name]);
-        let key = if private_name.is_some() {
+        let key = if m.computed || private_name.is_some() {
             Vec::new()
         } else {
             m.key.static_name()?.as_js_str().encode_utf16().collect()
@@ -188,6 +189,7 @@ fn build_plan(class: &o::Class<'_>) -> Option<Class> {
         };
         methods.push(Method {
             key,
+            computed: m.computed,
             private: private_slot,
             is_static: m.r#static,
             kind,
@@ -1080,7 +1082,7 @@ impl WasmTranslator {
                 W::call("$fs_function_with_site"),
             ]
         };
-        let mut code = self.oxc_class_setup(plan, plan.name.as_deref().or(inferred), None, None, code, |translator, index| {
+        let mut code = self.oxc_class_setup(plan, plan.name.as_deref().or(inferred), None, None, None, code, |translator, index| {
             let ClassElement::MethodDefinition(m) = &c.elements()[index] else {
                 unreachable!()
             };
@@ -1132,8 +1134,9 @@ impl WasmTranslator {
         &mut self,
         plan: &Class,
         inferred: Option<&str>,
-        inferred_key: Option<i32>,
+        inferred_key: Option<InferredKey>,
         heritage_code: Option<InstructionsList>,
+        mut elements: Option<(Vec<InstructionsList>, InstructionsList)>,
         mut code: InstructionsList,
         mut method_code: impl FnMut(&mut Self, usize) -> InstructionsList,
     ) -> InstructionsList {
@@ -1223,8 +1226,13 @@ impl WasmTranslator {
         // the inner name binding after method creation; no static initializers
         // occur on this path.
         if let Some(key) = inferred_key {
-            code.extend([W::local_get(&constructor), self.module.data_address(key),
-                W::call("$offset_to_string"), W::call("$fs_set_function_name"), W::Drop]);
+            match key {
+                InferredKey::Static(key) => code.extend([W::local_get(&constructor), self.module.data_address(key),
+                    W::call("$offset_to_string"), W::call("$fs_set_function_name"), W::Drop]),
+                InferredKey::Computed(key) => code.extend([W::local_get(&constructor), W::ref_cast(T::r#ref("$Function")),
+                    W::local_get("$scope"), self.module.data_address(key), W::call("$get_variable"),
+                    W::i32_const(0), W::call("$fs_literal_function_name")]),
+            }
         } else if let Some(name) = inferred {
             let (offset, length) = self.insert_data_string(name);
             code.extend([
@@ -1246,7 +1254,13 @@ impl WasmTranslator {
                 W::Drop,
             ]);
         }
+        let computed_key = plan.methods.iter().any(|m| m.computed)
+            .then(|| self.current_function().add_local("$oxc_method_key", T::Anyref));
         for (index, method) in plan.methods.iter().enumerate() {
+            if let Some((prefixes, _)) = &mut elements {
+                code.append(&mut prefixes[index]);
+                if method.computed { code.push(W::local_set(computed_key.as_ref().unwrap())); }
+            }
             let text = method.private.map_or(method.key.as_slice(), |slot| plan.private[slot as usize].0.as_slice());
             let key = self.interner.get_or_intern(text);
             let key = self.add_symbol(key);
@@ -1266,7 +1280,8 @@ impl WasmTranslator {
                 } else {
                     &prototype
                 }),
-                self.module.data_address(key),
+                if method.computed { W::local_get(computed_key.as_ref().unwrap()) }
+                else { self.module.data_address(key) },
             ]);
             code.extend(method_code(self, index));
             if method.kind != 3 && method.kind != 5 {
@@ -1275,12 +1290,14 @@ impl WasmTranslator {
             if method.kind == 1 || method.kind == 2 {
                 code.extend([
                     W::i32_const(i32::from(method.kind == 2)),
-                    W::call("$fs_define_class_accessor_named"),
+                    W::call(if method.computed { "$fs_define_class_accessor" } else { "$fs_define_class_accessor_named" }),
                 ]);
             } else {
-                code.push(W::call("$fs_define_class_method_named"));
+                code.push(W::call(if method.computed { "$fs_define_class_method" } else { "$fs_define_class_method_named" }));
             }
         }
+        if let Some((_, mut tail)) = elements { code.append(&mut tail); }
+        if let Some(key) = computed_key { code.extend([W::ref_null_any(), W::local_set(key)]); }
         code.extend([
             W::local_get(&constructor),
             W::ref_null_any(),
