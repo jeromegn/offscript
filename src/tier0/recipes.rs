@@ -118,6 +118,10 @@ const CALLS: &[&str] = &[
     "$fs_template_finish",
     "$fs_tier0_recipe_template_get",
     "$fs_tier0_recipe_template_put",
+    "$fs_tier0_run",
+    "$fs_validate_global_lexical",
+    "$fs_predeclare_global_lexical",
+    "$fs_tier0_deferred",
 ];
 const TYPES: &[&str] = &[
     "$Scope",
@@ -255,7 +259,7 @@ struct Program<'a> {
     relocations: Vec<usize>,
     namespaces: Vec<usize>,
     names: Vec<(u32, bool)>,
-    locals: HashMap<&'a str, u32>,
+    locals: foldhash::HashMap<&'a str, u32>,
     signatures: &'a [Option<(Vec<T>, Vec<T>)>],
     calls: &'a Calls,
     constants: Vec<(usize, String)>,
@@ -717,7 +721,7 @@ pub(super) fn lower(
         {
             continue;
         }
-        let locals: HashMap<_, _> = function
+        let locals: foldhash::HashMap<_, _> = function
             .params
             .iter()
             .filter_map(|(name, _)| name.as_ref())
@@ -1395,4 +1399,55 @@ fn install_loop(module: &mut WatModule) {
             "local.get $record i32.const 8 i32.add local.set $pc local.get $base local.get $record i32.load i32.add local.set $sp block $bad loop $dispatch {dispatch} end end unreachable"
         ),
     );
+}
+
+/// Direct preparation writes this fixed vocabulary without allocating native
+/// helper functions or walking native IR. Its callers use at most six stack
+/// operands; the private window is bounded independently of source size.
+pub(super) struct Direct {
+    code: Vec<u8>,
+    relocations: Vec<usize>,
+}
+impl Direct {
+    pub fn new(locals: u32) -> Self {
+        let mut code = Vec::with_capacity(128);
+        code.extend(locals.to_le_bytes());
+        code.extend((locals + 16).to_le_bytes());
+        Self { code, relocations: Vec::new() }
+    }
+    fn word(&mut self, op: u8, value: u32) { self.code.push(op); self.code.extend(value.to_le_bytes()); }
+    pub fn int(&mut self, value: u32) { self.word(1, value); }
+    pub fn address(&mut self, value: u32) { self.relocations.push(self.code.len() + 1); self.int(value); }
+    pub fn local(&mut self, slot: u32) { self.word(2, slot); }
+    pub fn set(&mut self, slot: u32) { self.word(3, slot); }
+    pub fn null(&mut self) { self.code.push(5); }
+    pub fn call(&mut self, name: &str) {
+        // The vocabulary belongs to the runtime ABI, not to a script. Setup
+        // emits several calls per function; do not scan the vocabulary again
+        // for every call. This immutable process-wide index has exactly one
+        // entry per ABI call and retains no source or realm data.
+        static INDICES: std::sync::LazyLock<foldhash::HashMap<&'static str, u8>> =
+            std::sync::LazyLock::new(|| CALLS.iter().enumerate()
+                .map(|(index, &name)| (name, index as u8)).collect());
+        self.code.push(CALL + INDICES[name]);
+    }
+    pub fn global_set(&mut self, name: &str) {
+        let index = GLOBALS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI global");
+        self.word(STORE_GLOBAL, index as u32);
+    }
+    pub fn finish(mut self, module: &mut WatModule) -> Result<u32> {
+        self.code.push(0);
+        let at = (module.data_offset + 3) & !3;
+        ensure!(at.checked_add(self.code.len()).is_some_and(|end| end <= i32::MAX as usize), "direct recipe exceeds address space");
+        if module.unit_data_base.is_some() {
+            module.unit_data_relocations.extend(self.relocations.iter().map(|operand| (at + operand, 0)));
+        }
+        for &operand in &self.relocations {
+            let key = u32::from_le_bytes(self.code[operand..operand + 4].try_into()?);
+            module.unit_name_uses.push((key, false));
+        }
+        module.data_offset = at;
+        module.add_raw_data(self.code);
+        Ok(at as u32)
+    }
 }

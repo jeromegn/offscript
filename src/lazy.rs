@@ -2292,6 +2292,27 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                  end", plain = crate::call_protocol::PLAIN)),
             W::local_get("$closure"), W::local_get("$strict"), W::local_get("$site"), W::return_call("$fs_function_with_site")]);
         module.add_function(factory);
+    } else {
+        let mut trampoline = tarnik_ast::WatFunction::new("fs_lazy_trampoline");
+        for (name, ty) in [("$scope", T::r#ref("$Scope")), ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)] {
+            trampoline.add_param(name, &ty);
+        }
+        trampoline.add_result(T::Anyref);
+        trampoline.add_instructions(vec![W::local_get("$scope"), W::local_get("$this"),
+            W::local_get("$arguments"), W::local_get("$meta"), W::global_get("$current_function"),
+            W::Identifier(crate::allocator::flat_body("global.get $current_function ref.cast (ref $Function) struct.get $Function $source i32.load offset=16")),
+            W::i32_const(-1), W::return_call(jawsm::lazy::LAZY_ENTER)]);
+        module.add_function(trampoline);
+        let mut factory = tarnik_ast::WatFunction::new(SHARED_FACTORY.trim_start_matches('$'));
+        factory.add_param("$scope", &T::r#ref("$Scope"));
+        factory.add_param("$strict", &T::I32);
+        factory.add_param("$site", &T::I32);
+        factory.add_result(T::r#ref("$Function"));
+        factory.add_instructions(vec![W::local_get("$scope"), W::ref_func("$fs_lazy_trampoline"),
+            W::ref_null_any(), W::call("$new_function"), W::local_get("$strict"), W::local_get("$site"),
+            W::return_call("$fs_function_with_site")]);
+        module.add_function(factory);
     }
     Ok(())
 }

@@ -5,9 +5,26 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 use oxc_syntax::scope::ScopeId;
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt, HashSet};
 
-struct Build<'s> {
+#[derive(Default)]
+pub(crate) struct PreparationNames<'a> {
+    values: HashSet<&'a str>,
+    declarations: HashSet<u32>,
+    utf16: std::collections::BTreeSet<Vec<u16>>,
+}
+impl PreparationNames<'_> {
+    pub fn into_names(self, catalog: &FunctionCatalog) -> (std::collections::BTreeSet<Vec<u16>>, HashSet<u32>) {
+        // Binding/reference spellings are already unique in the catalog.
+        // Bulk construction also avoids allocating B-tree nodes during each
+        // individual insertion, while preserving the exact UTF-16 ordering.
+        let values = self.values.into_iter().chain(catalog.names.iter().map(|name| name.as_ref()));
+        let names = self.utf16.into_iter().chain(values.map(|name| name.encode_utf16().collect())).collect();
+        (names, self.declarations)
+    }
+}
+
+struct Build<'s, 'a> {
     catalog: FunctionCatalog,
     semantic: &'s Scoping,
     names: HashMap<String, u32>,
@@ -20,8 +37,20 @@ struct Build<'s> {
     // Captures are assembled once, then flattened without per-function maps.
     references: Vec<(u32, Capture)>,
     methods: HashMap<u32, (Kind, u32)>,
+    static_names: Option<PreparationNames<'a>>,
 }
-impl Build<'_> {
+impl<'a> Build<'_, 'a> {
+    fn static_name(&mut self, name: &'a str) {
+        if let Some(names) = &mut self.static_names { names.values.insert(name); }
+    }
+    fn static_string(&mut self, literal: &StringLiteral<'a>) {
+        if let Some(value) = literal.value.as_str() {
+            self.static_name(value);
+        } else if let Some(names) = &mut self.static_names {
+            // Lone surrogates have no UTF-8 spelling. Preserve exact code units.
+            names.utf16.insert(literal.value.encode_utf16().collect());
+        }
+    }
     fn name(&mut self, name: &str) -> u32 {
         if let Some(&id) = self.names.get(name) {
             return id;
@@ -144,7 +173,7 @@ impl Build<'_> {
         }
     }
 }
-impl<'a> Visit<'a> for Build<'_> {
+impl<'a> Visit<'a> for Build<'_, 'a> {
     fn enter_scope(
         &mut self,
         _: oxc_syntax::scope::ScopeFlags,
@@ -160,6 +189,9 @@ impl<'a> Visit<'a> for Build<'_> {
     fn enter_node(&mut self, node: AstKind<'a>) {
         match node {
             AstKind::Function(f) => {
+                if f.r#type == FunctionType::FunctionDeclaration {
+                    if let Some(names) = &mut self.static_names { names.declarations.insert(f.span.end); }
+                }
                 let mut kind = match (f.r#async, f.generator) {
                     (true, true) => Kind::AsyncGenerator,
                     (true, false) => Kind::Async,
@@ -265,6 +297,11 @@ impl<'a> Visit<'a> for Build<'_> {
                     self.methods.insert(f.span.end, (kind, p.span.start));
                 }
             }
+            AstKind::IdentifierName(id) => self.static_name(id.name.as_str()),
+            AstKind::PrivateIdentifier(id) => self.static_name(id.name.as_str()),
+            AstKind::BinaryExpression(e) if e.operator == oxc_syntax::operator::BinaryOperator::In => {
+                if let Expression::StringLiteral(s) = &e.left { self.static_string(s); }
+            }
             AstKind::WithStatement(_) => {
                 let id = self.current() as usize;
                 self.catalog.functions[id].with = true;
@@ -302,6 +339,10 @@ impl<'a> Visit<'a> for Build<'_> {
         walk::walk_static_block(self, block);
         self.synthetic_scopes.pop();
         self.context_barriers.pop();
+    }
+    fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        if let PropertyKey::StringLiteral(s) = key { self.static_string(s); }
+        walk::walk_property_key(self, key);
     }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         let reference = self.semantic.get_reference(id.reference_id.get().unwrap());
@@ -457,7 +498,7 @@ impl FunctionCatalog {
             );
         }
         let semantic = crate::timings::time("oxc scopes", || {
-            crate::early_errors::semantics(context).build(&parsed.program)
+            crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator)).build(&parsed.program)
         });
         if let Some(error) = semantic.diagnostics.first() {
             anyhow::bail!(
@@ -500,6 +541,15 @@ impl FunctionCatalog {
         false
     }
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
+        Self::build_inner(source, program, semantic, None).0
+    }
+    /// Preparation also needs names from cold bodies. Borrow and deduplicate
+    /// their spellings during the catalog walk; no strings escape the arena.
+    pub fn build_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()));
+        (catalog, names.unwrap())
+    }
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         let mut build = Build {
@@ -514,6 +564,7 @@ impl FunctionCatalog {
             synthetic_scopes: Vec::new(),
             references: Vec::new(),
             methods: HashMap::new(),
+            static_names,
         };
         build.catalog.scopes.reserve_exact(semantic.scopes_len());
         build.catalog.bindings.reserve_exact(semantic.symbols_len());
@@ -719,7 +770,12 @@ impl FunctionCatalog {
             cursor += count;
         }
         positions(source, &mut build.catalog.functions);
-        build.catalog
+        if let Some(names) = &mut build.static_names {
+            // Property keys can overlap binding/reference names. Check each
+            // distinct key once, rather than rehashing every identifier use.
+            names.values.retain(|name| !build.names.contains_key(*name));
+        }
+        (build.catalog, build.static_names)
     }
 }
 
@@ -728,23 +784,41 @@ impl FunctionCatalog {
 fn positions(source: &str, functions: &mut [Record]) {
     let mut requests = Vec::with_capacity(functions.len() * 2);
     for (id, f) in functions.iter().enumerate() {
-        requests.push((f.start.byte, id, false));
-        requests.push((f.end.byte, id, true));
+        // Catalog indices are u32 throughout. Keeping the sort records at
+        // that width shrinks their allocation and copied bytes on 64-bit hosts.
+        requests.push((f.start.byte, id as u32, false));
+        requests.push((f.end.byte, id as u32, true));
     }
     requests.sort_unstable();
     let (mut byte, mut utf16, mut line, mut column, mut cr) = (0usize, 0u32, 1u32, 1u32, false);
     for (offset, id, end) in requests {
-        for ch in source[byte..offset as usize].chars() {
-            utf16 += ch.len_utf16() as u32;
-            match ch {
-                '\n' if cr => {}
-                '\r' | '\n' | '\u{2028}' | '\u{2029}' => {
-                    line += 1;
-                    column = 1;
-                }
-                _ => column += 1,
+        let text = &source[byte..offset as usize];
+        // Most shipped scripts use ASCII and LF. Count those contiguous bytes
+        // in bulk; CRLF and Unicode keep the character-based general path.
+        if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+            let bytes = text.as_bytes();
+            utf16 += bytes.len() as u32;
+            if let Some(last) = bytes.iter().rposition(|&ch| ch == b'\n') {
+                line += bytes.iter().filter(|&&ch| ch == b'\n').count() as u32
+                    - u32::from(cr && bytes.first() == Some(&b'\n'));
+                column = (bytes.len() - last) as u32;
+            } else {
+                column += bytes.len() as u32;
             }
-            cr = ch == '\r';
+            if !bytes.is_empty() { cr = false; }
+        } else {
+            for ch in source[byte..offset as usize].chars() {
+                utf16 += ch.len_utf16() as u32;
+                match ch {
+                    '\n' if cr => {}
+                    '\r' | '\n' | '\u{2028}' | '\u{2029}' => {
+                        line += 1;
+                        column = 1;
+                    }
+                    _ => column += 1,
+                }
+                cr = ch == '\r';
+            }
         }
         byte = offset as usize;
         let position = Position {
@@ -754,9 +828,9 @@ fn positions(source: &str, functions: &mut [Record]) {
             column,
         };
         if end {
-            functions[id].end = position;
+            functions[id as usize].end = position;
         } else {
-            functions[id].start = position;
+            functions[id as usize].start = position;
         }
     }
 }

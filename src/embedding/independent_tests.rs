@@ -415,7 +415,7 @@ fn tier0_small_preparation_reuses_compiler_context() {
             crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() });
         let (unit, phases) = crate::timings::capture(|| compile_lazy_script_snapshot(&snapshot));
         let unit = unit?;
-        assert!(phases.iter().any(|phase| phase.name == "fork runtime view"), "preparation stayed on the caller's compiler stack");
+        assert!(phases.iter().any(|phase| matches!(phase.name, "fork runtime view" | "direct data view")), "preparation stayed on the caller's compiler stack");
         assert!(!phases.iter().any(|phase| matches!(phase.name, "generate" | "install")), "the warmed runtime was reused");
         let isolated = crate::units::on_compiler_thread(|| compile_lazy_script_snapshot(&snapshot))?;
         assert_eq!(unit.unit.wasm, isolated.unit.wasm);
@@ -488,6 +488,10 @@ fn tier0_data_entry_reenters_the_same_instance() {
     use wasmtime::error::Context as _;
     use super::*;
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+    for source in [
+        "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));",
+        "with ({}) {} dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));",
+    ] {
     let options = crate::JavascriptOptions::default();
     let linked = testing::linked(Variant::Script, options);
     let initial = testing::units(Variant::Script, options, &["var dataRecordDepth = 0;"]).remove(0);
@@ -526,7 +530,6 @@ fn tier0_data_entry_reenters_the_same_instance() {
     enable_dynamic(&mut store, runtime, Variant::Script, options).unwrap();
     assert_eq!(initial.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap().call(&mut store, ()).unwrap(), 0);
     let lazy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
-    let source = "dataRecordDepth; var dataRecordIgnored = (dataRecordDepth += 1, print('record reenter'));";
     let snapshot = snapshot_independent_lazy_script_unit(&mut store, source, 0, &lazy).unwrap();
     let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
     assert!(unit.uses_shared_entry().unwrap());
@@ -540,4 +543,5 @@ fn tier0_data_entry_reenters_the_same_instance() {
     let result = call.call(&mut store, ()).unwrap().unwrap();
     assert_eq!(reader.call(&mut store, result).unwrap(), 2.0, "repeated entry remains usable");
     assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
+    }
 }

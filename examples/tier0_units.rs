@@ -62,7 +62,7 @@ fn run() -> Result<()> {
         let inline = format!("var inlineVisit = {visit}; function inlineProbe() {{ return inlineVisit; }} if(inlineProbe() !== {visit}) throw Error('inline'); print(typeof window + ',' + typeof yt + ',' + typeof _yt_player + ',' + typeof onYouTubePlayerReady + ',' + inlineVisit);\n");
         let mut units = Vec::new();
         let output;
-        let tierups;
+        let profiles;
         if mode == "combined" {
             let source = format!("{shim}\n{base}\n{inline}");
             let now = Instant::now();
@@ -76,7 +76,7 @@ fn run() -> Result<()> {
             let (mut store, _) = start(&engine, &runtime_module, &module)?;
             let execution = now.elapsed().as_secs_f64();
             output = String::from_utf8(store.data().output.clone())?;
-            tierups = store.data_mut().state.take_lazy_profiles().len();
+            profiles = store.data_mut().state.take_lazy_profiles();
             units.push(serde_json::json!({"script":"combined", "frontend_s":frontend,"native_s":native_s,"link_execute_s":execution,"wasm_bytes":artifact.wasm.len(),"native_text_bytes":module.text().len(),"serialized_bytes":bytes}));
         } else {
             ensure!(mode == "independent", "unknown mode");
@@ -125,12 +125,18 @@ fn run() -> Result<()> {
                 units.last_mut().unwrap()["execute_s"] = now.elapsed().as_secs_f64().into();
             }
             output = String::from_utf8(store.data().output.clone())?;
-            tierups = store.data_mut().state.take_lazy_profiles().len();
+            profiles = store.data_mut().state.take_lazy_profiles();
         }
         let elapsed = begin.elapsed().as_secs_f64();
         counters.set(false)?;
         ensure!(output == format!("object,object,object,undefined,{visit}\n"), "unexpected load output: {output}");
-        rows.push(serde_json::json!({"visit":label,"seconds":elapsed,"units":units,"output":output,"tierups":tierups}));
+        rows.push(serde_json::json!({"visit":label,"seconds":elapsed,"units":units,"output":output,"tierups":profiles.len(),
+            "native_compile_requests":profiles.len(),
+            "compiled_descriptors":profiles.iter().map(|p|p.functions).sum::<usize>(),
+            "translation_ms":profiles.iter().map(|p|p.translation_ms).sum::<f64>(),
+            "native_ms":profiles.iter().map(|p|p.native_ms).sum::<f64>(),
+            "link_ms":profiles.iter().map(|p|p.link_ms).sum::<f64>(),
+            "compile_total_ms":profiles.iter().map(|p|p.total_ms).sum::<f64>()}));
     }
     println!("{}", serde_json::json!({"mode":mode,"quick":quick,"threshold":threshold,"visits":rows}));
     Ok(())
