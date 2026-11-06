@@ -368,7 +368,7 @@ fn expression(e: &Expression<'_>) -> bool {
         }
         Expression::UpdateExpression(e) => update_target(&e.argument).is_some(),
         Expression::AssignmentExpression(e) => {
-            (e.operator.is_assign() || assignment(e.operator).is_some())
+            (e.operator.is_assign() || e.operator.is_logical() || assignment(e.operator).is_some())
                 && assignment_target(&e.left).is_some()
                 && expression(&e.right)
         }
@@ -3067,6 +3067,23 @@ impl WasmTranslator {
                     .add_local("$assigned", WasmType::Anyref);
                 let (mut c, read, write) =
                     self.oxc_reference(assignment_target(&e.left).unwrap(), &value, !e.operator.is_assign());
+                if e.operator.is_logical() {
+                    c.extend(read);
+                    c.extend([W::local_set(&value), W::local_get(&value),
+                        W::call(if e.operator == A::LogicalNullish {
+                            "$is_null_or_undefined"
+                        } else { "$cast_ref_to_i32_bool" })]);
+                    if e.operator == A::LogicalOr { c.push(W::I32Eqz); }
+                    let inferred = match assignment_target(&e.left).unwrap() {
+                        Target::Identifier(name) => Some(name),
+                        _ => None,
+                    };
+                    let mut rhs = self.oxc_named_expression(&e.right, inferred);
+                    rhs.push(W::local_set(&value));
+                    rhs.extend(write);
+                    c.extend([W::r#if(rhs, None), W::local_get(&value)]);
+                    return c;
+                }
                 let previous = if !e.operator.is_assign() && self.oxc_suspends() {
                     let previous = self
                         .current_function()

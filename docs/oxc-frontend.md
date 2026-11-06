@@ -59,6 +59,24 @@ existing conversion/receiver plan. No new runtime helper or retained cache.
   literal keys incur none. Primitive numeric keys stay numeric. Generated code
   size, frontend instruction count and RSS were not measured.
 
+## Completed step: logical assignment
+
+Oxc lowers `&&=`, `||=` and `??=` through the same once-only reference plan.
+The RHS, inferred anonymous-function name and write are inside the selected
+branch. Skipped writes do not check const mutability. Private/super targets
+reuse their existing reference accessors. No extra scope or try region.
+
+- Linked and independent threshold 2 selection: six cases, zero failures.
+  Linked: 26 requests, all oxc. The two preexisting scripts had 10 / 8 / 2;
+  the new regression and newly explicit native children change request totals.
+  Independent selection also passed `FERROSCRIPT_OXC_NATIVE_STATS=assert`.
+- New ordinary module: default and unoptimized variants pass. Covers getter/
+  setter counts, object-key coercion, name inference, skipped const writes,
+  nullish versus falsy values, and suspended RHS evaluation.
+- Three-sample Zoo: raytrace -1.672%, richards -0.061%, deltablue +0.160%.
+- Remaining allocation behavior is the existing RHS/reference work. Skipped
+  RHS paths allocate nothing new; resident memory and code size not sampled.
+
 ## Remaining work
 
 The full `FERROSCRIPT_OXC_NATIVE_STATS=assert` goal is not achieved. Deferred
@@ -71,8 +89,8 @@ Largest diagnostic groups in that baseline: assignment 50, expression 44,
 tagged template 38, BigInt 32, class expression 29, break 24, block function 17,
 for-of 16. Counts are one last syntax rejection per request; unclassified
 wrapper/preparation rejections are additional. Computed assignment targets are
-now supported. Logical assignment and destructuring assignment remain; add
-short-circuit writes before extending the remaining control-flow shapes.
+now supported. Destructuring assignment remains; next extend
+template sites and control-flow shapes.
 
 Then migrate eager children (the BigInt-native-only child fixture still has its
 creation fallback), and implement streaming wide call/new arguments before
@@ -85,3 +103,5 @@ Integrator Test262 directories: `language/literals/bigint`,
 Additional integrator Test262 directories: `language/expressions/assignment`,
 `language/expressions/compound-assignment`, `language/expressions/postfix-increment`,
 `language/expressions/prefix-increment`.
+
+Logical-assignment Test262: `language/expressions/logical-assignment`.
