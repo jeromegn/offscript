@@ -70,3 +70,9 @@ Wasm sizes are unchanged. oxc-source-positions.js covers ASCII, astral text,
 CR/LF/CRLF and U+2028/U+2029, reflection, and repeated calls through promotion.
 It and oxc-preparation-names pass ordinary default/unoptimized execution.
 The catalog's existing focused scope/UTF-16 test passes.
+
+The static prefix now reuses the catalog's unique binding/reference spellings;
+its borrowed set handles property keys and unusual string spellings. Only
+those distinct keys are checked for overlap. Bulk BTreeSet construction keeps
+exact UTF-16 ordering and lone surrogates. Release TypeScript 2.2881G ->
+2.2533G (-1.52%); base.js 1.0926G -> 1.0713G (-1.95%). Wasm sizes unchanged.

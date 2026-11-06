@@ -14,9 +14,13 @@ pub(crate) struct PreparationNames<'a> {
     utf16: std::collections::BTreeSet<Vec<u16>>,
 }
 impl PreparationNames<'_> {
-    pub fn into_names(mut self) -> (std::collections::BTreeSet<Vec<u16>>, HashSet<u32>) {
-        self.utf16.extend(self.values.into_iter().map(|name| name.encode_utf16().collect()));
-        (self.utf16, self.declarations)
+    pub fn into_names(self, catalog: &FunctionCatalog) -> (std::collections::BTreeSet<Vec<u16>>, HashSet<u32>) {
+        // Binding/reference spellings are already unique in the catalog.
+        // Bulk construction also avoids allocating B-tree nodes during each
+        // individual insertion, while preserving the exact UTF-16 ordering.
+        let values = self.values.into_iter().chain(catalog.names.iter().map(|name| name.as_ref()));
+        let names = self.utf16.into_iter().chain(values.map(|name| name.encode_utf16().collect())).collect();
+        (names, self.declarations)
     }
 }
 
@@ -294,7 +298,6 @@ impl<'a> Visit<'a> for Build<'_, 'a> {
                 }
             }
             AstKind::IdentifierName(id) => self.static_name(id.name.as_str()),
-            AstKind::BindingIdentifier(id) => self.static_name(id.name.as_str()),
             AstKind::PrivateIdentifier(id) => self.static_name(id.name.as_str()),
             AstKind::BinaryExpression(e) if e.operator == oxc_syntax::operator::BinaryOperator::In => {
                 if let Expression::StringLiteral(s) = &e.left { self.static_string(s); }
@@ -342,7 +345,6 @@ impl<'a> Visit<'a> for Build<'_, 'a> {
         walk::walk_property_key(self, key);
     }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        self.static_name(id.name.as_str());
         let reference = self.semantic.get_reference(id.reference_id.get().unwrap());
         let symbol = reference.symbol_id();
         let mut binding = symbol.map(|id| id.index() as u32);
@@ -768,6 +770,11 @@ impl FunctionCatalog {
             cursor += count;
         }
         positions(source, &mut build.catalog.functions);
+        if let Some(names) = &mut build.static_names {
+            // Property keys can overlap binding/reference names. Check each
+            // distinct key once, rather than rehashing every identifier use.
+            names.values.retain(|name| !build.names.contains_key(*name));
+        }
         (build.catalog, build.static_names)
     }
 }

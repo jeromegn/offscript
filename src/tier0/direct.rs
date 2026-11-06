@@ -66,7 +66,7 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
         FunctionCatalog::build_with_names(source, &parsed.program, scopes)
     });
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
-    let (names, declarations) = crate::timings::time("static name prefix", || names.into_names());
+    let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
