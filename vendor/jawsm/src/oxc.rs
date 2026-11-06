@@ -187,7 +187,7 @@ pub(crate) fn ordinary_function(f: &oxc_ast::ast::Function<'_>) -> bool {
         })
     })
 }
-fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Function<'a, 'b> {
+pub(crate) fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Function<'a, 'b> {
     Function {
         params: &f.params,
         body: match &f.body {
@@ -558,6 +558,14 @@ pub struct Plan {
 #[derive(Clone, Copy)]
 pub struct ClassSite { pub start: u32, pub site: i32 }
 
+
+/// Immutable native compile scratch shared by eager children of one owner.
+pub struct Metadata {
+    pub plans: Vec<Plan>,
+    pub classes: Vec<ClassSite>,
+    pub templates: Vec<(u32, u32)>,
+    pub captured: std::collections::HashSet<u32>,
+}
 
 /// Catalog-owned instantiation facts. Captured cells retain the normal Scope
 /// ABI; the binding pass may localize uncaptured declarations.
@@ -1535,7 +1543,7 @@ impl WasmTranslator {
         code
     }
 
-    fn oxc_closure(&mut self, f: &Function<'_, '_>, start: u32, named: bool) -> InstructionsList {
+    pub(crate) fn oxc_closure(&mut self, f: &Function<'_, '_>, start: u32, named: bool) -> InstructionsList {
         let at = self
             .oxc_plans
             .binary_search_by_key(&start, |p| p.start)

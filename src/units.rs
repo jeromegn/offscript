@@ -4321,6 +4321,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         module.data_offset = start;
     }
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut direct = Vec::new();
     let mut parsed = Vec::new();
     let parsing = crate::timings::phase("lazy parse");
