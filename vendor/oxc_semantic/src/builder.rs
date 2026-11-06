@@ -2158,8 +2158,16 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
                 self.declare_symbol(span, name, flags, SymbolFlags::empty());
             }
             for (id, flags) in &packet.references {
+                // `arguments` has enclosing-context early errors (class field,
+                // static block and eval) which standalone subtree validation
+                // cannot certify. Recreate only its ancestry/checker visit;
+                // ordinary packet references need no semantic node work.
+                let contextual = self.check_syntax_error && id.name == "arguments";
+                let kind = AstKind::IdentifierReference(id);
+                if contextual { self.enter_node(kind); }
                 let reference = Reference::new(self.node_store.current_node_id, self.current_scope_id, *flags);
                 id.reference_id.set(Some(self.declare_reference(id.name, reference)));
+                if contextual { self.leave_node(kind); }
             }
             // Only explicit child headers remain in a summarized parent.
             oxc_ast_visit::walk::walk_function_body(self, body);

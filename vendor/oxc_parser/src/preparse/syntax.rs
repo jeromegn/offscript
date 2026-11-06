@@ -1,0 +1,814 @@
+//! A deliberately closed syntax-handler grammar. Tokens and flat name records
+//! are the only intermediates; no expression, statement or semantic nodes are
+//! built. Every unsupported production rewinds into the full grammar. In
+//! particular, strict-sensitive spellings are never accepted speculatively.
+use oxc_ast::ast::{BindingIdentifier, BindingPattern, FormalParameters};
+use oxc_span::Span;
+use oxc_syntax::symbol::SymbolFlags;
+use rustc_hash::FxHashMap;
+
+use super::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference};
+use crate::{ParserConfig, ParserImpl, js::FunctionKind, lexer::Kind};
+
+#[derive(Clone, Copy)]
+enum Binding {
+    Parameter,
+    Var(Span, SymbolFlags),
+    Lexical(Span, SymbolFlags),
+}
+
+#[derive(Clone, Copy)]
+enum Expr {
+    Name(Span),
+    Member,
+    String(Span),
+    Literal,
+    Value,
+    Arrow,
+}
+
+struct Syntax<'p, 'a, C: ParserConfig> {
+    parser: &'p mut ParserImpl<'a, C>,
+    end: u32,
+    bindings: FxHashMap<&'a str, Binding>,
+    references: FxHashMap<&'a str, (Span, bool, bool)>,
+    names: FxHashMap<&'a str, Span>,
+    children: Vec<SummaryChild>,
+    private_name: Option<&'p str>,
+    base_depth: usize,
+    no_in: bool,
+    nodes: usize,
+    this: bool,
+    strict: Option<Span>,
+    shareable: bool,
+}
+
+struct ArrowHeader<'a> {
+    start: u32,
+    params_span: Span,
+    params: Vec<SummaryName>,
+    bindings: FxHashMap<&'a str, Binding>,
+}
+
+impl<'a, C: ParserConfig> ParserImpl<'a, C> {
+    pub(crate) fn syntax_only_summary(
+        &mut self,
+        start: u32,
+        params: &FormalParameters<'_>,
+        id: Option<&BindingIdentifier<'_>>,
+        kind: FunctionKind,
+        arrow: bool,
+    ) -> Option<FunctionBodySummary> {
+        if !self.at(Kind::LCurly) {
+            return None;
+        }
+        let body_start = self.cur_start();
+        let mut syntax = Syntax {
+            parser: self,
+            end: start.saturating_add(32 * 1024),
+            bindings: FxHashMap::default(),
+            references: FxHashMap::default(),
+            names: FxHashMap::default(),
+            children: Vec::new(),
+            base_depth: 0,
+            no_in: false,
+            private_name: kind
+                .is_expression()
+                .then(|| id.map(|id| id.name.as_str()))
+                .flatten(),
+            nodes: 2,
+            this: false,
+            strict: None,
+            shareable: !arrow && id.is_none() && params.items.is_empty(),
+        };
+        // Headers stay in the real AST and receive enclosing-context validation
+        // there. Only their local-name membership is needed for leaf free uses.
+        for param in &params.items {
+            let BindingPattern::BindingIdentifier(id) = &param.pattern else {
+                return None;
+            };
+            let raw = syntax
+                .parser
+                .source_text
+                .get(id.span.start as usize..id.span.end as usize)?;
+            if raw != id.name.as_str() || matches!(raw, "eval" | "arguments") {
+                return None;
+            }
+            if syntax.bindings.insert(raw, Binding::Parameter).is_some() {
+                return None;
+            }
+        }
+        syntax.body(body_start)
+    }
+}
+
+impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
+    fn body(mut self, body_start: u32) -> Option<FunctionBodySummary> {
+        self.no_in = false;
+        self.bump()?;
+        let mut prologue = true;
+        while !self.parser.at(Kind::RCurly) {
+            if prologue && self.parser.at(Kind::Str) {
+                let expression = self.expression(1, 0)?;
+                if let Expr::String(span) = expression {
+                    self.asi()?;
+                    if self.string(span) == "use strict" {
+                        self.strict = Some(Span::new(span.start, self.parser.prev_token_end));
+                    }
+                    continue;
+                }
+                self.read(expression)?;
+                self.asi()?;
+                self.shareable = false;
+            } else {
+                self.statement(0, 0)?;
+            }
+            prologue = false;
+        }
+        self.bump()?;
+        let span = Span::new(body_start, self.parser.prev_token_end);
+        Some(self.finish(span))
+    }
+
+    fn finish(self, span: Span) -> FunctionBodySummary {
+        let mut references: Vec<_> = self
+            .references
+            .into_iter()
+            .filter(|(name, _)| !self.bindings.contains_key(name))
+            .map(|(_, (span, read, write))| SummaryReference {
+                span,
+                name: None,
+                read,
+                write,
+            })
+            .collect();
+        references.sort_unstable_by_key(|r| r.span.start);
+        let mut declarations = Vec::new();
+        if !self.children.is_empty() {
+            for binding in self.bindings.into_values() {
+                if let Binding::Var(span, flags) | Binding::Lexical(span, flags) = binding {
+                    declarations.push(SummaryDeclaration {
+                        span,
+                        flags,
+                        name: None,
+                    });
+                }
+            }
+            declarations.sort_unstable_by_key(|d| d.span.start);
+        }
+        // Leaves cannot have captured locals; parents keep root declarations
+        // for child resolution. First-call parsing reconstructs executable code.
+        FunctionBodySummary {
+            span,
+            declarations,
+            references,
+            names: self
+                .names
+                .into_iter()
+                .map(|(name, span)| SummaryName::new(span, name, self.parser.source_text))
+                .collect(),
+            strict: self.strict,
+            this: self.this,
+            new_target: false,
+            nodes: self.nodes,
+            shareable: self.shareable,
+            children: self.children,
+        }
+    }
+
+    fn bump(&mut self) -> Option<()> {
+        if self.parser.cur_token().end() > self.end || self.parser.at(Kind::Eof) {
+            return None;
+        }
+        self.nodes += 1;
+        self.parser.bump_any();
+        Some(())
+    }
+
+    fn eat(&mut self, kind: Kind) -> Option<bool> {
+        if !self.parser.at(kind) {
+            return Some(false);
+        }
+        self.bump()?;
+        Some(true)
+    }
+
+    fn expect(&mut self, kind: Kind) -> Option<()> {
+        self.eat(kind)?.then_some(())
+    }
+
+    fn asi(&mut self) -> Option<()> {
+        if self.eat(Kind::Semicolon)? || self.parser.can_insert_semicolon() {
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn text(&self, span: Span) -> &'a str {
+        &self.parser.source_text[span.start as usize..span.end as usize]
+    }
+
+    fn string(&self, span: Span) -> &'a str {
+        &self.parser.source_text[span.start as usize + 1..span.end as usize - 1]
+    }
+
+    fn identifier(&mut self) -> Option<Span> {
+        let token = self.parser.cur_token();
+        if !token.kind().is_identifier()
+            || token.escaped()
+            || matches!(
+                token.kind(),
+                Kind::Implements
+                    | Kind::Interface
+                    | Kind::Let
+                    | Kind::Package
+                    | Kind::Private
+                    | Kind::Protected
+                    | Kind::Public
+                    | Kind::Static
+            )
+        {
+            return None;
+        }
+        let span = token.span();
+        self.bump()?;
+        Some(span)
+    }
+
+    fn reference(&mut self, span: Span, read: bool, write: bool) -> Option<()> {
+        let name = self.text(span);
+        if name == "eval" || Some(name) == self.private_name || (write && name == "arguments") {
+            return None;
+        }
+        self.references
+            .entry(name)
+            .and_modify(|(_, r, w)| {
+                *r |= read;
+                *w |= write;
+            })
+            .or_insert((span, read, write));
+        Some(())
+    }
+
+    fn read(&mut self, expression: Expr) -> Option<()> {
+        if let Expr::Name(span) = expression {
+            self.reference(span, true, false)?;
+        }
+        Some(())
+    }
+
+    fn write(&mut self, expression: Expr, read: bool) -> Option<()> {
+        match expression {
+            Expr::Name(span) => self.reference(span, read, true),
+            Expr::Member => Some(()),
+            _ => None,
+        }
+    }
+
+    fn value(&mut self, precedence: u8, depth: usize) -> Option<()> {
+        let expression = self.expression(precedence, depth)?;
+        self.read(expression)
+    }
+
+    fn bind(&mut self, span: Span, flags: SymbolFlags, lexical: bool) -> Option<()> {
+        let name = self.text(span);
+        if matches!(name, "eval" | "arguments") {
+            return None;
+        }
+        if let Some(previous) = self.bindings.get_mut(name) {
+            if lexical || matches!(previous, Binding::Lexical(..)) {
+                return None;
+            }
+            if let Binding::Var(_, previous_flags) = previous {
+                *previous_flags |= flags;
+            }
+        } else {
+            self.bindings.insert(
+                name,
+                if lexical {
+                    Binding::Lexical(span, flags)
+                } else {
+                    Binding::Var(span, flags)
+                },
+            );
+            self.names.insert(name, span);
+        }
+        Some(())
+    }
+
+    fn function(&mut self, declaration: bool, depth: usize) -> Option<()> {
+        if self.base_depth + depth > 64 {
+            return None;
+        }
+        self.shareable = false;
+        let start = self.parser.cur_start();
+        self.expect(Kind::Function)?;
+        // Generators, async functions and non-simple/escaped headers use the
+        // full grammar. Headers here are strict-compatible in every context.
+        let id = if self.parser.cur_kind().is_identifier() {
+            Some(self.identifier()?)
+        } else {
+            None
+        };
+        if declaration {
+            self.bind(id?, SymbolFlags::Function, false)?;
+        }
+        if id.is_some_and(|span| matches!(self.text(span), "eval" | "arguments")) {
+            return None;
+        }
+        let params_start = self.parser.cur_start();
+        self.expect(Kind::LParen)?;
+        let mut params = Vec::new();
+        let mut bindings = FxHashMap::default();
+        while !self.parser.at(Kind::RParen) {
+            if params.len() == 32 {
+                return None;
+            }
+            let span = self.identifier()?;
+            let name = self.text(span);
+            if matches!(name, "eval" | "arguments")
+                || bindings.insert(name, Binding::Parameter).is_some()
+            {
+                return None;
+            }
+            params.push(SummaryName { span, name: None });
+            if !self.eat(Kind::Comma)? {
+                break;
+            }
+        }
+        self.expect(Kind::RParen)?;
+        let params_span = Span::new(params_start, self.parser.prev_token_end);
+        if !self.parser.at(Kind::LCurly) {
+            return None;
+        }
+        let body_start = self.parser.cur_start();
+        let child = Syntax {
+            end: self.end,
+            bindings,
+            references: FxHashMap::default(),
+            names: FxHashMap::default(),
+            children: Vec::new(),
+            private_name: if declaration {
+                None
+            } else {
+                id.map(|span| self.text(span))
+            },
+            base_depth: self.base_depth + depth + 1,
+            no_in: false,
+            nodes: 2,
+            this: false,
+            strict: None,
+            shareable: id.is_none() && params.is_empty(),
+            parser: &mut *self.parser,
+        }
+        .body(body_start)?;
+        self.children.push(SummaryChild {
+            span: Span::new(start, child.span.end),
+            name: id.map(|span| SummaryName { span, name: None }),
+            params_span,
+            params,
+            arrow: false,
+            declaration,
+            body: child,
+        });
+        Some(())
+    }
+
+    fn arrow_header(&mut self, parenthesized: bool) -> Option<ArrowHeader<'a>> {
+        let start = self.parser.cur_start();
+        if parenthesized {
+            self.expect(Kind::LParen)?;
+        }
+        let mut params = Vec::new();
+        let mut bindings = FxHashMap::default();
+        if !parenthesized || !self.parser.at(Kind::RParen) {
+            loop {
+                if params.len() == 32 {
+                    return None;
+                }
+                let span = self.identifier()?;
+                let name = self.text(span);
+                if matches!(name, "eval" | "arguments")
+                    || bindings.insert(name, Binding::Parameter).is_some()
+                {
+                    return None;
+                }
+                params.push(SummaryName { span, name: None });
+                if !parenthesized || !self.eat(Kind::Comma)? || self.parser.at(Kind::RParen) {
+                    break;
+                }
+            }
+        }
+        if parenthesized {
+            self.expect(Kind::RParen)?;
+        }
+        let params_span = Span::new(start, self.parser.prev_token_end);
+        if self.parser.cur_token().is_on_new_line() {
+            return None;
+        }
+        self.expect(Kind::Arrow)?;
+        Some(ArrowHeader {
+            start,
+            params_span,
+            params,
+            bindings,
+        })
+    }
+
+    fn arrow(&mut self, header: ArrowHeader<'a>, depth: usize) -> Option<()> {
+        if self.base_depth + depth > 64 {
+            return None;
+        }
+        self.shareable = false;
+        let body_start = self.parser.cur_start();
+        let mut child = Syntax {
+            end: self.end,
+            bindings: header.bindings,
+            references: FxHashMap::default(),
+            names: FxHashMap::default(),
+            children: Vec::new(),
+            private_name: None,
+            base_depth: self.base_depth + depth + 1,
+            no_in: self.no_in,
+            nodes: 2,
+            this: false,
+            strict: None,
+            shareable: false,
+            parser: &mut *self.parser,
+        };
+        let body = if child.parser.at(Kind::LCurly) {
+            child.body(body_start)?
+        } else {
+            child.value(2, 0)?;
+            let span = Span::new(body_start, child.parser.prev_token_end);
+            child.finish(span)
+        };
+        self.children.push(SummaryChild {
+            span: Span::new(header.start, body.span.end),
+            name: None,
+            params_span: header.params_span,
+            params: header.params,
+            arrow: true,
+            declaration: false,
+            body,
+        });
+        Some(())
+    }
+
+    fn variables(&mut self, depth: usize) -> Option<()> {
+        let kind = self.parser.cur_kind();
+        self.bump()?;
+        loop {
+            let span = self.identifier()?;
+            let flags = match kind {
+                Kind::Var => SymbolFlags::FunctionScopedVariable,
+                Kind::Const => SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable,
+                _ => SymbolFlags::BlockScopedVariable,
+            };
+            self.bind(span, flags, kind != Kind::Var)?;
+            let initializer = self.eat(Kind::Eq)?;
+            if initializer {
+                self.value(2, depth + 1)?;
+            } else if kind == Kind::Const {
+                return None;
+            }
+            if !self.eat(Kind::Comma)? {
+                break;
+            }
+        }
+        Some(())
+    }
+
+    fn statement(&mut self, depth: usize, loops: usize) -> Option<()> {
+        if self.base_depth + depth > 64 {
+            return None;
+        }
+        match self.parser.cur_kind() {
+            Kind::Semicolon => self.bump(),
+            Kind::Return => {
+                self.bump()?;
+                if !self.parser.cur_token().is_on_new_line()
+                    && !matches!(self.parser.cur_kind(), Kind::Semicolon | Kind::RCurly)
+                {
+                    let expression = self.expression(1, depth + 1)?;
+                    self.shareable &= matches!(expression, Expr::Literal | Expr::String(_));
+                    self.read(expression)?;
+                }
+                self.asi()
+            }
+            Kind::Throw => {
+                self.shareable = false;
+                self.bump()?;
+                if self.parser.cur_token().is_on_new_line() {
+                    return None;
+                }
+                self.value(1, depth + 1)?;
+                self.asi()
+            }
+            Kind::Var | Kind::Let | Kind::Const => {
+                self.shareable = false;
+                let kind = self.parser.cur_kind();
+                if depth != 0 && kind != Kind::Var {
+                    return None;
+                }
+                self.variables(depth)?;
+                self.asi()
+            }
+            Kind::Function if depth == 0 => self.function(true, depth + 1),
+            Kind::LCurly => {
+                self.shareable = false;
+                self.bump()?;
+                while !self.parser.at(Kind::RCurly) {
+                    self.statement(depth + 1, loops)?;
+                }
+                self.bump()
+            }
+            Kind::If => {
+                self.shareable = false;
+                self.bump()?;
+                self.expect(Kind::LParen)?;
+                self.value(1, depth + 1)?;
+                self.expect(Kind::RParen)?;
+                self.statement(depth + 1, loops)?;
+                if self.eat(Kind::Else)? {
+                    self.statement(depth + 1, loops)?;
+                }
+                Some(())
+            }
+            Kind::While | Kind::Do => {
+                self.shareable = false;
+                let do_loop = self.parser.at(Kind::Do);
+                self.bump()?;
+                if do_loop {
+                    self.statement(depth + 1, loops + 1)?;
+                    self.expect(Kind::While)?;
+                }
+                self.expect(Kind::LParen)?;
+                self.value(1, depth + 1)?;
+                self.expect(Kind::RParen)?;
+                if do_loop {
+                    self.eat(Kind::Semicolon)?;
+                } else {
+                    self.statement(depth + 1, loops + 1)?;
+                }
+                Some(())
+            }
+            Kind::For => {
+                self.shareable = false;
+                self.bump()?;
+                self.expect(Kind::LParen)?;
+                self.no_in = true;
+                if !self.parser.at(Kind::Semicolon) {
+                    if self.parser.at(Kind::Var) {
+                        self.variables(depth + 1)?;
+                    } else {
+                        self.value(1, depth + 1)?;
+                    }
+                }
+                self.no_in = false;
+                // For-in/of and lexical/resource loop environments retain the
+                // full grammar and its layout. Only classic var/expression
+                // loops can reach these three separators.
+                self.expect(Kind::Semicolon)?;
+                if !self.parser.at(Kind::Semicolon) {
+                    self.value(1, depth + 1)?;
+                }
+                self.expect(Kind::Semicolon)?;
+                if !self.parser.at(Kind::RParen) {
+                    self.value(1, depth + 1)?;
+                }
+                self.expect(Kind::RParen)?;
+                self.statement(depth + 1, loops + 1)
+            }
+            Kind::Break | Kind::Continue if loops != 0 => {
+                self.shareable = false;
+                self.bump()?;
+                // Labels require the full grammar's target stack.
+                self.asi()
+            }
+            _ => {
+                self.shareable = false;
+                self.value(1, depth + 1)?;
+                self.asi()
+            }
+        }
+    }
+
+    // Pratt grammar. `**`, `??`, optional chains, patterns and
+    // contextual/private syntax deliberately have no production here.
+    fn expression(&mut self, min: u8, depth: usize) -> Option<Expr> {
+        if self.base_depth + depth > 64 {
+            return None;
+        }
+        let mut left = self.primary(depth + 1, min <= 2)?;
+        loop {
+            let kind = self.parser.cur_kind();
+            if self.no_in && kind == Kind::In {
+                break;
+            }
+            // ArrowFunction is a complete AssignmentExpression, rather than
+            // a primary value that can become a binary/conditional left side.
+            if matches!(left, Expr::Arrow) && kind != Kind::Comma {
+                break;
+            }
+            let precedence = match kind {
+                Kind::Comma => 1,
+                kind if kind.is_assignment_operator()
+                    && kind != Kind::Star2Eq
+                    && kind != Kind::Question2Eq =>
+                {
+                    2
+                }
+                Kind::Question => 3,
+                Kind::Pipe2 => 4,
+                Kind::Amp2 => 5,
+                Kind::Pipe => 6,
+                Kind::Caret => 7,
+                Kind::Amp => 8,
+                Kind::Eq2 | Kind::Eq3 | Kind::Neq | Kind::Neq2 => 9,
+                Kind::LAngle
+                | Kind::LtEq
+                | Kind::RAngle
+                | Kind::GtEq
+                | Kind::In
+                | Kind::Instanceof => 10,
+                Kind::ShiftLeft | Kind::ShiftRight | Kind::ShiftRight3 => 11,
+                Kind::Plus | Kind::Minus => 12,
+                Kind::Star | Kind::Slash | Kind::Percent => 13,
+                _ => break,
+            };
+            if precedence < min {
+                break;
+            }
+            self.bump()?;
+            if precedence == 2 {
+                self.write(left, kind != Kind::Eq)?;
+                self.value(2, depth + 1)?;
+            } else {
+                if kind == Kind::In
+                    && let Expr::String(span) = left
+                {
+                    // A string on the left of `in` enters the static-name ABI.
+                    // Escapes are excluded here, so the content can borrow
+                    // source directly rather than allocate a decoded copy.
+                    self.names
+                        .insert(self.string(span), Span::new(span.start + 1, span.end - 1));
+                }
+                self.read(left)?;
+                if kind == Kind::Question {
+                    self.value(2, depth + 1)?;
+                    self.expect(Kind::Colon)?;
+                    self.value(2, depth + 1)?;
+                } else {
+                    self.value(precedence + 1, depth + 1)?;
+                }
+            }
+            left = Expr::Value;
+        }
+        Some(left)
+    }
+
+    fn primary(&mut self, depth: usize, allow_arrow: bool) -> Option<Expr> {
+        if self.base_depth + depth > 64 {
+            return None;
+        }
+        let kind = self.parser.cur_kind();
+        let possible_arrow = allow_arrow
+            && (kind == Kind::LParen
+                || (kind.is_identifier() && {
+                    let next = self.parser.lexer.peek_token();
+                    next.kind() == Kind::Arrow && !next.is_on_new_line()
+                }));
+        if possible_arrow {
+            let checkpoint = self.parser.checkpoint();
+            let nodes = self.nodes;
+            if let Some(header) = self.arrow_header(kind == Kind::LParen) {
+                // Once `=>` is seen, a body failure aborts this entire attempt.
+                // Arrows only occur at AssignmentExpression precedence, and
+                // cannot take call/member suffixes without parentheses.
+                self.arrow(header, depth + 1)?;
+                return Some(Expr::Arrow);
+            }
+            self.parser.rewind(checkpoint);
+            self.nodes = nodes;
+        }
+        let mut expression = match kind {
+            Kind::Plus | Kind::Minus | Kind::Bang | Kind::Tilde | Kind::Typeof | Kind::Void => {
+                self.bump()?;
+                let value = self.primary(depth + 1, false)?;
+                self.read(value)?;
+                // Unary expressions cannot become call/member/update targets.
+                return Some(Expr::Value);
+            }
+            Kind::Plus2 | Kind::Minus2 => {
+                self.bump()?;
+                let value = self.primary(depth + 1, false)?;
+                self.write(value, true)?;
+                return Some(Expr::Value);
+            }
+            Kind::LParen => {
+                self.bump()?;
+                let value = self.expression(1, depth + 1)?;
+                self.expect(Kind::RParen)?;
+                match value {
+                    Expr::String(_) | Expr::Literal | Expr::Arrow => Expr::Value,
+                    value => value,
+                }
+            }
+            Kind::This => {
+                self.this = true;
+                self.bump()?;
+                Expr::Value
+            }
+            Kind::True | Kind::False | Kind::Null => {
+                self.bump()?;
+                Expr::Literal
+            }
+            Kind::Str => {
+                let span = self.parser.cur_token().span();
+                if self.text(span).contains('\\') {
+                    return None;
+                }
+                self.bump()?;
+                Expr::String(span)
+            }
+            Kind::Decimal
+            | Kind::Float
+            | Kind::Binary
+            | Kind::Octal
+            | Kind::Hex
+            | Kind::PositiveExponential
+            | Kind::NegativeExponential => {
+                let raw = self.parser.cur_src().as_bytes();
+                if raw.len() > 1 && raw[0] == b'0' && raw[1].is_ascii_digit() {
+                    return None;
+                }
+                self.bump()?;
+                Expr::Literal
+            }
+            Kind::LBrack => {
+                self.bump()?;
+                while !self.parser.at(Kind::RBrack) {
+                    if !self.eat(Kind::Comma)? {
+                        self.eat(Kind::Dot3)?;
+                        self.value(2, depth + 1)?;
+                        if !self.eat(Kind::Comma)? {
+                            break;
+                        }
+                    }
+                }
+                self.expect(Kind::RBrack)?;
+                Expr::Value
+            }
+            Kind::Function => {
+                self.function(false, depth + 1)?;
+                Expr::Value
+            }
+            kind if kind.is_identifier() => Expr::Name(self.identifier()?),
+            _ => return None,
+        };
+        loop {
+            match self.parser.cur_kind() {
+                Kind::Dot => {
+                    self.read(expression)?;
+                    self.bump()?;
+                    let token = self.parser.cur_token();
+                    if !token.kind().is_identifier_name() || token.escaped() {
+                        return None;
+                    }
+                    self.names.insert(self.text(token.span()), token.span());
+                    self.bump()?;
+                    expression = Expr::Member;
+                }
+                Kind::LBrack => {
+                    self.read(expression)?;
+                    self.bump()?;
+                    self.value(1, depth + 1)?;
+                    self.expect(Kind::RBrack)?;
+                    expression = Expr::Member;
+                }
+                Kind::LParen => {
+                    self.read(expression)?;
+                    self.bump()?;
+                    while !self.parser.at(Kind::RParen) {
+                        self.eat(Kind::Dot3)?;
+                        self.value(2, depth + 1)?;
+                        if !self.eat(Kind::Comma)? {
+                            break;
+                        }
+                    }
+                    self.expect(Kind::RParen)?;
+                    expression = Expr::Value;
+                }
+                Kind::Plus2 | Kind::Minus2 if !self.parser.cur_token().is_on_new_line() => {
+                    self.write(expression, true)?;
+                    self.bump()?;
+                    return Some(Expr::Value);
+                }
+                _ => break,
+            }
+        }
+        Some(expression)
+    }
+}

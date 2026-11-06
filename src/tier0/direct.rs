@@ -121,6 +121,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 measure_function_bodies: account,
                 preparse_literal_functions: trivial,
                 preparse_function_body: scratch.then_some(super::preparse::summarize_function),
+                preparse_syntax_only: scratch && std::env::var_os("FERROSCRIPT_PREPARSE_AST").is_none(),
                 ..crate::early_errors::options(Default::default())
             })
             .parse()
@@ -267,7 +268,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         let (_, bytes) = parsed.preparsed_functions.iter().fold((0, 0usize), |(end, bytes), (span, ..)| {
             (end.max(span.end), bytes + span.end.saturating_sub(end.max(span.start)) as usize)
         });
-        eprintln!("ferroscript-preparse-{}: functions={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len());
+        eprintln!("ferroscript-preparse-{}: functions={} syntax_only={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_syntax_only);
     }
     let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
         super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }

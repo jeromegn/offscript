@@ -1,6 +1,6 @@
-//! Opt-in lifetime spike, not a syntax-only parser. Validation and capture
-//! analysis still see every node in bounded scratch. Deferred subtree interiors
-//! are evicted before reachable emission; their original source ranges survive.
+//! Opt-in body summaries. The syntax-only handler emits flat scope facts for
+//! its closed grammar; other bodies retain bounded scratch AST validation.
+//! Deferred interiors are evicted before reachable emission.
 use super::deferred::{Leaf, PreparedBody};
 use crate::function_catalog::{FunctionCatalog, Kind};
 use foldhash::HashMap as FastMap;
@@ -10,29 +10,198 @@ use oxc_span::Span;
 
 #[cfg(test)]
 mod scratch_tests {
-    fn inspect(source: &str, scratch: bool) -> (Vec<(String, Vec<String>, Vec<String>, bool, bool)>, Vec<Vec<u16>>, usize, bool) {
+    #[test]
+    fn syntax_only_bodies_never_build_scratch_ast_or_semantics() {
+        let source = r#"
+            function ordinary(a) {
+                'custom directive'; 'use strict';
+                var local = a + outside * 2;
+                let value = table.field;
+                const step = 1;
+                if (local > 0) { value += local; } else value = other;
+                while (local) { local--; if (!local) break; continue; }
+                for (var i = 0; i < 2; i++) value += i;
+                do { value++; } while (value < 3)
+                return [value, 'field' in table, this.offset, typeof missing, arguments[0]];
+            }
+            const arrow = (a) => { var x = a; shared = x; return shared; };
+            const anonymous = function () { return 42; };
+            function factory(seed) {
+                let local = seed;
+                function update(value) { local += value; return local; }
+                var read = function () { return local; };
+                return [update, read];
+            }
+            function arrowFactory(seed) {
+                let local = seed;
+                return delta => { local += delta; return () => local + this.offset + arguments[0]; };
+            }
+        "#;
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+            .with_options(oxc_parser::ParseOptions {
+                preparse_function_body: Some(|_| panic!("AST/semantic fallback for syntax-only body")),
+                preparse_syntax_only: true,
+                ..crate::early_errors::options(Default::default())
+            }).parse();
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        assert_eq!(parsed.preparsed_functions.len(), 9);
+        assert_eq!(parsed.preparsed_syntax_only, 9);
+        let checked = crate::early_errors::semantics(Default::default())
+            .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let eager = inspect(source, false);
+        let syntax = inspect(source, true);
+        assert!(eager.3 && syntax.3);
+        assert_eq!(syntax.0, eager.0, "capture and context facts");
+        assert_eq!(syntax.1, eager.1, "static-name ABI");
+    }
+
+    #[test]
+    fn syntax_only_bodies_preserve_early_errors_and_rewind() {
+        for source in [
+            "function f(a) { let a; }",
+            "function f() { let x; var x; }",
+            "function f() { var x; const x = 1; }",
+            "function f() { const x; }",
+            "function f() { if (a) let x; }",
+            "function f() { if (a) var x; let x; }",
+            "function f() { while (a) { continue missing; } }",
+            "function f() { break; }",
+            "function f() { return a + b = c; }",
+            "function f() { return a ** b **; }",
+            "function f() { return -a ** b; }",
+            "function f() { return a ?? b || c; }",
+            "function f() { return a?.b = c; }",
+            "function f() { throw\n1; }",
+            "function f() { let x = 1, x = 2; }",
+            "function f() { return [1 2]; }",
+            "function f() { return f(a b); }",
+            "function f() { return \\u0069f; }",
+            "function f() { 'use strict'; arguments = 1; }",
+            "function f() { 'use strict'; var eval; }",
+            "function f(implements) { 'use strict'; return 1; }",
+            "function f(a, a) { 'use strict'; return 1; }",
+            "function f() { '\\1'; 'use strict'; return 1; }",
+            "function f() { 'use strict'; return 08; }",
+            "function f() { 'use strict'; return delete local; }",
+            "function f() { let inner; function inner() {} }",
+            "function f() { function inner() {} const inner = 1; }",
+            "function f() { function inner(a) { let a; } }",
+            "function f() { function inner(a, a) { 'use strict'; } }",
+            "function f() { return x + y => y; }",
+            "function f() { return x => {} + 1; }",
+            "function f() { return x => {} ? y : z; }",
+            "function f() { return (() => {}()); }",
+            "function f() { return (x)\n=> x; }",
+            "function f() { return (x, x) => x; }",
+            "function f() { for (x in y; ; ) {} }",
+            "function f() { for (var x = y in z; ; ) {} }",
+            "function f() { for (;;) { continue missing; } }",
+            "function f() { for (var x = 0; x < 1; x++) { let x; let x; } }",
+            "class C { field = () => { return arguments; }; }",
+            "class C { static { (() => { return arguments; })(); } }",
+        ] {
+            assert!(!inspect(source, false).3, "invalid baseline: {source}");
+            assert!(!inspect(source, true).3, "omitted early error: {source}");
+        }
+        for body in [
+            "return /x/.test(input);", "return object?.field ?? 1;",
+            "return { value: input };", "return `hello ${input}`;",
+            "return new Date();", "return new.target;",
+            "for (let x of list) total += x; return total;",
+            "try { return input(); } catch (e) { return e; }",
+            "return () => input;", "return function named() { return named; };",
+            "return '\\u0061';", "return 010;", "return eval('input');",
+            "if (input) { let x = input; return x; }",
+            "for ((input in table); false; ) {} return input;",
+            "for (var i = 0, j = 1; i < j; i++) input += i; return input;",
+            "for (;;) { break; } return input;",
+            "class C { field = function () { return arguments; }; } return C;",
+            "class C { method() { return () => { return arguments; }; } } return C;",
+            "class C { [(() => { return arguments; })()] = 1; } return C;",
+        ] {
+            let source = format!("function f() {{ {body} }} function after() {{ return other + 1; }}");
+            let eager = inspect(&source, false);
+            let syntax = inspect(&source, true);
+            assert!(eager.3 && syntax.3, "fallback rejected: {body}");
+            assert_eq!(syntax.0, eager.0, "rewind capture facts: {body}");
+            assert_eq!(syntax.1, eager.1, "rewind names: {body}");
+        }
+    }
+
+    #[test]
+    fn syntax_only_expression_precedence_matches_full_grammar() {
+        let expressions = [
+            "x", "x.y", "x[y]", "(x)", "x+y", "x,y", "x?y:z", "x=y", "[x,y]",
+            "()=>x", "x=>x", "()=>{}", "(x)=>x", "(x,y)=>x+y", "++x", "x++", "-x", "(x=>x)",
+        ];
+        for left in expressions {
+            for right in expressions {
+                for op in ["+", "*", "&&", "||=", "=", "==", "??", "**"] {
+                    let source = format!("function f(x,y,z) {{ return {left} {op} {right}; }}");
+                    let eager = inspect(&source, false);
+                    let syntax = inspect(&source, true);
+                    assert_eq!(syntax.3, eager.3, "validity: {source}");
+                    if eager.3 {
+                        assert_eq!(syntax.0, eager.0, "capture facts: {source}");
+                        assert_eq!(syntax.1, eager.1, "static names: {source}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn syntax_only_subtree_catalog_matches_eager() {
+        let mut sources = vec![
+            include_str!("../../tests/js/tier0-preparse-subtrees.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-syntax-leaf.js").to_owned(),
+            "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
+            "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
+        ];
+        if let Some(path) = std::env::var_os("FERROSCRIPT_SYNTAX_ONLY_ORACLE_SOURCE") {
+            sources.push(std::fs::read_to_string(path).unwrap());
+        }
+        for source in sources {
+            let eager = inspect(&source, false);
+            let syntax = inspect(&source, true);
+            assert!(eager.3 && syntax.3);
+            assert_eq!(syntax.0.len(), eager.0.len());
+            for (actual, expected) in syntax.0.iter().zip(&eager.0) {
+                assert_eq!(actual, expected, "function capture/storage metadata");
+            }
+            assert_eq!(syntax.1, eager.1, "static-name ABI");
+            eprintln!("syntax-only catalog oracle: {} functions, {} summarized, {} AST-free", syntax.0.len(), syntax.2, syntax.4);
+        }
+    }
+
+    fn inspect(source: &str, scratch: bool) -> (Vec<(String, Vec<String>, Vec<String>, bool, bool)>, Vec<Vec<u16>>, usize, bool, usize) {
         let arena = oxc_allocator::Allocator::default();
         let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
             .with_options(oxc_parser::ParseOptions {
                 preparse_function_body: scratch.then_some(super::summarize_function),
+                preparse_syntax_only: scratch,
                 ..crate::early_errors::options(Default::default())
             }).parse();
-        if !parsed.diagnostics.is_empty() { return (Vec::new(), Vec::new(), 0, false); }
+        if !parsed.diagnostics.is_empty() { return (Vec::new(), Vec::new(), 0, false, 0); }
         let checked = crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
-        if !checked.diagnostics.is_empty() { return (Vec::new(), Vec::new(), 0, false); }
+        if !checked.diagnostics.is_empty() { return (Vec::new(), Vec::new(), 0, false, 0); }
         let (catalog, mut names) = crate::function_catalog::FunctionCatalog::build_with_preparsed(source, &parsed.program, checked.semantic.scoping(), &parsed.preparsed_scopes);
         names.include_preparsed(parsed.preparsed_names);
         let (names, _) = names.into_names(&catalog);
         let mut decoded_names = Vec::with_capacity(names.len());
         names.for_each(|units, _| decoded_names.push(units.to_vec()));
-        let facts = catalog.functions.iter().filter(|f| f.name.is_some()).map(|f| {
+        let facts = catalog.functions.iter().map(|f| {
             let mut captures: Vec<_> = catalog.captures[f.captures.start as usize..f.captures.end as usize].iter().map(|c| catalog.name(c.name).to_owned()).collect();
             captures.sort();
-            let mut bindings: Vec<_> = catalog.bindings.iter().filter(|b| b.scope == f.scope && b.captured).map(|b| catalog.name(b.name).to_owned()).collect();
+            let mut bindings: Vec<_> = catalog.bindings.iter().filter(|b| b.scope == f.scope && b.captured)
+                .map(|b| format!("{}:mutable={}:parameter={}:storage={:?}", catalog.name(b.name), b.mutable, b.parameter, b.storage)).collect();
             bindings.sort();
-            (catalog.name(f.name.unwrap()).to_owned(), captures, bindings, f.needs_this, f.new_target)
+            let name = f.name.map(|name| catalog.name(name).to_owned()).unwrap_or_else(|| format!("anonymous@{:?}", f.start));
+            (format!("{name}:{:?}:strict={}:arguments={}/{}/{}", f.kind, f.strict, f.implicit_arguments, f.needs_arguments, f.captured_arguments), captures, bindings, f.needs_this, f.new_target)
         }).collect();
-        (facts, decoded_names, parsed.preparsed_functions.len(), true)
+        (facts, decoded_names, parsed.preparsed_functions.len(), true, parsed.preparsed_syntax_only)
     }
 
     #[test]

@@ -223,6 +223,9 @@ pub struct ParserReturn<'a> {
     /// Consumers must emit these from original source, never from the empty AST body.
     pub preparsed_functions: Vec<(Span, usize, bool)>,
 
+    /// Number of body summaries produced without scratch AST/semantic nodes.
+    pub preparsed_syntax_only: usize,
+
     /// Static property spellings retained by the engine's body summaries.
     pub preparsed_names: Vec<&'a str>,
 
@@ -297,6 +300,10 @@ pub struct ParseOptions {
     /// certifies semantic validation and deferred emission eligibility. The
     /// returned body is a scope summary and must never be executed as an AST.
     pub preparse_function_body: Option<fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>>,
+
+    /// Engine-only syntax handler for a conservative, AST-free subtree grammar.
+    /// Requires consuming scope packets exactly as for `preparse_function_body`.
+    pub preparse_syntax_only: bool,
 }
 
 impl Default for ParseOptions {
@@ -312,6 +319,7 @@ impl Default for ParseOptions {
             measure_function_bodies: false,
             preparse_literal_functions: false,
             preparse_function_body: None,
+            preparse_syntax_only: false,
         }
     }
 }
@@ -386,7 +394,7 @@ mod parser_parse {
         kind: FunctionKind,
         arrow: bool,
         callback: fn(&oxc_ast::ast::Program<'_>) -> Option<FunctionBodySummary>,
-    ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>)> {
+    ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>, bool)> {
         use oxc_allocator::{ArenaVec, CloneIn};
         use oxc_ast::ast::*;
         options.preparse_function_body = None;
@@ -397,6 +405,16 @@ mod parser_parse {
         parser.bump_any();
         parser.ctx = context.and_in(true).and_await(false).and_yield(false).and_new_target(!arrow || context.has_new_target());
         parser.scratch_root = Some(start);
+        if options.preparse_syntax_only {
+            let checkpoint = parser.checkpoint();
+            let errors = parser.errors_count();
+            if let Some(summary) = parser.syntax_only_summary(start, params, id, kind, arrow)
+                && parser.errors_count() == errors && parser.fatal_error.is_none()
+            {
+                return Some((summary.span, Ok(summary), true));
+            }
+            parser.rewind(checkpoint);
+        }
         let id = id.map(|id| id.clone_in(allocator));
         let params = oxc_allocator::ArenaBox::new_in(params.clone_in(allocator), &parser);
         let body = parser.parse_function_body();
@@ -437,7 +455,7 @@ mod parser_parse {
                 Err(body.clone_in(target))
             }
         };
-        Some((span, result))
+        Some((span, result, false))
     }
 
     /// `UniquePromise` is a way to use the type system to enforce the invariant that only
@@ -739,6 +757,7 @@ struct ParserImpl<'a, C: ParserConfig> {
 
     function_body_allocations: Vec<(Span, usize)>,
     preparsed_functions: Vec<(Span, usize, bool)>,
+    preparsed_syntax_only: usize,
     preparsed_names: Vec<&'a str>,
     preparsed_scopes: Vec<oxc_ast::preparse::ScopeSummary<'a>>,
     function_scratch: Option<Allocator>,
@@ -811,6 +830,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             options,
             function_body_allocations: Vec::new(),
             preparsed_functions: Vec::new(),
+            preparsed_syntax_only: 0,
             preparsed_names: Vec::new(),
             preparsed_scopes: Vec::new(),
             function_scratch: None,
@@ -924,6 +944,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             is_flow_language,
             function_body_allocations: self.function_body_allocations,
             preparsed_functions: self.preparsed_functions,
+            preparsed_syntax_only: self.preparsed_syntax_only,
             preparsed_names: self.preparsed_names,
             preparsed_scopes: self.preparsed_scopes,
         }

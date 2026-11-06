@@ -8,6 +8,8 @@ use oxc_str::Ident;
 
 use crate::{Context, ParserConfig, ParserImpl, js::FunctionKind};
 
+mod syntax;
+
 pub struct SummaryDeclaration {
     pub span: Span,
     pub name: Option<String>,
@@ -84,7 +86,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         // Script-local reuse only. No additional thread-local roots or idle
         // timers: this arena dies with ParserImpl at the end of the script.
         if scratch.capacity() <= 2 * 1024 * 1024 { self.function_scratch = Some(scratch); }
-        let (span, summary) = summary?;
+        let (span, summary, syntax_only) = summary?;
         // Leave outside-body lexing to the main lexer: the next token can own
         // an escaped spelling which must live in the main allocator.
         self.lexer.seek_offset(span.end);
@@ -102,7 +104,10 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
                 return Some(body);
             }
         };
-        Some(self.materialize_summary(Span::new(start, span.end), summary))
+        let before = self.preparsed_functions.len();
+        let body = self.materialize_summary(Span::new(start, span.end), summary);
+        if syntax_only { self.preparsed_syntax_only += self.preparsed_functions.len() - before; }
+        Some(body)
     }
 
     fn materialize_summary(&mut self, function_span: Span, summary: FunctionBodySummary) -> ArenaBox<'a, FunctionBody<'a>> {
