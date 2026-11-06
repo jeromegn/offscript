@@ -25,7 +25,7 @@ pub struct RuntimeView {
 impl RuntimeView {
     pub fn new(module: &WatModule) -> Self {
         // Runtime views have no request-specific placement or instruction state.
-        assert!(module.inherited_data.is_none());
+        assert!(module.inherited_data.is_none() && module.packed_data.is_none());
         assert!(
             module.data_lookups.is_none()
                 && module.data_hints.is_none()

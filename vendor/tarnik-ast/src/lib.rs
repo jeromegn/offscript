@@ -1392,6 +1392,8 @@ pub struct WatModule {
     pub exports: Vec<(String, String, Name)>,
     pub globals: Globals,
     pub data: Shared<Vec<(usize, Vec<u8>)>>,
+    // Data-only units write into their final payload; native modules keep segments.
+    packed_data: Option<(usize, Vec<u8>)>,
     inherited_data: Option<Shared<Vec<(usize, Vec<u8>)>>>,
     /// Offsets of the segments in `data` that hold bytes other than a
     /// string (`add_raw_data`): they are not names, so name tables and
@@ -1483,6 +1485,7 @@ impl WatModule {
             exports: Vec::new(),
             globals: Default::default(),
             data: Default::default(),
+            packed_data: None,
             inherited_data: None,
             raw_data: Default::default(),
             data_literal_keys: Vec::new(),
@@ -1691,12 +1694,66 @@ impl WatModule {
         }
         WatInstruction::GlobalGet(name.into())
     }
+    /// Start a data-only unit. Its bytes are consumed with `take_packed_data`,
+    /// never encoded as this module's native data segments. No hinted placement
+    /// or inherited segments can overlap this append-only address range.
+    pub fn pack_data(&mut self) {
+        assert!(self.data.is_empty() && self.inherited_data.is_none());
+        assert!(self.data_offsets.is_empty() && self.raw_data.is_empty());
+        assert!(self.data_hints.is_none() && self.raw_hints.is_none());
+        assert!(self.packed_data.is_none());
+        self.packed_data = Some((self.data_offset, Vec::new()));
+    }
+
+    pub fn packed_data(&self) -> Option<(usize, &[u8])> {
+        self.packed_data.as_ref().map(|(base, bytes)| (*base, bytes.as_slice()))
+    }
+
+    pub fn packed_data_mut(&mut self) -> Option<(usize, &mut [u8])> {
+        self.packed_data.as_mut().map(|(base, bytes)| (*base, bytes.as_mut_slice()))
+    }
+
+    /// Transfer the final bytes and the lookup keys themselves to the unit.
+    /// Names remain in address order, including empty names' unique addresses.
+    pub fn take_packed_data(&mut self) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
+        let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
+        bytes.resize(self.data_offset.next_multiple_of(4) - base, 0);
+        // The unit may outlive this compiler request. Do not retain geometric
+        // growth capacity in every cached script payload.
+        bytes.shrink_to_fit();
+        let mut names: Vec<_> = self.data_offsets.drain().map(|(bytes, at)| (at, bytes)).collect();
+        names.sort_unstable_by_key(|(at, _)| *at);
+        (bytes, names)
+    }
+
+    fn append_packed(&mut self, offset: usize, content: &[u8]) {
+        let (base, bytes) = self.packed_data.as_mut().expect("packed data unit");
+        let at = offset.checked_sub(*base).expect("packed address before base");
+        assert!(at >= bytes.len(), "overlapping packed data");
+        bytes.resize(at, 0);
+        bytes.extend_from_slice(content);
+    }
+
     pub fn add_data(&mut self, content: Vec<u8>) -> (usize, usize) {
-        let len = content.len();
-        let offset = self.data_offset;
         if let Some(offset) = self.data_offset_of(&content) {
-            (offset, len)
-        } else if let Some(hinted) = self
+            (offset, content.len())
+        } else {
+            self.place_data(content)
+        }
+    }
+
+    /// Borrow during lookup; only a missing canonical name needs owned bytes.
+    pub fn add_data_bytes(&mut self, content: &[u8]) -> (usize, usize) {
+        if let Some(offset) = self.data_offset_of(content) {
+            (offset, content.len())
+        } else {
+            self.place_data(content.to_vec())
+        }
+    }
+
+    fn place_data(&mut self, content: Vec<u8>) -> (usize, usize) {
+        let len = content.len();
+        if let Some(hinted) = self
             .data_hints
             .as_ref()
             .and_then(|hints| hints.get(&data_hint_key(&content)).copied())
@@ -1706,7 +1763,7 @@ impl WatModule {
             self.data.push((hinted, content));
             (hinted, len)
         } else {
-            self._add_data_raw(offset, content)
+            self._add_data_raw(self.data_offset, content)
         }
     }
 
@@ -1739,7 +1796,11 @@ impl WatModule {
     pub fn add_raw_data(&mut self, content: Vec<u8>) -> usize {
         let offset = self.data_offset;
         let len = content.len();
-        self.data.push((offset, content));
+        if self.packed_data.is_some() {
+            self.append_packed(offset, &content);
+        } else {
+            self.data.push((offset, content));
+        }
         self.raw_data.insert(offset);
         self.data_offset += len.max(1).next_multiple_of(4);
         offset
@@ -1770,8 +1831,13 @@ impl WatModule {
 
     pub fn _add_data_raw(&mut self, offset: usize, content: Vec<u8>) -> (usize, usize) {
         let len = content.len();
-        self.data_offsets.insert(content.clone(), offset);
-        self.data.push((offset, content));
+        if self.packed_data.is_some() {
+            self.append_packed(offset, &content);
+            self.data_offsets.insert(content, offset);
+        } else {
+            self.data_offsets.insert(content.clone(), offset);
+            self.data.push((offset, content));
+        }
         // Empty segments still need a unique aligned offset: the generated
         // data-offset table resolves strings by offset alone, so an empty
         // string must not share its offset with the next non-empty string.

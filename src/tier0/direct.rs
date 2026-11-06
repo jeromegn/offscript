@@ -84,8 +84,7 @@ impl NameKeys {
                 word[0] = byte;
             }
             let bytes = &bytes[..name.len() * 2];
-            let key = module.data_offset_of(bytes)
-                .unwrap_or_else(|| module.add_data(bytes.to_vec()).0) as i32;
+            let key = module.add_data_bytes(bytes).0 as i32;
             self.0.insert(CachedName::new(name), key);
             return key;
         }
@@ -621,6 +620,9 @@ pub(crate) fn emit(
     // Seed only small prefixes. Large scripts keep the bounded, on-demand
     // name cache rather than retaining every cold property spelling in it.
     let seed_names = prepared.names.len() <= 512;
+    if translator.module.packed_data().is_some() {
+        translator.module.data_offsets.reserve(prepared.names.len());
+    }
     prepared.names.for_each(|units, short| {
         let offset = {
             #[cfg(target_endian = "little")]
@@ -1150,39 +1152,60 @@ pub(crate) fn emit(
         native_patches.is_empty(),
         "direct preparation produced native creators"
     );
-    let dir = translator
-        .module
-        .data
-        .iter()
-        .find(|(at, _)| *at == directory)
-        .context("direct directory")?;
-    let records: Vec<_> = dir
-        .1
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
-    // Index the data segments once: a linear search per patch was quadratic in
-    // the script's function count (about 40% of typescript.js preparation).
-    let mut segments = FastMap::with_capacity(translator.module.data.len());
-    for (index, (at, _)) in translator.module.data.iter().enumerate() {
-        segments.entry(*at).or_insert(index);
-    }
-    for (id, operand, recipe) in patches {
-        let record = records[(id - id_base) as usize];
-        let index = *segments.get(&(record as usize)).context("direct body")?;
-        let data = &mut translator.module.data[index];
-        data.1[operand..operand + 4].copy_from_slice(&recipe.to_le_bytes());
-        translator
+    let root_record;
+    if let Some((base, bytes)) = translator.module.packed_data_mut() {
+        // The directory already indexes the packed bytes. Patch in place and
+        // reuse each pending patch's owner word for its resolved address.
+        let directory = directory - base;
+        let record = |bytes: &[u8], id: u32| {
+            let at = directory + (id - id_base) as usize * 4;
+            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+        };
+        root_record = record(bytes, root_id);
+        for (id, operand, recipe) in &mut patches {
+            *id = record(bytes, *id);
+            let at = *id as usize - base + *operand;
+            bytes[at..at + 4].copy_from_slice(&recipe.to_le_bytes());
+        }
+        let at = root_record as usize - base + 12;
+        bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        translator.module.unit_data_relocations.extend(patches.into_iter()
+            .map(|(record, operand, _)| (record as usize + operand, 0)));
+    } else {
+        let dir = translator
             .module
-            .unit_data_relocations
-            .push((record as usize + operand, 0));
+            .data
+            .iter()
+            .find(|(at, _)| *at == directory)
+            .context("direct directory")?;
+        let records: Vec<_> = dir
+            .1
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        // Index the data segments once: a linear search per patch was quadratic in
+        // the script's function count (about 40% of typescript.js preparation).
+        let mut segments = FastMap::with_capacity(translator.module.data.len());
+        for (index, (at, _)) in translator.module.data.iter().enumerate() {
+            segments.entry(*at).or_insert(index);
+        }
+        for (id, operand, recipe) in patches {
+            let record = records[(id - id_base) as usize];
+            let index = *segments.get(&(record as usize)).context("direct body")?;
+            let data = &mut translator.module.data[index];
+            data.1[operand..operand + 4].copy_from_slice(&recipe.to_le_bytes());
+            translator
+                .module
+                .unit_data_relocations
+                .push((record as usize + operand, 0));
+        }
+        root_record = records[(root_id - id_base) as usize];
+        let index = *segments
+            .get(&(root_record as usize))
+            .context("direct root")?;
+        let data = &mut translator.module.data[index];
+        data.1[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     }
-    let root_record = records[(root_id - id_base) as usize];
-    let index = *segments
-        .get(&(root_record as usize))
-        .context("direct root")?;
-    let data = &mut translator.module.data[index];
-    data.1[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     let mut root = recipes::Direct::new(4);
     root.int(u32::from(prepared.catalog.functions[0].strict));
     root.global_set("$global_strict_mode");
@@ -1273,6 +1296,45 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn packed_direct_data_matches_segments() {
+        for source in [
+            "var empty = ''; function f(a) { return a + empty; } f(1);",
+            "var café = '🥚'; function 名(a) { return café + a; } var obj = {['']: 1, ['\\ud800']: 2}; 名(obj);",
+            "class C { #x = 3; f() { return this.#x; } } var f = (a = 2) => new C().f() + a; f();",
+            "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
+            include_str!("../../tests/js/tier0-named-site-closures.js"),
+        ] {
+            let emit = |packed| {
+                let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
+                let mut module = tarnik_ast::WatModule::new();
+                module.unit_data_base = Some(module.data_offset);
+                module.unit_lazy_sites = Some(Vec::new());
+                if packed { module.pack_data(); }
+                let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, 0, 0)
+                    .unwrap().expect("emitted fixture");
+                (translator.module, emitted)
+            };
+            let (segments, plain) = emit(false);
+            let (mut packed, emitted) = emit(true);
+            assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
+            assert_eq!(segments.data_offset, packed.data_offset);
+            assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
+            assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
+            assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
+            assert_eq!(segments.data_offsets, packed.data_offsets);
+            let start = 100;
+            let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
+            let mut names = Vec::new();
+            for (at, bytes) in segments.data.iter() {
+                expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
+                if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+            }
+            assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
+        }
+    }
 
     #[test]
     fn direct_lazy_bodies_keep_bytecode_until_tierup() {
