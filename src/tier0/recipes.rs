@@ -1422,8 +1422,14 @@ impl Direct {
     pub fn set(&mut self, slot: u32) { self.word(3, slot); }
     pub fn null(&mut self) { self.code.push(5); }
     pub fn call(&mut self, name: &str) {
-        let index = CALLS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI call");
-        self.code.push(CALL + index as u8);
+        // The vocabulary belongs to the runtime ABI, not to a script. Setup
+        // emits several calls per function; do not scan the vocabulary again
+        // for every call. This immutable process-wide index has exactly one
+        // entry per ABI call and retains no source or realm data.
+        static INDICES: std::sync::LazyLock<foldhash::HashMap<&'static str, u8>> =
+            std::sync::LazyLock::new(|| CALLS.iter().enumerate()
+                .map(|(index, &name)| (name, index as u8)).collect());
+        self.code.push(CALL + INDICES[name]);
     }
     pub fn global_set(&mut self, name: &str) {
         let index = GLOBALS.iter().position(|candidate| *candidate == name).expect("direct recipe ABI global");
