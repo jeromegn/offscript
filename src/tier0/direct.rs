@@ -36,7 +36,7 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());

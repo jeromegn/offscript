@@ -96,7 +96,7 @@ impl Catalog {
             return result;
         }
         // Compiler mode does not retain an AstNodes mirror or CFG/JSDoc tables.
-        let semantic = crate::timings::time("oxc scopes", || crate::early_errors::semantics(context).build(&parsed.program));
+        let semantic = crate::timings::time("oxc scopes", || crate::early_errors::semantics(context).with_stats(crate::early_errors::capacity_stats(source, &allocator)).build(&parsed.program));
         if let Some(error) = semantic.diagnostics.first() {
             result.early_error = Some(crate::early_errors::diagnostic(source, error));
             result.coverage.diagnostics = semantic.diagnostics.len();
