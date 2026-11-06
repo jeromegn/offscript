@@ -127,6 +127,7 @@ impl LazyScriptUnit {
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
         let unit = self.unit.link_metadata()?;
         let descriptors = crate::lazy::encode(&self.program);
+        self.program.seed_native_digest(&descriptors);
         #[cfg(test)] {
             let legacy = postcard::to_allocvec(&(&self.unit.data, &self.unit.names, self.unit.data_start,
                 self.unit.table_length, self.unit.names_digest, &self.unit.dependencies, self.unit.position_independent))?;

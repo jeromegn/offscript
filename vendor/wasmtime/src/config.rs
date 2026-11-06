@@ -3084,11 +3084,11 @@ impl Config {
     }
 
     #[cfg(any(feature = "cranelift", feature = "winch"))]
-    pub(crate) fn build_compiler(
+    pub(crate) fn prepare_compiler(
         mut self,
         tunables: &mut Tunables,
         features: WasmFeatures,
-    ) -> Result<(Self, Box<dyn wasmtime_environ::Compiler>)> {
+    ) -> Result<(Self, Box<dyn wasmtime_environ::CompilerBuilder>)> {
         let target = self.compiler_target();
 
         // The target passed to the builders below is an `Option<Triple>` where
@@ -3235,18 +3235,18 @@ impl Config {
 
         compiler.wmemcheck(self.compiler_config_mut().wmemcheck);
 
-        Ok((self, compiler.build()?))
+        Ok((self, compiler))
     }
 
     /// Ferroscript: the quick compiler (`Config::ferroscript_quick_compiler`)
-    /// of an engine whose compiler `build_compiler` returned with this
+    /// of an engine whose compiler `prepare_compiler` returned with this
     /// configuration and these tunables, or `None`.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
-    pub(crate) fn build_quick_compiler(
+    pub(crate) fn prepare_quick_compiler(
         &self,
         tunables: &Tunables,
         features: WasmFeatures,
-    ) -> Result<Option<Box<dyn wasmtime_environ::Compiler>>> {
+    ) -> Result<Option<Box<dyn wasmtime_environ::CompilerBuilder>>> {
         let Some((opt_level, regalloc)) = self.quick_compiler else {
             return Ok(None);
         };
@@ -3261,10 +3261,10 @@ impl Config {
         config
             .cranelift_opt_level(opt_level)
             .cranelift_regalloc_algorithm(regalloc);
-        // `build_compiler` already settled these tunables for the engine's
+        // `prepare_compiler` already settled these tunables for the engine's
         // compiler; building the quick one must agree with them.
         let mut quick_tunables = tunables.clone();
-        let (_, compiler) = config.build_compiler(&mut quick_tunables, features)?;
+        let (_, compiler) = config.prepare_compiler(&mut quick_tunables, features)?;
         debug_assert_eq!(
             format!("{quick_tunables:?}"),
             format!("{tunables:?}"),
@@ -5109,7 +5109,7 @@ impl Engine {
     /// Returns the configured [`Config::cranelift_opt_level`] value.
     pub fn get_cranelift_opt_level(&self) -> Option<OptLevel> {
         #[cfg(any(feature = "cranelift", feature = "winch"))]
-        if let Some(compiler) = self.compiler() {
+        if let Some(compiler) = self.compiler_metadata() {
             let flags = compiler.flags();
             let (_, FlagValue::Enum(opt)) = flags.iter().find(|(f, _)| *f == "opt_level")? else {
                 return None;
@@ -5127,7 +5127,7 @@ impl Engine {
     /// Returns the configured [`Config::cranelift_regalloc_algorithm`] value.
     pub fn get_cranelift_regalloc_algorithm(&self) -> Option<RegallocAlgorithm> {
         #[cfg(any(feature = "cranelift", feature = "winch"))]
-        if let Some(compiler) = self.compiler() {
+        if let Some(compiler) = self.compiler_metadata() {
             let flags = compiler.flags();
             let (_, FlagValue::Enum(opt)) =
                 flags.iter().find(|(f, _)| *f == "regalloc_algorithm")?
@@ -5159,7 +5159,7 @@ impl Engine {
     /// Returns the configured [`Config::cranelift_debug_verifier`] value.
     pub fn get_cranelift_debug_verifier(&self) -> Option<bool> {
         #[cfg(any(feature = "cranelift", feature = "winch"))]
-        if let Some(compiler) = self.compiler() {
+        if let Some(compiler) = self.compiler_metadata() {
             let flags = compiler.flags();
             let (_, FlagValue::Bool(b)) = flags.iter().find(|(f, _)| *f == "enable_verifier")?
             else {
@@ -5178,7 +5178,7 @@ impl Engine {
     /// Returns the configured [`Config::native_unwind_info`] value.
     pub fn get_native_unwind_info(&self) -> Option<bool> {
         #[cfg(any(feature = "cranelift", feature = "winch"))]
-        if let Some(compiler) = self.compiler() {
+        if let Some(compiler) = self.compiler_metadata() {
             let flags = compiler.flags();
             let (_, FlagValue::Bool(b)) = flags.iter().find(|(f, _)| *f == "unwind_info")? else {
                 return None;
@@ -5259,7 +5259,7 @@ impl Engine {
     /// Returns the configured [`Config::cranelift_nan_canonicalization`] value.
     pub fn get_cranelift_nan_canonicalization(&self) -> Option<bool> {
         #[cfg(any(feature = "cranelift", feature = "winch"))]
-        if let Some(compiler) = self.compiler() {
+        if let Some(compiler) = self.compiler_metadata() {
             let flags = compiler.flags();
             let (_, FlagValue::Bool(b)) = flags
                 .iter()
@@ -5313,7 +5313,7 @@ impl Engine {
     /// Returns the configured [`Config::target`] value.
     pub fn get_target(&self) -> Option<String> {
         #[cfg(any(feature = "cranelift", feature = "winch"))]
-        if let Some(compiler) = self.compiler() {
+        if let Some(compiler) = self.compiler_metadata() {
             return Some(compiler.triple().to_string());
         }
         None
