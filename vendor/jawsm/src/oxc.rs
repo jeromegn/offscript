@@ -18,6 +18,13 @@ pub struct Function<'a, 'b> {
     pub suspension: u8,
 }
 
+pub fn supports_script(program: &Program<'_>) -> bool {
+    program.body.iter().all(|s| match s {
+        Statement::FunctionDeclaration(f) => ordinary_function(f),
+        s => statement(s),
+    })
+}
+
 pub fn supports(f: &Function<'_, '_>) -> bool {
     f.params
         .rest
@@ -493,6 +500,7 @@ pub struct ClassSite { pub start: u32, pub site: i32 }
 /// Catalog-owned instantiation facts. Captured cells retain the normal Scope
 /// ABI; the binding pass may localize uncaptured declarations.
 pub struct Environment<'a> {
+    pub preparation: Option<u8>,
     pub strict: bool,
     pub derived: bool,
     pub lexical_cell: bool,
@@ -595,11 +603,16 @@ impl WasmTranslator {
         wat.add_param("$meta", &WasmType::Anyref);
         wat.set_results(vec![WasmType::Anyref]);
         wat.add_local_exact("$scope", WasmType::r#ref("$Scope"));
-        wat.add_instructions(vec![
-            W::local_get("$parentScope"),
-            W::call("$new_scope"),
-            W::local_set("$scope"),
-        ]);
+        let borrowed = env.preparation.is_some();
+        if borrowed {
+            wat.add_instruction(W::Identifier("local.get $parentScope local.set $scope ".into()));
+        } else {
+            wat.add_instructions(vec![W::local_get("$parentScope"), W::call("$new_scope"), W::local_set("$scope")]);
+        }
+        if env.preparation == Some(0) {
+            wat.add_local_exact("$__oxc_script_completion", WasmType::Anyref);
+            wat.add_instructions(vec![W::global_get("$global_this"), W::local_set("$this")]);
+        }
         self.enter_function(wat);
         self.derived_constructor_frames.push(env.derived);
         self.derived_super_cell_frames.push(env.super_cell);
@@ -659,7 +672,7 @@ impl WasmTranslator {
         self.async_function_scopes.push(f.suspension == 2);
         self.suspendable_function_scopes.push(f.suspension != 0);
         self.enter_lexical_function(
-            f.suspension == 0 || (f.suspension == 2 && self.native_async_locals),
+            !borrowed && (f.suspension == 0 || (f.suspension == 2 && self.native_async_locals)),
         );
         if f.suspension & 1 != 0 {
             self.current_function()
@@ -802,7 +815,7 @@ impl WasmTranslator {
                 W::call("$fs_body_variable_scope"),
             ]);
         }
-        if let Some(body) = f.body {
+        if let Some(body) = f.body.filter(|_| !borrowed) {
             let (predeclared, _) = self.oxc_lexicals(body.statements.iter(), false);
             self.current_function().add_instructions(predeclared);
         }
@@ -823,6 +836,9 @@ impl WasmTranslator {
         if let Some(code) = forwarding {
             self.forwarded_functions.push(name.clone());
             self.current_function().add_instructions(code);
+        } else if env.preparation == Some(0) {
+            let code = self.oxc_script(f.body.expect("script body"), env.strict);
+            self.current_function().add_instructions(code);
         } else if let Some(body) = f.body {
             for s in &body.statements {
                 let code = self.oxc_statement(s);
@@ -833,8 +849,8 @@ impl WasmTranslator {
             let code = self.oxc_return(expression);
             self.current_function().add_instructions(code);
         }
-        self.current_function()
-            .add_instructions(vec![W::ref_null_any(), W::r#return()]);
+        let result = if env.preparation == Some(0) { W::local_get("$__oxc_script_completion") } else { W::ref_null_any() };
+        self.current_function().add_instructions(vec![result, W::r#return()]);
         if env.derived {
             crate::validate_derived_constructor_returns(
                 &mut self.current_function().body.borrow_mut(),
@@ -855,6 +871,78 @@ impl WasmTranslator {
         self.translated_functions.push(name.clone());
         name
     }
+    fn oxc_script(&mut self, body: &FunctionBody<'_>, strict: bool) -> InstructionsList {
+        use oxc_ast_visit::Visit;
+        // Script vars include nested statement lists, but never child functions
+        // or classes. Deduplicate once rather than repeating runtime checks.
+        #[derive(Default)]
+        struct Vars<'a>(Vec<&'a str>);
+        impl<'a> Visit<'a> for Vars<'a> {
+            fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+                if v.kind == VariableDeclarationKind::Var {
+                    let mut names = Vec::new();
+                    for d in &v.declarations { bound_names(&d.id, &mut names); }
+                    self.0.extend(names.into_iter().map(|id| id.name.as_str()));
+                }
+            }
+            fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+            fn visit_class(&mut self, _: &Class<'a>) {}
+        }
+        let mut vars = Vars::default();
+        vars.visit_function_body(body);
+        let mut variables = vars.0;
+        let mut functions = Vec::new();
+        let mut lexicals = Vec::new();
+        for s in &body.statements {
+            match s {
+                Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
+                    let mut names = Vec::new();
+                    for d in &v.declarations { bound_names(&d.id, &mut names); }
+                    let kind = if v.kind == VariableDeclarationKind::Const { VarType::Const } else { VarType::Let };
+                    lexicals.extend(names.into_iter().map(|id| (id.name.as_str(), kind.to_i32())));
+                }
+                Statement::FunctionDeclaration(f) => {
+                    let name = f.id.as_ref().expect("script function name").name.as_str();
+                    variables.push(name);
+                    functions.push(name);
+                }
+                _ => {}
+            }
+        }
+        variables.sort_unstable(); variables.dedup();
+        functions.sort_unstable(); functions.dedup();
+        let mut code = vec![W::i32_const(i32::from(strict)), W::global_set("$global_strict_mode")];
+        for (name, _) in &lexicals {
+            let key = self.oxc_key(name);
+            code.extend([W::local_get("$scope"), self.module.data_address(key), W::call("$fs_validate_global_lexical")]);
+        }
+        let mut validation = Vec::new();
+        for name in variables {
+            let key = self.oxc_key(name);
+            validation.extend([W::local_get("$scope"), self.module.data_address(key), W::call("$fs_validate_global_var")]);
+        }
+        if !validation.is_empty() {
+            code.extend([W::global_get("$fs_global_lexical_filter"), W::I64Const(0), W::I64Ne, W::r#if(validation, None)]);
+        }
+        for name in functions {
+            let key = self.oxc_key(name);
+            code.extend([self.module.data_address(key), W::call("$fs_validate_global_function")]);
+        }
+        for (name, kind) in lexicals {
+            let key = self.oxc_key(name);
+            self.global_lexical_names.insert(key);
+            code.extend([W::local_get("$scope"), self.module.data_address(key), W::i32_const(kind), W::call("$fs_predeclare_global_lexical")]);
+        }
+        code.push(W::call("$fs_script_lexicals_instantiated"));
+        if let Some(directive) = body.directives.last() {
+            let units: Vec<u16> = directive.expression.value.encode_utf16().collect();
+            let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
+            code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string"), W::local_set("$__oxc_script_completion")]);
+        }
+        for s in &body.statements { code.extend(self.oxc_statement(s)); }
+        vec![W::block("$fs_script_boundary", Signature::default(), code)]
+    }
+
     fn oxc_arguments_forwarder(&mut self, body: &FunctionBody<'_>) -> Option<InstructionsList> {
         let [statement] = body.statements.as_slice() else { return None; };
         let (expression, returns) = match statement {
@@ -1027,6 +1115,7 @@ impl WasmTranslator {
         let body = self.oxc_body(
             f,
             Environment {
+                preparation: None,
                 strict: plan.strict,
                 derived: plan.derived,
                 lexical_cell,
@@ -1298,6 +1387,23 @@ impl WasmTranslator {
         ]
     }
     fn oxc_statement(&mut self, s: &Statement<'_>) -> InstructionsList {
+        if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")) {
+            if let Statement::ExpressionStatement(s) = s {
+                let mut code = self.oxc_expression(&s.expression);
+                code.push(W::local_set("$__oxc_script_completion"));
+                return code;
+            }
+            if matches!(s, Statement::IfStatement(_) | Statement::WhileStatement(_)
+                | Statement::DoWhileStatement(_) | Statement::ForStatement(_)
+                | Statement::SwitchStatement(_) | Statement::TryStatement(_)) {
+                let mut code = vec![W::ref_null_any(), W::local_set("$__oxc_script_completion")];
+                code.extend(self.oxc_statement_inner(s));
+                return code;
+            }
+        }
+        self.oxc_statement_inner(s)
+    }
+    fn oxc_statement_inner(&mut self, s: &Statement<'_>) -> InstructionsList {
         match s {
             Statement::EmptyStatement(_) => vec![],
             Statement::ExpressionStatement(s) => self.oxc_discard(&s.expression),
@@ -1613,6 +1719,9 @@ impl WasmTranslator {
             if statement.finalizer.is_none() {
                 self.tail_call_barrier_depth = barrier;
             }
+            if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")) {
+                handler.extend([W::ref_null_any(), W::local_set("$__oxc_script_completion")]);
+            }
             handler.extend(self.oxc_block(&catch.body));
             self.pop_lexical_renames();
             self.tail_call_barrier_depth = barrier + 1;
@@ -1627,7 +1736,15 @@ impl WasmTranslator {
         }
         self.tail_call_barrier_depth = barrier;
         if let Some(finalizer) = &statement.finalizer {
+            let completion = self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")).then(|| {
+                let saved = self.current_function().add_local("$saved_completion", WasmType::Anyref);
+                cleanup.extend([W::local_get("$__oxc_script_completion"), W::local_set(&saved)]);
+                saved
+            });
             cleanup.extend(self.oxc_block(finalizer));
+            if let Some(saved) = completion {
+                cleanup.extend([W::local_get(&saved), W::local_set("$__oxc_script_completion"), W::ref_null_any(), W::local_set(saved)]);
+            }
         }
         result.extend(crate::finally::lower(
             self.current_function(),

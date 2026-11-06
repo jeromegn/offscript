@@ -20,7 +20,8 @@ pub(crate) fn translate(
         source.text,
         function,
         context.is_some_and(|c| c.lexical_cell),
-        context.map_or(0, |c| c.private_names.len().max(1)),
+        context.filter(|c| c.preparation.is_none()).map_or(0, |c| c.private_names.len().max(1)),
+        context.and_then(|c| c.preparation),
         |native, environment, catalog, root| {
             // Materialize the global-resolution set only after the entire native
             // guard succeeds. Missing store names keep the correct by-name path.
@@ -39,7 +40,7 @@ pub(crate) fn translate(
             // prefix independently for every class would be quadratic on bundles.
             let record = &catalog.functions[root];
             let nested_class = |c: &&crate::function_catalog::Class| {
-                c.start > record.start.byte && c.end <= record.end.byte
+                c.start >= record.start.byte && c.end <= record.end.byte
             };
             let mut class_arity = vec![0; catalog.classes.len()];
             for f in catalog.functions.iter().skip(root + 1) {
@@ -209,6 +210,7 @@ fn with_function<T>(
     function: &Function,
     contextual: bool,
     shells: usize,
+    preparation: Option<u8>,
     emit: impl FnOnce(
         &jawsm::oxc::Function<'_, '_>,
         jawsm::oxc::Environment<'_>,
@@ -216,6 +218,9 @@ fn with_function<T>(
         usize,
     ) -> T,
 ) -> Result<Option<T>> {
+    if preparation.is_some_and(|tag| !matches!(tag, 0 | 1 | 16 | 17 | 18 | 22 | 29)) {
+        return rejected("borrowed-island");
+    }
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context {
         strict: function.enclosing_strict
@@ -225,13 +230,40 @@ fn with_function<T>(
             ),
         ..Default::default()
     };
-    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+    let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
         .with_options(crate::early_errors::options(context))
         .parse();
     // Wrappers needing class/private/constructor context use the general path.
     if !parsed.diagnostics.is_empty() {
         if stats() { eprintln!("ferroscript-oxc-native: rejection=parse"); }
         return Ok(None);
+    }
+    if preparation == Some(0) {
+        if !jawsm::oxc::supports_script(&parsed.program) { return rejected("script-syntax"); }
+        let checked = crate::early_errors::semantics(context).build(&parsed.program);
+        if !checked.diagnostics.is_empty() { return rejected("semantics"); }
+        let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
+        drop(checked);
+        catalog.inherit_context(context);
+        if catalog.functions.iter().any(|f| f.direct_eval || f.with) {
+            return rejected("script-context");
+        }
+        // Transfer the statement vector into the body adapter, without copying
+        // any AST nodes. The catalog and semantic checks already consumed it.
+        let builder = oxc_ast::builder::AstBuilder::new(&arena);
+        let body = FunctionBody::new(parsed.program.span,
+            std::mem::replace(&mut parsed.program.directives, oxc_allocator::Vec::new_in(&builder)),
+            std::mem::replace(&mut parsed.program.body, oxc_allocator::Vec::new_in(&builder)), &builder);
+        let params = FormalParameters::new(oxc_span::SPAN, FormalParameterKind::FormalParameter,
+            oxc_allocator::Vec::new_in(&builder), None, &builder);
+        let native = jawsm::oxc::Function { params: &params, body: Some(&body), expression: None, arrow: false, suspension: 0 };
+        // supports_script checked these same statements before semantic work.
+        return Ok(Some(emit(&native, jawsm::oxc::Environment {
+            strict: catalog.functions[0].strict, derived: false, lexical_cell: false,
+            constructor_hooks: false, super_cell: false, new_target: false,
+            own_arguments: false, mapped_arguments: false, name: None,
+            non_global: None, undefined_constant: false, preparation,
+        }, &catalog, 0)));
     }
     let Some(Statement::ExpressionStatement(statement)) = parsed.program.body.first() else {
         if stats() { eprintln!("ferroscript-oxc-native: rejection=script-helper"); }
@@ -360,6 +392,7 @@ fn with_function<T>(
         return Ok(None);
     }
     let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
+    drop(checked);
     catalog.inherit_context(context);
     let Some(root) = catalog.functions.iter().position(|f| f.start.byte == start) else {
         return rejected("catalog-root");
@@ -399,11 +432,12 @@ fn with_function<T>(
                     f.parent == Some(root as u32) && f.kind == Kind::Arrow && f.super_call
                 }),
             new_target: record.new_target,
-            own_arguments: !native.arrow && record.implicit_arguments,
-            mapped_arguments: record.mapped_arguments && record.needs_arguments,
+            own_arguments: preparation.is_none() && !native.arrow && record.implicit_arguments,
+            mapped_arguments: preparation.is_none() && record.mapped_arguments && record.needs_arguments,
             name: record.name.map(|id| catalog.name(id)),
             non_global: None,
             undefined_constant: false,
+            preparation,
         },
         &catalog,
         root,
@@ -547,6 +581,7 @@ mod tests {
                             .iter()
                             .filter(|c| !c.private_names.is_empty())
                             .count(),
+                        None,
                         |_, _, _, _| (),
                     )
                     .unwrap()
