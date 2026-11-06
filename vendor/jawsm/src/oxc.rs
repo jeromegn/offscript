@@ -35,6 +35,56 @@ pub fn supports(f: &Function<'_, '_>) -> bool {
         })
         && f.expression.is_none_or(expression)
 }
+/// Diagnostic-only walk: report the deepest rejected syntax without retaining
+/// ASTs or doing any extra work on successful native compilations.
+pub fn rejection(f: &Function<'_, '_>) -> &'static str {
+    use oxc_ast_visit::{Visit, walk};
+    struct Check(&'static str);
+    impl<'a> Visit<'a> for Check {
+        fn visit_statement(&mut self, s: &Statement<'a>) {
+            if !statement(s) {
+                self.0 = match s {
+                    Statement::FunctionDeclaration(_) => "block-function",
+                    Statement::ClassDeclaration(_) => "class-declaration",
+                    Statement::ForInStatement(_) => "for-in",
+                    Statement::ForOfStatement(_) => "for-of",
+                    Statement::DoWhileStatement(_) => "do-while",
+                    Statement::SwitchStatement(_) => "switch",
+                    Statement::BreakStatement(_) => "break",
+                    Statement::ContinueStatement(_) => "continue",
+                    Statement::LabeledStatement(_) => "label",
+                    Statement::TryStatement(_) => "catch-pattern",
+                    Statement::WithStatement(_) => "with",
+                    _ => "statement",
+                };
+            }
+            walk::walk_statement(self, s);
+        }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if !expression(e) {
+                self.0 = match e {
+                    Expression::BigIntLiteral(_) => "bigint",
+                    Expression::AssignmentExpression(_) => "assignment",
+                    Expression::UpdateExpression(_) => "update",
+                    Expression::UnaryExpression(_) => "delete",
+                    Expression::CallExpression(c) if c.arguments.len() > 64 => "wide-call",
+                    Expression::NewExpression(c) if c.arguments.len() > 64 => "wide-new",
+                    Expression::CallExpression(_) => "call",
+                    Expression::ChainExpression(_) => "optional-chain",
+                    Expression::TaggedTemplateExpression(_) => "tagged-template",
+                    Expression::ClassExpression(_) => "class-expression",
+                    _ => "expression",
+                };
+            }
+            walk::walk_expression(self, e);
+        }
+    }
+    let mut check = Check("parameters");
+    check.visit_formal_parameters(f.params);
+    if let Some(b) = f.body { check.visit_function_body(b); }
+    if let Some(e) = f.expression { check.visit_expression(e); }
+    check.0
+}
 fn pattern(p: &BindingPattern<'_>) -> bool {
     match p {
         BindingPattern::BindingIdentifier(_) => true,
@@ -254,6 +304,7 @@ fn member_base(e: &Expression<'_>) -> bool {
 fn expression(e: &Expression<'_>) -> bool {
     match e {
         Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
         | Expression::BooleanLiteral(_)
         | Expression::NullLiteral(_)
         | Expression::StringLiteral(_)
@@ -2764,6 +2815,30 @@ impl WasmTranslator {
             Expression::ArrayExpression(a) => self.oxc_array(a),
             Expression::ObjectExpression(o) => self.oxc_object(o),
             Expression::TemplateLiteral(t) => self.oxc_template(t),
+            Expression::BigIntLiteral(e) => {
+                // Oxc normalizes every radix and separator to decimal digits.
+                // Keep very large constants off the operand stack as well.
+                let digits = e.value.as_str().as_bytes();
+                let mut code = if digits.len() <= 64 {
+                    let mut code: InstructionsList = digits.iter()
+                        .map(|d| W::i32_const(i32::from(d - b'0'))).collect();
+                    code.push(W::ArrayNewFixed("$I32Array".into(), digits.len() as u16));
+                    code
+                } else {
+                    let array = self.current_function().add_local("$bigint_digits", WasmType::ref_null("$I32Array"));
+                    let mut code = vec![W::i32_const(0), W::i32_const(digits.len() as i32),
+                        W::ArrayNew("$I32Array".into()), W::local_set(&array)];
+                    for (index, digit) in digits.iter().enumerate() {
+                        code.extend([W::local_get(&array), W::i32_const(index as i32),
+                            W::i32_const(i32::from(digit - b'0')), W::ArraySet("$I32Array".into())]);
+                    }
+                    code.extend([W::local_get(&array), W::ref_cast(WasmType::r#ref("$I32Array")),
+                        W::ref_null(WasmType::ref_null("$I32Array")), W::local_set(array)]);
+                    code
+                };
+                code.extend([W::i32_const(10), W::i32_const(0), W::call("$bigint_from_digits")]);
+                code
+            }
             Expression::NumericLiteral(e) => vec![W::f64_const(e.value), W::call("$new_number")],
             Expression::BooleanLiteral(e) => vec![W::i32_const(i32::from(e.value)), W::ref_i31()],
             Expression::NullLiteral(_) => vec![W::i32_const(2), W::ref_i31()],

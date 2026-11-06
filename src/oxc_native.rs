@@ -203,9 +203,11 @@ fn with_function<T>(
         .parse();
     // Wrappers needing class/private/constructor context use the general path.
     if !parsed.diagnostics.is_empty() {
+        if stats() { eprintln!("ferroscript-oxc-native: rejection=parse"); }
         return Ok(None);
     }
     let Some(Statement::ExpressionStatement(statement)) = parsed.program.body.first() else {
+        if stats() { eprintln!("ferroscript-oxc-native: rejection=script-helper"); }
         return Ok(None);
     };
     let mut expression = statement.expression.get_inner_expression();
@@ -322,10 +324,12 @@ fn with_function<T>(
         _ => return Ok(None),
     };
     if !jawsm::oxc::supports(&native) {
+        if stats() { eprintln!("ferroscript-oxc-native: rejection={}", jawsm::oxc::rejection(&native)); }
         return Ok(None);
     }
     let checked = crate::early_errors::semantics(context).build(&parsed.program);
     if !checked.diagnostics.is_empty() {
+        if stats() { eprintln!("ferroscript-oxc-native: rejection=semantics"); }
         return Ok(None);
     }
     let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
