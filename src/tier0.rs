@@ -3407,16 +3407,18 @@ mod tests {
     }
 
     #[test]
-    fn interpreted_factory_can_keep_its_child_native() {
+    fn interpreted_factory_and_bigint_generator_stay_interpreted() {
         let source = include_str!("../tests/js/tier0-factory-native-child.js");
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             let policy = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
             let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
-            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 2, "factory and first-call-native child both have descriptors");
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 2, "factory and interpreted child both have descriptors");
             let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
             assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-native-child.stdout"));
-            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(5));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(9));
+            assert_eq!(store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
+                "BigInt generator bodies no longer need first-call native compilation");
         }
     }
 
