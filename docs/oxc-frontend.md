@@ -1,109 +1,100 @@
-# Ordinary eager oxc lowering
+# Stage 4: oxc conformance preflight
 
-Branch `agent/oxc-frontend`. Merged `cdc7c22e` without conflicts. Combined tiered
-cache identity: `tier0-native-exceptions-oxc-eager-v84`.
+Branch `agent/oxc-frontend`, starting at `7ced7534`. Ordinary eager classic
+scripts already default to oxc (previous session: 902 assertion variants,
+zero script fallbacks). This step removes every Boa reference from
+`src/conformance.rs`; it does not finish deleting Boa.
 
-## Default and remaining Boa paths
+## Change and authorization
 
-Ordinary classic scripts now use oxc native lowering by default, for whole
-modules (`compile`, `run --link whole`) and linked units (`run`, page scripts).
-`FERROSCRIPT_EAGER_FRONTEND=boa` restores legacy script lowering; `oxc` explicitly
-selects the default. `FERROSCRIPT_OXC_NATIVE_STATS=assert` rejects unsupported
-eager scripts before IR mutation; successful scripts report `eager-script=oxc`.
-The general fallback remains available without assertion mode.
+The user explicitly authorized replacing the adapter's Boa preflight parse.
+Merge with `--allow-protected src/conformance.rs`. Changes there are confined
+to parsing and the corresponding AST capability-check call; execution,
+instrumentation, result classification and protocol are unchanged.
 
-This does not delete Boa. Runtime prelude lowering, syntax/scope/feature analysis,
-typed-hint compilation, probe instrumentation, module lowering, and non-tiered
-dynamic eval/Function-constructor entry points retain their existing paths.
-Counters concern the selected native script boundary, not all Boa activity.
-Unit cache names distinguish frontends; immutable runtime caches remain shared.
+Single-case scripts, modules, harnesses and compile batches now use the shared
+`early_errors` validator. Batch preflight retains the checked oxc programs and
+uses `syntax_support/oxc.rs`, avoiding a second parse into Boa just to inspect
+capabilities. Source syntax still precedes harness syntax, then harness
+capability checks precede source capability checks. Strict/raw prefix handling
+is unchanged. Classic scripts use the script goal; modules use the module goal;
+harnesses always use the script goal. Regex and semantic early errors run too.
 
-## Implementation and cost
+The capability walk preserves the legacy unsupported-feature diagnostics and
+derived-constructor/arrow restrictions. Differential tests cover direct,
+parenthesized and optional eval, optional private fields, nested classes,
+instance/static/private elements, spread and tagged templates. Invalid source
+regressions test top-level return/new.target/using, duplicate bindings, private
+names, regexes, labels and strict/raw/module/harness goal separation.
 
-The existing checked oxc script emitter lowers into the initializer directly,
-without a wrapper function or extra runtime call. One catalog supplies child
-capture, source, template and class metadata. Ordinary scripts discard completion
-values; dynamic script units preserve completions, including with/UpdateEmpty.
+## Cost and lifetime audit
 
-Empty constructors share two code helpers and factories, without linking the
-interpreter into whole modules. Explicit/field-bearing constructors retain the
-native emitter. Legacy timers keep their scalar ABI; spread builds one argument
-array. Async generator explicit returns await operands inside the body. A child's
-creator cleanup barrier cannot suppress its tail calls (50,000-call regression).
+Preflight runs for every Test262 candidate. It now builds oxc syntax/semantics
+instead of Boa syntax/scopes. The capability walk keeps only scalar context,
+reads names directly, and allocates no formatted identifiers or private-name
+sets. Template checks avoid UTF-16 scans unless a string's byte length exceeds
+the representation limit. Diagnostics transfer their owned strings without a
+second copy. No guest code or unit format changes; no cache identity bump.
 
-Resource stacks/protected regions are created only for declaring function,
-block, static-block, switch or for-of scopes. Dispose before iterator close;
-restore scopes and clear resource/value roots on normal and abrupt completion.
-Mixed async scopes register synchronous resources through the async stack ABI.
-Ordinary statement lists add one shallow allocation-free declaration scan.
+The two batch parse arenas live for one request, preserving error precedence;
+semantic stores are dropped after validation. No AST, new cache, or source root
+survives the request. Shared validation still allocates semantic stores and
+preflight still parses again during actual compilation. Reduced Boa work is an
+expected preparation benefit, not a measured RSS or instruction improvement.
 
-The cost audit removes an intermediate string-name hash set, hashes source only
-when descriptors need it, skips Annex B plans for ordinary hoisted declarations,
-and releases completed script-plan capacity. Syntax/catalogs die with the compile;
-there are no new persistent caches or request roots. Remaining costs include Boa
-analysis plus a fresh oxc parse, semantic pass and catalog for each eager script.
-Large eager bundles were not separately profiled; no resident-memory reduction
-is inferred from the smaller number of temporary allocations.
+## Focused checks
 
-## Correctness
+Logs/summaries: `target/oxc-stage4/` (uncommitted).
 
-Logs and raw measurement JSON are under `target/oxc-eager/`, uncommitted.
-All Rust builds/tests and Test262 runs use the agent wrappers.
+- `syntax_support::oxc::tests`: 2/2 pass, including differential checks in both
+  units and whole-module capability modes.
+- Existing `preflight_matches_single_case_parse_and_unsupported_results`: pass.
+- Filtered `tier0_js_corpus`, threshold 2, `tier0-eval-expressions`: 2/2 variants,
+  65 interpreter entries, 7 compilations, zero failures.
+- Same filtered independently linked corpus, threshold inf: 2/2 variants,
+  zero native bodies/contexts/promotions and zero regressions.
+- Test262 `language/module-code` + `language/eval-code`: **1047/1051** at both
+  optimization settings using the final CLI. All 1051 match recorded trunk
+  variants at `d31f049d`; **zero passing-variant regressions**. Four existing
+  runtime failures: strict/sloppy `direct/new.target-arrow.js` and
+  `direct/super-call-arrow.js` under `language/eval-code`.
+- `git diff --check` passes. `scripts/agents.py check --path .` reports only
+  the authorized protected adapter path; merge with the override above.
 
-- Frozen eager assertion corpus: **902/902** optimized/unoptimized variants,
-  **902 oxc / 0 Boa script fallback records** (`corpus-fixed.log`).
-- Final default-mode assertion corpus, including allocation cleanup: **902/902**,
-  **902 oxc / 0 Boa fallback records** (`default-corpus.log`), no frontend switch.
-- Actual binary/text encoder comparison: **14/14** optimized/unoptimized variants
-  (`checked-final.log`). Retained Boa switch: **4/4** (`boa-switch.log`).
-- Earlier focused fixes: 12/12 (async generators, timers, resources, script
-  metadata and child tail calls); linked-unit Rust test passes.
-- Final CLI default linked fixtures pass for classes/hoisting/templates/tail
-  calls and await-using, with assertion mode and no frontend switch.
-- Test262 async-generator + for-of: **2031/2032 at both settings**. The sole
-  failure, `head-await-using-fresh-binding-per-iteration.js`, reproduces with
-  `FERROSCRIPT_EAGER_FRONTEND=boa` (`test262-baseline-known.log`).
-- `git diff --check` and `scripts/agents.py check --path .` pass.
+No checkpoint/performance gates or new measurements were run. The final
+incremental CLI build reported 1m10s on the shared host; this is not a matched
+clean-build comparison. Binary text size and print(0) peak RSS before/after,
+build-time comparisons, full corpora, full `--lib`, and Zoo budgets remain
+integrator checkpoints and final Boa-deletion deliverables.
 
-## Eager performance
+## Earlier eager-default failures discovered during this step
 
-Same test262-profile binary, source-cold processes, pinned CPU 19. Five alternating
-compiles/score runs; after the allocation audit, three alternating compiles with
-statistics disabled. Every final Boa and oxc benchmark Wasm (six Zoo programs plus
-print(0)) is byte-identical to its corresponding five-run artifact. Therefore the
-recorded scores still measure the final generated code. This invokes measurement
-helpers, not the checkpoint/performance gate. No campaign/progress files changed.
+An initial test command omitted the wrapper's `--` separator, starting an
+unfiltered library run; it was stopped. Two failures seen there reproduce in
+focused tests with the default frontend and both pass with
+`FERROSCRIPT_EAGER_FRONTEND=boa`:
 
-Changes below are oxc versus Boa. Compile CPU time and RSS use minima; instructions
-and faults use medians; scores use the best of five. Compile columns are from
-`post-audit.json`; scores are from `measure-final.json`.
+- `dynamic::tests::independent_data_literals_resolve_keys_in_each_realm`:
+  missing `fs_unit_key_table` import (encoded literal-key fast path).
+- `dynamic::tests::independent_large_minified_sequences_outline_and_execute`:
+  largest function 313583 bytes, over the test's 32000-byte outlining limit.
 
-| Zoo | Compile CPU | Compile instructions | Wasm bytes | Score | Compile faults | Compile peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| raytrace | -4.65% | -0.41% | +0.06% | -2.19% | +0.04% | +1.05% |
-| richards | +0.72% | -0.38% | 0.00% | -0.96% | -0.18% | +0.05% |
-| navier-stokes | -3.10% | -0.71% | -0.12% | -1.67% | -0.40% | +4.06% |
-| deltablue | -0.67% | -0.64% | -0.03% | +0.09% | -0.01% | -2.38% |
-| splay | -1.35% | -0.32% | 0.00% | -2.30% | 0.00% | +0.08% |
-| crypto | +5.66% | -1.42% | +0.03% | +6.27% | -0.99% | +0.19% |
+These tests do not enter conformance preflight. They identify incomplete eager
+oxc optimization parity from the preceding default switch, not fixes in this
+commit. The earlier eager default must restore encoded literals and outlining
+before its full `--lib` gate can pass. Logs: `observed-*.log`, including matched
+Boa-switch passes. Do not describe the full library suite as passing.
 
-All requested budgets pass. Initial shared-host samples were noisy and repeated;
-the initial Splay score and crypto compile-time regressions did not persist.
-Fixed-iteration runtime instructions changed -0.61% to +2.33% (setup subtracted).
+## Remaining removal work
 
-print(0) whole compile: **969143 Boa / 969148 oxc bytes**; CPU +5.73%, compile
-instructions +0.01%, faults +0.13%, minimum peak RSS +0.63%.
-Final binary `.text`: **57,822,592 bytes**; GNU size text total **86,248,654 bytes**.
-These are wrapper test262-profile diagnostics, not a release build comparison.
-Final warm linked print(0) peak RSS: **32,348 KiB median**, range 32,264–32,456
-(three fresh processes); matched Boa median 32,248 KiB. The first oxc run,
-including cold runtime generation/Wasmtime compilation, peaked at **469,100 KiB**.
-The warm readings exclude cold compilation; no matched cold-runtime reduction
-claim is made (`binary-final-*`, `print0-final-rss.log`).
+Next: resolve the preceding eager-default failures before another removal step.
+Then migrate runtime preludes, Boa syntax/scope/feature analysis (including the
+remaining `syntax_support` Boa API), typed hints, probes, modules, REPL and
+non-tiered eval/Function lowering. The oxc capability walk can replace remaining
+Boa capability consumers as their source/AST boundaries migrate. Its Boa
+reference checks are test-only and must disappear with the comparison frontend.
 
-## Integrator selection and next step
-
-Test262 directories: `language/statements/async-generator`,
-`language/statements/for-of`, `language/statements/class`.
-Run lane-check and the merge queue's eager gate. Stage 4 still needs the remaining
-Boa AST adapters and lowering paths migrated before deleting `vendor/boa-*`.
+Keep module/eval/Function/prelude Test262 selections with their corresponding
+migration commits. Once production and test Boa references are gone, delete
+`vendor/boa-{ast,parser,interner}` and Cargo entries. Preserve the retained Boa
+switch until its consumers and the eager parity gaps have been resolved.

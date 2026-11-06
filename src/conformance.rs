@@ -5,9 +5,6 @@
 mod batch_probe;
 
 use anyhow::{Context, Result};
-use boa_ast::scope::Scope;
-use boa_interner::Interner;
-use boa_parser::{Parser, Source};
 use serde::{Deserialize, Serialize};
 use tarnik_ast::{Global, WasmType as T, WatFunction, WatInstruction as W};
 
@@ -90,37 +87,41 @@ pub fn preflight_batch(requests: &[Request]) -> Result<Vec<Outcome>> {
                         } else {
                             std::borrow::Cow::Borrowed(request.source.as_str())
                         };
-                        let mut source_interner = Interner::default();
-                        let script = match Parser::new(Source::from_bytes(source.as_bytes()))
-                            .parse_script(&Scope::default(), &mut source_interner)
-                        {
+                        let source_arena = oxc_allocator::Allocator::default();
+                        let script = match crate::early_errors::checked(
+                            &source_arena,
+                            &source,
+                            request.module,
+                            Default::default(),
+                        ) {
                             Ok(script) => script,
                             Err(error) => {
                                 let mut outcome = Outcome::new("parse", "throw");
                                 outcome.error_type = Some("SyntaxError".into());
-                                outcome.diagnostic = Some(error.to_string());
+                                outcome.diagnostic = Some(error);
                                 return outcome;
                             }
                         };
-                        let mut harness_interner = Interner::default();
+                        let harness_arena = oxc_allocator::Allocator::default();
                         let harness =
-                            match Parser::new(Source::from_bytes(request.harness.as_bytes()))
-                                .parse_script(&Scope::default(), &mut harness_interner)
-                            {
+                            match crate::early_errors::checked(
+                                &harness_arena,
+                                &request.harness,
+                                false,
+                                Default::default(),
+                            ) {
                                 Ok(script) => script,
                                 Err(error) => {
                                     let mut outcome = Outcome::new("harness", "throw");
                                     outcome.error_type = Some("SyntaxError".into());
-                                    outcome.diagnostic = Some(error.to_string());
+                                    outcome.diagnostic = Some(error);
                                     return outcome;
                                 }
                             };
-                        for (script, interner) in
-                            [(&harness, &harness_interner), (&script, &source_interner)]
-                        {
+                        for script in [&harness, &script] {
                             // Units lower direct eval; whole modules reject it.
                             if let Err(error) =
-                                crate::syntax_support::check_with(script, interner, units_enabled())
+                                crate::syntax_support::check_oxc(script, units_enabled())
                             {
                                 let mut outcome = Outcome::new("compile", "error");
                                 outcome.diagnostic = Some(format!("{error:#}"));
@@ -151,12 +152,10 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
         ("parse", source.as_str()),
         ("harness", request.harness.as_str()),
     ] {
-        if let Err(error) = Parser::new(Source::from_bytes(text))
-            .parse_script(&Scope::default(), &mut Interner::default())
-        {
+        if let Err(error) = crate::early_errors::validate(text, false, Default::default()) {
             let mut result = Outcome::new(phase, "throw");
             result.error_type = Some("SyntaxError".into());
-            result.diagnostic = Some(error.to_string());
+            result.diagnostic = Some(error);
             return Ok(Err(result));
         }
     }
@@ -274,21 +273,16 @@ fn compile_unit(request: &Request, source: &str) -> Option<crate::Artifact> {
 /// module is evaluated, jobs are drained and a rejected evaluation throws.
 /// Modules exist only in separately compiled units.
 fn compile_module(request: &Request) -> Result<std::result::Result<crate::Artifact, Outcome>> {
-    let mut interner = Interner::default();
-    if let Err(error) = Parser::new(Source::from_bytes(request.source.as_str()))
-        .parse_module(&Scope::default(), &mut interner)
-    {
+    if let Err(error) = crate::early_errors::validate(&request.source, true, Default::default()) {
         let mut result = Outcome::new("parse", "throw");
         result.error_type = Some("SyntaxError".into());
-        result.diagnostic = Some(error.to_string());
+        result.diagnostic = Some(error);
         return Ok(Err(result));
     }
-    if let Err(error) = Parser::new(Source::from_bytes(request.harness.as_str()))
-        .parse_script(&Scope::default(), &mut Interner::default())
-    {
+    if let Err(error) = crate::early_errors::validate(&request.harness, false, Default::default()) {
         let mut result = Outcome::new("harness", "throw");
         result.error_type = Some("SyntaxError".into());
-        result.diagnostic = Some(error.to_string());
+        result.diagnostic = Some(error);
         return Ok(Err(result));
     }
     if !units_enabled() {
@@ -465,8 +459,7 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
     // the caller falls back to the existing single-case protocol.
     for (request, source) in requests.iter().zip(&sources) {
         for text in [source.as_str(), request.harness.as_str()] {
-            Parser::new(Source::from_bytes(text))
-                .parse_script(&Scope::default(), &mut Interner::default())
+            crate::early_errors::validate(text, false, Default::default())
                 .map_err(|error| anyhow::anyhow!("batch parse: {error}"))?;
         }
     }

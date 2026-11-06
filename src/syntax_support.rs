@@ -1,5 +1,9 @@
 //! Reject known missing lowering before entering the legacy panic sites.
 //! This is capability reporting, never a substitute for frontend syntax errors.
+#[path = "syntax_support/oxc.rs"]
+mod oxc;
+pub(crate) use oxc::check as check_oxc;
+
 use boa_ast::{
     expression::{
         access::PropertyAccess, Call, Expression, OptionalOperationKind,
