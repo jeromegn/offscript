@@ -1,3 +1,7 @@
+// Function exists in whole-module runs but construction needs the dynamic compiler.
+var dynamicConstruction = false;
+try { dynamicConstruction = Function('return true')(); } catch (_) {}
+if (dynamicConstruction) {
 function constructorCheck(value, expected, label) {
     if (value !== expected) throw Error(label + ': ' + value);
 }
@@ -28,5 +32,6 @@ for (var k = 0; k < 4; k++) {
     var iterator = generator(7);
     constructorCheck(iterator.next().value, 7, 'generator yield');
     constructorCheck(iterator.next().value, 8, 'generator return');
+}
 }
 print('tier0 function constructors ok');

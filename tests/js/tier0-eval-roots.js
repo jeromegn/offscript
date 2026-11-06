@@ -1,4 +1,5 @@
-var rootEval = eval;
+var rootEval = globalThis.eval;
+if (typeof rootEval === 'function') {
 function rootCheck(value, expected, label) {
     if (value !== expected) throw Error(label + ': ' + value);
 }
@@ -19,4 +20,5 @@ rootCheck(rootEval('delete rootRead'), true, 'configurable function');
 var rootRegex = rootEval('(function () { return /a/g; })');
 rootCheck(rootRegex() === rootRegex(), false, 'fresh regexp');
 rootCheck(rootRegex().test('a'), true, 'regexp value');
+}
 print('tier0 eval roots ok');

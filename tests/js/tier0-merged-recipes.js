@@ -1,7 +1,7 @@
 function mergedCheck(value, expected) {
   if (!Object.is(value, expected)) throw Error('merged recipe: ' + value);
 }
-var mergedIndirect = eval;
+var mergedIndirect = globalThis.eval;
 function mergedFactory(seed) {
   var Local = class { field = seed; read() { return this.field; } };
   return { value: new Local(), regex: /a+/g, numbers: [-0, 0.3, 65537] };
@@ -14,6 +14,9 @@ mergedCheck(mergedSecond.value.read(), 7);
 mergedCheck(mergedSecond.numbers[0], -0);
 mergedCheck(mergedSecond.numbers[1], 0.3);
 mergedCheck(mergedSecond.numbers[2], 65537);
+// Keep direct eval syntax out of whole-module lowering.
+if (typeof mergedIndirect === 'function') {
+mergedIndirect(`
 function mergedCaller(seed) {
   var local = seed;
   var value = eval('local = local + 1; this.tag;');
@@ -24,6 +27,7 @@ function mergedCaller(seed) {
   mergedCheck(typeof privateName, 'undefined');
   return eval('var introduced = local; function readIntroduced() { return introduced; } readIntroduced');
 }
+`);
 var mergedSaved = mergedCaller.call({ tag: 9 }, 3);
 for (var mergedI = 0; mergedI < 5; mergedI++) {
   mergedCheck(mergedCaller.call({ tag: mergedI }, mergedI)(), mergedI + 1);
@@ -38,4 +42,5 @@ mergedCheck(mergedIndirect('"use strict"; var hidden = 65537; hidden;'), 65537);
 mergedCheck(typeof hidden, 'undefined');
 try { mergedIndirect('throw 4'); } catch (value) { mergedCheck(value, 4); }
 mergedCheck(mergedIndirect('0.3'), 0.3);
+}
 print('merged setup and eval recipes ok');

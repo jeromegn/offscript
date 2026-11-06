@@ -942,3 +942,53 @@ pass. No protected runner, gate, agent script or aggregate ledger is modified;
 nothing is pushed or changed in Bowser or another worktree. Stop at this merged
 checkpoint. Broader eval coverage, the remaining native-fallback contexts,
 root OSR/promotion and cached-call overhead remain outside this session.
+
+## Fifth session: ordinary whole-module regression compatibility
+
+The queue rejected `f5e523bc` because six new fixtures assumed the linked
+runtime's dynamic compiler was available to ordinary `js_regressions` modules.
+This follow-up changes only those six fixtures and this report. Eval availability
+is detected through `globalThis.eval`; Function construction is probed in a small
+try/catch before running constructor assertions. Assertion failures in the actual
+test bodies remain uncaught. Direct-eval caller source is passed to guarded
+indirect eval, preserving its global declarations and every original assertion
+without requiring ordinary whole-module lowering to support direct eval syntax.
+The mixed-recipes fixture still tests its class/RegExp/numeric setup unconditionally.
+All six exact `.stdout` files remain unchanged.
+
+Per-fixture linked corpus checks (each combines shipping and unoptimized cases)
+confirm interpretation remains exercised after guarding:
+
+| Fixture | Entries at infinity | Entries at 2 | Compilations at 2 |
+| --- | ---: | ---: | ---: |
+| direct-eval-retention | 3 | 1 | 1 |
+| direct-eval | 122 | 11 | 9 |
+| merged-recipes | 159 | 8 | 6 |
+| eval-active-root | 5 | 3 | 1 |
+| eval-roots | 44 | 11 | 4 |
+| function-constructors | 65 | 12 | 5 |
+
+All infinity cases compile zero functions. The existing dynamic-root host test
+passes at infinity and 2, including its live dynamic namespace and data-root
+assertions. The existing caller-retention test also passes: discarded 1-entry
+and 65,536-entry arrays leave equal live guest bytes after GC, **320,712 / 320,712**
+at infinity and **320,848 / 320,848** at 2. This is collected guest data, not RSS.
+The guards run once per fixture; source construction adds one dynamic preparation
+for each direct-eval fixture only when supported. No runtime hot path, cache,
+queue, production allocation or retention policy changes. Default-off production
+Wasm remains byte-identical by unchanged compiler/runtime source; the ordinary
+release perf gate is skipped under the user's waiver. This repair adds no syntax
+support and does not rerun the prior Test262/Zoo performance checkpoint.
+
+Raw logs are under `target/tier0-eval/session5/`; builds and tests use the agent
+wrapper and scratch stays within this worktree. No runner, gate, script or other
+worktree changes are part of the repair.
+
+The full ordinary suite passes **724/724** variants with
+`FERROSCRIPT_JS_VARIANTS=default,unoptimized`. The complete linked corpus at
+infinity passes **724/724**, with `FERROSCRIPT_CHECK_ENCODE=1`, **4,810,566
+interpreter entries / zero compilations**. All per-case register windows are
+empty. `scripts/agents.py check --path .` and `git diff --check` pass.
+The full linked corpus at threshold 2 also passes **724/724**, with **7,687
+interpreter entries / 3,506 compilations**, zero failures and empty per-case
+register windows. This completes the requested merge-queue repair validation.

@@ -1,3 +1,8 @@
+// Whole-module runs have no dynamic compiler. Keep direct eval syntax in
+// source text so they can still lower this fixture; linked runs execute it all.
+var indirect = globalThis.eval;
+if (typeof indirect === 'function') {
+  indirect(`
 function directCheck(value, expected, label) {
     if (value !== expected) throw Error(label + ': ' + value);
 }
@@ -47,4 +52,6 @@ var directChild = directAncestor(20);
 for (var n = 0; n < 4; n++) directCheck(directChild('kept'), 21, 'eval retains ancestor');
 function directShadowed(eval) { return eval(3); }
 directCheck(directShadowed(function (x) { return x + 1; }), 4, 'shadowed eval');
+`);
+}
 print('tier0 direct eval ok');
