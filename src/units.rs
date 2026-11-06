@@ -3687,6 +3687,15 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     });
     let identity = lazy_identity(runtime.variant, &[&request.body], runtime.options, policy);
     let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[&request.body]);
+    if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
+        eprintln!("allocation-program: functions len={} cap={} element={}; free len={} cap={} element={}; batches len={} cap={} members-cap={}",
+            emitted.functions.len(), emitted.functions.capacity(), std::mem::size_of::<crate::lazy::Function>(),
+            emitted.free.len(), emitted.free.capacity(), std::mem::size_of::<(i32, crate::lazy::Placed)>(),
+            batches.len(), batches.capacity(), batches.iter().map(|batch| batch.capacity() * 4).sum::<usize>());
+    }
+    // The descriptor's ranges refer to element indices, not this buffer's
+    // address. Release geometric capture capacity before sharing the Program.
+    emitted.free.shrink_to_fit();
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
         scripts: vec![crate::lazy::ProgramScript { text: script?, identity: source_identity,
@@ -3700,7 +3709,9 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let lazy_sites = module.unit_lazy_sites.as_ref().unwrap().iter().map(|&site|
         u32::try_from(site)?.checked_sub(data_start).context("direct lazy site precedes data"))
         .collect::<Result<Vec<_>>>()?;
+    drop(module.unit_lazy_sites.take());
     let (data, names) = time("tier0 pack final data", || module.take_packed_data());
+    module.raw_data.clear();
     let names = names.into_iter().map(|(at, bytes)| Ok((u32::try_from(at)?, bytes)))
         .collect::<Result<Vec<_>>>()?;
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;

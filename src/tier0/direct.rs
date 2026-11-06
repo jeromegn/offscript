@@ -33,7 +33,7 @@ impl std::error::Error for Syntax {}
 pub(crate) struct Prepared {
     pub catalog: FunctionCatalog,
     pub root: Body,
-    pub bodies: FastMap<u32, PreparedBody>,
+    pub bodies: Bodies,
     pub names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
     deferred_root: bool,
@@ -402,7 +402,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
-        bodies: FastMap<u32, PreparedBody>,
+        bodies: Bodies,
         by_span: FastMap<(u32, u32), u32>,
         contextual_key: Option<u32>,
     }
@@ -512,7 +512,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             }
         }
         fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
-            if !self.wanted.contains(&(f.span.start, f.span.end)) {
+            // Each AST function is visited once. Retire completed admission
+            // records so the set is bounded by pending siblings, not all bodies.
+            if !self.wanted.remove(&(f.span.start, f.span.end)) {
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
@@ -524,10 +526,10 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             }
         }
     }
-    // Root creation sites are already known. Reserving their bodies avoids
-    // repeatedly moving the large symbolic Body records as the table grows.
-    let mut initializer_bodies = initializer_bodies;
-    initializer_bodies.reserve(root.creations.len());
+    // Catalog IDs are dense and bounded. Reuse the indexed placement table:
+    // a hash table rounds capacity to buckets and also stores redundant IDs.
+    let mut bodies = Bodies::new(0, catalog.functions.len());
+    for (id, body) in initializer_bodies { bodies.insert(id, body); }
     // Only arrows use span lookup; ordinary functions use their scope owner.
     // Count first so an arrow-heavy script still builds the map without growth.
     let arrow_count = catalog.functions.iter().filter(|f| f.kind == Kind::Arrow).count();
@@ -539,7 +541,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         scopes,
         catalog: &catalog,
         wanted: root.creations.iter().map(|c| (c.start, c.end)).collect(),
-        bodies: initializer_bodies,
+        bodies,
         contextual_key: None,
         by_span,
     };
@@ -587,7 +589,7 @@ pub(crate) fn emit(
         let mut stats = super::allocation_stats::Bodies::default();
         stats.add(&prepared.root);
         for body in prepared.bodies.values().filter_map(PreparedBody::full) { stats.add(body); }
-        eprintln!("allocation-bodies: {stats:?}; body-map len={} cap={}", prepared.bodies.len(), prepared.bodies.capacity());
+        eprintln!("allocation-bodies: {stats:?}; body-table len={} cap={}; catalog-functions={}", prepared.bodies.len(), prepared.bodies.capacity(), prepared.catalog.functions.len());
     }
     // A bounded initial reservation covers small units without sizing a
     // lookup cache for every cold name in a large script.
@@ -628,6 +630,8 @@ pub(crate) fn emit(
         active.push(id);
     }
     active.sort_unstable();
+    drop(pending);
+    drop(visited);
     // Establish the complete static-name prefix before placing any data.
     // Seed only small prefixes. Large scripts keep the bounded, on-demand
     // name cache rather than retaining every cold property spelling in it.
@@ -1142,6 +1146,9 @@ pub(crate) fn emit(
         patches.push((owner, operand, recipe.finish(&mut translator.module)?));
         stubs.push(stub(id, strict));
     }
+    drop(active);
+    drop(positions);
+    drop(helper_contexts);
     let root = bodies.remove(&root_id).unwrap();
     let root_id = id_base + functions.len() as u32;
     // Descriptor IDs are final. Reserve exactly for helper holes and the root,
@@ -1168,6 +1175,7 @@ pub(crate) fn emit(
     let (directory, _, native_patches) =
         crate::timings::time("tier0 direct placement", || super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys))?
             .context("direct bytecode directory missing")?;
+    drop(stubs);
     ensure!(
         native_patches.is_empty(),
         "direct preparation produced native creators"
@@ -1321,12 +1329,17 @@ pub(crate) fn emit(
 // Direct descriptor IDs are consecutive. Keep their bodies in the same order
 // instead of allocating and hashing a second table during setup. The root has
 // a provisional ID until deferred helper descriptors have been appended.
-pub(super) struct Bodies {
+#[derive(Default)]
+pub(crate) struct Bodies {
     base: u32,
     entries: Vec<Option<PreparedBody>>,
     root: Option<PreparedBody>,
 }
 impl Bodies {
+    fn capacity(&self) -> usize { self.entries.capacity() }
+    fn values(&self) -> impl Iterator<Item = &PreparedBody> {
+        self.entries.iter().filter_map(Option::as_ref).chain(self.root.iter())
+    }
     fn new(base: u32, capacity: usize) -> Self {
         Self { base, entries: Vec::with_capacity(capacity), root: None }
     }
@@ -1340,6 +1353,11 @@ impl Bodies {
         if *id == u32::MAX { return self.root.as_mut(); }
         self.entries.get_mut(id.checked_sub(self.base)? as usize)?.as_mut()
     }
+}
+#[cfg(test)]
+impl std::ops::Index<&u32> for Bodies {
+    type Output = PreparedBody;
+    fn index(&self, id: &u32) -> &Self::Output { self.get(id).expect("prepared body") }
 }
 impl super::PlacementBodies<PreparedBody> for Bodies {
     fn len(&self) -> usize {
@@ -1450,6 +1468,7 @@ mod tests {
                     if segments.is_name(*at) { names.push((*at, bytes.clone())); }
                 }
                 assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
+                assert_eq!(packed.data_offsets.capacity(), 0, "release completed name lookup buckets");
             }
         }
     }

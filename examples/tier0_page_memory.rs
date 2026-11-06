@@ -211,15 +211,24 @@ fn run() -> Result<()> {
     if warming {
         return Ok(());
     }
+    let allocation_phases = std::env::var_os("PROBE_ALLOCATIONS").is_some();
+    let allocation_phase = |name| matches!(name,
+        "tier0 reachable emission" | "tier0 direct preparation" | "tier0 direct setup"
+        | "tier0 direct placement" | "tier0 pack final data" | "tier0 encode link records"
+        | "script link: names" | "script link: data and registration");
     let seen = Arc::new(Mutex::new(std::collections::HashSet::new()));
     timings::set_phase_observer(Some(Arc::new(move |name| {
-        if matches!(name, "runtime view" | "lazy batch") && seen.lock().unwrap().insert(name) {
+        if allocation_phases && allocation_phase(name) {
+            sample(&format!("allocation begin {name}"));
+        } else if matches!(name, "runtime view" | "lazy batch") && seen.lock().unwrap().insert(name) {
             sample(&format!("first begin {name}"));
         }
     })));
     let seen = Arc::new(Mutex::new(std::collections::HashSet::new()));
     timings::set_phase_completion_observer(Some(Arc::new(move |name| {
-        if matches!(name, "runtime view" | "lazy batch") && seen.lock().unwrap().insert(name) {
+        if allocation_phases && allocation_phase(name) {
+            sample(&format!("allocation end {name}"));
+        } else if matches!(name, "runtime view" | "lazy batch") && seen.lock().unwrap().insert(name) {
             sample(&format!("first end {name}"));
         }
     })));
@@ -243,6 +252,10 @@ fn run() -> Result<()> {
             "functions": unit.program.functions(), "batches": unit.program.batches(),
         }));
         sample(&format!("{path}: prepared"));
+        if std::env::var_os("PROBE_RELEASE_PREPARATION").is_some() {
+            ferroscript::target::release_preparation_memory();
+            sample(&format!("{path}: preparation pool released"));
+        }
         let module = if unit.uses_shared_entry()? {
             units::prepare_tier0_entry(&engine, &runtime, !quick)?
         } else {

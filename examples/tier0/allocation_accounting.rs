@@ -2,22 +2,22 @@
 //! not Wasmtime mappings or libc's retained/free arena capacity. Profiling is
 //! intentionally separate from performance samples (atomics perturb allocation).
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed}};
 
 struct Accounting;
 #[global_allocator]
 static ALLOCATOR: Accounting = Accounting;
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
+static LIVE: AtomicIsize = AtomicIsize::new(0);
+static PEAK: AtomicIsize = AtomicIsize::new(0);
 static TRAFFIC: AtomicUsize = AtomicUsize::new(0);
 static CALLS: AtomicUsize = AtomicUsize::new(0);
-static ROWS: Mutex<Vec<(&'static str, bool, usize, usize, usize, usize)>> = Mutex::new(Vec::new());
+static ROWS: Mutex<Vec<(&'static str, bool, isize, isize, usize, usize)>> = Mutex::new(Vec::new());
 
 fn add(bytes: usize) {
     TRAFFIC.fetch_add(bytes, Relaxed);
     CALLS.fetch_add(1, Relaxed);
-    let live = LIVE.fetch_add(bytes, Relaxed) + bytes;
+    let live = LIVE.fetch_add(bytes as isize, Relaxed) + bytes as isize;
     PEAK.fetch_max(live, Relaxed);
 }
 unsafe impl GlobalAlloc for Accounting {
@@ -32,7 +32,7 @@ unsafe impl GlobalAlloc for Accounting {
         ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ENABLED.load(Relaxed) { LIVE.fetch_sub(layout.size(), Relaxed); }
+        if ENABLED.load(Relaxed) { LIVE.fetch_sub(layout.size() as isize, Relaxed); }
         unsafe { System.dealloc(ptr, layout) };
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
@@ -40,7 +40,7 @@ unsafe impl GlobalAlloc for Accounting {
         if !result.is_null() && ENABLED.load(Relaxed) {
             // Count the full requested new allocation as traffic; live capacity
             // changes by the delta. An in-place realloc need not copy bytes.
-            LIVE.fetch_sub(layout.size(), Relaxed);
+            LIVE.fetch_sub(layout.size() as isize, Relaxed);
             add(size);
         }
         result

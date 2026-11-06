@@ -1,8 +1,15 @@
 //! Source-cold independent-unit preparation, with fixed runtime/engines excluded.
 #[path = "../bench/tier0/counters.rs"]
 mod counters;
+#[cfg(feature = "probe-allocation-accounting")]
 #[path = "tier0/allocation_accounting.rs"]
 mod allocation_accounting;
+#[cfg(not(feature = "probe-allocation-accounting"))]
+mod allocation_accounting {
+    pub fn enable() {}
+    pub fn checkpoint(_: &'static str, _: bool) {}
+    pub fn report() -> serde_json::Value { serde_json::Value::Null }
+}
 #[path = "tier0/support.rs"]
 mod support;
 #[path = "tier0/entry_template.rs"]

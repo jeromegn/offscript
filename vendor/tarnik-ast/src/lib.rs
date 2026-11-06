@@ -1733,7 +1733,10 @@ impl WatModule {
         // The unit may outlive this compiler request. Do not retain geometric
         // growth capacity in every cached script payload.
         bytes.shrink_to_fit();
-        let mut names: Vec<_> = self.data_offsets.drain().map(|(bytes, at)| (at, bytes)).collect();
+        // The lookup phase is complete. Release its buckets before link-record
+        // encoding builds its own temporary name-use table.
+        let mut names: Vec<_> = std::mem::take(&mut self.data_offsets).into_iter()
+            .map(|(bytes, at)| (at, bytes)).collect();
         names.sort_unstable_by_key(|(at, _)| *at);
         (bytes, names)
     }
