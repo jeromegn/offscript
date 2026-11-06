@@ -5,9 +5,10 @@ is `tier0-native-exceptions-oxc-eager-v84`.
 
 ## Selection and scope
 
-`FERROSCRIPT_EAGER_FRONTEND=oxc` selects direct oxc native lowering for ordinary
+Oxc is now the default native lowering for ordinary
 classic scripts, both whole modules (`compile`, `run --link whole`) and linked
-units (`run`, page scripts). `boa` or an unset variable keeps the old default.
+units (`run`, page scripts). `FERROSCRIPT_EAGER_FRONTEND=boa` restores legacy
+script lowering; `oxc` explicitly selects the new default.
 `FERROSCRIPT_OXC_NATIVE_STATS=assert` rejects an eager script before mutation if
 its syntax would fall back; successful scripts report `eager-script=oxc`.
 Typed-hint compilation, function-probe instrumentation, runtime prelude lowering,
@@ -43,7 +44,9 @@ Annex B, constructors, template identity, native islands, legacy timers,
 async-generator requests, using/await-using and for-head disposal.
 The initial whole-script assertion corpus was 892/902; its ten failures were
 confined to the timer, async-generator-return and resource paths fixed above.
-A final corpus and linked-unit checks are pending.
+The frozen assertion corpus passes 902/902 with zero Boa fallback records;
+the linked-unit test and the standalone CLI fixture pass. Final default-mode
+checks include the allocation cleanup.
 
 Initial six-Zoo A/B uses one test262-profile executable, one pinned CPU,
 three alternating compiles and three score runs. Compile instructions changed
@@ -51,16 +54,19 @@ three alternating compiles and three score runs. Compile instructions changed
 to +0.12%; minimum compile peak RSS changed -2.89% to +2.20%.
 Execution instructions changed -0.60% to +2.33%. Time and scores were noisy:
 Splay best score -19.22%, crypto minimum compile CPU time +27.17%.
-These do not meet the default-flip condition; repeat before drawing conclusions.
+A five-run pinned-CPU repeat meets every requested budget: Zoo scores -2.30%
+to +6.27%, minimum compile CPU time -7.06% to +2.07%, Wasm -0.12% to +0.06%,
+compile faults -3.51% to +0.13%, and minimum compile peak RSS +0.12% to +1.81%.
 Initial print(0) whole-module compile: 969143 Boa / 969153 oxc bytes;
 minimum compile peak RSS 121680 / 123292 KiB (+1.32%).
-Binary text size and warm-run print(0) peak RSS remain to be recorded.
+The measured test262-profile binary has `.text` 57,826,304 bytes (GNU size text
+86,255,150). Warm linked print(0) RSS is 30,788 KiB median; the source-cold
+runtime-building run peaks at 433,632 KiB. Final-build diagnostics are pending.
 
 ## Integrator selection and next step
 
 Test262 directories: `language/statements/async-generator`,
 `language/statements/for-of`, `language/statements/class`.
-Keep the switch opt-in unless the corrected assertion corpus and repeated eager
-Zoo compile/time/size/fault/RSS/score budgets all pass. Stage 4 removes remaining
+The corrected assertion corpus and repeated eager budgets pass. Stage 4 removes remaining
 Boa AST adapters and dependencies later. Runtime-prelude and feature-analysis
 migration is still required before deleting Boa.

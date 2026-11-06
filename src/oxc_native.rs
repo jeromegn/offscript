@@ -11,7 +11,7 @@ use oxc_span::GetSpan;
 /// A/B switch for the ordinary whole-script native compiler. Runtime preludes
 /// and typed-hint compilation keep their existing frontend during migration.
 pub(crate) fn eager_enabled() -> bool {
-    std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_some_and(|v| v == "oxc")
+    std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_none_or(|v| v == "oxc")
         && std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_none()
 }
 
@@ -29,19 +29,22 @@ pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &
     anyhow::ensure!(checked.diagnostics.is_empty(), "oxc eager script semantics: {:?}", checked.diagnostics);
     let catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
     drop(checked);
-    let identity = jawsm::script_identity(source);
+    let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
+    // Data-only scripts have no source descriptors: avoid hashing their bytes.
+    let identity = if source_sites { jawsm::script_identity(source) } else { (0, 0) };
     let source_info = jawsm::lazy::LazySource { text: source, identity, base_unit: 0, prefix_units: 0 };
     if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
     let metadata = metadata(translator, source_info, &catalog, 0, None, Some(&parsed.program));
     let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
-    let non_global = (!dynamic).then(|| catalog.bindings.iter().filter(|b| b.scope != 0).map(|b| catalog.name(b.name)).collect());
+    let non_global = (!dynamic).then(|| catalog.bindings.iter().filter(|b| b.scope != 0)
+        .map(|b| translator.interner.get_or_intern(catalog.name(b.name))).collect());
     let undefined_constant = !dynamic && !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined");
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
     let body = FunctionBody::new(parsed.program.span,
         std::mem::replace(&mut parsed.program.directives, oxc_allocator::Vec::new_in(&builder)),
         std::mem::replace(&mut parsed.program.body, oxc_allocator::Vec::new_in(&builder)), &builder);
     translator.translate_oxc_script(&body, catalog.functions[0].strict, metadata, non_global, undefined_constant);
-    if catalog.functions.len() > 1 || !catalog.classes.is_empty() {
+    if source_sites {
         crate::script_sources::register_identified(identity, source);
     }
     if stats() { eprintln!("ferroscript-oxc-native: eager-script=oxc"); }

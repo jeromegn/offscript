@@ -4956,7 +4956,7 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable, extended by the
-/// settings that change what it compiles (all Wasm names). `None` when units
+/// settings that change what it compiles (Wasm names and eager frontend). `None` when units
 /// must not be cached: function probes change compiled code.
 fn unit_tokens() -> Option<(String, String)> {
     if std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some() {

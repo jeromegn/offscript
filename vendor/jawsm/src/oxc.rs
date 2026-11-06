@@ -471,6 +471,13 @@ fn function_facts(f: &Function<'_, '_>) -> (bool, bool) {
     use oxc_ast_visit::{Visit, walk};
     struct Eval(bool, bool);
     impl<'a> Visit<'a> for Eval {
+        fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+            // Ordinary hoisted declarations never require an Annex B plan.
+            // Child function bodies cannot supply facts for their creator.
+            for s in &body.statements {
+                if !matches!(s, Statement::FunctionDeclaration(_)) { self.visit_statement(s); }
+            }
+        }
         fn visit_statement(&mut self, s: &Statement<'a>) {
             self.1 |= matches!(s, Statement::FunctionDeclaration(_));
             walk::walk_statement(self, s);
@@ -660,12 +667,12 @@ impl WasmTranslator {
         body: &FunctionBody<'_>,
         strict: bool,
         metadata: Metadata,
-        non_global: Option<std::collections::HashSet<&str>>,
+        non_global: Option<std::collections::HashSet<boa_interner::Sym>>,
         undefined_constant: bool,
     ) {
         self.strict = strict;
         self.tagged_template_source += 1;
-        self.nested_names = non_global.map(|names| names.into_iter().map(|n| self.interner.get_or_intern(n)).collect());
+        self.nested_names = non_global;
         self.undefined_reads = undefined_constant.then(|| self.interner.get_or_intern("undefined"));
         self.oxc_plans = metadata.plans;
         self.oxc_classes = metadata.classes;
@@ -695,7 +702,7 @@ impl WasmTranslator {
             self.current_function().add_instructions(vec![W::local_get("$__oxc_script_completion"), W::global_set(completion),
                 W::ref_null_any(), W::local_set("$__oxc_script_completion")]);
         }
-        self.oxc_annex.clear();
+        self.oxc_annex = Default::default();
         self.oxc_plans = Vec::new();
         self.oxc_classes = Vec::new();
         self.oxc_templates = Vec::new();
