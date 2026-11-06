@@ -53,7 +53,7 @@ pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &
 
 // Empty constructors need no interpreter, field registry, or per-class native
 // body. Explicit/field-bearing constructors use the ordinary oxc emitter.
-fn eager_class_defaults(module: &mut tarnik_ast::WatModule) {
+pub(crate) fn eager_class_defaults(module: &mut tarnik_ast::WatModule) {
     use tarnik_ast::{WasmType as T, WatInstruction as W};
     if module.get_function("fs_tier0_default_base_function").is_some() { return; }
     let params = &[("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
@@ -158,7 +158,7 @@ fn eval_contexts(catalog: &FunctionCatalog) -> Option<Vec<bool>> {
     })
 }
 
-fn metadata(
+pub(crate) fn metadata(
     translator: &mut jawsm::WasmTranslator,
     source: jawsm::lazy::LazySource<'_>,
     catalog: &FunctionCatalog,

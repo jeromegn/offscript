@@ -425,6 +425,8 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
         }
         // Wide calls stream directly into one JSArgs; ordinary calls retain
         // their compact scalar and fixed-array paths.
+        Expression::ImportMeta(_) => true,
+        Expression::ImportExpression(e) => e.phase.is_none() && expression(&e.source) && e.options.as_ref().is_none_or(expression),
         Expression::NewExpression(e) => {
             expression(&e.callee)
                 && e.arguments.iter().all(argument)
@@ -713,6 +715,35 @@ impl WasmTranslator {
         self.oxc_captured = Default::default();
         self.nested_names = None;
         self.undefined_reads = None;
+    }
+
+    /// The module generator closes over a runtime-owned module environment.
+    /// Registration uses the same info JSON and call ABI as the script frontend.
+    pub fn translate_oxc_module(&mut self, f: &Function<'_, '_>, metadata: Metadata, info: &str) {
+        let previous = std::mem::replace(&mut self.module_code, true);
+        self.module_wrapper = true;
+        let name = self.translate_oxc_body(f, Environment {
+            preparation: None, strict: true, derived: false, lexical_cell: false,
+            constructor_hooks: false, super_cell: false, new_target: false,
+            own_arguments: false, mapped_arguments: false, name: None,
+            non_global: None, undefined_constant: false,
+        }, metadata.plans, metadata.classes, metadata.templates, metadata.captured, None);
+        self.module_code = previous;
+        let receiver = self.current_function().add_local("$module_receiver", WasmType::Anyref);
+        let mut code = self.oxc_read("__es", false);
+        let key = self.oxc_key("module_register");
+        code.extend([W::local_tee(&receiver), self.module.data_address(key),
+            W::call("$fs_get_call_property"), W::local_get(&receiver)]);
+        let units: Vec<u16> = info.encode_utf16().collect();
+        let (offset, length) = self.insert_data(&units);
+        code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string"),
+            W::local_get("$scope"), W::ref_func(format!("${name}")), W::ref_null_any(), W::call("$new_function"),
+            W::i32_const(1), W::call("$fs_function_with_strict"), W::i32_const(0), W::call("$fs_function_with_length"),
+            W::call(if f.suspension == 3 { "$fs_async_generator_function" } else { "$fs_generator_function" })]);
+        self.oxc_fixed_call(&mut code, 2);
+        code.push(self.completion_target().map_or(W::Drop, W::global_set));
+        code.extend([W::ref_null_any(), W::local_set(receiver)]);
+        self.current_function().add_instructions(code);
     }
 
     pub fn translate_oxc_body(
@@ -1013,6 +1044,9 @@ impl WasmTranslator {
                 W::local_set("$scope"),
                 W::call("$fs_body_variable_scope"),
             ]);
+        }
+        if std::mem::take(&mut self.module_wrapper) {
+            self.current_function().add_instructions(vec![W::local_get("$scope"), W::call("$fs_module_environment")]);
         }
         // Eval may run inside a nested block. Preserve its variable scope once
         // per activation, before entering any body lexical environments.
@@ -4377,6 +4411,45 @@ impl WasmTranslator {
         }
         code
     }
+    // Match ordinary calls: eligible runtimes avoid materializing a JSArgs
+    // array, while the general ABI remains available when scalar calls are off.
+    fn oxc_fixed_call(&self, code: &mut InstructionsList, length: usize) {
+        if self.optimize_scalar_arguments && length <= 4 {
+            for _ in length..4 { code.push(W::ref_null_any()); }
+            code.extend([W::i32_const(length as i32), W::ref_null_any(), W::call("$fs_call_scalar")]);
+        } else {
+            code.extend([W::ArrayNewFixed("$JSArgs".into(), length as u16), W::ref_null_any(), W::call("$call_function")]);
+        }
+    }
+
+    fn oxc_import(&mut self, e: &ImportExpression<'_>) -> InstructionsList {
+        let receiver = self.current_function().add_local("$import_receiver", WasmType::Anyref);
+        let callee = self.current_function().add_local("$import_callee", WasmType::Anyref);
+        let mut code = self.oxc_read("__es", false);
+        let key = self.oxc_key("module_import");
+        code.extend([W::local_tee(&receiver), self.module.data_address(key), W::call("$fs_get_call_property"), W::local_set(&callee)]);
+        let mut arguments = Vec::with_capacity(3);
+        let referrer = self.current_function().add_local("$import_referrer", WasmType::Anyref);
+        if self.module_code { code.extend(self.oxc_read("*referrer*", false)); }
+        else { code.push(W::ref_null_any()); }
+        code.push(W::local_set(&referrer));
+        arguments.push(referrer);
+        for expression in std::iter::once(&e.source).chain(e.options.as_ref()) {
+            let value = self.current_function().add_local("$import_argument", WasmType::Anyref);
+            code.extend(self.oxc_expression(expression));
+            code.push(W::local_set(&value));
+            arguments.push(value);
+        }
+        code.extend([W::local_get(&callee), W::ref_null_any(), W::local_set(callee),
+            W::local_get(&receiver), W::ref_null_any(), W::local_set(receiver)]);
+        let length = arguments.len();
+        for argument in arguments {
+            code.extend([W::local_get(&argument), W::ref_null_any(), W::local_set(argument)]);
+        }
+        self.oxc_fixed_call(&mut code, length);
+        code
+    }
+
     pub(crate) fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
         if matches!(e, Expression::ArrayExpression(_) | Expression::ObjectExpression(_)) {
             if let Some((offset, keyed)) = self.oxc_data_literal(e) {
@@ -4386,6 +4459,8 @@ impl WasmTranslator {
             }
         }
         match e {
+            Expression::ImportExpression(e) => self.oxc_import(e),
+            Expression::ImportMeta(_) => self.oxc_read("*import.meta*", false),
             Expression::ChainExpression(chain) => self.oxc_chain(chain, false, false).0,
             Expression::RegExpLiteral(e) => self.emit_regexp_literal(&regexp(e)),
             Expression::NewExpression(e) => self.oxc_new(e),

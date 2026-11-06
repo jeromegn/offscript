@@ -403,6 +403,7 @@ fn compile_whole(
                             return;
                         }
                         let result = (|| -> Result<()> {
+                            if crate::oxc_module::translate(translator, &module.source, &module.key)? { return Ok(()); }
                             let parsed = crate::script_frontend::parse_module(module.source.as_str(), &mut translator.interner)
                                 .map_err(|error| anyhow::anyhow!("{}: {error}", module.key))?;
                             let script = crate::module_units::script(translator, &parsed, &module.key)?;

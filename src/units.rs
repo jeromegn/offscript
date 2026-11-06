@@ -3577,6 +3577,15 @@ impl Runtime {
             return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
+            if lazy.is_none() && !crate::layout::active() {
+                let text = Text { parsed: &request.body, shown: None };
+                let native = crate::oxc_module::with_module(&request.body, &request.parameters, |emit| {
+                    compile_dynamic_unit(self, request, Unit::OxcModule(emit), text, Interner::default(), track, relocatable, None)
+                }).map_err(|error| if error.downcast_ref::<crate::oxc_module::Syntax>().is_some() {
+                    DynamicError::Syntax(error.to_string())
+                } else { unsupported(error) })?;
+                if let Some(unit) = native { return Ok(unit); }
+            }
             let mut interner = Interner::default();
             let catalog = crate::function_catalog::FunctionCatalog::parse_context(&request.body, true, Default::default())
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
@@ -3739,6 +3748,7 @@ enum Unit<'a> {
     Script(&'a boa_ast::Script),
     PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
     Module(&'a boa_ast::Module),
+    OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>),
 }
 
 #[derive(Debug)]
@@ -3820,20 +3830,26 @@ fn compile_dynamic_unit(
     let lowered;
     let mut catalogs = None;
     let mut elided = std::collections::HashSet::new();
+    let mut native_module = None;
     let script = match unit {
-        Unit::Script(script) => script,
+        Unit::Script(script) => Some(script),
         Unit::PreparedScript(script, prepared, omitted) => {
             catalogs = Some(prepared);
             elided = omitted;
-            script
+            Some(script)
+        }
+        Unit::OxcModule(emit) => {
+            native_module = Some(emit);
+            None
         }
         Unit::Module(module) => {
             lowered = crate::module_units::script(&mut translator, module, &request.parameters)?;
-            &lowered
+            Some(&lowered)
         }
     };
     let layout = crate::layout::active();
     if layout {
+        let script = script.expect("recorded layouts use the script frontend");
         // Keep eager standalone/initial records outside this numbering domain.
         let policy = option_bits(runtime.options) | (u32::from(lazy.is_some()) << 31);
         if let Some(hints) = crate::layout::begin_unit(&manifest.id, policy, request.table_length,
@@ -3844,6 +3860,7 @@ fn compile_dynamic_unit(
         }
     }
     if track && request.kind==DynamicKind::Script {
+        let script = script.expect("classic script syntax");
         time("static name prefix",|| {
             let mut names = crate::lazy::script_static_names(script,&translator.interner);
             if let Some(catalogs) = &catalogs && catalogs.iter().any(|catalog| !catalog.predeclared.is_empty()) {
@@ -3858,6 +3875,7 @@ fn compile_dynamic_unit(
     }
     if lazy.is_some() { translator.module.unit_lazy_sites = Some(Vec::new()); }
     let mut lazy = lazy.map(|options| {
+        let script = script.expect("lazy selection uses the script frontend");
         let mut selection = time("lazy selection", || match catalogs.take() {
             Some(catalogs) if request.kind != DynamicKind::Script => crate::lazy::select_eval_catalogs(script, text.parsed, &translator.interner, options, catalogs),
             Some(catalogs) => crate::lazy::select_catalogs(std::slice::from_ref(script), &[text.parsed], &translator.interner, options, catalogs),
@@ -3904,12 +3922,13 @@ fn compile_dynamic_unit(
     // lowering keeps the functions and classes of the module it was given.
     let (lowered, mut sources) = crate::script_sources::transient(|| {
         time("lower", || {
-            if lazy.is_none() && request.kind == DynamicKind::Script && text.shown.is_none()
+            if let Some(emit) = native_module { emit(&mut translator) }
+            else if lazy.is_none() && request.kind == DynamicKind::Script && text.shown.is_none()
                 && crate::oxc_native::eager_enabled()
                 && crate::oxc_native::translate_script(&mut translator, text.parsed)? {
                 Ok(())
             } else {
-                crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown)
+                crate::backend::translate_script_showing(&mut translator, script.expect("fallback script syntax"), text.parsed, text.shown)
             }
         })
     });
