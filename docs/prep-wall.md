@@ -1,136 +1,127 @@
-# Preparation wall: compact per-function preparation
+# Preparation wall: packed direct data and names
 
-Branch `agent/prep-wall`, based on requested main checkpoint `06c35bd3`.
-The session preserves the pre-existing Cargo.lock ordering change in `6ef4f8ac`
-and merges main in `a98891a1`. No gates, adapters or agent scripts were edited.
+Branch `agent/prep-wall`, based on `6ee1fc6e`. Code head `e0ae6b5f`.
+No gates, adapters, agent scripts or campaign/progress files were changed.
 
 ## Result
 
-Dom-shim falls from 3.699M to 3.257M instructions (12.0% lower), but
-still costs 1.32x QuickJS-NG (2.460M): **the parity target is not met**. Every
-other measured script improves against the same-run baseline. The YouTube sum
-falls 4.4%; base.js is 0.60x QuickJS and TypeScript 0.68x.
+Dom-shim falls from **3.261M to 2.654M instructions (-18.61%)**. It is
+**1.079x QuickJS-NG (2.460M): the parity target is not met**, with about
+0.194M instructions left to remove. Every other measured source improves.
+The YouTube sum improves 6.31%; base.js improves 6.45%, TypeScript 8.02%.
 
 Release probes, CPU 12, one compiler thread, three paired repetitions per
-configuration. `bench/tier0/prepare-measure.py` uses acknowledged perf windows,
-`--events instructions:u,cycles:u,page-faults --phases=total --details=none`.
-Fixed runtimes, engines and file I/O are excluded; sources use fresh caches and
-Stores. Reference is the post-merge baseline; candidate is the final code.
-Builds/tests finished before the final measurements. Other host lanes were active;
-cycles are secondary and do not establish a wall-time improvement. No checkpoint
-measurements, Zoo gates or Test262 runs were performed by this lane.
+configuration, fresh source caches/Stores and cached fixed runtimes. Used
+`bench/tier0/prepare-measure.py --events instructions:u,cycles:u,page-faults
+--phases=total --details=none`. Table: Bowser configuration, median instructions.
+Fixed runtime/engine preparation and file I/O are outside acknowledged windows;
+script execution is excluded. Own builds/tests finished before final measurement.
+Other host lanes remained active: cycle minima do not establish a wall-time win.
+No checkpoint gates, page-load measurements, Zoo or Test262 runs were performed.
 
 | Source | Baseline M instructions | Final M instructions | Change | QuickJS-NG M |
 | --- | ---: | ---: | ---: | ---: |
-| base.js | 1001.754 | 959.191 | -4.25% | 1587.880 |
-| dom-shim.js | 3.699 | 3.257 | -11.96% | 2.460 |
-| inline0.js | 51.303 | 49.652 | -3.22% | 137.039 |
-| inline1.js | 12.885 | 11.873 | -7.85% | 36.895 |
-| inline2.js | 2.581 | 2.281 | -11.62% | 4.822 |
-| intersection-observer.min.js | 2.177 | 2.073 | -4.77% | 3.165 |
-| network.js | 6.375 | 6.003 | -5.83% | 9.077 |
-| scheduler.js | 3.652 | 3.400 | -6.90% | 5.139 |
-| spf.js | 17.643 | 16.516 | -6.39% | 25.448 |
-| web-animations-next-lite.min.js | 18.201 | 17.302 | -4.94% | 35.321 |
-| webcomponents-sd.js | 28.199 | 26.654 | -5.48% | 45.752 |
-| typescript.js | 1617.542 | 1532.022 | -5.29% | 2250.812 |
-| **YouTube sum** | **1148.470** | **1098.203** | **-4.38%** | **1892.997** |
+| base.js | 959.258 | 897.419 | -6.45% | 1587.878 |
+| dom-shim.js | 3.261 | 2.654 | -18.61% | 2.460 |
+| inline0.js | 49.635 | 47.037 | -5.23% | 137.039 |
+| inline1.js | 11.874 | 11.384 | -4.12% | 36.895 |
+| inline2.js | 2.283 | 2.270 | -0.56% | 4.822 |
+| intersection-observer.min.js | 2.070 | 1.995 | -3.64% | 3.165 |
+| network.js | 5.995 | 5.706 | -4.82% | 9.077 |
+| scheduler.js | 3.405 | 3.236 | -4.98% | 5.139 |
+| spf.js | 16.513 | 15.597 | -5.54% | 25.448 |
+| web-animations-next-lite.min.js | 17.289 | 16.523 | -4.43% | 35.321 |
+| webcomponents-sd.js | 26.658 | 25.153 | -5.65% | 45.752 |
+| typescript.js | 1532.116 | 1409.294 | -8.02% | 2250.811 |
+| **YouTube sum** | **1098.240** | **1028.974** | **-6.31%** | **1892.995** |
 
-Bowser medians for the same acknowledged total windows (cycles in millions):
+Bowser secondary counters (least of three cycle samples; TypeScript repeated,
+least of six; page faults are medians from the full comparison):
 
-| Source | Cycles baseline -> final | Page faults baseline -> final |
+| Source | Min cycles M, before -> final | Page faults, before -> final |
 | --- | ---: | ---: |
-| dom-shim.js | 3.384 -> 3.139 | 46 -> 45 |
-| base.js | 1285.920 -> 1287.036 | 27395 -> 26597 |
-| typescript.js | 1935.441 -> 1800.684 | 39532 -> 38096 |
+| dom-shim.js | 2.691 -> 2.247 | 46 -> 39 |
+| base.js | 1110.948 -> 1079.716 | 26543 -> 25250 |
+| typescript.js | 1397.814 -> 1569.871 | 38075 -> 38095 |
 
-## Changes and individual receipts
+TypeScript's repeat confirms the instruction reduction, but its best cycle count
+remains 12.3% higher on this busy host. Treat this as an unresolved performance
+risk requiring a quiet repeat; no wall-time improvement is established. The
+integrator owns RSS/page-load and Zoo measurements.
 
-- `de3a63e1`: optional `PROBE_REPEAT` repeats preparation in fresh realms for
-  phase-window sampling; startup stays outside the window.
-- `cafb68a8`: ordinary named declarations use bulk 12-byte creation records and
-  `NamedSiteClosure`. Expressions needing private self-bindings, generators and
-  async functions retain general recipes. Dom-shim: 3.697M -> 3.640M instructions.
-  The fixed runtime Wasm grew 55 bytes. Cache identity is
-  `tier0-direct-named-creation-v70`.
-- `c4f963f4`: linked programs share immutable owned/encoded function and batch
-  tables, copy only relocated free keys, and defer native identity encoding and
-  hashing until needed. Dom-shim: 3.640M -> 3.589M; base: 1009.3M -> 995.5M;
-  TypeScript: 1607.9M -> 1579.0M. Rebinding retains one root, not a chain.
-- `8571b78c`: short ASCII static names stay inline; prefixes of at most 512 names
-  seed the request-local key cache. Larger prefixes keep on-demand lookup;
-  non-ASCII/lone-surrogate names retain the exact previous UTF-16 fallback.
-  Dom-shim: 3.588M -> 3.503M; base -0.07%; TypeScript +0.07% (noise scale).
-- `bc842931`: compact strings for catalog/emitter names and compact direct
-  placement stubs. Dom-shim: 3.502M -> 3.342M; base: 994.8M -> 967.3M;
-  TypeScript: 1584.1M -> 1547.5M.
-- `9923bbb0`: reuse the island walk for creation/layout facts, skip unused
-  arguments scans for arrows/script roots, keep simple binding-name lists on
-  the stack, and bypass name searches for raw addresses beyond the name region.
-  Dom-shim: 3.341M -> 3.305M; base: 967.3M -> 957.9M; TypeScript: 1550.6M ->
-  1535.3M. The previous independent layout scan remains a test-only oracle.
-- `4df6eeb5`: one temporary name record supplies canonical resolution,
-  filtering and bulk registration; indexed lookups' hashes are reused, including
-  during index rebuild. Unindexed runtimes retain lazy hashing and their lookup
-  fallback. Dom-shim: 3.298M -> 3.262M (-1.1%); inline0 -2.4%;
-  base +0.11% and TypeScript -0.04% (noise scale).
+## Changes
 
-Individual receipts compare adjacent release binaries in separate runs; use the
-final paired table above for cumulative effects. Raw receipts, perf recordings
-and logs are uncommitted under `target/prep-wall/s7/`.
+- `4cef7c69`: append direct data into its final buffer; transfer lookup keys as
+  name records, patch bytecode by address, and trim retained buffer capacity.
+  Borrow UTF-16 bytes during lookup and allocate only misses. Dom-shim 3.260M
+  -> 3.082M; base 959.149M -> 936.479M; TypeScript 1532.177M -> 1507.235M.
+- `ce146e0d`: stream link sections without intermediate payload buffers, combine
+  name-use tables, search only canonical aliases, and stop hoisting at expressions.
+  Dom-shim 3.079M -> 2.924M; base -3.8%; TypeScript -4.4%.
+- `f2bdf32a`: reuse binding/property keys for inferred function names; omit the
+  second name-setting operation after direct named declaration creation.
+  Dom-shim 2.928M -> 2.776M; base -0.37%; TypeScript -2.3%.
+- `dfe377ed`: roots with at least eight binding/declaration entries use packed
+  records and a shared runtime helper. Its four passes preserve validation before
+  mutation and the old ordering; smaller roots retain general recipes.
+  Dom-shim 2.781M -> 2.697M; base/TypeScript flat within 0.02%.
+- `e0ae6b5f`: roots without classes skip unused island/layout facts. Root bindings
+  are extracted and release flags cleared during direct setup; class/non-root
+  cases keep the full walk. The isolated guard saves 1.4% on dom-shim. Alias
+  storage starts on demand, initially at most 64 entries, then grows with hits.
 
-## Cost and memory review
+Individual receipts compare adjacent binaries in separate runs. Use the table
+for cumulative effects. Unit cache identity is `tier0-packed-script-bindings-v72`.
+Raw receipts and logs are uncommitted under `target/prep-wall/s8/`.
 
-Baseline `perf record` sampled 2,000 dom-shim preparations (3,686 instruction
-samples, no losses). Allocator/free routines accounted for roughly one fifth of
-samples; relocation, direct setup and name lookup were visible recurring costs.
-A final 1,000-preparation recording has 3,251 samples, no losses; `_int_malloc`
-is 5.1%, relocation 4.9%, direct emit 3.2%, and link-metadata encoding 2.9%.
-A midpoint phase measurement attributed about 0.58M instructions to root emission,
-0.87M to direct setup, and 0.66M to oxc parse plus scopes.
+## Cost and memory
 
-Actual 64-bit layouts: native LazyStub 96 bytes, direct Stub 16 bytes; Body 496,
-PreparedBody/Leaf 16 each; CompactString 24. Emitter names retain their former
-24-byte entry size while short names avoid heap buffers. Catalog names grow
-from 16-byte Box handles to 24-byte inline strings; long names retain heap data.
-Capacity accounting charges actual heap capacity and excludes inline storage.
-Linked views retain one unlinked program root, including its original free keys,
-and conservatively charge it in registry accounting. Name-registration bookkeeping
-uses one vector instead of two vectors duplicating slices. Temporary buffers/key
-caches are preparation/link scoped; source ownership stays tied to units and
-linked programs. No process cache or queue was added.
+Final dom-shim phase windows (two paired repetitions, Bowser, M instructions):
+root emission 0.463 -> 0.318; direct setup 0.820 -> 0.560;
+oxc catalog 0.272 -> 0.269; linking 0.377 -> 0.234.
+Dom-shim unit Wasm shrinks 11,008 -> 9,584 bytes; shared native entry text stays
+4,096 bytes. Cached fixed runtime Wasm grows 1,502,265 -> 1,502,605 bytes (+340).
 
-Named creation also avoids interpreting a recipe frame at execution, but this
-session does not measure that runtime allocation benefit. Native descriptor
-hashing is deferred work: the first promotion/publication pays it. Peak RSS and
-JS heap effects were not independently remeasured; the integrator measures them.
-Dom-shim unit Wasm: 11,008 -> 11,008 bytes; shared script native text:
-4,096 -> 4,096 bytes. These exclude the separately cached fixed runtime.
+Packed placement removes per-name segment buffers, their cloned lookup keys and
+its segment patch index. Final payload capacity is trimmed before retention.
+Names still have independent bytes in the payload and public name records;
+raw body buffers still copy into the payload, whose construction grows
+geometrically. Lookup maps and temporary vectors live only through preparation
+or linking. The single use-flag table has wider entries than the old wanted set,
+so many-unused-name cases can trade temporary table space for fewer lookups.
+There is no new process cache, queue or JS root. Peak RSS was not remeasured;
+the integrator must measure resident effects rather than infer them from traffic.
+Bulk declaration loops also replace interpreted recipe work at execution, and
+omitting repeated function naming avoids transient String wrappers; those runtime
+allocation effects are expectations, not measurements from this session.
+
+Keep the complete static-name prefix: cold property/binding names must be
+canonical before a Map can intern their text. Dropping the prefix needs a
+correct general canonicalization fallback; packing alone does not provide it.
 
 ## Validation and integration
 
-- New `tier0-named-site-closures.js` checks identity, constructor/prototype
-  behavior, exact source, arity, captured scopes, strictness and native fallbacks.
-  Its ordinary js_regressions case passes.
-- Focused linked corpus: 14 cases at infinity/2; later 30 cases at threshold 2
-  with the old/new layout-fact oracle, zero failures. Infinity selections used
-  `FERROSCRIPT_CHECK_ENCODE=1`.
-- Focused independent corpus: 10 cases at threshold 2 and final infinity
-  (optimized/unoptimized), including Unicode/lone-surrogate keys, zero regressions.
-- Final Rust checks: indexed/unindexed canonical aliases; owned/encoded bound
-  metadata and unchanged cache bytes; lazy native identity family/separation.
-  Native batch reuse across Stores also passes. Layout test confirms sizes above.
+- Packed direct data versus segments/full root-walk oracle: exact payload bytes,
+  name addresses, relocations, lazy sites and directory records match. Fixtures
+  include empty/Unicode/lone-surrogate names, nested closures and class contexts.
+- Streamed custom sections match the retained legacy encoder byte for byte.
+- Indexed/unindexed canonical aliases pass, including a final capacity-only check.
+- New `tier0-packed-data-names.js` passes ordinary unoptimized js_regressions;
+  it covers exact key ordering, cold Map/static-key collisions, identity and names.
+- Encode-checked focused corpora: **66 optimized/unoptimized cases**, zero failures:
+  independent infinity/2 and linked threshold 2, 22 cases each. Includes names,
+  lazy emission, shared leaves, globals/TDZ, tagged templates, regexps and patterns.
 - `git diff --check` and `scripts/agents.py check --path .` pass.
 
 Test262 selections for lane-check: `language/statements/function`,
-`language/expressions/function`, `language/expressions/arrow-function`,
-`language/expressions/object`, `language/statements/variable`,
-`language/statements/try`, `language/statements/using`, `language/eval-code`.
+`language/statements/variable`, `language/expressions/function`,
+`language/expressions/assignment`, `language/expressions/object`,
+`language/expressions/class`, `built-ins/Map`.
 
-Remaining risks are the shared layout-fact walk, native cache identity laziness
-and canonical-name relocation; the retained oracle and focused tests cover the
-changed cases, not the full integration campaign. The next step is the integrator's
-lane-check and merge-queue checks. For another performance session, profile the
-final preparation path and investigate a packed direct data/name builder that
-avoids WatModule's per-name segments and duplicate lookup representations. The
-phase counts above support that investigation; its benefit is not measured here.
+The main remaining risks are global declaration ordering and the guarded root
+facts bypass. General recipes/full walks and byte-comparison oracles remain.
+Next: integrator lane-check, merge-queue Test262 and perf checks. For another
+performance session, profile the remaining direct setup (0.560M): threading catalog
+IDs into creation records could remove span indexing and remapping tables.
+That benefit is unmeasured; retain the source-range fallback and validate page
+execution as well as compile-only preparation. Root emission still costs 0.318M.
