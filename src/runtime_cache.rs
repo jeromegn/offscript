@@ -32,7 +32,7 @@ impl FileStore {
     /// The Test262 runner's private cache directory when it provides one,
     /// otherwise a private directory under the user's cache directory.
     pub(crate) fn open() -> Option<Self> {
-        #[cfg(feature = "test262-cache")]
+        #[cfg(all(feature = "test262-cache", target_os = "linux"))]
         if let Some(directory) = crate::test262_cache::private_directory() {
             return Some(Self { directory });
         }

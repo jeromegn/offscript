@@ -4378,13 +4378,13 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
     Ok(runtime)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use crate::runtime_cache::FileStore;
 
-/// Elsewhere there is no runtime cache.
-#[cfg(not(target_os = "linux"))]
+/// Off Unix there is no runtime cache.
+#[cfg(not(unix))]
 struct FileStore;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 impl FileStore {
     fn open() -> Option<Self> {
         None
