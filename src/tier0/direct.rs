@@ -1209,16 +1209,6 @@ pub(crate) fn emit(
     let mut root = recipes::Direct::new(4);
     root.int(u32::from(prepared.catalog.functions[0].strict));
     root.global_set("$global_strict_mode");
-    // Complete validation precedes all declaration changes.
-    for &(key, flags) in &root_bindings {
-        root.local(0);
-        root.address(key);
-        root.call(if flags & 3 != 0 {
-            "$fs_validate_global_lexical"
-        } else {
-            "$fs_validate_global_var"
-        });
-    }
     let mut declarations = BTreeSet::new();
     for (record, f) in prepared.catalog.functions.iter().enumerate().skip(1) {
         let record = record as u32;
@@ -1233,30 +1223,62 @@ pub(crate) fn emit(
     }
     let declarations: Vec<_> = declarations.into_iter()
         .map(|name| name_keys.key(&mut translator.module, name) as u32).collect();
-    for &key in &declarations {
-        root.address(key);
-        root.call("$fs_validate_global_function");
-    }
-    for &(key, flags) in &root_bindings {
+    // A compact table avoids re-encoding the same binding keys in four
+    // recipe passes. Small roots retain the existing general recipe.
+    if root_bindings.len() + declarations.len() >= 8 {
+        let module = &mut translator.module;
+        let at = (module.data_offset + 3) & !3;
+        let mut records = Vec::with_capacity(8 + root_bindings.len() * 8 + declarations.len() * 4);
+        records.extend(u32::try_from(root_bindings.len())?.to_le_bytes());
+        records.extend(u32::try_from(declarations.len())?.to_le_bytes());
+        let mut key = |key: u32, records: &mut Vec<u8>| {
+            if module.unit_data_base.is_some() { module.unit_data_relocations.push((at + records.len(), 0)); }
+            module.unit_name_uses.push((key, false));
+            records.extend(key.to_le_bytes());
+        };
+        for &(name, flags) in &root_bindings { key(name, &mut records); records.extend(flags.to_le_bytes()); }
+        for name in declarations { key(name, &mut records); }
+        module.data_offset = at;
+        module.add_raw_data(records);
         root.local(0);
-        root.address(key);
-        if flags & 3 != 0 {
-            root.int(flags);
-            root.call("$fs_predeclare_global_lexical");
-        } else {
+        root.address(u32::try_from(at)?);
+        root.call("$fs_tier0_script_bindings");
+    } else {
+        // Complete validation precedes all declaration changes.
+        for &(key, flags) in &root_bindings {
+            root.local(0);
+            root.address(key);
+            root.call(if flags & 3 != 0 {
+                "$fs_validate_global_lexical"
+            } else {
+                "$fs_validate_global_var"
+            });
+        }
+        for &key in &declarations {
+            root.address(key);
+            root.call("$fs_validate_global_function");
+        }
+        for &(key, flags) in &root_bindings {
+            root.local(0);
+            root.address(key);
+            if flags & 3 != 0 {
+                root.int(flags);
+                root.call("$fs_predeclare_global_lexical");
+            } else {
+                root.null();
+                root.int(4);
+                root.call("$declare_variable");
+            }
+        }
+        for key in declarations {
+            root.local(0);
+            root.address(key);
             root.null();
-            root.int(4);
+            root.int(16);
             root.call("$declare_variable");
         }
+        root.call("$fs_script_lexicals_instantiated");
     }
-    for key in declarations {
-        root.local(0);
-        root.address(key);
-        root.null();
-        root.int(16);
-        root.call("$declare_variable");
-    }
-    root.call("$fs_script_lexicals_instantiated");
     root.address(root_record);
     root.local(0);
     root.local(1);

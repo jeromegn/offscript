@@ -122,6 +122,7 @@ const CALLS: &[&str] = &[
     "$fs_validate_global_lexical",
     "$fs_predeclare_global_lexical",
     "$fs_tier0_deferred",
+    "$fs_tier0_script_bindings",
 ];
 const TYPES: &[&str] = &[
     "$Scope",
@@ -1127,7 +1128,48 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
     Ok(Some(record as u32))
 }
 
+/// Bulk equivalent of the direct root's four declaration passes. Complete
+/// validation still precedes every environment/global mutation.
+fn install_script_bindings(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_tier0_script_bindings",
+        &[("$scope", T::r#ref("$Scope")), ("$base", T::I32)], None,
+        &[("$at", T::I32), ("$bindings", T::I32), ("$functions", T::I32)],
+        "local.get $base i32.const 8 i32.add local.tee $at
+         local.get $base i32.load i32.const 3 i32.shl i32.add local.tee $bindings
+         local.get $base i32.load offset=4 i32.const 2 i32.shl i32.add local.set $functions
+         block $validated_bindings loop $validate_binding
+           local.get $at local.get $bindings i32.ge_u br_if $validated_bindings
+           local.get $at i32.load offset=4 i32.const 3 i32.and
+           if local.get $scope local.get $at i32.load call $fs_validate_global_lexical
+           else local.get $scope local.get $at i32.load call $fs_validate_global_var end
+           local.get $at i32.const 8 i32.add local.set $at br $validate_binding
+         end end
+         block $validated_functions loop $validate_function
+           local.get $at local.get $functions i32.ge_u br_if $validated_functions
+           local.get $at i32.load call $fs_validate_global_function
+           local.get $at i32.const 4 i32.add local.set $at br $validate_function
+         end end
+         local.get $base i32.const 8 i32.add local.set $at
+         block $declared_bindings loop $declare_binding
+           local.get $at local.get $bindings i32.ge_u br_if $declared_bindings
+           local.get $at i32.load offset=4 i32.const 3 i32.and
+           if
+             local.get $scope local.get $at i32.load local.get $at i32.load offset=4 call $fs_predeclare_global_lexical
+           else
+             local.get $scope local.get $at i32.load ref.null any i32.const 4 call $declare_variable
+           end
+           local.get $at i32.const 8 i32.add local.set $at br $declare_binding
+         end end
+         block $declared_functions loop $declare_function
+           local.get $at local.get $functions i32.ge_u br_if $declared_functions
+           local.get $scope local.get $at i32.load ref.null any i32.const 16 call $declare_variable
+           local.get $at i32.const 4 i32.add local.set $at br $declare_function
+         end end
+         call $fs_script_lexicals_instantiated");
+}
+
 pub(super) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {
+    install_script_bindings(module);
     if function_tables {
         // new_function's code parameter becomes i32 in table lowering. This
         // private bridge supplies exactly that lowered ABI; source-created
