@@ -230,6 +230,7 @@ fn statement(s: &Statement<'_>) -> bool {
                 })
                 && s.finalizer.as_ref().is_none_or(|b| b.body.iter().all(statement))
         }
+        Statement::ClassDeclaration(c) => crate::oxc_classes::supports(c),
         Statement::VariableDeclaration(s) => variable(s),
         // Annex B block declarations, abrupt loop targets and suspension
         // still need their own lowering plans.
@@ -901,6 +902,7 @@ impl WasmTranslator {
                     let kind = if v.kind == VariableDeclarationKind::Const { VarType::Const } else { VarType::Let };
                     lexicals.extend(names.into_iter().map(|id| (id.name.as_str(), kind.to_i32())));
                 }
+                Statement::ClassDeclaration(c) => lexicals.push((c.id.as_ref().expect("class binding").name.as_str(), VarType::Let.to_i32())),
                 Statement::FunctionDeclaration(f) => {
                     let name = f.id.as_ref().expect("script function name").name.as_str();
                     variables.push(name);
@@ -976,7 +978,12 @@ impl WasmTranslator {
     }
 
     fn oxc_class(&mut self, class: &Class<'_>, inferred: Option<&str>) -> InstructionsList {
-        let plan = crate::oxc_classes::plan(class).expect("guarded class");
+        let inner_name = class.id.as_ref().map(|id| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())));
+        if let Some(name) = inner_name { self.push_lexical_shadows([name]); }
+        let plan = crate::oxc_classes::native_plan(class).expect("guarded class");
+        let private = plan.private_layout(self);
+        let has_private = !private.is_empty();
+        if has_private { self.private_name_environments.push(private); }
         let site = self.oxc_classes[self.oxc_classes.binary_search_by_key(&class.span.start, |p| p.start).expect("class source plan")].site;
         let previous_strict = std::mem::replace(&mut self.strict, true);
         let constructor = class.body.body.iter().find_map(|element| match element {
@@ -992,10 +999,35 @@ impl WasmTranslator {
             ClassElement::MethodDefinition(m) if m.kind != MethodDefinitionKind::Constructor => Some(m),
             _ => None,
         }).collect();
-        let code = self.oxc_class_setup(&plan, inferred, code, |translator, index| {
+        let mut code = self.oxc_class_setup(&plan, class.id.as_ref().map(|id| id.name.as_str()).or(inferred), code, |translator, index| {
             let m = methods[index];
             translator.oxc_closure(&Function { params: &m.value.params, body: m.value.body.as_deref(), expression: None, arrow: false, suspension: u8::from(m.value.generator) | (u8::from(m.value.r#async) << 1) }, translator.oxc_method_start(m), false)
         });
+        if has_private { self.private_name_environments.pop(); }
+        if class.id.is_some() || has_private {
+            let key = class.id.as_ref().map(|id| self.oxc_key(id.name.as_str()));
+            let outer = self.current_function().add_local("$oxc_outer_class_scope", WasmType::ref_null("$Scope"));
+            let value = self.current_function().add_local("$oxc_named_class", WasmType::Anyref);
+            let mut body = vec![
+                W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
+            ];
+            if let Some(key) = key { body.extend([W::local_get("$scope"), self.module.data_address(key),
+                W::i32_const(VarType::Const.to_i32()), W::call("$fs_predeclare_lexical")]); }
+            body.append(&mut code);
+            body.push(W::local_set(&value));
+            if let Some(key) = key { body.extend([W::local_get("$scope"), self.module.data_address(key),
+                W::local_get(&value), W::i32_const(VarType::Const.to_i32()), W::call("$declare_variable")]); }
+            let cleanup = vec![W::local_get(&outer), W::ref_cast(WasmType::r#ref("$Scope")), W::local_set("$scope"),
+                W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&outer)];
+            code = vec![W::local_get("$scope"), W::local_set(&outer)];
+            if class.heritage.is_some() {
+                code.extend(crate::finally::lower(self.current_function(), body, cleanup));
+            } else {
+                code.extend(body); code.extend(cleanup);
+            }
+            code.extend([W::local_get(&value), W::ref_null_any(), W::local_set(value)]);
+            if class.id.is_some() { self.pop_lexical_renames(); }
+        }
         self.strict = previous_strict;
         code
     }
@@ -1226,16 +1258,21 @@ impl WasmTranslator {
     where
         'a: 'b,
     {
-        self.oxc_declaration_lexicals(
-            statements.filter_map(|s| match s {
+        let mut names = Vec::new();
+        for statement in statements {
+            match statement {
                 Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
-                    Some(v.as_ref())
+                    let mut bound = Vec::new();
+                    for d in &v.declarations { bound_names(&d.id, &mut bound); }
+                    names.extend(bound.into_iter().map(|id| (id, v.kind)));
                 }
-                _ => None,
-            }),
-            block,
-        )
+                Statement::ClassDeclaration(c) => names.push((c.id.as_ref().expect("class binding"), VariableDeclarationKind::Let)),
+                _ => {}
+            }
+        }
+        self.oxc_declaration_names(names, block)
     }
+
     fn oxc_next_iteration(&mut self, v: &VariableDeclaration<'_>) -> InstructionsList {
         let mut code = Vec::new();
         let mut copies = Vec::with_capacity(v.declarations.len());
@@ -1298,6 +1335,13 @@ impl WasmTranslator {
                 names.into_iter().map(move |id| (id, v.kind))
             })
             .collect();
+        self.oxc_declaration_names(declared, block)
+    }
+    fn oxc_declaration_names(
+        &mut self,
+        declared: Vec<(&BindingIdentifier<'_>, VariableDeclarationKind)>,
+        block: bool,
+    ) -> (InstructionsList, bool) {
         let names: Vec<_> = declared
             .iter()
             .map(|(id, _)| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
@@ -1544,6 +1588,15 @@ impl WasmTranslator {
                     W::i32_const(VarType::Function.to_i32()),
                     W::call("$declare_variable"),
                 ]);
+                code
+            }
+            Statement::ClassDeclaration(c) => {
+                let id = c.id.as_ref().expect("class binding");
+                let value = self.oxc_class(c, None);
+                let key = self.oxc_binding_key(id.name.as_str());
+                let mut code = vec![W::local_get("$scope"), self.module.data_address(key)];
+                code.extend(value);
+                code.extend([W::i32_const(VarType::Let.to_i32()), W::call("$declare_variable")]);
                 code
             }
             Statement::TryStatement(s) => self.oxc_try(s),
