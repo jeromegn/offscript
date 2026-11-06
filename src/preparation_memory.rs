@@ -11,8 +11,10 @@ use std::{
 const LIMIT: usize = 64 << 20;
 const IDLE: Duration = Duration::from_secs(2);
 // Larger ASTs crowd out semantic/catalog buffers and overlap setup's live
-// allocations. Reuse parse arenas only when their full working set fits.
-const RESIDENT_ARENA: usize = 24 << 20;
+// allocations. A ~24 MiB parse keeps a partly touched 16 MiB chunk through
+// setup after reset; the saved AST can otherwise increase the script peak.
+// Prefer reusable semantic/catalog storage once parse working sets exceed 16 MiB.
+const RESIDENT_ARENA: usize = 16 << 20;
 
 #[derive(Default)]
 struct Scratch {
@@ -397,10 +399,10 @@ mod tests {
         let state = Arc::new(Mutex::new(Scratch::default()));
         {
             let arena = Arena {
-                value: Some(Allocator::with_capacity(32 << 20)),
+                value: Some(Allocator::with_capacity(20 << 20)),
                 state: state.clone(),
             };
-            let layout = std::alloc::Layout::from_size_align(32 << 20, 1).unwrap();
+            let layout = std::alloc::Layout::from_size_align(20 << 20, 1).unwrap();
             arena.alloc_layout(layout);
         }
         assert!(state.lock().unwrap().arena.is_none());
