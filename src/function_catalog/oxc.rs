@@ -14,12 +14,18 @@ pub(crate) struct PreparationNames<'a> {
     utf16: std::collections::BTreeSet<Vec<u16>>,
 }
 impl PreparationNames<'_> {
-    pub fn into_names(self, catalog: &FunctionCatalog) -> (std::collections::BTreeSet<Vec<u16>>, HashSet<u32>) {
-        // Binding/reference spellings are already unique in the catalog.
-        // Bulk construction also avoids allocating B-tree nodes during each
-        // individual insertion, while preserving the exact UTF-16 ordering.
-        let values = self.values.into_iter().chain(catalog.names.iter().map(|name| name.as_ref()));
-        let names = self.utf16.into_iter().chain(values.map(|name| name.encode_utf16().collect())).collect();
+    pub fn into_names(self, catalog: &FunctionCatalog) -> (Vec<Vec<u16>>, HashSet<u32>) {
+        // Deduplicate UTF-8 spellings before decoding: the catalog overlaps
+        // names collected from syntax. Decode ASCII with an exact-size
+        // iterator, then sort code units to preserve the static-name ABI.
+        let values = self.values.iter().copied().chain(catalog.names.iter()
+            .map(|name| name.as_ref()).filter(|name| !self.values.contains(name)));
+        let mut names: Vec<_> = self.utf16.into_iter().chain(values.map(|name| {
+            if name.is_ascii() { name.bytes().map(u16::from).collect() }
+            else { name.encode_utf16().collect() }
+        })).collect();
+        names.sort_unstable();
+        names.dedup();
         (names, self.declarations)
     }
 }

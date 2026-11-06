@@ -33,7 +33,7 @@ pub(crate) struct Prepared {
     pub catalog: FunctionCatalog,
     pub root: Body,
     pub bodies: HashMap<u32, Body>,
-    pub names: BTreeSet<Vec<u16>>,
+    pub names: Vec<Vec<u16>>,
     declarations: HashSet<u32>,
     deferred_root: bool,
 }
@@ -300,7 +300,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         params: &params,
         scopes,
         catalog: &catalog,
-        bodies: HashMap::new(),
+        bodies: HashMap::with_capacity(catalog.field_initializers.len()),
         failed: Vec::new(),
     };
     initializers.visit_function_body(&root_body);
@@ -464,6 +464,10 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             }
         }
     }
+    // Root creation sites are already known. Reserving their bodies avoids
+    // repeatedly moving the large symbolic Body records as the table grows.
+    let mut initializer_bodies = initializer_bodies;
+    initializer_bodies.reserve(root.creations.len());
     let mut functions = Functions {
         scopes,
         catalog: &catalog,
@@ -700,7 +704,7 @@ pub(crate) fn emit(
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
-    let mut bodies = HashMap::new();
+    let mut bodies = HashMap::with_capacity(active.len() + 1);
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
     let mut helper_contexts = FastMap::new();
