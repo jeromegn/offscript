@@ -1,117 +1,150 @@
-# Preparation working memory
+# Lazy parsing memory spike
 
-Merged main 06c35bd3 with the bounded preparation pool (merge 9d4f4361).
-The combined tiered cache identity is v70. This session changes cold preparation
-ownership and relocation scratch, without changing the unit wire format.
+Parent: 21431579 (sessions 1–2, including the bounded compiler-thread pool).
+This spike adds accounting, opt-in validated body eviction, and a guarded
+literal-leaf preparser. It does **not** ship a general preparser or format change.
+Default preparation still parses once without copying the AST.
 
-## Implementation
+## Cost model and accounting
 
-The previous session's pool remains: per compiler thread, at most 64 MiB of
-returned parse/semantic/catalog capacity; expiry after two seconds idle and
-`target::release_preparation_memory()` for host batch boundaries. Active leases
-own their data. No borrowed AST/name, semantic binding, or execution root enters
-the pool. Parse working sets over 24 MiB are released; smaller arenas reset.
-Semantic dependents are destroyed before arena reset. Flat stores and numeric
-catalog scratch can be reused. The CLI releases scratch before execution.
+Preparation runs once per script. Deferred AST, semantic and catalog allocations
+overlap bytecode emission even for never-called bodies. Function counts alone
+overstate the opportunity: large eager parents contain many nodes.
 
-Cold-script changes:
+`FERROSCRIPT_PREPARSE_STATS=1` enables parser arena deltas for each block body and
+concise arrow body. Deltas include nested bodies; the report sums the union of
+ranges deferred by direct preparation, including first-call native bodies.
+Parameters and outer headers are excluded unless inside another deferred body.
+Speculative parse allocations and arena growth waste can be included. These are
+allocation bytes, not a measurement of resident pages. No AST pointers survive
+accounting. Semantic attribution counts actual Rust layouts, binding-map entries
+and resolved-reference payload by owning scope. It excludes spare capacity,
+hash control bytes, optional side tables and unassignable arena waste. Catalog accounting covers core
+flat tables and owned names; class maps and the separate static-name prefix are
+not included. Deferred catalog payload includes descriptors/captures that a full
+implementation must retain in a compact form.
 
-- Lazy snapshot compilation borrows the source rather than cloning the whole
-  DynamicRequest just to rebase it. Independent direct preparation derives data
-  and table placement separately and excludes realm canonical names. Linked
-  preparation retains its supplied placement/names. Native/non-script fallback
-  still receives an owned, rebased request. Snapshot serialization is unchanged.
-- Body placement reserves relocation space from existing fixup/layout counts
-  and writes records directly into the unit's vector. Names/literals have already
-  been placed, so the body base is final. This removes the second per-body
-  relocation vector and its final copy; record order and values are preserved.
-- No new cache or retained allocation was introduced. The remaining source
-  registry copy supplies the program's independently owned lifetime.
+[Measurement summary](benchmarks/mem-prep-preparse.json) records the source hashes,
+probe settings and medians. Diagnostic runs are separate from timed/RSS runs.
 
-## Attribution and rejected experiments
+| Attribution (MiB) | base.js | typescript.js |
+| --- | ---: | ---: |
+| Full AST arena used | 42.94 | 51.48 |
+| Deferred body arena | 24.97 (58.2%) | 32.87 (63.8%) |
+| Semantic payload owned by deferred functions | 4.90 / 6.87 total | 8.29 / 11.90 total |
+| Main semantic backing capacity | 20.53 | 26.16 |
+| Deferred core catalog payload | 2.59 | 4.75 |
+| Core catalog capacity + names | 3.42 | 6.81 |
 
-Main base.js phase windows, one diagnostic repetition (faults): parse 10,929;
-semantics 3,733; function catalog 1,005; direct setup 4,146; total 27,208.
-The full AST accounts for about 44.8 MB on base.js and 53.9 MB on TypeScript.
-Semantic references, unresolved-reference scratch, scope headers, bytecode growth,
-unit data segments and relocation/name-use vectors are remaining allocation sites.
-A release realloc/backtrace probe confirms megabyte growth copies in emission,
-placement and final custom-section encoding. Allocation movement varies with ASLR
-and allocator reuse; eliminating an allocation alone does not establish fewer
-faults or lower RSS.
+Assigned payload totals are 32.46/45.91 MiB. For these accounted stores, a generous
+ceiling for ideal RSS reduction is 48.09/63.77 MiB if all assigned bytes were
+resident at peak (12,312/16,327 page equivalents). Body arena
+alone is 6,394/8,414 page equivalents. The parent parse/scopes/catalog fault
+windows were 10,929/3,496/1,375 for base and 12,931/5,796/3,519 for TypeScript:
+15,800/22,246 faults across these phases is an even broader observed envelope,
+not a body-specific count. Early-error checking and capture summaries remain
+necessary; neither ceiling is a realizable saving without replacement metadata.
 
-The source clone has a predictable first-touch cost: about 650 pages for base.js
-and 2,190 for TypeScript. The measured per-step fault reductions match those sizes.
-The relocation change reduces instructions by 0.6–0.9%; base faults were unchanged,
-while TypeScript saved about 255 window faults in its per-step comparison.
+| Parent -> eviction | Instructions G | Cycles G | Window faults | Peak KiB |
+| --- | ---: | ---: | ---: | ---: |
+| base.js | 1.0001 -> 1.0661 | 1.3001 -> 1.5017 | 26,229 -> 32,174 | 137,940 -> 155,192 |
+| typescript.js | 1.6139 -> 1.6682 | 1.9925 -> 2.1342 | 38,880 -> 42,860 | 171,760 -> 182,788 |
 
-Rejected, with no production code retained:
+Eviction is rejected as a production optimization: copying the retained AST
+adds first touches and overlaps the original arena. The literal path matches
+only 2/4 functions, removing 160/256 arena bytes: no measurable RSS/fault win.
+Its cycles vary within host noise. Default instructions differ by +0.03%/-0.03%;
+faults are flat and RSS differs by +1.0%/+0.6%. All modes produce the same unit
+sizes (1,608,157/2,488,052 bytes). No preparation improvement is claimed.
 
-- MADV_HUGEPAGE on full, aligned 2 MiB regions inside large allocations, including
-  arenas and emission buffers, via a disposable allocator interceptor. Fault
-  savings were inconsistent (none on TypeScript), and cycles generally rose.
-- Writing custom-section payloads directly into the final Wasm buffer: faults
-  barely changed and instructions rose about 2%. The bulk encoder stays.
-- Priming eager bytecode buffers from a bounded source-size estimate: base window
-  faults rose from 26,231 to 27,001 despite slightly fewer instructions. Compact
-  initial reservations stay. Spare capacity and allocator reuse matter here.
+The ceiling charges all semantic capacity to removable work and overstates the
+possible saving. Pages mix live data, unused capacity need not be touched, and
+summaries still need memory. Allocator reuse and lifetime overlap prevent direct
+RSS/fault predictions. Fixed runtime cost already exceeds QuickJS's small process.
 
-## Measurements
+## Chosen design
 
-Release tier0_prepare, cached runtime, one CPU, fresh process per script.
-Official prepare-measure.py windows use instructions:u,cycles:u,page-faults,
---phases=total --details=none. Per-step comparisons use three repetitions; the
-final main comparison uses five. Main reference is
-/data/ferro-agents/probes/tier0_prepare-main (same hash as -06c35bd3).
-The host was busy; repeat cycles in the integrator's quieter gate.
+Use oxc grammar with **bounded parse-then-discard function scratch**. Emit compact
+scope/declaration/free-use summaries before recycling each body. Keep root and
+eager/contextual ASTs; reparse original ranges on first call. Unknown summaries
+use full fallback. A separate general token/brace scanner is insufficient.
 
-The following Bowser windows compare main -> both retained changes (CPU 2):
+The eviction prototype tests the lifetime boundary using the current whole-script
+validator as an oracle. It identifies independently deferred leaves, strips only
+their statements, copies the remaining AST with semantic IDs intact, releases
+the original arena, then performs ordinary reachable emission. Cached leaf
+plans retain the exact original eligibility and sharing decisions. Methods,
+constructors, computed contextual keys, expression arrows and functions with
+children keep the general path. This **whole-script** stage materializes all
+bodies once and keeps all scope facts: it tests shortening retention, not
+avoiding first materialization.
 
-| Source | Instructions | Cycles | Faults |
-|---|---:|---:|---:|
-| base.js | 1.00220G -> 1.00002G | 1.19399G -> 1.15854G | 27,206 -> 26,233 |
-| typescript.js | 1.61669G -> 1.61409G | 1.90253G -> 1.91804G | 39,511 -> 38,896 |
+`FERROSCRIPT_PREPARSE_COMPACT=1` enables eviction. Both modes are off by default.
+The clone borrows source, but copies retained identifier/literal storage.
+Temporary plans/arenas die with preparation. The existing 64 MiB pool cap,
+two-second expiry and host release call remain. No new cache or execution roots
+are retained; unit encoding and cache identity are unchanged.
 
-The narrow dom-shim window was 3.69932M -> 3.70235M instructions,
-3.51981M -> 3.79997M cycles, and 47 -> 54 faults. The pool baseline already
-measured 57–60 faults here. Check the small cycle window in the quiet gate.
+`FERROSCRIPT_PREPARSE_TRIVIAL=1` instead enables a real, deliberately narrow
+preparse boundary in vendored oxc: ordinary, synchronous functions with no
+parameters whose entire body is a single return of an unescaped string,
+non-leading-zero decimal integer, boolean, null, or no value. It uses the normal
+lexer, enforces ASI and the closing brace, caps ranges at 32 KiB, and leaves all
+other bodies to the full parser/checker. No statement/literal AST or semantic
+references are built for accepted bodies. Free-variable summaries are provably
+empty; headers and scope checks still run. Span/node-estimate/sharing records
+feed existing deferred Leaf plans, and first call reparses original source.
+Methods, constructors, async/generator functions, directives, escaped strings,
+regexps, legacy numerals and every body with identifiers/bindings fall back.
+This validates the parser-to-deferred-plan seam; it is not representative of
+skipping the remaining 25–33 MiB of deferred AST. Compact mode wins if both flags
+are set. Never hand these skeletal AST bodies to an eager emitter.
 
-Whole-process wait4 medians, main -> final; seven repetitions for the two small
-inputs, three for base.js and TypeScript:
+## Correctness requirements for bounded scratch
 
-| Source | Peak KiB | Minor faults |
-|---|---:|---:|
-| print(0) | 59,220 -> 59,120 | 4,426 -> 4,432 |
-| dom-shim.js | 59,620 -> 59,692 | 4,471 -> 4,486 |
-| base.js | 138,420 -> 140,768 | 32,279 -> 31,258 |
-| typescript.js | 175,956 -> 174,272 | 46,119 -> 45,448 |
+- Run the same grammar and regex validator through every skipped body before
+  evaluation. Keep full fallback for any unsupported summary. Preserve duplicate
+  declarations, parameter/body conflicts, labels, retroactive strict directives,
+  Annex B declarations, private-name environments, `super`, `new.target`, await,
+  yield and eval/with restrictions. Eviction keeps all checks; literal preparse
+  accepts a context-independent production and falls back for everything else.
+- Resolve free uses against enclosing scopes after local declarations are known.
+  Propagate captures transitively and retain dynamic-eval/with and mapped-
+  arguments facts. A name used only inside a skipped child must still force its
+  outer binding into Scope storage. Eviction keeps the original scope facts;
+  literal leaves have no references, declarations or parameter effects.
+- Keep byte spans, UTF-16 positions, kind, length and strictness in descriptors.
+  `Function.prototype.toString` reads the original registered source. Never use
+  the stripped AST as the function's executable representation; only consume
+  its precomputed deferred plan.
 
-RSS varied across runs: an earlier three-sample small-script comparison showed
-about +5% peak RSS; the seven-sample repeat above did not reproduce it. Base RSS
-also moved in both directions between series. No stable base RSS win is claimed.
-ELF text grew only 31.2 KiB versus main (58,172,769 -> 58,204,693 bytes).
+The parser/lexer share one arena lifetime; resetting it at function return is
+unsound. Bounded scratch needs explicit ownership, owned diagnostics, and names
+that outlive scratch. Slice-local semantics cannot establish outer lexical,
+Annex B or class-private errors: merge scope summaries or fall back. Giant
+functions still need a budget; use an AST-free handler sharing the grammar if
+per-function scratch stays too large. Do not build a second general grammar.
 
-The rss-measure.py CLI was also run. Its peak summary uses a minimum; the table
-above uses medians of raw samples obtained through its wait4 helper instead.
-Per-step receipts and rejected probes are under target/mem-prep/session2/.
-Those scratch artifacts are not required to build or run the changes.
+## Validation and next step
 
-## Validation and handoff
+Eviction: selected independent corpus at inf/2, both optimization settings,
+encode check on. Literal preparse: the same selection at inf/2; 943/943 Test262
+variants passed both optimization settings in language/statements/function and
+built-ins/Function/prototype/toString. The JS regression covers cold captures,
+mutation, strict/mapped arguments, source text, ASI, contextual keys and early
+errors. Final fixture/ownership corpus checks passed. Test262 records are committed.
+Next: general grammar-backed scope summaries with bounded body scratch; neither
+prototype is a reason to enable lazy parsing by default.
 
-Focused independent corpus: tier0-relocation-layouts and tier0-linked-units,
-thresholds inf and 2, FERROSCRIPT_CHECK_ENCODE=1, both optimization settings.
-Both runs passed. Ordinary relocation-layout regression passed default and
-unoptimized. The cross-script tier0_linked_units matrix (48 combinations) and native lazy
-placement/independent relocation test also passed on the final source.
-An initial invocation placed its filter before `--`, so the wrapper ran unrelated
-ignored audits, which failed for missing environment variables. Clean focused
-reruns supersede that invalid selection; no audit/gate changes were made.
+Reproduce the focused cold comparison after building the release probe:
 
-Test262 directories for lane-check: language/statements/for and
-language/statements/try. No Test262 selection or checkpoint gate was run here.
-Remaining costs: full eager AST/semantic construction, the owned registry source,
-bytecode buffer growth, name materialization, and final placement/encoding copies.
-The next focused ownership experiment is a shared source handle for snapshots
-and registry: it could avoid another 2.7/8.9 MB copy. Its peak-RSS benefit is
-uncertain because registration follows AST release. Keep existing borrowed APIs
-compatible; profile AST/table representations before introducing a preparser.
+```
+scripts/agent-cargo.sh rustc --release --example tier0_prepare
+python3 bench/tier0/preparse-measure.py --parent PARENT_PROBE \
+  --candidate target/release/examples/tier0_prepare --work target/preparse \
+  --cpu 10 --repetitions 5 --attribution-phases SOURCE.js OTHER_SOURCE.js
+```
+
+Perf measures instructions:u,cycles:u,page-faults in the preparation window;
+wait4 measures whole-process peak RSS/faults. Runtime seeding and diagnostics are
+separate. Scratch: `target/mem-prep/session3/`. No checkpoint/full corpus was run.

@@ -1,0 +1,204 @@
+{
+  "parent_revision": "21431579",
+  "cpu": "10",
+  "repetitions": 5,
+  "configuration": "release tier0_prepare, Bowser, runtime cached, independent fresh processes",
+  "notes": [
+    "Diagnostic attribution runs separate from perf/wait4 samples.",
+    "Capacity ceilings are accounted allocation bounds, not predicted RSS/fault savings.",
+    "Candidate cleanup after these samples only moves parser records into the plan map, releasing the consumed Vec earlier."
+  ],
+  "probes_sha256": {
+    "parent": "3967cf66c65a7540e543ec0a57da5bb4b14d200f870408dafa4709b286894003",
+    "default": "61f5f8a59dbfb0f016eba116c73ac8d21cadce2f0a0e6f8c3e9281b1b25795c6",
+    "compact": "61f5f8a59dbfb0f016eba116c73ac8d21cadce2f0a0e6f8c3e9281b1b25795c6",
+    "trivial": "61f5f8a59dbfb0f016eba116c73ac8d21cadce2f0a0e6f8c3e9281b1b25795c6"
+  },
+  "sources": {
+    "base.js": {
+      "bytes": 2658706,
+      "sha256": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3",
+      "medians": {
+        "parent": {
+          "window": {
+            "instructions:u": 1000108095,
+            "cycles:u": 1300058607,
+            "page-faults:u": 26229
+          },
+          "process": {
+            "peak_rss_kib": 137940,
+            "minor_faults": 31310
+          }
+        },
+        "default": {
+          "window": {
+            "instructions:u": 1000404008,
+            "cycles:u": 1280647248,
+            "page-faults:u": 26230
+          },
+          "process": {
+            "peak_rss_kib": 139296,
+            "minor_faults": 31214
+          }
+        },
+        "compact": {
+          "window": {
+            "instructions:u": 1066053792,
+            "cycles:u": 1501695404,
+            "page-faults:u": 32174
+          },
+          "process": {
+            "peak_rss_kib": 155192,
+            "minor_faults": 37123
+          }
+        },
+        "trivial": {
+          "window": {
+            "instructions:u": 1000764572,
+            "cycles:u": 1231056888,
+            "page-faults:u": 26232
+          },
+          "process": {
+            "peak_rss_kib": 141456,
+            "minor_faults": 31164
+          }
+        }
+      },
+      "attribution": {
+        "arena_used_bytes": 45022312,
+        "catalog_capacity_bytes": 3587931,
+        "deferred_bindings": 23381,
+        "deferred_body_arena_bytes": 26187088,
+        "deferred_catalog_live_bytes": 2714184,
+        "deferred_functions": 13388,
+        "deferred_reference_bytes": 1877632,
+        "deferred_references": 117352,
+        "deferred_scopes": 18548,
+        "deferred_semantic_payload_bytes": 5134464,
+        "functions": 15451,
+        "semantic_capacity_bytes": 21528628,
+        "total_bindings": 35823,
+        "total_references": 152840,
+        "total_scopes": 23236,
+        "total_semantic_payload_bytes": 7208600,
+        "prepared_wasm_bytes": 1608157
+      },
+      "parent_phase_envelopes": {
+        "oxc parse": {
+          "instructions:u": 207287956,
+          "cycles:u": 152587374,
+          "page-faults:u": 10929
+        },
+        "oxc scopes": {
+          "instructions:u": 154599363,
+          "cycles:u": 197591843,
+          "page-faults:u": 3496
+        },
+        "oxc function catalog": {
+          "instructions:u": 140850822,
+          "cycles:u": 233306544,
+          "page-faults:u": 1375
+        }
+      },
+      "compact": "ferroscript-preparse-compact: leaves=5437 arena_bytes=29618224",
+      "trivial": "ferroscript-preparse-trivial: functions=2",
+      "trivial_arena_bytes": 45022152,
+      "accounted_capacity_ceiling_bytes": 50429900
+    },
+    "typescript.js": {
+      "bytes": 8927529,
+      "sha256": "f316520790d4db220a10d890c5f85310e26a1bd3c104b8d3b5eb62ba0491651b",
+      "medians": {
+        "parent": {
+          "window": {
+            "instructions:u": 1613917161,
+            "cycles:u": 1992487976,
+            "page-faults:u": 38880
+          },
+          "process": {
+            "peak_rss_kib": 171760,
+            "minor_faults": 45508
+          }
+        },
+        "default": {
+          "window": {
+            "instructions:u": 1613362919,
+            "cycles:u": 1913365367,
+            "page-faults:u": 38897
+          },
+          "process": {
+            "peak_rss_kib": 172844,
+            "minor_faults": 45413
+          }
+        },
+        "compact": {
+          "window": {
+            "instructions:u": 1668238277,
+            "cycles:u": 2134231397,
+            "page-faults:u": 42860
+          },
+          "process": {
+            "peak_rss_kib": 182788,
+            "minor_faults": 49356
+          }
+        },
+        "trivial": {
+          "window": {
+            "instructions:u": 1613781281,
+            "cycles:u": 1997008707,
+            "page-faults:u": 38895
+          },
+          "process": {
+            "peak_rss_kib": 175068,
+            "minor_faults": 45375
+          }
+        }
+      },
+      "attribution": {
+        "arena_used_bytes": 53983672,
+        "catalog_capacity_bytes": 7145614,
+        "deferred_bindings": 41890,
+        "deferred_body_arena_bytes": 34462280,
+        "deferred_catalog_live_bytes": 4982848,
+        "deferred_functions": 20253,
+        "deferred_reference_bytes": 2895984,
+        "deferred_references": 180999,
+        "deferred_scopes": 36255,
+        "deferred_semantic_payload_bytes": 8690018,
+        "functions": 21453,
+        "semantic_capacity_bytes": 27426872,
+        "total_bindings": 64869,
+        "total_references": 240956,
+        "total_scopes": 44288,
+        "total_semantic_payload_bytes": 12477360,
+        "prepared_wasm_bytes": 2488052
+      },
+      "parent_phase_envelopes": {
+        "oxc parse": {
+          "instructions:u": 282334452,
+          "cycles:u": 203513640,
+          "page-faults:u": 12931
+        },
+        "oxc scopes": {
+          "instructions:u": 208186946,
+          "cycles:u": 267738722,
+          "page-faults:u": 5796
+        },
+        "oxc function catalog": {
+          "instructions:u": 272449313,
+          "cycles:u": 390950396,
+          "page-faults:u": 3519
+        }
+      },
+      "compact": "ferroscript-preparse-compact: leaves=10478 arena_bytes=26910748",
+      "trivial": "ferroscript-preparse-trivial: functions=4",
+      "trivial_arena_bytes": 53983416,
+      "accounted_capacity_ceiling_bytes": 66872000
+    }
+  },
+  "handoff_probe_sha256": "42f9c971ec24474c65314ae649e44432824736c263e8263aa0278672b37c67f5",
+  "elf_text_bytes": {
+    "parent": 58204693,
+    "handoff": 58425613
+  }
+}

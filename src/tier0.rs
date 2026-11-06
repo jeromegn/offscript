@@ -22,6 +22,7 @@ mod suspension;
 mod resources;
 pub(crate) mod expressions;
 pub(crate) mod deferred;
+mod preparse;
 pub(crate) use catalog::{Catalog, Coverage};
 
 /// None leaves tiering disabled. Zero selects the ordinary eager compiler.

@@ -1,6 +1,6 @@
-use oxc_allocator::ArenaBox;
+use oxc_allocator::{ArenaBox, GetAllocator};
 use oxc_ast::ast::*;
-use oxc_span::FileExtension;
+use oxc_span::{FileExtension, GetSpan};
 use oxc_syntax::precedence::Precedence;
 
 use super::{FunctionKind, Tristate};
@@ -349,9 +349,13 @@ impl<'a, C: Config> ParserImpl<'a, C> {
                 self.context_add(Context::In, Self::parse_function_body),
             )
         } else {
+            let allocated = self.options.measure_function_bodies.then(|| self.allocator().used_bytes());
             let expr = self.context_remove(Context::TopLevel, |p| {
                 p.parse_assignment_expression_or_higher_impl(allow_return_type_in_arrow_function)
             });
+            if let Some(allocated) = allocated {
+                self.function_body_allocations.push((expr.span(), self.allocator().used_bytes() - allocated));
+            }
             ArrowFunctionBody::from(expr)
         };
 

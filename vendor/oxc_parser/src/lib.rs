@@ -213,6 +213,13 @@ pub struct ParserReturn<'a> {
 
     /// Whether the file is [flow](https://flow.org).
     pub is_flow_language: bool,
+
+    /// Diagnostic-only arena deltas, inclusive of nested function bodies.
+    pub function_body_allocations: Vec<(Span, usize)>,
+
+    /// Engine-only omitted literal leaves: full function span and original node estimate.
+    /// Consumers must emit these from original source, never from the empty AST body.
+    pub preparsed_functions: Vec<(Span, usize, bool)>,
 }
 
 /// Parse options
@@ -270,6 +277,12 @@ pub struct ParseOptions {
     ///
     /// Default: `true`
     pub enable_ident_hashes: bool,
+
+    /// Account function body allocations; disabled in normal parsing.
+    pub measure_function_bodies: bool,
+
+    /// Engine-only literal-return leaf elision. Requires consuming `preparsed_functions`.
+    pub preparse_literal_functions: bool,
 }
 
 impl Default for ParseOptions {
@@ -282,6 +295,8 @@ impl Default for ParseOptions {
             preserve_parens: true,
             allow_v8_intrinsics: false,
             enable_ident_hashes: true,
+            measure_function_bodies: false,
+            preparse_literal_functions: false,
         }
     }
 }
@@ -631,6 +646,9 @@ struct ParserImpl<'a, C: ParserConfig> {
     /// Options
     options: ParseOptions,
 
+    function_body_allocations: Vec<(Span, usize)>,
+    preparsed_functions: Vec<(Span, usize, bool)>,
+
     pub(crate) lexer: Lexer<'a, C::LexerConfig>,
 
     /// SourceType: JavaScript or TypeScript, Script or Module, jsx support?
@@ -693,6 +711,8 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
     ) -> Self {
         Self {
             options,
+            function_body_allocations: Vec::new(),
+            preparsed_functions: Vec::new(),
             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
             source_type,
             source_text,
@@ -799,6 +819,8 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             tokens,
             fatal_error: has_fatal_error,
             is_flow_language,
+            function_body_allocations: self.function_body_allocations,
+            preparsed_functions: self.preparsed_functions,
         }
     }
 

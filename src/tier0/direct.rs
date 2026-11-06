@@ -109,12 +109,19 @@ impl NameKeys {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
+    let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
+    let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
+    let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
     // Return the parse arena first, so semantic reuse sees its capacity budget.
     let scoping;
     let arena = crate::preparation_memory::Arena::new();
     let mut parsed = crate::timings::time("oxc parse", || {
         oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
-            .with_options(crate::early_errors::options(Default::default()))
+            .with_options(oxc_parser::ParseOptions {
+                measure_function_bodies: account,
+                preparse_literal_functions: trivial,
+                ..crate::early_errors::options(Default::default())
+            })
             .parse()
     });
     if let Some(error) = parsed.diagnostics.first() {
@@ -224,17 +231,59 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
 
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
     let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
+    let accounting = account.then(|| super::preparse::Accounting::new(
+        &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program,
+    ));
+    if compact {
+        use oxc_allocator::CloneIn;
+        let plans = crate::timings::time("preparse leaf plans", ||
+            super::preparse::plans(&parsed.program, scopes, &catalog));
+        super::preparse::strip(&mut parsed.program, &plans);
+        let compact_arena = oxc_allocator::Allocator::default();
+        // Source stays owned by the caller; CloneIn would otherwise duplicate
+        // the entire script into the new arena. Emission does not use comments.
+        parsed.program.source_text = "";
+        parsed.program.comments.clear();
+        let mut program = crate::timings::time("preparse compact clone", ||
+            parsed.program.clone_in_with_semantic_ids(&compact_arena));
+        program.source_text = source;
+        if accounting.is_some() {
+            eprintln!("ferroscript-preparse-compact: leaves={} arena_bytes={}", plans.len(), compact_arena.used_bytes());
+        }
+        drop(parsed);
+        drop(arena);
+        return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, accounting);
+    }
+    if account && trivial {
+        eprintln!("ferroscript-preparse-trivial: functions={}", parsed.preparsed_functions.len());
+    }
+    let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
+        super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
+    )).collect();
+    emit_prepared(&arena, parsed.program, scopes, catalog, names, declarations, plans, accounting)
+}
+
+fn emit_prepared<'a>(
+    arena: &'a oxc_allocator::Allocator,
+    mut program: Program<'a>,
+    scopes: &oxc_semantic::Scoping,
+    mut catalog: FunctionCatalog,
+    names: Vec<Vec<u16>>,
+    declarations: HashSet<u32>,
+    plans: FastMap<u32, super::deferred::Leaf>,
+    accounting: Option<super::preparse::Accounting>,
+) -> Result<Option<Prepared>> {
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
-    let builder = oxc_ast::builder::AstBuilder::new(&arena);
+    let builder = oxc_ast::builder::AstBuilder::new(arena);
     let root_body = FunctionBody::new(
-        parsed.program.span,
+        program.span,
         std::mem::replace(
-            &mut parsed.program.directives,
+            &mut program.directives,
             oxc_allocator::Vec::new_in(&builder),
         ),
         std::mem::replace(
-            &mut parsed.program.body,
+            &mut program.body,
             oxc_allocator::Vec::new_in(&builder),
         ),
         &builder,
@@ -406,6 +455,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         bodies: FastMap<u32, PreparedBody>,
         by_span: FastMap<(u32, u32), u32>,
         contextual_key: Option<u32>,
+        plans: FastMap<u32, super::deferred::Leaf>,
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<PreparedBody>) -> bool {
@@ -478,7 +528,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             // have already run in the enclosing frame and cannot stand alone;
             // retain eager bytecode rather than a first-call native fallback.
             let contextual_key = self.contextual_key == Some(f.span.start);
-            let deferred = if constructor == 0 && !contextual_key {
+            let deferred = if let Some(leaf) = self.plans.remove(&f.span.start) {
+                Some(PreparedBody::Leaf(leaf))
+            } else if constructor == 0 && !contextual_key {
                 super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
@@ -516,7 +568,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()
+            let body = self.plans.remove(&f.span.start).map(PreparedBody::Leaf)
+                .or_else(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok())
                 .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
@@ -541,11 +594,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         bodies: initializer_bodies,
         contextual_key: None,
         by_span,
+        plans,
     };
     crate::timings::time("tier0 reachable emission", || {
         functions.visit_function_body(&root_body)
     });
     let bodies = functions.bodies;
+    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies); }
     Ok(Some(Prepared {
         catalog,
         root,
