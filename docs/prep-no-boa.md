@@ -20,7 +20,7 @@ and oxc-only script preparation; no whole-script Boa preparation fallback.
   spread calls use the existing bulk argument helper. Browser calls still resolve
   the browser global. The catalog carries this temporary target emission policy.
 
-Cache identity: v54 (new bytecode timer operations and preparation behavior).
+Cache identity: v55 (new bytecode timer operations and preparation behavior).
 No new process cache or retained parser tree. Full-span keys add four bytes of
 key payload per reachable-emission map entry; these maps die after preparation.
 Raw field keys retain debug bytes but no canonical-name entry. General contextual
@@ -105,3 +105,31 @@ the result is not evidence of an end-to-end speedup.
 
 Integrator paths: language/expressions/class, language/statements/class,
 language/expressions/arrow-function, language/statements/with.
+
+## Cold-context compiler tier correction
+
+The v54 end-to-end result above exposed an incorrect compiler-tier boundary:
+all tiered-program batches used optimizing Wasmtime compilation, including cold
+preparation contexts whose first use blocks the script. `batch_full_tier` now
+uses the quick tier for batches consisting entirely of preparation contexts.
+Hot promotions retain full optimization; FERROSCRIPT_LAZY_TIER=full still forces
+it explicitly. Native-cache keys include this per-batch decision and quick
+compiler settings. Quick batches also skip the full-tier loop-reader pass.
+
+The final plain page probe completes with the expected output and 23 batches /
+1,551 descriptors. Its unpinned phase diagnostics are not equivalent to the
+single-CPU e2e measurement. No second e2e measurement was run: final-head
+instructions, RSS, richards and preparation gates remain the integrator's work.
+Expected benefit is lower first-use compiler work, with potentially slower native
+execution of unsupported cold descendants; no hot promotion policy changed.
+
+Final focused encode-checked corpus at 2: 18 optimizer variants, 140 entries,
+78 compilations, zero failures. Updated boundary test checks cold-versus-hot
+compiler policy. Optimized Test262 context/class-loss selection: 841/841 pass;
+fast context selection: 825/825 pass. Full class directories are still requested
+for lane-check, along with the context paths listed above.
+
+Final inf corpus: 18 optimizer variants, 980 entries, 18 compilations, zero
+failures. Both new JS fixtures also pass as ordinary modules with default and
+unoptimized options (4 cases). Final fast class-loss selection passes 16/16.
+The pre-existing Cargo.lock ordering change is left uncommitted.

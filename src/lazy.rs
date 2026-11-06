@@ -1152,6 +1152,18 @@ impl Program {
         self.tiered || self.coalesced || full_tier()
     }
 
+    /// Preparation contexts block script execution on first evaluation; they
+    /// are not hot promotions. Keep their native compilation in the quick tier.
+    pub(crate) fn batch_full_tier(&self, batch: u32) -> bool {
+        if self.tiered && self.batch(batch as usize).is_some_and(|ids| {
+            ids.iter().all(|id| self.contexts.get(&id).is_some_and(|c| c.preparation.is_some()))
+        }) {
+            full_tier()
+        } else {
+            self.full_tier()
+        }
+    }
+
     /// Full-input cache loading knows the caller's actual options. Legacy
     /// records remain usable for ordinary/ineligible programs; an eligible
     /// policy request cannot silently recover an unselected legacy record.
@@ -2493,6 +2505,13 @@ mod tests {
             for (batch, ids) in batches.iter().enumerate() {
                 for id in ids { assert_eq!(functions[*id as usize].batch, batch as u32); }
             }
+            let mut program = identity_program(&[""]);
+            program.tiered = true;
+            program.contexts = contexts.iter().cloned().collect();
+            program.owned_mut().functions = functions.clone();
+            program.owned_mut().batches = batches;
+            assert!(program.batch_full_tier(0), "call-count promotions stay optimized");
+            assert_eq!(program.batch_full_tier(1), super::full_tier(), "cold contexts honor only the explicit full override");
         }
     }
 

@@ -2411,7 +2411,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     drop(request);
     let native = std::time::Instant::now();
     let native_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
-    let module = compile_unit_module(caller, &unit, program.full_tier())?;
+    let module = compile_unit_module(caller, &unit, program.batch_full_tier(batch))?;
     let native_cpu = if profiling { crate::timings::cpu_ms() - native_cpu } else { 0. };
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();

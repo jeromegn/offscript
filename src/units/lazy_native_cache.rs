@@ -53,7 +53,7 @@ impl Cache {
         digest.update(batch.to_le_bytes());
         digest.update(data_start.to_le_bytes());
         digest.update((table_length as u64).to_le_bytes());
-        let full_tier = program.full_tier();
+        let full_tier = program.batch_full_tier(batch);
         digest.update([u8::from(full_tier)]);
         digest.update(super::engine_hash(engine).to_le_bytes());
         // The engine's compatibility hash intentionally omits quick compiler
