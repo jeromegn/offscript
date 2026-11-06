@@ -402,14 +402,19 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 Kind::DerivedConstructor => 2,
                 _ => 0,
             };
-            let body = super::emit_function(
+            // Deferred emission has its own guarded range parser. Contextual
+            // constructors and unsupported plans retain complete bytecode.
+            let deferred = if constructor == 0 {
+                super::deferred::function(f, self.scopes, self.catalog, 0, false).ok()
+            } else { None };
+            let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
                 f,
                 f.r#type != FunctionType::FunctionDeclaration,
                 self.scopes,
                 self.catalog,
                 constructor,
                 false,
-            );
+            ));
             if let Err(reason) = &body {
                 if crate::lazy::stats() {
                     eprintln!(
@@ -437,7 +442,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = super::emit_arrow(f, self.scopes, self.catalog, false).ok();
+            let body = super::deferred::arrow(f, self.scopes, self.catalog).ok()
+                .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok());
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
             }
@@ -663,14 +669,17 @@ pub(crate) fn emit(
         recipes.insert(record, recipe.finish(&mut translator.module)?);
     }
     if crate::lazy::stats() {
-        let interpreted = active
-            .iter()
-            .filter(|id| prepared.bodies.contains_key(id))
-            .count();
+        let (interpreted, lazy) = active.iter().fold((0, 0), |(all, lazy), id| {
+            match prepared.bodies.get(id) {
+                Some(body) => (all + 1, lazy + usize::from(body.deferred.is_some())),
+                None => (all, lazy),
+            }
+        });
         eprintln!(
-            "ferroscript-direct: {} descriptors, {} interpreted bodies, {} first-call native bodies, {} non-global capture keys",
+            "ferroscript-direct: {} descriptors, {} interpreted bodies ({} deferred), {} first-call native bodies, {} non-global capture keys",
             active.len(),
             interpreted,
+            lazy,
             active.len() - interpreted,
             free.len()
         );
@@ -771,6 +780,11 @@ pub(crate) fn emit(
                 .into_iter()
                 .map(|(at, start, end, constructor)| (id, at, start, end, constructor)),
         );
+        // Deferred plans store patched creator records after their header.
+        // Placement consumes creations, so retain this fact independently.
+        if body.deferred.is_some() && !body.creations.is_empty() {
+            body.deferred_creators = true;
+        }
         for creation in std::mem::take(&mut body.creations) {
             let record = by_span[&(creation.start, creation.end)];
             let f = &prepared.catalog.functions[record as usize];
@@ -1135,6 +1149,34 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn direct_lazy_bodies_keep_bytecode_until_tierup() {
+        let source = include_str!("../../tests/js/tier0-direct-lazy-emission.js");
+        let prepared = super::prepare(source, true).unwrap().unwrap();
+        let cold = prepared.catalog.functions.iter().position(|f| {
+            f.name.is_some_and(|name| prepared.catalog.name(name) == "cold")
+        }).unwrap() as u32;
+        assert_eq!(prepared.bodies[&cold].code.len(), 36, "cold function has only a header");
+        assert!(prepared.bodies[&cold].deferred.is_some());
+        assert_eq!(&prepared.bodies[&cold].code[32..36], &u32::MAX.to_le_bytes());
+        assert!(prepared.bodies.values().any(|b| b.deferred.is_some() && !b.creations.is_empty()),
+            "factory keeps its child recipe plan");
+        for threshold in [u32::MAX, 2] {
+            let options = crate::JavascriptOptions::default();
+            let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let artifact = units::on_compiler_thread(|| {
+                units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)
+            }).unwrap();
+            let (store, _, result) = testing::start(options, &artifact.wasm, true);
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout),
+                include_str!("../../tests/js/tier0-direct-lazy-emission.stdout"));
+            let attempts = store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts;
+            if threshold == u32::MAX { assert_eq!(attempts, 0, "first calls emit bytecode only"); }
+            else { assert!(attempts > 0, "hot functions still tier up"); }
+        }
+    }
 
     #[test]
     fn direct_preparation_links_interpreted_and_first_call_native_functions() {

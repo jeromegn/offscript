@@ -216,6 +216,7 @@ struct RegExpSite { at: usize, pattern: Vec<u16>, flags: Vec<u16> }
 #[derive(Default)]
 pub(crate) struct Body {
     deferred: Option<usize>,
+    deferred_creators: bool,
     source_end: u32,
     regexps: Vec<RegExpSite>,
     templates: Vec<TemplateSite>,
@@ -2357,6 +2358,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
+            deferred_creators: false,
             source_end: span.end,
             regexps: Vec::new(),
             templates: Vec::new(),
@@ -2831,7 +2833,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
             translator.source_table.record_tier0_initializer(stub.id, at as u32);
             patches.push(((at + 32) as u32, helper.clone()));
         }
-        if body.deferred.is_some() && !body.creations.is_empty() {
+        if body.deferred.is_some() && (!body.creations.is_empty() || body.deferred_creators) {
             body.code[32..36].copy_from_slice(&((at + 36) as u32).to_le_bytes());
             if relocatable { relocations.push((32, 0)); }
         }

@@ -185,7 +185,13 @@ fn non_simple(params: &FormalParameters<'_>) -> bool {
 
 fn placeholder(arrow: bool, suspension: u8, estimated: usize) -> Body {
     Body {
-        code: vec![0; 36],
+        code: {
+            let mut code = vec![0; 36];
+            // A leaf has no creator table or field-initializer recipe.
+            // Zero is an address, not the absent-table sentinel.
+            code[32..36].fill(255);
+            code
+        },
         arrow,
         suspension,
         deferred: Some(estimated),
