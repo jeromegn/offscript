@@ -719,6 +719,9 @@ pub fn run() -> Result<()> {
                 stream_output: true,
                 microtask_budget: Some(options.microtask_budget),
                 max_call_depth: options.max_call_depth,
+                release_compiler_memory: if cfg!(all(feature = "jemalloc", target_os = "linux")) {
+                    Some(ferroscript::native_allocator::release_unused_memory)
+                } else { None },
             };
             // A page: its external scripts as one page unit, in order, with
             // inline scripts compiled when their turn comes.

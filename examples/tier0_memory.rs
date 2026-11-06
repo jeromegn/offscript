@@ -29,6 +29,7 @@ fn main() -> Result<()> {
     ferroscript::target::on_compiler_thread("tier0-prepare", |_| run())
 }
 fn run() -> Result<()> {
+    eprintln!("memory_layout runtime_bytes={} native_view_bytes={}", std::mem::size_of::<units::Runtime>(), std::mem::size_of::<jawsm::WasmTranslator>());
     memory::sample("process start");
     timings::set_phase_observer(Some(Arc::new(|name| memory::sample(&format!("begin {name}")))));
     timings::set_phase_completion_observer(Some(Arc::new(|name| memory::sample(name))));
@@ -54,6 +55,7 @@ fn run() -> Result<()> {
     let empty = runtime.compile_lazy_program(&["", "__fsDrain();"], &policy)?;
     let empty_module = native(&engine, &empty.wasm, quick)?;
     let (mut store, instance) = start(&engine, &base, &empty_module)?;
+    let mut held_stores = Vec::new();
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
     drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
     // Optional steady compiler-worker comparison; default remains source-cold.
@@ -100,7 +102,9 @@ fn run() -> Result<()> {
             let (mut store, _) = start(&engine, &base, &empty_module)?;
             let entry = embedding::link_lazy_script_unit(&mut store, &unit, &module)?;
             entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
+            if std::env::var_os("PROBE_HOLD_STORES").is_some() { held_stores.push(store); }
         }
+        memory::sample("revisit stores retained");
     }
     let template = if std::env::var_os("PROBE_ENTRY_TEMPLATE").is_some() {
         let record = entry_template::record(&unit.unit.wasm)?;

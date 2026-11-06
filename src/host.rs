@@ -128,6 +128,10 @@ pub struct RunOptions {
     /// RangeError; see [`set_max_call_depth`]. `None` keeps the module's
     /// default.
     pub max_call_depth: Option<u32>,
+    /// Optional release callback for the embedding process's allocator.
+    /// Large source-cold lazy loads release unused compiler arena pages after
+    /// the native view has reused them. Cached visits and small scripts skip it.
+    pub release_compiler_memory: Option<fn() -> bool>,
 }
 
 /// The microtask budget export of the Ferroscript runtime.
@@ -244,8 +248,8 @@ pub fn run_lazy_program(
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
-        let (module, _program) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
-            Some(cached) => cached,
+        let (module, _program, prepared) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
+            Some((module, program)) => (module, program, false),
             None => {
                 let artifact = crate::timings::time("compile", || crate::units::compile_program_lazy(source, js, lazy))
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -253,9 +257,15 @@ pub fn run_lazy_program(
                 let module = crate::units::cached_lazy_module_for(&engine, &artifact.wasm, source, js, lazy)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))
                     .context("Wasmtime validation/compilation")?;
-                (module, artifact.lazy_program.context("lazy artifact descriptors")?)
+                (module, artifact.lazy_program.context("lazy artifact descriptors")?, true)
             }
         };
+        if let Some(release) = options.release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
+            crate::units::on_compiler_thread(|| {
+                crate::units::runtime(crate::units::Variant::Script, js)?.release_preparation_memory(release);
+                Ok(())
+            }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        }
         crate::load_timings::mark("program native");
         run_module(&engine, &module, options)
     })()

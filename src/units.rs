@@ -528,7 +528,8 @@ pub struct Runtime {
     pub wasm: Vec<u8>,
     /// Shared with the process's other compiler threads' views.
     pub manifest: std::sync::Arc<Manifest>,
-    baseline: std::cell::OnceCell<WasmTranslator>,
+    baseline: std::cell::OnceCell<Box<WasmTranslator>>,
+    release_after_native_view: std::cell::Cell<Option<fn() -> bool>>,
     shared_baseline: std::sync::Arc<std::sync::OnceLock<std::result::Result<RuntimeBaseline, String>>>,
     /// The baseline's globals, which a unit does not define again.
     baseline_globals: std::cell::OnceCell<HashSet<String>>,
@@ -551,7 +552,7 @@ impl Runtime {
     /// A process shares the portable view on its first native request; each
     /// compiler thread restores its local instruction handles at most once.
     fn baseline(&self) -> Result<&WasmTranslator> {
-        if let Some(baseline) = self.baseline.get() { return Ok(baseline); }
+        if let Some(baseline) = self.baseline.get() { return Ok(baseline.as_ref()); }
         let mut own = None;
         let shared = self.shared_baseline.get_or_init(|| {
             let mut baseline = crate::timings::time("runtime view", || unit_baseline(self.variant, self.options, &self.manifest))
@@ -567,8 +568,24 @@ impl Runtime {
         });
         let shared = shared.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
         let baseline = own.unwrap_or_else(|| shared.restore(self.variant, self.options, &self.manifest));
-        let _ = self.baseline.set(baseline);
-        Ok(self.baseline.get().unwrap())
+        let _ = self.baseline.set(Box::new(baseline));
+        if let Some(release) = self.release_after_native_view.take() {
+            crate::timings::time("release unused compiler pages", release);
+        }
+        Ok(self.baseline.get().unwrap().as_ref())
+    }
+
+    /// Request an allocator release callback on this compiler thread after
+    /// preparation (e.g. `native_allocator::release_unused_memory`). Live buffers stay owned by
+    /// their callers. A cold native view first reuses those pages, then releases
+    /// the remainder; an already warm view releases immediately. For immediate
+    /// idle/shutdown reclamation, call `native_allocator::release_unused_memory`.
+    pub fn release_preparation_memory(&self, release: fn() -> bool) {
+        if self.baseline.get().is_some() {
+            crate::timings::time("release unused compiler pages", release);
+        } else {
+            self.release_after_native_view.set(Some(release));
+        }
     }
 
     fn baseline_globals(&self) -> Result<&HashSet<String>> {
@@ -678,8 +695,9 @@ impl Runtime {
             wasm: artifact.wasm,
             manifest: std::sync::Arc::new(manifest),
             baseline_globals: Default::default(),
-            shared_baseline: std::sync::Arc::new(std::sync::OnceLock::from(Ok(RuntimeBaseline::new(&baseline)))),
-            baseline: std::cell::OnceCell::from(baseline),
+            shared_baseline: Default::default(),
+            baseline: std::cell::OnceCell::from(Box::new(baseline)),
+            release_after_native_view: Default::default(),
             fingerprint,
             lookups: Default::default(),
         })
@@ -4727,6 +4745,9 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 runtime
             }
         };
+        if let Some(baseline) = runtime.baseline.get() {
+            let _ = runtime.shared_baseline.set(Ok(RuntimeBaseline::new(baseline)));
+        }
         let built = std::sync::Arc::new(Built { baseline: runtime.shared_baseline.clone(), lookups: runtime.lookups.clone(), wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
         own = Some(runtime);
         Ok(built)
@@ -4741,7 +4762,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 options,
                 wasm: built.wasm.clone(),
                 manifest: built.manifest.clone(),
-                baseline: Default::default(),
+                baseline: Default::default(), release_after_native_view: Default::default(),
                 shared_baseline: built.baseline.clone(),
                 baseline_globals: Default::default(),
                 fingerprint,
@@ -5144,7 +5165,7 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
         wasm,
         manifest: std::sync::Arc::new(manifest),
         baseline_globals: Default::default(),
-        baseline: Default::default(),
+        baseline: Default::default(), release_after_native_view: Default::default(),
         shared_baseline: Default::default(),
         fingerprint,
         lookups: Default::default(),
@@ -6364,7 +6385,7 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
                 let runtime = Runtime {
                     variant: shared.variant, options, wasm: shared.wasm.clone(),
                     manifest: shared.manifest.clone(), fingerprint: shared.fingerprint.clone(),
-                    baseline: Default::default(), shared_baseline: Default::default(),
+                    baseline: Default::default(), release_after_native_view: Default::default(), shared_baseline: Default::default(),
                     baseline_globals: Default::default(), lookups: Default::default(),
                 };
                 let source = "function memoryView(a) { return a + 2; } print(memoryView(40)); print(memoryView.toString().includes('return a + 2'));";
@@ -6373,8 +6394,12 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
                 })?;
                 assert!(runtime.baseline.get().is_none());
                 assert!(runtime.shared_baseline.get().is_none());
+                runtime.release_preparation_memory(|| true);
+                assert!(runtime.baseline.get().is_none());
+                assert!(runtime.release_after_native_view.get().is_some());
                 let native = runtime.compile(&[source, "__fsDrain();"], |_, _| {})?;
                 assert!(runtime.baseline.get().is_some());
+                assert!(runtime.release_after_native_view.get().is_none());
                 let names = runtime.names()?;
                 for (bytes, offset) in names.iter() {
                     assert_eq!(runtime.baseline()?.module.data_offset_of(bytes), Some(*offset));

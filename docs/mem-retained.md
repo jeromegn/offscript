@@ -70,11 +70,42 @@ faults to 46,629 and cycles to 1.309G versus 29,418 / 1.035G with normal decay.
 Global eager purging is rejected: it fails both resource gates. A bounded,
 phase-specific release of unused compiler pages remains worth investigating.
 
+## Win 2: release unused compiler pages after native-view reuse
+
+The CLI requests a release for uncached lazy sources at least 1 MiB. A cold
+native view first reuses preparation's freed pages; the remainder is then
+purged from that compiler arena. A warm view releases immediately. Small loads,
+cached visits, live buffers and the bounded thread cache stay warm. Hosts opt in
+with `RunOptions::release_compiler_memory` or `Runtime::release_preparation_memory`;
+`native_allocator::release_unused_memory` provides an immediate release. The
+callback keeps allocator selection with the embedding host. The cold Runtime
+handle is now 144 bytes; its 2,968-byte native translator is boxed on demand.
+
+Five interleaved same-binary release on/off page runs: RSS 164,528 / 170,108 KiB,
+faults 30,178 / 29,491 (+2.3%), cycles 1.1776G / 1.1668G (+0.9%), instructions
+1.25588G / 1.25429G (+0.13%). Earlier release points were rejected on faults.
+
+Latest whole-process preparation medians (compare parent/QJS table above):
+
+| Script | Peak KiB | Faults | Instructions M | Cycles M |
+| --- | ---: | ---: | ---: | ---: |
+| print(0) | 40,600 | 3,305 | 92.54 | 52.28 |
+| dom-shim.js | 41,104 | 3,373 | 96.18 | 54.72 |
+| base.js | 118,896 | 31,196 | 1,103.98 | 878.19 |
+| page, five paired runs | 164,128 | 30,121 | 1,251.70 | 1,487.73 |
+
+The paired page parent was 167,780 KiB / 29,221 faults / 1,256.27M instructions /
+1,626.07M cycles. These cycles include substantial host noise; do not attribute
+all of that improvement to reclamation. Latest e2e: 160,572 KiB, 1.25234G
+instructions, 1.005 s under contention; paired direct page times were 0.788 s
+candidate / 0.896 s parent. All page output checks pass.
+
 ## Validation and handoff
 
-Passed: focused cold-view/native/reflection regression in both option sets;
-filtered encode-checked linked corpus at inf. Linked/independent selections at
-inf and 2 and final full library tests are being completed.
+Passed: focused cold-view/release/native/reflection regression in both option
+sets; filtered encode-checked linked and independent corpora at inf and 2
+(10 cases per variant). Test262: 943/943 selected variants at threshold 2 both
+with and without optional optimizations. Final full library tests remain.
 
 Integrator Test262 directories: `built-ins/Function/prototype/toString`,
 `language/statements/function`, `language/expressions/arrow-function`.
