@@ -19,8 +19,12 @@ mod configuration {
     // SAFETY: the pointer refers to immutable static, NUL-terminated storage.
     unsafe impl Sync for Config {}
 
+    // Keep multi-megabyte preparation buffers out of the small-allocation
+    // arenas. Jemalloc's oversize arena releases these extents independently,
+    // reducing both fragmentation and resident capacity after a cold script;
+    // ordinary arenas retain their bounded-time warm reuse policy.
     #[used]
     #[unsafe(export_name = "_rjem_malloc_conf")]
     static CONFIG: Config =
-        Config(c"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000".as_ptr());
+        Config(c"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000,oversize_threshold:4194304".as_ptr());
 }
