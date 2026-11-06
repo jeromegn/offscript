@@ -660,7 +660,16 @@ impl WasmTranslator {
         }
         self.current_function()
             .add_instruction(W::call("$arguments_declared"));
-        if let Some(body) = f.body {
+        let forwarding = if self.optimize_argument_forwarding && !f.arrow && !env.derived
+            && f.suspension == 0 && f.params.items.is_empty() && f.params.rest.is_none()
+            && env.own_arguments
+        {
+            f.body.and_then(|body| self.oxc_arguments_forwarder(body))
+        } else { None };
+        if let Some(code) = forwarding {
+            self.forwarded_functions.push(name.clone());
+            self.current_function().add_instructions(code);
+        } else if let Some(body) = f.body {
             for s in &body.statements {
                 let code = self.oxc_statement(s);
                 self.current_function().add_instructions(code);
@@ -691,6 +700,38 @@ impl WasmTranslator {
         self.translated_functions.push(name.clone());
         name
     }
+    fn oxc_arguments_forwarder(&mut self, body: &FunctionBody<'_>) -> Option<InstructionsList> {
+        let [statement] = body.statements.as_slice() else { return None; };
+        let (expression, returns) = match statement {
+            Statement::ExpressionStatement(s) => (&s.expression, false),
+            Statement::ReturnStatement(s) => (s.argument.as_ref()?, true),
+            _ => return None,
+        };
+        let Expression::CallExpression(call) = expression else { return None; };
+        let [this_arg, arguments] = call.arguments.as_slice() else { return None; };
+        if !matches!(arguments.as_expression(), Some(Expression::Identifier(id)) if id.name == "arguments") {
+            return None;
+        }
+        let Expression::StaticMemberExpression(access) = &call.callee else { return None; };
+        let this_arg = this_arg.as_expression()?;
+        fn operand(e: &Expression<'_>) -> bool {
+            match e.get_inner_expression() {
+                Expression::ThisExpression(_) | Expression::NumericLiteral(_)
+                | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_) => true,
+                Expression::Identifier(id) => id.name != "arguments",
+                Expression::StaticMemberExpression(m) => operand(&m.object),
+                _ => false,
+            }
+        }
+        if access.property.name != "apply" || !operand(&access.object) || !operand(this_arg) {
+            return None;
+        }
+        let receiver = self.oxc_expression(&access.object);
+        let this_arg = self.oxc_expression(this_arg);
+        Some(self.emit_arguments_forwarder(receiver, this_arg, returns))
+    }
+
     fn oxc_class(&mut self, class: &Class<'_>, inferred: Option<&str>) -> InstructionsList {
         let plan = crate::oxc_classes::plan(class).expect("guarded class");
         let site = self.oxc_classes[self.oxc_classes.binary_search_by_key(&class.span.start, |p| p.start).expect("class source plan")].site;
