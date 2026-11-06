@@ -605,8 +605,10 @@ impl Runtime {
         let shared = shared.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
         let baseline = own.unwrap_or_else(|| shared.restore(self.variant, self.options, &self.manifest));
         let _ = self.baseline.set(Box::new(baseline));
+        crate::load_timings::mark("native compiler view");
         if let Some(release) = self.release_after_native_view.take() {
             crate::timings::time("release unused compiler pages", release);
+            crate::load_timings::mark("compiler reclaimed");
         }
         Ok(self.baseline.get().unwrap().as_ref())
     }

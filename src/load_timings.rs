@@ -54,6 +54,9 @@ pub fn mark(phase: &str) {
         peak as f64 / 1024.0
     );
     *last = now;
+    if let Some([allocated, active, resident, metadata, retained]) = crate::native_allocator::memory_statistics() {
+        eprintln!("ferroscript-load allocator bytes: allocated={allocated} active={active} resident={resident} metadata={metadata} retained_virtual={retained}");
+    }
     snapshot(phase);
 }
 

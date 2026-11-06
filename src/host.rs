@@ -262,6 +262,12 @@ pub fn run_lazy_program_with_reclaimer(
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
                 crate::units::on_compiler_thread(|| {
+                    // The unit now owns everything linking needs. Do not let
+                    // freed preparation pages overlap runtime startup and the
+                    // first native view. Keep the later native-view release as
+                    // well: that construction has its own temporary buffers.
+                    crate::preparation_memory::release();
+                    release();
                     crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
                     Ok(())
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -510,6 +516,14 @@ fn run_module_with_script(
             }
             let result = (|| -> Result<i32> {
                 if let Some((unit, module)) = &script {
+                    if page == 0 && crate::load_timings::enabled() {
+                        crate::load_timings::note(&format!(
+                            "script transport bytes: wasm={} data={} names={} descriptors_and_source={}",
+                            unit.unit.wasm.len(), unit.unit.data.len(),
+                            unit.unit.names.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
+                            unit.program.retained_bytes(),
+                        ));
+                    }
                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
                     let entry = crate::embedding::link_lazy_script_unit(&mut store, unit, module)
                         .map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -588,7 +602,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         ));
     }
     let gc_resident = crate::load_timings::mapping_resident(store.gc_heap_base_address());
-    crate::load_timings::note(&format!("GC space ranges: {:?}", store.gc_heap_space_ranges()));
+    crate::load_timings::note(&format!("GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges()));
     crate::load_timings::note(&format!(
         "GC heap: capacity {:.2} MiB, {:.2} MiB resident, {:.2} MiB allocated",
         store.gc_heap_capacity() as f64 / (1 << 20) as f64,
