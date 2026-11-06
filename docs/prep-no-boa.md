@@ -1,109 +1,103 @@
-# Oxc-only tiered script preparation
+# prep-wall integration
 
-Stage 2b (`3114f752`) is merged. Tiered classic scripts now prepare through
-`src/tier0/direct.rs` for initial programs, page units, linked units and
-independent snapshots. Preparation constructs no source Boa AST, native source
-IR, selection tree or general native pass pipeline. Tiering off keeps the native
-pipeline. Runtime construction is separate, shared work.
+Branch `agent/prep-no-boa`; merge base `4306de2c`, previous head `03d13803`,
+merged `agent/prep-wall` at `02273996`. No lazy body emission was added.
 
-## Execution boundaries
+## Resolution and costs
 
-- Validate the complete script with oxc, including every deferred body; build
-  catalog scope facts and the complete static-name prefix once.
-- Emit bytecode only for functions reachable through interpreted parents.
-  Unsupported functions retain their existing first-call native descriptors.
-- Borrowed-frame islands (classes, object methods, regexp/template sites,
-  async/generator creators and declaration helpers) retain source ranges and
-  data recipes. Their first evaluation compiles a native helper from that range;
-  subsequent evaluations reuse its installed body.
-- Contextual arrows use a deferred creator with the original scope, this,
-  arguments and constructor metadata. The creator compiles when evaluated;
-  its returned functions preserve independent identity and captured state.
-- Unsupported roots use a deferred native script entry. Native lowering owns
-  their declaration instantiation and completion when that entry executes.
-- Unoptimized tables use a shared funcref trampoline/factory. Table/layout-mode
-  guards no longer send script preparation through the native frontend.
+All session 3–4 direct classes, objects, templates, suspension creators,
+regexps, promotion batching and identities remain. The catalog conflict also
+retains source-aware static-method spans and class/private metadata.
 
-Native helper dispatch borrows the raw four-argument frame ABI. It allocates no
-JavaScript Function at each helper evaluation and bypasses ordinary call healing
-and budget adjustment. Its tail dispatch publishes the code index for shared
-scalar adapters. Helper installations use the existing lazy namespace, caches,
-linking and source relocation. Native source compilation (including eval and
-Function requests made during execution) still uses Boa syntax until stage 3.
+The merged preparation path keeps foldhash indexes, estimated semantic table
+capacities (no Counter walk), static names in the catalog walk, shared runtime
+views, streamed ASCII positions, compact placement indexes, bulk UTF-16
+placement, moved name buffers and the bounded immutable recipe ABI lookup.
+Capture keys use the same preparation-scoped direct name cache as other keys.
+Class-source positions also use ASCII byte counts with the UTF-16 fallback.
 
-Initial and dynamic classic-script entry paths reject any tiered preparation
-that would fall through to the native frontend. Thus the corpus cannot silently
-pass by reverting to Boa. Existing direct-preparation tests also inspect phase
-records for native preparation and round-trip cached independent-unit metadata.
-Native compiles now use stage 2b's authoritative scope materialization, replacing
-the old guarded layout audit. Bytecode physical layouts remain in `Body`;
-by-name outer resolution bridges interpreted parents and native children.
+Initializer callbacks can share end offsets with their nested expressions;
+creation indexes therefore retain `(start, end)` keys with foldhash. Descriptor
+IDs and site addresses derive from sorted active order. Constructor IDs use
+binary search in that existing vector, avoiding another per-script hash index.
+The combined lazy cache identity is `tier0-direct-preparation-v60-prep-wall`.
 
-## Format, ownership and costs
+Expected savings are fewer full walks, repeated hashes, name conversions,
+allocations and buffer copies per script/function/recipe. Metadata and name
+caches die with preparation; the ABI lookup is process-wide but bounded by its
+fixed vocabulary. No new unbounded source or Store retention was introduced.
+Eager bytecode emission and final contiguous data consolidation remain costs.
+No resident-memory saving is claimed from allocation reductions alone.
 
-Tiered lazy cache identity is **v51**. Deferred-helper tags live in the existing
-serialized body-context directory; contexts are shared by helper kind within a
-unit. The bytecode directory contains zero entries for deferred helpers. No
-placeholder function descriptor is retained for the script root.
+## Verification
 
-Island planning retains start/end offsets in its existing site records, rather
-than allocating another map per emitted body. Source positions for deferred
-helpers are converted to UTF-16 in one ordered scan, avoiding repeated scans of
-the source prefix. The oxc arena/catalog and preparation maps die after emission;
-source and immutable descriptors use the existing program lifetime. No process
-cache or unbounded queue was added. Existing lazy native code caches own compiled
-helpers; source functions/objects are still created independently at evaluation.
+Full linked corpus: 762 cases at inf (`FERROSCRIPT_CHECK_ENCODE=1`) and 2;
+758 pass in each setting. Both compiler configurations run. Independent inf:
+762 cases at each of inf and 2, the same four failing variants. Infinity's
+no-native checks remain enabled. All failures are the two fixtures
+`class-constructor-locals.js` and `tier0-class-body-context.js`, in both compiler
+configurations. They include derived-constructor arrows reading `this` before
+`super()` without the expected ReferenceError.
 
-Expected benefit: remove the remaining whole-script native preparation costs,
-particularly fixed costs on small scripts. This moves native compilation to
-execution; it does not establish an end-to-end improvement. First use still
-copies/wraps its source range, builds Boa syntax plus an oxc scope catalog, runs
-native passes, compiles Wasm and links it. Unsupported roots can move an entire
-script's native work to its entry. Initial data flattening still copies payload
-bytes, and initial units retain a small duplicate directory. No RSS claim.
+Full library: 335 passed, 5 failed, 19 ignored. The failures are
+`tier0_data_entry_reuses_code_and_keeps_completion_private`,
+`direct_preparation_links_interpreted_and_first_call_native_functions`,
+`interpreted_factory_can_keep_its_child_native`,
+`one_shot_backedges_wait_for_another_entry_without_osr`, and
+`tier_boundaries_execute_and_tier_up`. Their assertions still expect older
+selection/entry counts, native regexp fallback or the old unindexed entry ABI.
 
-## Validation
+A separate package snapshot of `03d13803`, verified to contain v59 rather than
+the merged v60 cache string, reproduces all five library failures (335/5/19).
+The two class fixtures reproduce in focused linked and independent tests at
+both inf and 2. Thus these failures precede the merge; tests are unchanged.
+The initial temporary snapshot shared the executable name and was discarded;
+only the distinct `ferroscript_premerge` executable establishes this comparison.
 
-- Focused corpus at inf: deferred fixtures, native islands and lexical contexts,
-  both optimization configurations: 8 cases, 102 interpreter entries,
-  58 native compilations, zero failures. A further statement-island/deferred
-  selection passes 6 cases with 221 entries and 24 native compilations.
-- Focused corpus at 2 adds eval expressions: 10 cases, 95 interpreter entries,
-  73 native compilations, zero failures. Text/binary encoding check enabled.
-- Direct-preparation tests cover initial and independent linked units, source
-  metadata, cache round-trip and script completion (including deferred roots).
-  Linking covers both optimization settings at thresholds inf and 2, including
-  cross-script globals exported by a deferred root. Reentry checks cover both
-  interpreted and deferred roots; native root completion is local to each call.
-  The focused reentry test passes for both entry forms.
-- New JS regressions: `tier0-deferred-preparation` and `tier0-deferred-root`;
-  pass ordinary compilation with default and unoptimized options. The final
-  tagged-template/deferred selection passes 4 cases at threshold 2. A focused
-  independent-unit selection passes 4 cases at inf without hot compilation.
-- Test262 at threshold 2: `language/statements/with` and
-  `language/expressions/arrow-function`, 825/825 in the fast configuration.
-  The required optimized rerun also passes all 825 variants.
+Logs are under `target/prep-wall-merge/`; scratch is not committed. The agent
+workflow check and diff whitespace check pass. No checkpoint gate or Test262
+campaign was run.
 
-## Checkpoint measurements and next step
+## Measurements
 
-No checkpoint gates or performance measurements were run in this session, per
-lane instructions. The previous session's agent-profile preparation samples were
-base.js 1.383G instructions / 0.221s (Bowser) and dom-shim.js 55.85M / 17.68ms;
-**these are historical, not measurements of this commit**. Current preparation
-and first-use costs must be supplied by the integrator's checkpoint.
+One source-cold page sample, shared engines/runtime cached, one compiler
+thread, CPU 12: **1,689,895,472 instructions**, 0.3518 s, 236,244 KiB peak RSS;
+output `object,object,object,undefined`, one heat promotion (46 source bytes),
+zero native creation helpers or first-call native bodies. Supplied previous
+checkpoint was 3.693G; this is a historical comparison, not a paired sample.
+The page still eagerly prepares 15,602 function bodies.
 
-`examples/tier0_units.rs` now reports native compilation request/descriptor counts,
-translation time, Wasmtime time, link time and total compile time per visit.
-Run its independent dom-shim+base load at `FERROSCRIPT_TIER_THRESHOLD=inf`,
-`PROBE_CONFIG=quick`, with a private cold cache to identify first-use native
-compiles without hot tier-ups. Its existing frontend timings separate the two
-scripts. Threshold 2 additionally measures native promotion. Profile rows count
-cache misses; warm native-cache hits are not fresh compilations. Keep fixed
-runtime/engine compilation outside source preparation, as existing probes do.
+Preparation driver: `bench/tier0/prepare-measure.py --phases=total --details=none`,
+CPU 12, serial after this worktree's tests/builds. Both required driver binary
+roles use the same current probe, yielding two samples per configuration;
+the table reports their median, not a before/after comparison. QuickJS-NG
+has one compile-only sample per source; wall times are secondary on this host.
 
-Integrator: run lane-check with `language/statements/with` and
-`language/expressions/arrow-function`; additional useful selections are
-`language/expressions/class`, `language/statements/async-function`,
-`language/statements/generators`, `language/statements/try` and
-`annexB/language/functions`. Replace Boa at these deferred compile points in
-stage 3, then assess native first-use cost before increasing interpreter coverage.
+| Source | CLI instructions | Bowser instructions | QuickJS-NG | Bowser vs QJS |
+| --- | ---: | ---: | ---: | ---: |
+| base.js | 1,558,394,100 | 1,558,298,442 | 1,587,877,381 | -1.86% |
+| typescript.js | 2,345,340,295 | 2,345,219,834 | 2,250,810,515 | +4.19% |
+
+Both use the shared entry with 4,096 native-text bytes. Unit Wasm sizes:
+base.js 3,686,877 bytes; TypeScript 5,212,718 bytes. The single page peak RSS
+is evidence of current process memory, not a demonstrated memory reduction.
+Receipts: `target/prep-wall-merge/{e2e,prepare}/results.json`.
+
+The build wrapper fixes the profile name to `test262`. Measurement probes were
+built with `scripts/agent-cargo.sh build` and Cargo config overriding that
+profile to inherit release, opt-level 3 for all crates including jawsm, thin
+LTO, no debug assertions or overflow checks. Binaries were copied into scratch
+before normal test builds. Existing `target/release` binaries predated the
+previous head and were excluded from comparisons.
+
+## Handoff
+
+Lane-check Test262 directories: language/statements/class,
+language/expressions/class, language/expressions/object/method-definition,
+language/expressions/tagged-template, language/expressions/generators,
+language/expressions/async-generator, language/expressions/async-function,
+language/expressions/async-arrow-function, language/eval-code.
+
+Next: integrate lazy-emit's prep-wall merge, then adapt lazy emission to this
+direct path. Keep class/suspension/regexp contexts and per-script identities.
+The pre-existing Cargo.lock ordering-only edit is excluded from this commit.

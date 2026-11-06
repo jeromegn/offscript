@@ -28,7 +28,7 @@ pub(crate) fn emit(source: &str) -> Option<Body> {
     let params = FormalParameters::boxed(Default::default(), FormalParameterKind::FormalParameter,
         oxc_allocator::Vec::new_in(&builder), None, &builder);
     let mut reason = "eval expression";
-    let body = emit_body(FunctionInput {
+    let body = emit_body(FunctionInput { statements: None,
         params: &params, body: None, expression: Some(&statement.expression),
         span: statement.span, scope_id: None, private_name: None,
         // Eval has no implicit arguments binding. Read it from the supplied

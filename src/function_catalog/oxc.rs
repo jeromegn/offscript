@@ -25,6 +25,8 @@ impl PreparationNames<'_> {
 }
 
 struct Build<'s, 'a> {
+    source: &'s str,
+
     catalog: FunctionCatalog,
     semantic: &'s Scoping,
     names: HashMap<String, u32>,
@@ -243,14 +245,14 @@ impl<'a> Visit<'a> for Build<'_, 'a> {
                     };
                     if let Some(PropertyKey::PrivateIdentifier(p)) = key {
                         let name = self.name(p.name.as_str());
-                        self.catalog.private_names.push(name);
+                        if !self.catalog.private_names[start as usize..].contains(&name) {
+                            self.catalog.private_names.push(name);
+                        }
                     }
                 }
                 // A getter/setter pair declares a single private name.
-                self.catalog.private_names[start as usize..].sort_unstable();
-                let mut names = self.catalog.private_names.split_off(start as usize);
-                names.dedup();
-                self.catalog.private_names.extend(names);
+                // Match native class descriptor slots in declaration order.
+                // The complementary half of an accessor shares its slot.
                 let end = self.catalog.private_names.len() as u32;
                 let scope = c.scope_id.get().unwrap().index() as u32;
                 self.catalog.classes.push(ClassRecord {
@@ -285,7 +287,36 @@ impl<'a> Visit<'a> for Build<'_, 'a> {
                     MethodDefinitionKind::Set => Kind::Setter,
                     _ => Kind::Method,
                 };
-                self.methods.insert(m.value.span.end, (kind, m.span.start));
+                let mut start = m.span.start as usize;
+                if m.r#static && self.source[start..].starts_with("static") {
+                    start += "static".len();
+                    // A source-defined function excludes the class's static
+                    // modifier. Preserve async/get/set/* and computed keys;
+                    // the native method wrapper must parse this exact range.
+                    loop {
+                        while let Some(c) = self.source[start..]
+                            .chars()
+                            .next()
+                            .filter(|c| c.is_whitespace() || *c == '\u{feff}')
+                        {
+                            start += c.len_utf8();
+                        }
+                        if self.source[start..].starts_with("/*") {
+                            start += 2
+                                + self.source[start + 2..]
+                                    .find("*/")
+                                    .expect("validated comment")
+                                + 2;
+                        } else if self.source[start..].starts_with("//") {
+                            start += self.source[start..]
+                                .find(['\r', '\n', '\u{2028}', '\u{2029}'])
+                                .unwrap_or(self.source.len() - start);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.methods.insert(m.value.span.end, (kind, start as u32));
             }
             AstKind::ObjectProperty(p) if p.method || p.kind != PropertyKind::Init => {
                 if let Expression::FunctionExpression(f) = &p.value {
@@ -430,7 +461,9 @@ impl<'a> Visit<'a> for Build<'_, 'a> {
         if implicit_arguments {
             if let Some(scope) = scope {
                 let owner = self.catalog.scopes[scope as usize].function;
-                if owner != current { self.catalog.functions[owner as usize].captured_arguments = true; }
+                if owner != current {
+                    self.catalog.functions[owner as usize].captured_arguments = true;
+                }
             }
             self.lexical(|f| f.needs_arguments = true);
         }
@@ -484,12 +517,24 @@ impl FunctionCatalog {
     pub fn parse(source: &str) -> anyhow::Result<Self> {
         Self::parse_context(source, false, Default::default())
     }
-    pub fn parse_context(source: &str, module: bool, context: crate::early_errors::Context<'_>) -> anyhow::Result<Self> {
+    pub fn parse_context(
+        source: &str,
+        module: bool,
+        context: crate::early_errors::Context<'_>,
+    ) -> anyhow::Result<Self> {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = crate::timings::time("oxc parse", || {
-            oxc_parser::Parser::new(&allocator, source, if module { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::script() })
-                .with_options(crate::early_errors::options(context))
-                .parse()
+            oxc_parser::Parser::new(
+                &allocator,
+                source,
+                if module {
+                    oxc_span::SourceType::mjs()
+                } else {
+                    oxc_span::SourceType::script()
+                },
+            )
+            .with_options(crate::early_errors::options(context))
+            .parse()
         });
         if let Some(error) = parsed.diagnostics.first() {
             anyhow::bail!(
@@ -506,8 +551,12 @@ impl FunctionCatalog {
                 crate::early_errors::diagnostic(source, error)
             );
         }
-        if let Some(error) = crate::early_errors::contextual_error(&parsed.program, semantic.semantic.scoping(), context) {
-            anyhow::bail!("{error}");
+        if let Some(error) = crate::early_errors::contextual_error(
+            &parsed.program,
+            semantic.semantic.scoping(),
+            context,
+        ) {
+            anyhow::bail!("JavaScript parse: {error}");
         }
         Ok(crate::timings::time("oxc function catalog", || {
             let mut catalog = Self::build(source, &parsed.program, semantic.semantic.scoping());
@@ -553,6 +602,7 @@ impl FunctionCatalog {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         let mut build = Build {
+            source,
             catalog: Self::default(),
             semantic,
             names: HashMap::new(),

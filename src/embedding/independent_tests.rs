@@ -59,11 +59,25 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
     if let Some(threshold) = lazy.and_then(|lazy| lazy.tier_threshold) {
         // Cached native installations count as tier-up too; detailed profiles
         // only describe newly compiled batches, so their length misses cache hits.
-        let compilations = store.data_mut().ferroscript_mut().take_lazy_totals().compilations;
+        let totals = store.data_mut().ferroscript_mut().take_lazy_totals();
+        let compilations = totals.compilations;
+        eprintln!("independent tier0: {} heat promotions, {} first-use native contexts, {} first-call native bodies", totals.heat_promotions, totals.first_use_compilations - totals.first_use_body_compilations, totals.first_use_body_compilations);
         let interpreted = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32().unwrap();
         if parts.iter().any(|part| part.contains("linked units passed")) { assert!(interpreted > 0, "linked scripts must execute bytecode"); }
-        if threshold != 2 { assert_eq!(compilations, 0, "first calls must not compile below the threshold"); }
-        else if parts.iter().any(|part| part.contains("linked units passed")) { assert!(compilations > 0, "linked functions must tier up"); }
+        if threshold != 2 {
+            assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
+            // Native-only functions and borrowed helpers compile on first use,
+            // including at infinity. Bytecode-backed functions must stay cold.
+            let profiles = store.data_mut().ferroscript_mut().take_lazy_profiles();
+            let directory = runtime.get_global(&mut store, "global/fs_tier0_directory").unwrap().get(&mut store).i32().unwrap() as usize;
+            let memory = runtime.get_memory(&mut store, "memory").unwrap();
+            let bytes = memory.data(&store);
+            for profile in profiles {
+                let at = directory + (profile.namespace + profile.function) as usize * 4;
+                assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), 0,
+                    "bytecode-backed first call must not compile below the threshold");
+            }
+        } else if parts.iter().any(|part| part.contains("linked units passed")) { assert!(compilations > 0, "linked functions must tier up"); }
         assert_eq!(runtime.get_global(&mut store, "global/fs_tier0_top").unwrap().get(&mut store).i32(), Some(0));
     }
     String::from_utf8(store.data().stdout.clone()).unwrap()

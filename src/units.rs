@@ -1077,7 +1077,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
 
     let mut prepared = Vec::with_capacity(sources.len());
     for source in sources {
-        let Some(script) = crate::tier0::direct::prepare(source)? else { return Ok(None) };
+        let Some(script) = crate::tier0::direct::prepare(source, runtime.variant != Variant::Browser)? else { return Ok(None) };
         prepared.push(script);
     }
     let mut translator = runtime.baseline.fork_unit(Interner::default());
@@ -1092,7 +1092,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     for (index, (source, prepared)) in sources.iter().zip(prepared).enumerate() {
         let identity = jawsm::script_identity(source);
         let Some(mut emitted) = crate::tier0::direct::emit(prepared, &mut translator, source, identity,
-            threshold, u32::try_from(functions.len())?)? else { return Ok(None) };
+            threshold, u32::try_from(functions.len())?, index as u32)? else { return Ok(None) };
         let words = translator.module.data.iter().find(|(at, _)| *at == emitted.directory).context("direct directory")?;
         directory.extend_from_slice(&words.1[..emitted.count * 4]);
         for function in &mut emitted.functions {
@@ -1103,7 +1103,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
         functions.extend(emitted.functions); free.extend(emitted.free);
         crate::script_sources::register_identified(identity, source);
         scripts.push(crate::lazy::ProgramScript { text: crate::script_sources::retain(identity).context("direct source")?,
-            identity, undefined_constant: false, nested: false });
+            identity, undefined_constant: false, nested: emitted.global_names });
         roots.push(emitted.root);
     }
     for (index, root) in roots.into_iter().enumerate() {
@@ -1119,7 +1119,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     }
     translator.module.data_offset = (translator.module.data_offset + 3) & !3;
     let at = translator.module.add_raw_data(directory);
-    let batches = crate::lazy::form_batches(&mut functions, policy, sources);
+    let batches = crate::lazy::preparation_batches(&mut functions, &contexts, policy, sources);
     let identity = lazy_identity(runtime.variant, sources, runtime.options, policy);
     let program = crate::lazy::Program { key: identity.key() as u64, scripts,
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables { functions, free, batches }),
@@ -1698,7 +1698,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-direct-deferred-oxc-scope-v52\0");
+        digest.update(b" tier0-direct-deferred-prep-wall-v61\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3531,7 +3531,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     policy: &crate::lazy::LazyOptions, track: bool, relocatable: bool,
 ) -> Result<Option<CompiledLazyUnit>> {
     use crate::timings::time;
-    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body))?;
+    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body, runtime.variant != Variant::Browser))?;
     let Some(prepared) = prepared else { return Ok(None) };
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
@@ -3559,18 +3559,18 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         .then(|| translator.module.track_data_lookups());
     let source_identity = jawsm::script_identity(&request.body);
     let emitted = time("tier0 direct setup", || crate::tier0::direct::emit(prepared, &mut translator,
-        &request.body, source_identity, policy.tier_threshold.unwrap(), 0))?;
+        &request.body, source_identity, policy.tier_threshold.unwrap(), 0, 0))?;
     let Some(mut emitted) = emitted else { return Ok(None) };
     let (script, sources) = crate::script_sources::transient(|| {
         crate::script_sources::register_identified(source_identity, &request.body);
         crate::script_sources::retain(source_identity).context("direct source text")
     });
     let identity = lazy_identity(runtime.variant, &[&request.body], runtime.options, policy);
-    let batches = crate::lazy::form_batches(&mut emitted.functions, policy, &[&request.body]);
+    let batches = crate::lazy::preparation_batches(&mut emitted.functions, &emitted.contexts, policy, &[&request.body]);
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
         scripts: vec![crate::lazy::ProgramScript { text: script?, identity: source_identity,
-            undefined_constant: false, nested: false }],
+            undefined_constant: false, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
             functions: emitted.functions, free: emitted.free, batches,
         }),
@@ -4320,7 +4320,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // Only Full-selected deferred batches get loop readers. Quick batches keep
     // the generic reads without the selection walk or added code/root metadata.
     let mut record_census = None;
-    if program.full_tier() && crate::global_records::offered(
+    if program.batch_full_tier(request.batch) && crate::global_records::offered(
         |name| manifest.functions.get(name).is_some(),
         |name| manifest.globals.get(name).is_some(),
     ) {
