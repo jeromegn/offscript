@@ -184,6 +184,9 @@ pub(super) fn module(
     let Some(record) = read(wasm)? else {
         return Ok(None);
     };
+    // The quick path falls back to the primary compiler when absent. Share
+    // its artifact too, rather than compiling identical fixed code twice.
+    let full = full || !engine.ferroscript_has_quick_compiler();
     type Cached = (wasmtime::Engine, bool, Vec<u8>, wasmtime::Module);
     static CACHE: std::sync::Mutex<Vec<Cached>> = std::sync::Mutex::new(Vec::new());
     let code = &wasm[..record.code_end];
@@ -201,7 +204,7 @@ pub(super) fn module(
     let name = build_tokens().map(|(_, current)| {
         format!(
             "runtime-tier0-entry-{}{current}-{}-{:016x}.cwasm",
-            if full { "full" } else { "quick" },
+            if full { "full".to_owned() } else { format!("quick-{}", sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes())) },
             sha256(code),
             engine_hash(engine)
         )

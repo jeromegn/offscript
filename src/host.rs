@@ -1073,6 +1073,74 @@ mod membership_allocation_probe {
 #[cfg(test)]
 mod host_entry_tests {
     #[test]
+    fn native_compiler_is_lazy_across_metadata_and_deserialization() {
+        use std::hash::{Hash, Hasher};
+        let mut config = crate::runtime_config();
+        config.compiler_inlining(wasmtime::Inlining::No)
+            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let hash = |engine: &wasmtime::Engine| {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            engine.precompile_compatibility_hash().hash(&mut hash);
+            hash.finish()
+        };
+        let before = hash(&engine);
+        assert!(engine.get_cranelift_opt_level().is_some());
+        assert!(engine.get_native_unwind_info().is_some());
+        assert!(engine.ferroscript_has_quick_compiler());
+        assert!(!engine.ferroscript_compiler_initialized());
+        let wasm = b"(module (func (export \"answer\") (result i32) i32.const 42))";
+        let bytes = wasmtime::Module::new(&engine, wasm).unwrap().serialize().unwrap();
+        assert!(engine.ferroscript_compiler_initialized());
+        assert_eq!(hash(&engine), before);
+        let fresh = wasmtime::Engine::new(&config).unwrap();
+        assert_eq!(hash(&fresh), before);
+        // SAFETY: produced above with this exact configuration.
+        let module = unsafe { wasmtime::Module::deserialize(&fresh, &bytes) }.unwrap();
+        let mut store = wasmtime::Store::new(&fresh, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "answer").unwrap().call(&mut store, ()).unwrap(), 42);
+        assert!(!fresh.ferroscript_compiler_initialized());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut builder = wasmtime::CodeBuilder::new(&fresh);
+                    builder.wasm_binary_or_text(wasm, None).unwrap().ferroscript_quick(true);
+                    builder.compile_module().unwrap();
+                });
+            }
+        });
+        assert!(fresh.ferroscript_compiler_initialized());
+        assert_eq!(hash(&fresh), before);
+        // Invalid compiler settings continue to fail during Engine creation.
+        unsafe { config.cranelift_flag_set("not_a_flag", "true"); }
+        assert!(wasmtime::Engine::new(&config).is_err());
+    }
+
+    #[test]
+    fn tiered_standalone_cached_runtime_never_initializes_native_compiler() {
+        run(|| {
+            // The cache is optional in production; this checks its packaged
+            // tier-0 artifacts rather than the deliberately uncached fallback.
+            if crate::runtime_cache::FileStore::open().is_none() { return; }
+            let lazy = crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default()
+            };
+            assert_eq!(super::run_lazy_program("print('seed');", &lazy, Default::default()).unwrap(), "seed\n");
+            let engine = super::run_engine(&Default::default()).unwrap();
+            let options = Default::default();
+            let shell = crate::units::tier0_program_shell(&engine, options).unwrap();
+            let (unit, module, _) = crate::units::tier0_program_script(
+                &engine, "function answer() { return 42; } print(answer());", options, &lazy,
+            ).unwrap();
+            assert!(!engine.ferroscript_compiler_initialized());
+            let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module))).unwrap();
+            assert_eq!(output, "42\n");
+            assert!(!engine.ferroscript_compiler_initialized());
+        });
+    }
+
+    #[test]
     fn tiered_standalone_uses_linked_shell_and_drains_jobs() {
         run(|| {
             for threshold in [2, u32::MAX] {

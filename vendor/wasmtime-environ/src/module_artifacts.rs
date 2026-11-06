@@ -637,7 +637,7 @@ pub struct Metadata {
 }
 
 /// Value of a configured setting for a [`Compiler`](crate::Compiler)
-#[derive(Serialize, Deserialize, Hash, Eq, PartialEq, Debug)]
+#[derive(Clone, Copy, Serialize, Deserialize, Hash, Eq, PartialEq, Debug)]
 pub enum FlagValue<'a> {
     /// Name of the value that has been configured for this setting.
     Enum(&'a str),

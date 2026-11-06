@@ -5383,6 +5383,20 @@ pub fn runtime_module(
             let _ = store.write(native, &bytes);
         }
     }
+    // Package the source-independent tier-0 shell and entry with the native
+    // runtime. An eager cache seed must also support a later interpreter-only
+    // process without constructing either native compiler.
+    if variant == Variant::Script && store.is_some() {
+        tier0_program_shell(engine, options)?;
+        on_compiler_thread(|| {
+            let runtime = runtime_metadata(variant, options)?;
+            prepare_tier0_entry(engine, &runtime, true)?;
+            if engine.ferroscript_has_quick_compiler() {
+                prepare_tier0_entry(engine, &runtime, false)?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(module)
 }
 
