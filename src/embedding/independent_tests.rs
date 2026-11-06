@@ -76,12 +76,12 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
                 "resource owners must not defer a native script preparation context");
         }
         if threshold != 2 {
-            if parts.iter().any(|part| part.contains("tier0 using cleanup ok")) {
-                assert_eq!(compilations, 0, "synchronous resource scopes stay entirely interpreted");
-            }
+            assert_eq!(compilations, 0, "no native compilation below the tier threshold");
+            assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
+                "no below-threshold native translation attempts");
+            assert_eq!(totals.first_use_compilations, 0, "no first-use native preparation or bodies");
+            assert_eq!(totals.first_use_body_compilations, 0, "all cold bodies interpret");
             assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
-            // Native-only functions and borrowed helpers compile on first use,
-            // including at infinity. Bytecode-backed functions must stay cold.
             let profiles = store.data_mut().ferroscript_mut().take_lazy_profiles();
             let directory = runtime.get_global(&mut store, "global/fs_tier0_directory").unwrap().get(&mut store).i32().unwrap() as usize;
             let memory = runtime.get_memory(&mut store, "memory").unwrap();
