@@ -266,6 +266,7 @@ pub(crate) struct Emitted {
     pub functions: Vec<crate::lazy::Function>,
     pub free: Vec<(i32, crate::lazy::Placed)>,
     pub contexts: Vec<(u32, std::sync::Arc<jawsm::lazy::BodyContext>)>,
+    pub global_names: bool,
 }
 
 /// Emit descriptors and recipes directly into the unit's data segment. Captures
@@ -323,7 +324,12 @@ pub(crate) fn emit(
             .add_data(units.into_iter().flat_map(u16::to_le_bytes).collect());
     }
     let mut functions = Vec::with_capacity(active.len());
-    let free = Vec::new();
+    // Global-only names can start at the global environment after promotion.
+    // Dynamic environments retain the complete by-name fallback. Store only
+    // non-global captures, not one NONE placement for every identifier.
+    let global_names = !prepared.catalog.scopes.iter().any(|s| s.dynamic || s.in_with);
+    let root_scope = prepared.catalog.functions[0].scope;
+    let mut free = Vec::new();
     let mut sites = HashMap::new();
     let mut blob = Vec::with_capacity(16 + active.len() * 20);
     blob.extend((identity.0 as u32).to_le_bytes());
@@ -340,9 +346,15 @@ pub(crate) fn emit(
         blob.extend((offset as u32).to_le_bytes());
         blob.extend(f.length.to_le_bytes());
         blob.extend(id.to_le_bytes());
-        // nested=false preserves dynamic by-name resolution in native code.
-        // No fixed placement is consumed, so retaining one NONE entry per
-        // capture would duplicate catalog names without serving a lookup.
+        let free_start = free.len() as u32;
+        if global_names {
+            for capture in &prepared.catalog.captures[f.captures.start as usize..f.captures.end as usize] {
+                if capture.scope.is_some_and(|scope| scope != root_scope) {
+                    let key = translator.name_key(prepared.catalog.name(capture.name));
+                    free.push((key, crate::lazy::Placed::NONE));
+                }
+            }
+        }
         let kind = match f.kind {
             Kind::Arrow => jawsm::lazy::LazyKind::Arrow,
             _ if source[f.start.byte as usize..f.end.byte as usize].starts_with("function")
@@ -359,13 +371,13 @@ pub(crate) fn emit(
                 end: f.end.byte,
                 start_unit: f.start.utf16,
                 kind,
-                global_name: false,
+                global_name: kind == jawsm::lazy::LazyKind::Declaration && f.parent == Some(0),
                 initializers: false,
             },
             enclosing_strict: f.strict && !f.own_strict,
             strict: f.strict,
             expected_arguments: f.length as i32,
-            free: (0, 0),
+            free: (free_start, free.len() as u32 - free_start),
             batch: id,
         });
     }
@@ -419,11 +431,10 @@ pub(crate) fn emit(
         recipes.insert(record, recipe.finish(&mut translator.module)?);
     }
     if crate::lazy::stats() {
+        let interpreted = active.iter().filter(|id| prepared.bodies.contains_key(id)).count();
         eprintln!(
-            "ferroscript-direct: {} descriptors, {} interpreted bodies, {} first-call native bodies",
-            active.len(),
-            prepared.bodies.len(),
-            active.len() - prepared.bodies.len()
+            "ferroscript-direct: {} descriptors, {} interpreted bodies, {} first-call native bodies, {} non-global capture keys",
+            active.len(), interpreted, active.len() - interpreted, free.len()
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
@@ -693,6 +704,7 @@ pub(crate) fn emit(
         functions,
         free,
         contexts,
+        global_names,
     }))
 }
 

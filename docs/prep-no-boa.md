@@ -20,7 +20,7 @@ and oxc-only script preparation; no whole-script Boa preparation fallback.
   spread calls use the existing bulk argument helper. Browser calls still resolve
   the browser global. The catalog carries this temporary target emission policy.
 
-Cache identity: v53 (new bytecode timer operations and preparation behavior).
+Cache identity: v54 (new bytecode timer operations and preparation behavior).
 No new process cache or retained parser tree. Full-span keys add four bytes of
 key payload per reachable-emission map entry; these maps die after preparation.
 Raw field keys retain debug bytes but no canonical-name entry. General contextual
@@ -40,7 +40,9 @@ keeps reference/key/RHS evaluation lazy. The regression checks class keys,
 getter/setter counts and single evaluation of the base and key.
 
 Focused encode-checked corpus: 2 optimizer variants, 12 entries and 12 native
-compilations, zero failures. Class Test262 selections are running.
+compilations, zero failures. All 16 previously lost Test262 variants pass in both fast and optimized
+configurations. A broader class run was stopped after 3,350 passing variants;
+full-directory comparison belongs to lane-check.
 
 ## Deferred native batching and page execution
 
@@ -55,7 +57,7 @@ so later evaluation creates fresh source values without recompiling helpers.
 Ordinary promotions keep their configured source/adaptive/profile batch policy.
 
 Partitioning retains only immutable batch membership. Temporary ID lists and a
-one-bit-per-descriptor membership vector die after preparation. It avoids making
+one-byte-per-descriptor membership vector die after preparation. It avoids making
 and discarding singleton helper batches. No host/Wasm crossing or queue is added.
 This can compile unused sibling helpers and retain their native code until the
 existing program/cache lifetime ends; source bytes bound each speculative batch,
@@ -71,3 +73,35 @@ These counts are execution diagnostics, not an instruction/RSS measurement.
 The integrator's richards samples have zero steady compiles and zero steady
 interpreter entries. Its 36 native compiles occur in warmup. Thus first-use
 compilation does not explain the reported +5.99% steady instruction regression.
+
+## Promotion global-name proof
+
+Direct preparation previously discarded the native global-name proof entirely.
+Promoted functions now retain only their non-global capture keys (without fixed
+slot claims) and use the existing native global-name fast path for other names.
+Any dynamic scope in the original script disables that proof. Context helpers
+keep their general borrowed-frame lowering. Declaration self references keep
+root/global versus block-local resolution through the sparse capture list.
+
+Expected benefit is fewer outer-scope walks per promoted global read; no new
+richards measurement was run because checkpoint measurements belong to the
+integrator. The saved richards samples already establish that its regression is
+steady native execution rather than first-use compilation. Sparse capture tuples
+add retained program data (12,920 tuples for the combined base-page probe), while
+avoiding a tuple for every global reference. Actual resident memory is not inferred
+from this representation change.
+
+Encode-checked context selection: 24 optimizer variants, 182 interpreter entries,
+75 native compilations, no failures. New promotion/global-name regression: both
+optimizers pass. Existing direct initial/independent/cache-roundtrip linking test
+passes at inf and 2 with both optimizers. Agent workflow check passes.
+
+The single permitted end-to-end measurement (v54) completes with the expected
+page output: 176.233G instructions, 20.678s, 231,428 KiB peak RSS, 23 native batches.
+This greatly exceeds the supplied historical 5.03G whole-script result. Native
+translation accounts for about 4.36s and Wasmtime/link for 14.62s in this run.
+This identifies optimizing cold preparation contexts as a remaining major cost;
+the result is not evidence of an end-to-end speedup.
+
+Integrator paths: language/expressions/class, language/statements/class,
+language/expressions/arrow-function, language/statements/with.

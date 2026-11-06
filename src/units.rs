@@ -1099,7 +1099,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
         functions.extend(emitted.functions); free.extend(emitted.free);
         crate::script_sources::register_identified(identity, source);
         scripts.push(crate::lazy::ProgramScript { text: crate::script_sources::retain(identity).context("direct source")?,
-            identity, undefined_constant: false, nested: false });
+            identity, undefined_constant: false, nested: emitted.global_names });
         roots.push(emitted.root);
     }
     for (index, root) in roots.into_iter().enumerate() {
@@ -1684,7 +1684,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-direct-preparation-v53\0");
+        digest.update(b" tier0-direct-preparation-v54\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3544,7 +3544,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
         scripts: vec![crate::lazy::ProgramScript { text: script?, identity: source_identity,
-            undefined_constant: false, nested: false }],
+            undefined_constant: false, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables {
             functions: emitted.functions, free: emitted.free, batches,
         }),
