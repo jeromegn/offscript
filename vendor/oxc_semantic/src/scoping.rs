@@ -393,6 +393,12 @@ impl Scoping {
             + self.cell.borrow_dependent().bindings.raw.capacity() * std::mem::size_of::<Bindings<'static>>()
     }
 
+    /// Used and reserved bytes of the monotonic semantic arena. Flat symbol,
+    /// reference, scope and binding tables are counted separately by capacity_bytes.
+    pub fn arena_bytes(&self) -> (usize, usize) {
+        (self.cell.allocator_used_bytes(), self.cell.allocator_capacity())
+    }
+
     /// Diagnostic attribution of live table payload to a set of scopes.
     /// Excludes spare capacity, hash control bytes, arena growth waste and
     /// optional side tables; these cannot be uniquely assigned to a scope.
