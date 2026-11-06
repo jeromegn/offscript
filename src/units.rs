@@ -4255,6 +4255,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             wrapped = contextual;
         }
         if program.tiered {
+            translator.tier0_template_context = Some((function.candidate.script, Some(request.id_base)));
             let outer_names = || script.nested.then(|| program.free(id).iter()
                 .map(|(key, _)| store_name(&request.names, key))
                 .collect::<Option<Vec<_>>>()).flatten();

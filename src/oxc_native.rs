@@ -53,6 +53,27 @@ pub(crate) fn translate(
                 .filter(nested_class)
                 .flat_map(|c| [c.start, c.end])
                 .collect();
+            // Only sources containing template syntax need this short-lived
+            // offset list. Class and template endpoints share one UTF-16 scan.
+            let mut templates = Vec::new();
+            if source.text.as_bytes().contains(&b'`') {
+                use oxc_ast_visit::Visit;
+                struct Templates(Vec<u32>);
+                impl<'a> Visit<'a> for Templates {
+                    fn visit_tagged_template_expression(&mut self, t: &TaggedTemplateExpression<'a>) {
+                        self.0.push(t.quasi.span.start);
+                        oxc_ast_visit::walk::walk_tagged_template_expression(self, t);
+                    }
+                }
+                let mut sites = Templates(Vec::new());
+                sites.visit_formal_parameters(native.params);
+                if let Some(body) = native.body { sites.visit_function_body(body); }
+                if let Some(expression) = native.expression { sites.visit_expression(expression); }
+                templates = sites.0;
+                templates.sort_unstable();
+                templates.dedup();
+                endpoints.extend(templates.iter().copied());
+            }
             endpoints.sort_unstable();
             endpoints.dedup();
             let mut units = std::collections::BTreeMap::new();
@@ -159,6 +180,7 @@ pub(crate) fn translate(
                 },
                 plans,
                 classes,
+                templates.into_iter().map(|start| (start, at(units[&start]))).collect(),
                 captured,
                 context,
             );

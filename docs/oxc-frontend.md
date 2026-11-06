@@ -77,6 +77,29 @@ reuse their existing reference accessors. No extra scope or try region.
 - Remaining allocation behavior is the existing RHS/reference work. Skipped
   RHS paths allocate nothing new; resident memory and code size not sampled.
 
+## Completed step: tagged templates
+
+Native tags share ordinary call reference/receiver lowering and the existing
+script namespace + absolute UTF-16 offset registry. Template and class endpoints
+share one source scan. The temporary sorted offset vector dies with the compile;
+only source containing backticks needs the extra syntax walk. Legacy borrowed
+islands keep their old eligibility. A common emitter accepts a source offset
+without requiring a Boa Position. Substitutions stream into one exact JSArgs;
+suspended calls clear completed buffers, receivers and callee roots. Tagged
+self tail calls retain the existing identity-guarded return-call path.
+
+- All prior tagged-rejection scripts plus the new regression: linked threshold
+  2, 26 variants, 264 requests / 254 oxc / 10 Boa, zero failures. The baseline
+  preexisting selection was 250 / 202 / 48. Independent selection also passes.
+- The narrower template-named selection passes both linked modes: ten cases,
+  70 / 64 / 6 linked. All ten ordinary template module variants pass.
+- New case covers cold/promoted factory site identity, receiver binding, frozen
+  arrays, raw/invalid escapes, UTF-16 offsets, suspended arguments and tail calls.
+- Three-sample Zoo: raytrace -1.672%, richards -0.061%, deltablue +0.160%.
+- Remaining costs: first-use template-array creation and the existing registry
+  live with the script; each call allocates its argument buffer as before. No
+  new persistent map or host crossing. Code size and RSS remain unmeasured.
+
 ## Remaining work
 
 The full `FERROSCRIPT_OXC_NATIVE_STATS=assert` goal is not achieved. Deferred
@@ -90,7 +113,7 @@ tagged template 38, BigInt 32, class expression 29, break 24, block function 17,
 for-of 16. Counts are one last syntax rejection per request; unclassified
 wrapper/preparation rejections are additional. Computed assignment targets are
 now supported. Destructuring assignment remains; next extend
-template sites and control-flow shapes.
+control-flow shapes.
 
 Then migrate eager children (the BigInt-native-only child fixture still has its
 creation fallback), and implement streaming wide call/new arguments before
@@ -105,3 +128,6 @@ Additional integrator Test262 directories: `language/expressions/assignment`,
 `language/expressions/prefix-increment`.
 
 Logical-assignment Test262: `language/expressions/logical-assignment`.
+
+Template Test262: `language/expressions/tagged-template`,
+`language/expressions/template-literal`.
