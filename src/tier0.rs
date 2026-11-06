@@ -249,15 +249,15 @@ pub(crate) struct Body {
     // their context in operands and leave this unset.
     has_direct_eval: bool,
     code: Vec<u8>,
-    context_ops: Vec<usize>,
+    context_ops: Vec<u32>,
     private_fixups: Vec<(usize, String)>,
     creations: Vec<Creation>,
     layouts: Vec<LexicalLayout>,
-    layout_fixups: Vec<(usize, usize)>,
+    layout_fixups: Vec<u32>,
     patterns: Vec<(usize, u32)>,
     islands: Vec<(usize, u8, u32, Vec<usize>, (u32, u32))>,
     names: Vec<compact_str::CompactString>,
-    fixups: Vec<(usize, u32)>,
+    fixups: Vec<u32>,
     scope_keys: Vec<u32>,
     binding_flags: Vec<u32>,
     release: Vec<bool>,
@@ -271,13 +271,21 @@ pub(crate) struct Body {
     constructor: u8,
     derived_super_cell: bool,
     strings: Vec<Vec<u16>>,
-    string_fixups: Vec<(usize, usize)>,
-    jumps: Vec<usize>,
+    string_fixups: Vec<u32>,
+    jumps: Vec<u32>,
     registers: u16,
     parameters: u32,
 }
 
 impl Body {
+    // Symbolic operands hold their table index until placement. Keep only the
+    // relative offset in side tables; all returned bytecode fits Wasm32's
+    // signed address range (checked at the end of emission).
+    fn operand(code: &[u8], offset: u32) -> (usize, usize) {
+        let at = offset as usize;
+        (at, u32::from_le_bytes(code[at..at + 4].try_into().unwrap()) as usize)
+    }
+
     /// Emission is complete: keep only payload and the known placement tail.
     /// Trim meaningful slack before accumulating the next function's buffers.
     fn compact(&mut self) {
@@ -426,7 +434,7 @@ impl<'a> Emitter<'a, '_> {
             match op { Op::This => Op::DerivedThis, Op::SuperBase => Op::DerivedSuperBase, Op::Return => Op::DerivedReturn, _ => op }
         } else { op };
         if self.body.arrow && matches!(op, Op::This | Op::SuperBase | Op::NewTarget | Op::SuperConstructor | Op::SuperCall | Op::SuperCallSpread) {
-            self.body.context_ops.push(self.body.code.len());
+            self.body.context_ops.push(self.body.code.len() as u32);
         }
         self.body.code.push(op as u8);
     }
@@ -447,8 +455,8 @@ impl<'a> Emitter<'a, '_> {
     fn name(&mut self, op: Op, name: &'a str) {
         self.op(op);
         let index = self.name_index(name);
-        self.body.fixups.push((self.body.code.len(), index));
-        self.body.code.extend(0_u32.to_le_bytes());
+        self.body.fixups.push(self.body.code.len() as u32);
+        self.body.code.extend(index.to_le_bytes());
         if matches!(op, Op::Get) {
             self.body.code.resize(self.body.code.len() + crate::lookups::SITE_BYTES, 0);
         }
@@ -492,7 +500,7 @@ impl<'a> Emitter<'a, '_> {
         self.op(op);
         let at = self.body.code.len();
         self.body.code.extend(0u32.to_le_bytes());
-        self.body.jumps.push(at);
+        self.body.jumps.push(at as u32);
         at
     }
     fn patch(&mut self, at: usize, to: usize) {
@@ -536,8 +544,8 @@ impl<'a> Emitter<'a, '_> {
         // The same spelling also names its binding/property. Reuse that key
         // operand instead of allocating a second UTF-16 literal representation.
         let index = self.name_index(name);
-        self.body.fixups.push((self.body.code.len(), index));
-        self.body.code.extend(0u32.to_le_bytes());
+        self.body.fixups.push(self.body.code.len() as u32);
+        self.body.code.extend(index.to_le_bytes());
         let length = if name.is_ascii() { name.len() } else { name.encode_utf16().count() };
         self.body.code.extend((length as u32).to_le_bytes());
     }
@@ -612,8 +620,8 @@ impl<'a> Emitter<'a, '_> {
         self.body.layouts.push(layout);
         self.environments.push(index);
         self.op(Op::EnterScope);
-        self.body.layout_fixups.push((self.body.code.len(), index));
-        self.body.code.extend(0u32.to_le_bytes());
+        self.body.layout_fixups.push(self.body.code.len() as u32);
+        self.body.code.extend((index as u32).to_le_bytes());
         Some(true)
     }
     fn enter_block<I>(&mut self, statements: I) -> Option<bool>
@@ -683,7 +691,7 @@ impl<'a> Emitter<'a, '_> {
         self.word(slot);
         let at = self.body.code.len();
         self.body.code.extend(0u32.to_le_bytes());
-        self.body.jumps.push(at);
+        self.body.jumps.push(at as u32);
         self.cleanups.push(Cleanup { slot, depth: self.environments.len(), branches: self.branches.len(), catches: self.catch_names.len(), kind });
         Some((slot, at))
     }
@@ -1274,8 +1282,8 @@ impl<'a> Emitter<'a, '_> {
     }
     fn string(&mut self, units: Vec<u16>) {
         self.op(Op::String);
-        self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
-        self.body.code.extend(0u32.to_le_bytes());
+        self.body.string_fixups.push(self.body.code.len() as u32);
+        self.body.code.extend((self.body.strings.len() as u32).to_le_bytes());
         self.body.code.extend((units.len() as u32).to_le_bytes());
         self.body.strings.push(units);
     }
@@ -2759,8 +2767,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     emitter.in_parameters = false;
-    let parameter_reads: FastSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
-        (at > parameter_start).then_some(key)
+    let parameter_reads: FastSet<_> = emitter.body.fixups.iter().filter_map(|&offset| {
+        let (at, key) = Body::operand(&emitter.body.code, offset);
+        (at > parameter_start).then_some(key as u32)
     }).collect();
     if let Some(statements) = statements {
         for statement in statements {
@@ -2973,6 +2982,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         emitter.body.registers = emitter.body.registers.checked_add(1)?;
         if emitter.body.registers > 512 { *reason = "register limit"; return None; }
     }
+    if emitter.body.code.len() > i32::MAX as usize { *reason = "bytecode address space"; return None; }
     emitter.body.compact();
     Some(emitter.body)
 }
@@ -3184,6 +3194,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         let lexical = stub.context().is_some_and(|c| c.lexical_cell);
         if lexical {
             for &at in &body.context_ops {
+                let at = at as usize;
                 body.code[at] = match body.code[at] {
                     n if n == Op::This as u8 => Op::DerivedThis,
                     n if n == Op::SuperBase as u8 => Op::DerivedSuperBase,
@@ -3213,7 +3224,8 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
                 });
                 if length != 0 { body.code[*at-2] |= 128; }
                 body.code[*at+4..*at+8].copy_from_slice(&length.to_le_bytes());
-                body.string_fixups.push((*at, index));
+                body.code[*at..*at+4].copy_from_slice(&(index as u32).to_le_bytes());
+                body.string_fixups.push(*at as u32);
                 continue;
             }
             let (depth, slot) = stub.context().and_then(|c| c.private(name)).context("missing private layout")?;
@@ -3246,11 +3258,13 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
                 + body.layouts.iter().map(|layout| layout.bindings.len()).sum::<usize>();
             module.unit_data_relocations.reserve(count);
         }
-        for (operand, index) in body.string_fixups {
+        for offset in body.string_fixups {
+            let (operand, index) = Body::operand(&body.code, offset);
             if relocatable && literals[index] >= 0 { module.unit_data_relocations.push((at + operand, 0)); }
             body.code[operand..operand + 4].copy_from_slice(&literals[index].to_le_bytes());
         }
-        for (operand, index) in body.fixups {
+        for offset in body.fixups {
+            let (operand, index) = Body::operand(&body.code, offset);
             if relocatable { module.unit_data_relocations.push((at + operand, 0)); }
             body.code[operand..operand + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
         }
@@ -3326,11 +3340,13 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
                 body.code.extend(binding.flags.to_le_bytes());
             }
         }
-        for (operand, layout) in body.layout_fixups {
+        for offset in body.layout_fixups {
+            let (operand, layout) = Body::operand(&body.code, offset);
             if relocatable { module.unit_data_relocations.push((at + operand, 0)); }
             body.code[operand..operand+4].copy_from_slice(&(layouts[layout] as u32).to_le_bytes());
         }
         for jump in body.jumps {
+            let jump = jump as usize;
             if relocatable { module.unit_data_relocations.push((at + jump, 0)); }
             let target = u32::from_le_bytes(body.code[jump..jump + 4].try_into().unwrap());
             body.code[jump..jump + 4].copy_from_slice(&(target + at as u32).to_le_bytes());
