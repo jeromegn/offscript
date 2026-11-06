@@ -147,7 +147,7 @@ pub(super) fn template(runtime: &Runtime, root: u32, threshold: u32) -> Result<V
         let (_, wasm) = emit_unit(
             &template,
             &runtime.manifest,
-            &runtime.baseline_globals,
+            &HashSet::new(),
             Entry::Dynamic,
         )?;
         let wasm = crate::wasm_names::prune(wasm)?;
