@@ -4000,7 +4000,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                     text: &wrapped, prefix_units: prefix,
                     base_unit: function.candidate.start_unit, identity: script.identity,
                 },
-                &function, program.contexts.get(&id).is_some(),
+                &function, program.contexts.get(&id).map(|context| &**context),
                 script.undefined_constant, outer_names,
             )? {
                 direct.push((id, wat));

@@ -185,6 +185,7 @@ enum Target<'a, 'b> {
     Identifier(&'b str),
     Named(&'b Expression<'a>, &'b str),
     Computed(&'b Expression<'a>, &'b Expression<'a>),
+    Private(&'b Expression<'a>, &'b str),
 }
 fn primitive_key(e: &Expression<'_>) -> bool {
     matches!(
@@ -199,11 +200,14 @@ macro_rules! target {
     ($target:expr, $kind:ident) => {
         match $target {
             $kind::AssignmentTargetIdentifier(id) => Some(Target::Identifier(id.name.as_str())),
-            $kind::StaticMemberExpression(e) if !e.optional && expression(&e.object) => {
+            $kind::PrivateFieldExpression(e) if !e.optional && expression(&e.object) => {
+                Some(Target::Private(&e.object, e.field.name.as_str()))
+            }
+            $kind::StaticMemberExpression(e) if !e.optional && member_base(&e.object) => {
                 Some(Target::Named(&e.object, e.property.name.as_str()))
             }
             $kind::ComputedMemberExpression(e)
-                if !e.optional && expression(&e.object) && primitive_key(&e.expression) =>
+                if !e.optional && member_base(&e.object) && primitive_key(&e.expression) =>
             {
                 Some(Target::Computed(&e.object, &e.expression))
             }
@@ -217,6 +221,9 @@ fn assignment_target<'a, 'b>(target: &'b AssignmentTarget<'a>) -> Option<Target<
 fn update_target<'a, 'b>(target: &'b SimpleAssignmentTarget<'a>) -> Option<Target<'a, 'b>> {
     target!(target, SimpleAssignmentTarget)
 }
+fn member_base(e: &Expression<'_>) -> bool {
+    matches!(e, Expression::Super(_)) || expression(e)
+}
 fn expression(e: &Expression<'_>) -> bool {
     match e {
         Expression::NumericLiteral(_)
@@ -225,6 +232,7 @@ fn expression(e: &Expression<'_>) -> bool {
         | Expression::StringLiteral(_)
         | Expression::Identifier(_)
         | Expression::ThisExpression(_)
+        | Expression::NewTarget(_)
         | Expression::RegExpLiteral(_) => true,
         Expression::FunctionExpression(f) => ordinary_function(f),
         Expression::ArrowFunctionExpression(f) => !f.r#async && supports(&arrow_function(f)),
@@ -238,14 +246,16 @@ fn expression(e: &Expression<'_>) -> bool {
         }
         Expression::SequenceExpression(e) => e.expressions.iter().all(expression),
         Expression::UnaryExpression(e) => e.operator != U::Delete && expression(&e.argument),
-        Expression::StaticMemberExpression(e) => !e.optional && expression(&e.object),
+        Expression::PrivateFieldExpression(e) => !e.optional && expression(&e.object),
+        Expression::PrivateInExpression(e) => expression(&e.right),
+        Expression::StaticMemberExpression(e) => !e.optional && member_base(&e.object),
         Expression::ComputedMemberExpression(e) => {
-            !e.optional && expression(&e.object) && expression(&e.expression)
+            !e.optional && member_base(&e.object) && expression(&e.expression)
         }
         Expression::CallExpression(e) => {
             !e.optional
                 && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "eval" | "setTimeout" | "__fsLog"))
-                && expression(&e.callee)
+                && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
                 && e.arguments.len() <= 6
                 && e.arguments
                     .iter()
@@ -302,6 +312,7 @@ pub struct Plan {
 /// ABI; the binding pass may localize uncaptured declarations.
 pub struct Environment<'a> {
     pub strict: bool,
+    pub derived: bool,
     pub own_arguments: bool,
     pub mapped_arguments: bool,
     pub name: Option<&'a str>,
@@ -309,12 +320,32 @@ pub struct Environment<'a> {
     pub undefined_constant: bool,
 }
 impl WasmTranslator {
+    pub fn finish_oxc_constructor(&mut self, name: &str, initializers: bool, derived: bool) {
+        self.insert_class_constructor_check(name);
+        if initializers {
+            // Base fields run before parameter initialization, using the same
+            // class-side hook installed by the tier-0 class evaluator.
+            let hook = [
+                W::local_get("$this"),
+                W::local_get("$meta"),
+                W::call("$fs_tier0_initialize_fields"),
+            ];
+            let function = self.module.get_function_mut(name).unwrap();
+            if derived {
+                crate::expand_derived_field_markers(&mut function.body.borrow_mut(), &hook);
+            } else {
+                function.body.borrow_mut().splice(0..0, hook);
+            }
+        }
+    }
+
     pub fn translate_oxc_body(
         &mut self,
         f: &Function<'_, '_>,
         mut env: Environment<'_>,
         plans: Vec<Plan>,
         captured: std::collections::HashSet<u32>,
+        context: Option<&crate::lazy::BodyContext>,
     ) -> String {
         debug_assert!(supports(f));
         let previous_nested = std::mem::replace(
@@ -333,7 +364,29 @@ impl WasmTranslator {
         );
         let previous_plans = std::mem::replace(&mut self.oxc_plans, plans);
         let previous_captured = std::mem::replace(&mut self.oxc_captured, captured);
+        let previous_private = std::mem::take(&mut self.private_name_environments);
+        if let Some(context) = context {
+            self.private_name_environments = context
+                .private_names
+                .iter()
+                .map(|names| {
+                    names
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, name)| {
+                            (
+                                self.interner.get_or_intern(name.as_str()),
+                                slot as i32,
+                                0,
+                                0,
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+        }
         let name = self.oxc_body(f, env);
+        self.private_name_environments = previous_private;
         self.oxc_plans = previous_plans;
         self.oxc_captured = previous_captured;
         self.nested_names = previous_nested;
@@ -355,13 +408,36 @@ impl WasmTranslator {
             W::local_set("$scope"),
         ]);
         self.enter_function(wat);
+        self.derived_constructor_frames.push(env.derived);
+        self.derived_super_cell_frames.push(false);
+        self.derived_lexical_context_frames.push(env.derived);
+        if env.derived {
+            self.current_function()
+                .add_local_exact("$__fs_derived_this_initialized", WasmType::I32);
+            self.current_function()
+                .add_local_exact("$__fs_derived_this_cell", WasmType::ref_null("$JSArgs"));
+            self.current_function()
+                .add_local_exact("$__fs_derived_return_value", WasmType::Anyref);
+            self.current_function()
+                .add_local_exact("$new_target", WasmType::Anyref);
+            self.current_function().add_instructions(vec![
+                W::i32_const(0),
+                W::local_set("$__fs_derived_this_initialized"),
+                W::local_get("$meta"),
+                W::ref_cast(WasmType::r#ref("$FunctionMetadata")),
+                W::struct_get("$FunctionMetadata", "$new_target"),
+                W::local_set("$new_target"),
+            ]);
+        }
         self.enter_lexical_function(true);
         self.tail_self_targets
-            .push((env.strict && !f.arrow).then(|| crate::TailSelfTarget {
-                name: None,
-                function: name.clone(),
-                resource_depth: 0,
-            }));
+            .push(
+                (env.strict && !f.arrow && !env.derived).then(|| crate::TailSelfTarget {
+                    name: None,
+                    function: name.clone(),
+                    resource_depth: 0,
+                }),
+            );
         let outer_strict = std::mem::replace(&mut self.strict, env.strict);
         let non_simple = !simple_parameters(f.params);
         // Literal defaults cannot read a TDZ or capture the parameter scope.
@@ -493,6 +569,15 @@ impl WasmTranslator {
         }
         self.current_function()
             .add_instructions(vec![W::ref_null_any(), W::r#return()]);
+        if env.derived {
+            crate::validate_derived_constructor_returns(
+                &mut self.current_function().body.borrow_mut(),
+                false,
+            );
+        }
+        self.derived_constructor_frames.pop();
+        self.derived_super_cell_frames.pop();
+        self.derived_lexical_context_frames.pop();
         self.exit_lexical_function();
         self.exit_function();
         self.tail_self_targets.pop();
@@ -513,6 +598,7 @@ impl WasmTranslator {
             f,
             Environment {
                 strict: plan.strict,
+                derived: false,
                 own_arguments: plan.own_arguments,
                 mapped_arguments: plan.mapped_arguments,
                 name: name.as_deref(),
@@ -1229,10 +1315,55 @@ impl WasmTranslator {
                     ],
                 )
             }
+            Target::Private(object, name) => {
+                let sym = self.interner.get_or_intern(name);
+                let (depth, slot) = self
+                    .resolve_private_name(sym)
+                    .expect("validated private name");
+                let receiver = self
+                    .current_function()
+                    .add_local("$private_receiver", WasmType::Anyref);
+                let mut prefix = self.oxc_expression(object);
+                prefix.push(W::local_set(&receiver));
+                let mut read = vec![W::local_get(&receiver)];
+                read.extend(self.private_environment_instructions(depth));
+                read.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
+                let mut write = vec![W::local_get(&receiver)];
+                write.extend(self.private_environment_instructions(depth));
+                write.extend([
+                    W::i32_const(slot),
+                    W::local_get(value),
+                    W::call("$fs_set_private_field"),
+                ]);
+                (prefix, read, write)
+            }
             Target::Named(object, name) => {
                 let receiver = self
                     .current_function()
                     .add_local("$receiver", WasmType::Anyref);
+                if matches!(object, Expression::Super(_)) {
+                    let key = self.oxc_key(name);
+                    return (
+                        [
+                            self.derived_this_access_guard(),
+                            vec![W::call("$get_super"), W::local_set(&receiver)],
+                        ]
+                        .concat(),
+                        vec![
+                            W::local_get(&receiver),
+                            self.module.data_address(key),
+                            W::local_get("$this"),
+                            W::call("$fs_get_named_property_with_receiver"),
+                        ],
+                        vec![
+                            W::local_get(&receiver),
+                            self.module.data_address(key),
+                            W::local_get("$this"),
+                            W::local_get(value),
+                            W::call("$fs_set_named_super_property"),
+                        ],
+                    );
+                }
                 let mut prefix = self.oxc_expression(object);
                 prefix.push(W::local_set(&receiver));
                 let key = self.oxc_key(name);
@@ -1258,6 +1389,28 @@ impl WasmTranslator {
                     .current_function()
                     .add_local("$receiver", WasmType::Anyref);
                 let key = self.current_function().add_local("$key", WasmType::Anyref);
+                if matches!(object, Expression::Super(_)) {
+                    let mut prefix = self.derived_this_access_guard();
+                    prefix.extend([W::call("$get_super"), W::local_set(&receiver)]);
+                    prefix.extend(self.oxc_expression(expression));
+                    prefix.extend([W::call("$ToPropertyKey"), W::local_set(&key)]);
+                    return (
+                        prefix,
+                        vec![
+                            W::local_get(&receiver),
+                            W::local_get(&key),
+                            W::local_get("$this"),
+                            W::call("$fs_get_property_with_receiver"),
+                        ],
+                        vec![
+                            W::local_get(&receiver),
+                            W::local_get(&key),
+                            W::local_get("$this"),
+                            W::local_get(value),
+                            W::call("$fs_set_super_property"),
+                        ],
+                    );
+                }
                 let mut prefix = self.oxc_expression(object);
                 prefix.push(W::local_set(&receiver));
                 prefix.extend(self.oxc_expression(expression));
@@ -1342,12 +1495,102 @@ impl WasmTranslator {
             }
         }
     }
+    fn oxc_super_call(&mut self, e: &CallExpression<'_>) -> InstructionsList {
+        debug_assert_eq!(self.derived_constructor_frames.last(), Some(&true));
+        let super_ctor = self
+            .current_function()
+            .add_local("$super_ctor", WasmType::Anyref);
+        let receiver = self
+            .current_function()
+            .add_local("$super_receiver", WasmType::Anyref);
+        let returned = self
+            .current_function()
+            .add_local("$super_returned", WasmType::Anyref);
+        let args = self
+            .current_function()
+            .add_local("$super_arguments", WasmType::ref_null("$JSArgs"));
+        let mut code = vec![
+            W::local_get("$meta"),
+            W::call("$fs_current_constructor"),
+            W::call("$get_own_prototype"),
+            W::local_set(&super_ctor),
+        ];
+        for argument in &e.arguments {
+            code.extend(self.oxc_expression(argument.as_expression().unwrap()));
+        }
+        code.extend([
+            W::ArrayNewFixed("$JSArgs".into(), e.arguments.len() as u16),
+            W::local_set(&args),
+            W::local_get(&super_ctor),
+            W::call("$fs_require_constructor"),
+            W::local_set(&super_ctor),
+            W::local_get("$this"),
+            W::local_get("$new_target"),
+            W::local_get(&super_ctor),
+            W::call("$fs_prepare_derived_super_receiver"),
+            W::local_set(&receiver),
+            W::local_get("$meta"),
+            W::local_get(&super_ctor),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::local_get(&receiver),
+            W::local_get(&args),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::call("$fs_call_super"),
+            W::local_set(&returned),
+            W::ref_null(WasmType::ref_null("$JSArgs")),
+            W::local_set(&args),
+            W::ref_null_any(),
+            W::local_set(&super_ctor),
+            W::local_get("$__fs_derived_this_initialized"),
+            W::I32Eqz,
+            W::r#if(vec![], Some(vec![W::call("$fs_derived_super_twice_error")])),
+            W::local_get(&returned),
+            W::local_get(&receiver),
+            W::call("$fs_super_constructor_result"),
+            W::local_set("$this"),
+            W::ref_null_any(),
+            W::local_set(&returned),
+            W::ref_null_any(),
+            W::local_set(&receiver),
+            W::i32_const(1),
+            W::local_set("$__fs_derived_this_initialized"),
+            W::call("$fs_derived_field_init_marker"),
+            W::local_get("$this"),
+        ]);
+        code
+    }
     fn oxc_call(&mut self, e: &CallExpression<'_>, tail: Option<&str>) -> InstructionsList {
+        if matches!(e.callee, Expression::Super(_)) {
+            return self.oxc_super_call(e);
+        }
         let callee = self
             .current_function()
             .add_local("$callee", WasmType::Anyref);
         let mut call_this = W::ref_null_any();
         let mut c = match e.callee.get_inner_expression() {
+            Expression::PrivateFieldExpression(m) => {
+                let receiver = self
+                    .current_function()
+                    .add_local("$private_receiver", WasmType::Anyref);
+                call_this = W::local_get(&receiver);
+                let sym = self.interner.get_or_intern(m.field.name.as_str());
+                let (depth, slot) = self
+                    .resolve_private_name(sym)
+                    .expect("validated private name");
+                let mut code = self.oxc_expression(&m.object);
+                code.push(W::local_tee(&receiver));
+                code.extend(self.private_environment_instructions(depth));
+                code.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
+                code
+            }
+            Expression::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                call_this = W::local_get("$this");
+                self.oxc_expression(&e.callee)
+            }
+            Expression::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                call_this = W::local_get("$this");
+                self.oxc_expression(&e.callee)
+            }
             Expression::StaticMemberExpression(m) => {
                 let receiver = self
                     .current_function()
@@ -1493,7 +1736,29 @@ impl WasmTranslator {
             Expression::ArrowFunctionExpression(f) => {
                 self.oxc_closure(&arrow_function(f), f.span.start, false)
             }
-            Expression::ThisExpression(_) => vec![W::local_get("$this")],
+            Expression::NewTarget(_) => {
+                let value = self
+                    .current_function()
+                    .add_local("$new_target_read", WasmType::Anyref);
+                vec![
+                    W::ref_null_any(),
+                    W::local_set(&value),
+                    W::local_get("$meta"),
+                    W::RefTest(WasmType::NullRef),
+                    W::I32Eqz,
+                    W::r#if(
+                        vec![
+                            W::local_get("$meta"),
+                            W::ref_cast(WasmType::r#ref("$FunctionMetadata")),
+                            W::struct_get("$FunctionMetadata", "$new_target"),
+                            W::local_set(&value),
+                        ],
+                        None,
+                    ),
+                    W::local_get(&value),
+                ]
+            }
+            Expression::ThisExpression(_) => self.derived_this_access_value(),
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             Expression::BinaryExpression(e) => {
@@ -1568,6 +1833,52 @@ impl WasmTranslator {
                     })),
                 }
                 c
+            }
+            Expression::PrivateFieldExpression(e) => {
+                let sym = self.interner.get_or_intern(e.field.name.as_str());
+                let (depth, slot) = self
+                    .resolve_private_name(sym)
+                    .expect("validated private name");
+                let mut code = self.oxc_expression(&e.object);
+                code.extend(self.private_environment_instructions(depth));
+                code.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
+                code
+            }
+            Expression::PrivateInExpression(e) => {
+                let sym = self.interner.get_or_intern(e.left.name.as_str());
+                let (depth, slot) = self
+                    .resolve_private_name(sym)
+                    .expect("validated private name");
+                let mut code = self.oxc_expression(&e.right);
+                code.extend(self.private_environment_instructions(depth));
+                code.extend([
+                    W::i32_const(slot),
+                    W::call("$fs_private_field_in"),
+                    W::ref_i31(),
+                ]);
+                code
+            }
+            Expression::StaticMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+                let key = self.oxc_key(e.property.name.as_str());
+                let mut code = self.derived_this_access_guard();
+                code.extend([
+                    W::call("$get_super"),
+                    self.module.data_address(key),
+                    W::local_get("$this"),
+                    W::call("$fs_get_named_property_with_receiver"),
+                ]);
+                code
+            }
+            Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+                let mut code = self.derived_this_access_guard();
+                code.push(W::call("$get_super"));
+                code.extend(self.oxc_expression(&e.expression));
+                code.extend([
+                    W::call("$ToPropertyKey"),
+                    W::local_get("$this"),
+                    W::call("$fs_get_property_with_receiver"),
+                ]);
+                code
             }
             Expression::StaticMemberExpression(e) => {
                 let mut c = self.oxc_expression(&e.object);

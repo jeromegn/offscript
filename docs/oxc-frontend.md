@@ -35,6 +35,20 @@ and releases iterator/value/rest roots. Only array patterns add cleanup try
 regions. Object and scalar bindings stay straight-line. Lexical capture plans
 and per-iteration copying now enumerate all recursively bound names.
 
+## Class body requests
+
+Direct lowering supports base/derived constructor bodies, class field hooks,
+accessors, super-property reads/writes/updates/calls, private reads/writes/calls,
+brand checks and ordinary new.target. Private declarations are validated in the
+existing contextual shells; only the selected function subtree is lowered.
+Catalog offsets select its capture/closure plans. Private slot/depth metadata
+uses the existing class environment ABI and is restored at the compile boundary.
+Derived bodies reuse initialized-this guards and return validation; super calls
+check duplicate binding after superclass effects and run the field hook after
+successful binding. Ordinary functions nested in constructors get their own
+this context. Derived-constructor arrows and lexical new.target arrows retain
+the general cell-based path. Class creation and initializer islands remain Boa.
+
 ## Existing direct coverage
 
 Lexical environments, ordinary nested closures/arrows/declarations, mapped
@@ -80,12 +94,19 @@ Static audit uses the production guard without executing Wasm. After patterns:
 - tests/js: 2,552/4,350 (58.7%); islands 25/216.
 - base.js: 8,368/15,451 (54.2%); islands 242/1,611.
 - Previous checkpoint: tests/js 2,453/4,306; base.js 8,160/15,451.
+After class bodies: tests/js 2,836/4,393 (64.6%), base.js 8,674/15,451
+(56.1%); island counts unchanged. Derived-arrow eligibility now follows the
+nearest non-arrow owner, matching the production contextual-cell guard.
 
 Focused threshold-2 corpus: 2 cases (both optimization settings and text
 encoding), 70 body requests = 56 oxc + 14 Boa; 4 islands = 0 oxc + 4 Boa;
 zero failures. Ordinary unoptimized regression passes. Test262
 `language/expressions/function/dstr`: 372/372 at threshold 2 with each
 optimization setting.
+Pattern/class combined threshold-2 corpus: 4 cases, 124/152 body requests
+through oxc, 28 Boa; 0/4 islands; no failures. Both optimization settings and
+text encoding checked. Class ordinary regression passes. Test262 super and
+class private-methods: 194/194 variants with each optimization setting.
 Logs: `target/oxc-stage3c/` (untracked).
 
 An initial invocation put the filter before the agent wrapper's `--`, causing
@@ -99,8 +120,8 @@ are request counts, not syntax-category or execution-frequency breakdowns.
 
 ## Remaining stages and gate selection
 
-Next: class bodies/fields/private/super/constructors, generator/async suspension,
-then remaining island kinds; make nested native bodies lazy where cheap.
+Next: generator/async suspension, then remaining island kinds; make nested
+native bodies lazy where cheap. Derived arrows still need contextual cells.
 Dynamic scope, Annex B, arrays/objects/templates, optional chains, spread/new,
 switch/labels/break/continue and try/finally still need direct lowering. General
 computed writes need a shared once-only ToPropertyKey plan.
@@ -108,7 +129,8 @@ computed writes need a shared once-only ToPropertyKey plan.
 Integrator Test262 selection: `language/expressions/function/dstr`,
 `language/expressions/function` (default/rest cases),
 `language/statements/variable/dstr`, `language/statements/{let,const,for}/dstr`,
-and `language/expressions/arrow-function`.
+`language/expressions/arrow-function`, `language/expressions/super`, and
+`language/expressions/class/elements/private-methods`.
 
 Tiering-off, remaining guarded fallbacks, script/module roots and dynamic native
 consumers still use Boa. The shared native name-key encoder uses its interner.

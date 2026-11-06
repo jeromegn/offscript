@@ -6,20 +6,22 @@ use crate::{
 };
 use anyhow::Result;
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 
 pub(crate) fn translate(
     translator: &mut jawsm::WasmTranslator,
     source: jawsm::lazy::LazySource<'_>,
     function: &Function,
-    contextual: bool,
+    context: Option<&jawsm::lazy::BodyContext>,
     undefined_constant: bool,
     outer_names: impl FnOnce() -> Option<Vec<String>>,
 ) -> Result<Option<String>> {
     with_function(
         source.text,
         function,
-        contextual,
-        |native, environment, catalog| {
+        context.is_some_and(|c| c.lexical_cell),
+        context.map_or(0, |c| c.private_names.len().max(1)),
+        |native, environment, catalog, root| {
             // Materialize the global-resolution set only after the entire native
             // guard succeeds. Missing store names keep the correct by-name path.
             let outer = outer_names();
@@ -36,7 +38,7 @@ pub(crate) fn translate(
             let mut plans: Vec<_> = catalog
                 .functions
                 .iter()
-                .skip(2)
+                .skip(root + 1)
                 .map(|f| {
                     let at =
                         |unit: u32| source.base_unit + unit.saturating_sub(source.prefix_units);
@@ -64,7 +66,7 @@ pub(crate) fn translate(
                 .filter(|b| b.captured || b.native_capture)
                 .map(|b| b.declaration)
                 .collect();
-            translator.translate_oxc_body(
+            let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
                     non_global,
@@ -77,7 +79,19 @@ pub(crate) fn translate(
                 },
                 plans,
                 captured,
-            )
+                context,
+            );
+            if matches!(
+                function.candidate.kind,
+                jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor
+            ) {
+                translator.finish_oxc_constructor(
+                    &name,
+                    function.candidate.initializers,
+                    function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor,
+                );
+            }
+            name
         },
     )
 }
@@ -86,20 +100,24 @@ fn with_function<T>(
     source: &str,
     function: &Function,
     contextual: bool,
-    emit: impl FnOnce(&jawsm::oxc::Function<'_, '_>, jawsm::oxc::Environment<'_>, &FunctionCatalog) -> T,
+    shells: usize,
+    emit: impl FnOnce(
+        &jawsm::oxc::Function<'_, '_>,
+        jawsm::oxc::Environment<'_>,
+        &FunctionCatalog,
+        usize,
+    ) -> T,
 ) -> Result<Option<T>> {
-    if contextual
-        || function.candidate.initializers
-        || matches!(
-            function.candidate.kind,
-            jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor
-        )
-    {
+    if contextual {
         return Ok(None);
     }
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context {
-        strict: function.enclosing_strict,
+        strict: function.enclosing_strict
+            || matches!(
+                function.candidate.kind,
+                jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor
+            ),
         ..Default::default()
     };
     let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
@@ -112,7 +130,49 @@ fn with_function<T>(
     let Some(Statement::ExpressionStatement(statement)) = parsed.program.body.first() else {
         return Ok(None);
     };
-    let expression = statement.expression.get_inner_expression();
+    let mut expression = statement.expression.get_inner_expression();
+    // Context shells supply private-name validation only; they are never
+    // lowered and must not become the target function's environment plan.
+    for _ in 0..shells {
+        let Expression::ClassExpression(class) = expression else {
+            return Ok(None);
+        };
+        let Some(method) = class.body.body.iter().find_map(|element| match element {
+            ClassElement::MethodDefinition(m) if m.kind == MethodDefinitionKind::Constructor => {
+                Some(m)
+            }
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let Some(body) = &method.value.body else {
+            return Ok(None);
+        };
+        let Some(Statement::ReturnStatement(ret)) = body.statements.first() else {
+            return Ok(None);
+        };
+        let Some(value) = &ret.argument else {
+            return Ok(None);
+        };
+        expression = value.get_inner_expression();
+    }
+    let start = match expression {
+        Expression::ObjectExpression(o) if o.properties.len() == 1 => o.properties[0].span().start,
+        Expression::ClassExpression(c) => c
+            .body
+            .body
+            .iter()
+            .find_map(|e| match e {
+                ClassElement::MethodDefinition(m)
+                    if m.kind == MethodDefinitionKind::Constructor =>
+                {
+                    Some(m.span.start)
+                }
+                _ => None,
+            })
+            .unwrap_or(u32::MAX),
+        _ => expression.span().start,
+    };
     let native = match expression {
         Expression::FunctionExpression(f) if !f.r#async && !f.generator => {
             let Some(body) = &f.body else { return Ok(None) };
@@ -137,6 +197,26 @@ fn with_function<T>(
                 arrow: true,
             },
         },
+        Expression::ClassExpression(c)
+            if function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor =>
+        {
+            let Some(f) = c.body.body.iter().find_map(|e| match e {
+                ClassElement::MethodDefinition(m)
+                    if m.kind == MethodDefinitionKind::Constructor =>
+                {
+                    Some(&m.value)
+                }
+                _ => None,
+            }) else {
+                return Ok(None);
+            };
+            jawsm::oxc::Function {
+                params: &f.params,
+                body: f.body.as_deref(),
+                expression: None,
+                arrow: false,
+            }
+        }
         // Ordinary object methods have no constructor or lexical-this context.
         Expression::ObjectExpression(o) if o.properties.len() == 1 => {
             let ObjectPropertyKind::ObjectProperty(p) = &o.properties[0] else {
@@ -145,7 +225,7 @@ fn with_function<T>(
             let Expression::FunctionExpression(f) = &p.value else {
                 return Ok(None);
             };
-            if !p.method || p.kind != PropertyKind::Init || f.r#async || f.generator {
+            if !(p.method || p.kind != PropertyKind::Init) || f.r#async || f.generator {
                 return Ok(None);
             }
             let Some(body) = &f.body else { return Ok(None) };
@@ -167,25 +247,45 @@ fn with_function<T>(
     }
     let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
     catalog.inherit_context(context);
-    let Some(record) = catalog.functions.get(1) else {
+    let Some(root) = catalog.functions.iter().position(|f| f.start.byte == start) else {
         return Ok(None);
     };
+    let record = &catalog.functions[root];
     // All environments and captures come from this catalog. No structural
     // AST collector, escape analyzer or Boa scope is constructed.
-    if catalog.functions.iter().skip(1).any(|f| {
+    if catalog.functions.iter().skip(root).any(|f| {
         f.direct_eval
             || f.with
-            || f.new_target
-            || f.super_call
-            || f.super_property
-            || !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method)
+            || (f.new_target && f.kind == Kind::Arrow)
+            || (f.super_call
+                && (f.start.byte != start
+                    || function.candidate.kind != jawsm::lazy::LazyKind::DerivedConstructor))
+            || !matches!(
+                f.kind,
+                Kind::Function
+                    | Kind::Arrow
+                    | Kind::Method
+                    | Kind::Getter
+                    | Kind::Setter
+                    | Kind::DerivedConstructor
+            )
     }) {
+        return Ok(None);
+    }
+    if function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor
+        && catalog
+            .functions
+            .iter()
+            .skip(root + 1)
+            .any(|f| f.kind == Kind::Arrow)
+    {
         return Ok(None);
     }
     let wat = emit(
         &native,
         jawsm::oxc::Environment {
             strict: record.strict,
+            derived: function.candidate.kind == jawsm::lazy::LazyKind::DerivedConstructor,
             own_arguments: !native.arrow && record.implicit_arguments,
             mapped_arguments: record.mapped_arguments && record.needs_arguments,
             name: record.name.map(|id| catalog.name(id)),
@@ -193,6 +293,7 @@ fn with_function<T>(
             undefined_constant: false,
         },
         &catalog,
+        root,
     );
     Ok(Some(wat))
 }
@@ -240,7 +341,36 @@ mod tests {
                     Kind::DerivedConstructor => jawsm::lazy::LazyKind::DerivedConstructor,
                     _ => jawsm::lazy::LazyKind::Expression,
                 };
-                let (wrapped, _) = crate::lazy::wrapped(kind, text);
+                let (mut wrapped, _) = crate::lazy::wrapped(kind, text);
+                if kind == jawsm::lazy::LazyKind::Method {
+                    let end = wrapped[2..].find('(').map_or(wrapped.len(), |at| at + 2);
+                    if let Some(at) = wrapped[..end].find('#') {
+                        wrapped.replace_range(at..at + 1, " ");
+                    }
+                }
+                let mut classes = Vec::new();
+                let mut class = record.class;
+                while let Some(id) = class {
+                    let c = &catalog.classes[id as usize];
+                    classes.push(c);
+                    class = c.parent;
+                }
+                for c in &classes {
+                    if !c.private_names.is_empty() {
+                        let mut shell = String::from("(class extends Object {");
+                        for &name in &catalog.private_names
+                            [c.private_names.start as usize..c.private_names.end as usize]
+                        {
+                            shell.push('#');
+                            shell.push_str(catalog.name(name));
+                            shell.push(';');
+                        }
+                        shell.push_str("constructor(){return ");
+                        shell.push_str(wrapped.trim_end_matches(';'));
+                        shell.push_str(";}});");
+                        wrapped = shell;
+                    }
+                }
                 let candidate = crate::lazy::Candidate {
                     script: 0,
                     start: record.start.byte,
@@ -260,9 +390,18 @@ mod tests {
                     free: (0, 0),
                     batch: 0,
                 };
-                let contextual = record
-                    .class
-                    .is_some_and(|class| !catalog.classes[class as usize].private_names.is_empty());
+                let mut parent = record.parent;
+                let mut contextual = false;
+                if record.kind == Kind::Arrow {
+                    while let Some(id) = parent {
+                        let f = &catalog.functions[id as usize];
+                        if f.kind != Kind::Arrow {
+                            contextual = f.kind == Kind::DerivedConstructor;
+                            break;
+                        }
+                        parent = f.parent;
+                    }
+                }
                 if let Some(body) = bytecode.take(record.start.byte, record.end.byte) {
                     let requests = body.island_requests();
                     islands.0 += requests.len();
@@ -273,9 +412,18 @@ mod tests {
                     }
                 }
                 count.1 += usize::from(
-                    with_function(&wrapped, &function, contextual, |_, _, _| ())
-                        .unwrap()
-                        .is_some(),
+                    with_function(
+                        &wrapped,
+                        &function,
+                        contextual,
+                        classes
+                            .iter()
+                            .filter(|c| !c.private_names.is_empty())
+                            .count(),
+                        |_, _, _, _| (),
+                    )
+                    .unwrap()
+                    .is_some(),
                 );
             }
             if path.file_name().is_some_and(|p| p == "base.js") {
