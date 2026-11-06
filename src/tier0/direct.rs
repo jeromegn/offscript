@@ -822,7 +822,7 @@ pub(crate) fn emit(
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
-    let mut bodies = FastMap::with_capacity(active.len() + 1);
+    let mut bodies = Bodies::new(id_base, active.len() + 1);
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
     let mut helper_contexts = FastMap::new();
@@ -1301,6 +1301,43 @@ pub(crate) fn emit(
     }))
 }
 
+// Direct descriptor IDs are consecutive. Keep their bodies in the same order
+// instead of allocating and hashing a second table during setup. The root has
+// a provisional ID until deferred helper descriptors have been appended.
+pub(super) struct Bodies {
+    base: u32,
+    entries: Vec<Option<PreparedBody>>,
+    root: Option<PreparedBody>,
+}
+impl Bodies {
+    fn new(base: u32, capacity: usize) -> Self {
+        Self { base, entries: Vec::with_capacity(capacity), root: None }
+    }
+    fn insert(&mut self, id: u32, body: PreparedBody) {
+        if id == u32::MAX { self.root = Some(body); return; }
+        let index = (id - self.base) as usize;
+        if index >= self.entries.len() { self.entries.resize_with(index + 1, || None); }
+        self.entries[index] = Some(body);
+    }
+    fn get_mut(&mut self, id: &u32) -> Option<&mut PreparedBody> {
+        if *id == u32::MAX { return self.root.as_mut(); }
+        self.entries.get_mut(id.checked_sub(self.base)? as usize)?.as_mut()
+    }
+}
+impl super::PlacementBodies<PreparedBody> for Bodies {
+    fn len(&self) -> usize {
+        self.entries.iter().filter(|body| body.is_some()).count() + usize::from(self.root.is_some())
+    }
+    fn get(&self, id: &u32) -> Option<&PreparedBody> {
+        if *id == u32::MAX { return self.root.as_ref(); }
+        self.entries.get(id.checked_sub(self.base)? as usize)?.as_ref()
+    }
+    fn remove(&mut self, id: &u32) -> Option<PreparedBody> {
+        if *id == u32::MAX { return self.root.take(); }
+        self.entries.get_mut(id.checked_sub(self.base)? as usize)?.take()
+    }
+}
+
 // Direct data preparation has no native symbol, free-name IDs or native
 // function flags. Keep only the fields placement actually reads.
 pub(super) struct Stub {
@@ -1331,37 +1368,39 @@ mod tests {
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
         ] {
-            let emit = |packed: bool| {
-                // Segments use the former full root walk; packed data uses
-                // the guarded root path. Compare addresses and all payloads.
-                let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
-                let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
-                let mut module = tarnik_ast::WatModule::new();
-                module.unit_data_base = Some(module.data_offset);
-                module.unit_lazy_sites = Some(Vec::new());
-                if packed { module.pack_data(); }
-                let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
-                let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, 0, 0)
-                    .unwrap().expect("emitted fixture");
-                super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
-                (translator.module, emitted)
-            };
-            let (segments, plain) = emit(false);
-            let (mut packed, emitted) = emit(true);
-            assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
-            assert_eq!(segments.data_offset, packed.data_offset);
-            assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
-            assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
-            assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
-            assert_eq!(segments.data_offsets, packed.data_offsets);
-            let start = 100;
-            let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
-            let mut names = Vec::new();
-            for (at, bytes) in segments.data.iter() {
-                expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
-                if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+            for id_base in [0, 37] {
+                let emit = |packed: bool| {
+                    // Segments use the former full root walk; packed data uses
+                    // the guarded root path. Compare addresses and all payloads.
+                    let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
+                    let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
+                    let mut module = tarnik_ast::WatModule::new();
+                    module.unit_data_base = Some(module.data_offset);
+                    module.unit_lazy_sites = Some(Vec::new());
+                    if packed { module.pack_data(); }
+                    let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                    let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
+                        .unwrap().expect("emitted fixture");
+                    super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
+                    (translator.module, emitted)
+                };
+                let (segments, plain) = emit(false);
+                let (mut packed, emitted) = emit(true);
+                assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
+                assert_eq!(segments.data_offset, packed.data_offset);
+                assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
+                assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
+                assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
+                assert_eq!(segments.data_offsets, packed.data_offsets);
+                let start = 100;
+                let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
+                let mut names = Vec::new();
+                for (at, bytes) in segments.data.iter() {
+                    expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
+                    if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+                }
+                assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
             }
-            assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
         }
     }
 
