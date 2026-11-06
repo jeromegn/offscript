@@ -255,6 +255,20 @@ pub fn run_lazy_program_with_reclaimer(
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
+        if lazy.tier_threshold.is_some_and(|threshold| threshold != 0) {
+            let shell = crate::units::tier0_program_shell(&engine, js)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            let (unit, module, prepared) = crate::units::tier0_program_script(&engine, source, js, lazy)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
+                crate::units::on_compiler_thread(|| {
+                    crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
+                    Ok(())
+                }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            }
+            crate::load_timings::mark("program native");
+            return run_module_with_script(&engine, &shell, options, Some((unit, module)));
+        }
         let (module, _program, prepared) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
             Some((module, program)) => (module, program, false),
             None => {
@@ -402,6 +416,13 @@ fn guest_print(store: &mut Store<Host>, text: &str) -> Result<()> {
 }
 
 fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
+    run_module_with_script(engine, module, options, None)
+}
+
+fn run_module_with_script(
+    engine: &Engine, module: &Module, options: RunOptions,
+    mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
+) -> Result<String> {
     // This standalone preparation batch is complete. Keep worker scratch
     // between consecutive compiles, but release it before execution allocates.
     crate::preparation_memory::release();
@@ -487,10 +508,22 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             if let Some(depth) = options.max_call_depth {
                 set_max_call_depth(&mut store, &runtime, depth)?;
             }
-            let run = instance
-                .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-                .context("expected a Ferroscript core Wasm artifact")?;
-            let result = run.call(&mut store, ()).with_context(|| {
+            let result = (|| -> Result<i32> {
+                if let Some((unit, module)) = &script {
+                    instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
+                    let entry = crate::embedding::link_lazy_script_unit(&mut store, unit, module)
+                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    // All stores now own their descriptors and linked guest data.
+                    // Release the transport Wasm/data before guest allocations.
+                    if page + 1 == pages { script = None; }
+                    instance.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED)?
+                        .call(&mut store, Some(entry))?;
+                    instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())
+                } else {
+                    instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                        .context("expected a Ferroscript core Wasm artifact")?.call(&mut store, ())
+                }
+            })().with_context(|| {
                 format!(
                     "guest execution; output: {}",
                     String::from_utf8_lossy(&store.data().stdout)
@@ -537,6 +570,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         for (_, item) in exports {
             match item {
                 wasmtime::Extern::Memory(m) => {
+                    crate::load_timings::note(&format!("{label} linear range: {:#x} + {:#x}", m.data_ptr(&*store) as usize, m.data_size(&*store)));
                     memory += m.data_size(&*store);
                     memory_resident += crate::load_timings::mapping_resident(m.data_ptr(&*store) as usize);
                 }
@@ -554,6 +588,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         ));
     }
     let gc_resident = crate::load_timings::mapping_resident(store.gc_heap_base_address());
+    crate::load_timings::note(&format!("GC space ranges: {:?}", store.gc_heap_space_ranges()));
     crate::load_timings::note(&format!(
         "GC heap: capacity {:.2} MiB, {:.2} MiB resident, {:.2} MiB allocated",
         store.gc_heap_capacity() as f64 / (1 << 20) as f64,
@@ -1039,6 +1074,95 @@ mod membership_allocation_probe {
 /// the host would abort the process instead of finishing.
 #[cfg(test)]
 mod host_entry_tests {
+    #[test]
+    fn native_compiler_is_lazy_across_metadata_and_deserialization() {
+        use std::hash::{Hash, Hasher};
+        let mut config = crate::runtime_config();
+        config.compiler_inlining(wasmtime::Inlining::No)
+            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let hash = |engine: &wasmtime::Engine| {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            engine.precompile_compatibility_hash().hash(&mut hash);
+            hash.finish()
+        };
+        let before = hash(&engine);
+        assert!(engine.get_cranelift_opt_level().is_some());
+        assert!(engine.get_native_unwind_info().is_some());
+        assert!(engine.ferroscript_has_quick_compiler());
+        assert!(!engine.ferroscript_compiler_initialized());
+        let wasm = b"(module (func (export \"answer\") (result i32) i32.const 42))";
+        let bytes = wasmtime::Module::new(&engine, wasm).unwrap().serialize().unwrap();
+        assert!(engine.ferroscript_compiler_initialized());
+        assert_eq!(hash(&engine), before);
+        let fresh = wasmtime::Engine::new(&config).unwrap();
+        assert_eq!(hash(&fresh), before);
+        // SAFETY: produced above with this exact configuration.
+        let module = unsafe { wasmtime::Module::deserialize(&fresh, &bytes) }.unwrap();
+        let mut store = wasmtime::Store::new(&fresh, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "answer").unwrap().call(&mut store, ()).unwrap(), 42);
+        assert!(!fresh.ferroscript_compiler_initialized());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let mut builder = wasmtime::CodeBuilder::new(&fresh);
+                    builder.wasm_binary_or_text(wasm, None).unwrap().ferroscript_quick(true);
+                    builder.compile_module().unwrap();
+                });
+            }
+        });
+        assert!(fresh.ferroscript_compiler_initialized());
+        assert_eq!(hash(&fresh), before);
+        // Invalid compiler settings continue to fail during Engine creation.
+        unsafe { config.cranelift_flag_set("not_a_flag", "true"); }
+        assert!(wasmtime::Engine::new(&config).is_err());
+    }
+
+    #[test]
+    fn tiered_standalone_cached_runtime_never_initializes_native_compiler() {
+        run(|| {
+            // The cache is optional in production; this checks its packaged
+            // tier-0 artifacts rather than the deliberately uncached fallback.
+            if crate::runtime_cache::FileStore::open().is_none() { return; }
+            let lazy = crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default()
+            };
+            assert_eq!(super::run_lazy_program("print('seed');", &lazy, Default::default()).unwrap(), "seed\n");
+            let engine = super::run_engine(&Default::default()).unwrap();
+            let options = Default::default();
+            let shell = crate::units::tier0_program_shell(&engine, options).unwrap();
+            assert!(!engine.ferroscript_compiler_initialized(), "fixed shell cache miss");
+            let (unit, module, _) = crate::units::tier0_program_script(
+                &engine, "function answer() { return 42; } print(answer());", options, &lazy,
+            ).unwrap();
+            assert!(!engine.ferroscript_compiler_initialized(), "fixed entry cache miss");
+            let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module))).unwrap();
+            assert_eq!(output, "42\n");
+            assert!(!engine.ferroscript_compiler_initialized());
+        });
+    }
+
+    #[test]
+    fn tiered_standalone_uses_linked_shell_and_drains_jobs() {
+        run(|| {
+            for threshold in [2, u32::MAX] {
+                let lazy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                for (source, expected) in [
+                    (include_str!("../tests/js/tier0-standalone-shell.js"), include_str!("../tests/js/tier0-standalone-shell.stdout")),
+                    (include_str!("../tests/js/tier0-factory-native-child.js"), include_str!("../tests/js/tier0-factory-native-child.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-async.js"), include_str!("../tests/js/tier0-suspension-async.stdout")),
+                ] {
+                    for _ in 0..2 {
+                        assert_eq!(super::run_lazy_program(source, &lazy, Default::default()).unwrap(), expected);
+                    }
+                }
+                assert!(super::run_lazy_program("throw new Error('standalone failure')", &lazy, Default::default())
+                    .unwrap_err().to_string().contains("scripts threw an uncaught exception"));
+            }
+        });
+    }
+
     const PROGRAM: &str = r#"
 var log = [];
 setTimeout(function () { log.push('timeout'); }, 0);

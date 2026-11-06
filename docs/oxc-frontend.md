@@ -1,120 +1,112 @@
-# Oxc native computed classes, eager leaf children, wide calls and for-in
+# Oxc native tier-up closure
 
-Branch `agent/oxc-frontend`, based on `b02bd5e0` (session 18).
-Tier-0 preparation recipes and emission, runtime helpers, unit formats and
-cache identities are unchanged. Boa remains reachable; this is not its deletion checkpoint.
+Branch `agent/oxc-frontend`, based on `60f99dba` (session 19).
+Preparation recipes, tier-0 bytecode emission, runtime helpers and unit formats
+are unchanged. This closes native lowering paths; it does not delete Boa from
+preparation or from the ordinary eager compiler.
 
 ## Changes
 
-- `f008f56d`: native class heritage accepts every supported oxc expression,
-  retaining class-name TDZ and the existing constructor/prototype checks.
-- `5920aa11`: computed method keys use the string/Symbol helpers; computed field
-  keys convert once, in class-element order, and live under raw private offsets
-  in a per-class Scope. Static initialization follows all key evaluations.
-  Anonymous computed-field initializers receive names before their observable
-  static initialization. The selected-child class seam retains its old guards.
-- `0c41b47f`: eager ordinary leaf functions use oxc, including children of eval
-  units. Named expressions retain their immutable self environment; declarations
-  use the outer binding. Reuse the owner's oxc parse when available; parse extra
-  syntax only when an eager ordinary child exists. Children have explicit native
-  counters rather than hiding eager compilation behind their creator helper.
-- `054e260f`: calls, `new` and non-spread `super` calls above 64 arguments stream
-  into one JSArgs and reuse one value local. Remove the width guard. Preserve
-  receiver/argument order, constructor validation order, suspension and guarded
-  self-tail calls. Clear the buffer root before dispatch.
-- `52ba6bda`: native for-in uses the existing ordinary snapshot and lazy Proxy
-  helpers, including deletion-epoch checks. Retain head TDZ, per-iteration
-  captured environments, destructuring declarations, labels and cleanup.
-  Both native emitters now box primitive targets, matching the interpreter;
-  the eager compiler previously omitted string indices. The legacy borrowed
-  statement seam remains on its existing fallback.
-- `4f4cbfeb`: eager leaf arrows use oxc too, preserving eval-created lexical
-  this/arguments/new.target and super-property deletion. Classify parameter and
-  body lexical bindings named arguments before creating an implicit object.
-  Compute method keys without interning an unused placeholder string.
+- `167d6c0c`: eager non-leaf functions/arrows share the owner's oxc catalog
+  plans, capture positions and source sites. Leaf-only owners keep their old
+  seam. The callback is installed for initial/dynamic units and promotions.
+- `b48eb3d1`: direct eval uses the existing runtime ABI, including variable
+  environments, parameter contexts, argument mapping and lexical new.target.
+  Dynamic scopes suppress global/undefined shortcuts and retain captured cells.
+- `58589e99`: native synchronous/asynchronous for-of uses the fused iterator
+  step and existing close helpers. Preserve head TDZ, per-iteration captures,
+  labelled exits and throw precedence; clear completed iterator/value roots.
+- `3e6ba514`: block functions initialize at lexical block entry; eligible
+  Annex B copies occur at their declaration. Preserve duplicate declarations,
+  parameter/arguments conflicts and enclosing lexical conflicts. Script vars
+  instantiate at the root before nested lexical blocks execute.
+- `bd509ed5`: with uses existing object-environment rewriting and receiver
+  helpers. Computed destructuring keys precede target lookup; array targets
+  resolve before iterator stepping. Retain references across default evaluation.
+- Final closure: spread calls/new, private/super optional chains, optional
+  deletion, destructuring assignments, and three-clause using/await-using heads.
+  Preserve grouped receivers, property-key order, original assignment results,
+  initializer names before static execution, resource disposal and iterator close.
+  Spread self-tail calls retain the identity guard; direct-eval tail positions
+  return. Private writes discard the helper's otherwise stray result.
 
-## Cost and memory
+## Cost and ownership
 
-Class plans and parsed ASTs die after compilation. No cache, queue, pool,
-request lifetime, native format or runtime representation changes.
-Computed method keys need only one reusable local. Field keys need one slot per
-computed field in the live class Scope; per-instance initialization neither
-re-evaluates keys nor repeats ToPropertyKey. Anonymous classes with computed
-fields need their own captured Scope. Static computed keys remain in that Scope.
-Uncomputed classes do not allocate the computed-element prefix vectors.
+Native metadata, syntax and declaration sets die with a compilation. There are
+no new runtime caches, queues or retained request roots. The metadata callback
+adds one function pointer to translators. It reuses the outliner's parsed owner;
+semantic/catalog work is materialized only for children needing the general seam.
+Unused owner source plans and repeated owner placeholders are avoided.
 
-Eager children avoid Boa body lowering, but transitional outlining still has
-Boa syntax/scopes and can parse oxc owner syntax again. Non-leaf children and
-super-calling eager arrows keep the general fallback.
-Wide argument evaluation has a constant compiler/frame-local live set, one
-argument array and no intermediate array copy. Expression lowering itself still
-uses locals as needed. Earlier arguments stay rooted across yield/await.
-For-in adds no runtime enumeration representation. Plain heads retain the
-snapshot fast path; captured lexical heads allocate the required environments
-and use protected cleanup. Non-capturing heads avoid a new try region. Primitive
-boxing adds a once-per-loop ToObject call; object targets retain their identity.
+Direct-eval and Annex B detection share one scan. Eval context flags propagate
+only through arrows: an ordinary nested eval does not force its creator to
+allocate mapped arguments or a lexical this/new.target cell. Outer bindings
+still keep the Scope storage needed for dynamic lookup. Ordinary loop heads retain
+simple reference lowering, scalar calls retain their existing path, and ordinary
+for loops gain no resource stack or protected region. Captured lexical heads
+allocate the required environments. Iterator/resource protection is confined to
+operations whose abrupt completions require cleanup. Object-rest exclusion arrays
+are created only for rest patterns. Computed class property names use the existing
+key local, without creating another Scope. Completed argument, iterator, key and
+pattern roots are cleared; exceptional straight-line pattern locals remain bounded
+by their function frame, as in the existing binding-pattern emitter.
 
-Expected benefit is fewer Boa lowerings and bounded wide-call compiler live
-sets. Zoo, instructions, binary text size and print(0) peak RSS are left to the
-integrator as instructed. No resident-memory or speed improvement is claimed
-without those measurements. Boa is still reachable, so its removal checkpoint
-and the requested text/RSS receipt have not been reached.
+Expected benefit: fewer Boa lowerings and no duplicate frontend work per eager
+child subtree. No speedup or resident-memory reduction is inferred from counters.
+Zoo, release compilation/output size and page preparation measurements belong to
+lane-check; no checkpoint gate or Zoo measurements were run in this session.
+The requested absolute diagnostics use the wrapper's **test262 profile** (host
+opt-level 2, jawsm opt-level 0), not release: `.text` **57,746,192 bytes**;
+GNU size's text total **86,152,114 bytes**. Cached tiered `print(0)` peak RSS is
+**33,256 KiB median**, range **32,792–33,292 KiB** over three new processes,
+with both runtime and unit caches warm under `target/oxc-close/runtime-cache`.
+These include process/runtime live memory but exclude cold runtime compilation;
+there is no matched-baseline reduction claim (`binary-*.log`, `print0-head-*`).
 
 ## Validation
 
-Receipts are under `target/oxc-keys/` (not committed). Threshold 2 where relevant;
-all compilation and Test262 commands use the agent wrappers.
+Logs are under `target/oxc-close/` and are not committed. All Rust builds/tests
+and Test262 runs use the agent wrappers.
 
-- Final combined encode-checked assert selection: **12 linked variants,
-  52 oxc / 0 Boa promotions and 6 oxc / 0 Boa eager children**. Independent:
-  **12 variants, no regressions**, 63 oxc promotions and 6 oxc eager children
-  (`final2-selection.log`, `final2-independent.log`). Computed-key-closure and
-  eager-child ordinary recheck: 4/4 (`final2-ordinary.log`).
-- Suspending heritage and computed keys: two linked variants, **8 oxc / 0 Boa**,
-  no failures (`suspending-class.log`); two independent variants without
-  regressions and two ordinary variants pass (`suspending-independent.log`,
-  `suspending-ordinary.log`).
-- Classes, earlier encode-checked linked corpus: four variants, 16 promotions,
-  **16 oxc / 0 Boa**, no failures (`selection-final.log`).
-- Classes, encode-checked independent corpus with assert stats: four variants,
-  no regressions (`independent.log`). Ordinary class selection: 14/14 variants,
-  default and unoptimized (`ordinary.log`).
-- Native-only computed initializer naming check passes after warmup: function,
-  arrow, Symbol-keyed class and lone-surrogate-keyed class, including observed
-  names in static initialization (`naming-final.log`). The interpreter/eager
-  compiler still omit computed initializer names; keep this check separate.
-- Eager children, final encode-checked linked selection: six variants,
-  42 promotions, no failures or Boa fallback (`children-final.log`).
-- Wide calls, encode-checked linked selection: two variants, 18 promotions,
-  **18 oxc / 0 Boa**, no failures (`wide-final.log`). Ordinary eager-child/wide
-  selection: 4/4 variants (`wide-ordinary.log`).
-- For-in, encode-checked linked selection: four variants, 16 promotions,
-  **16 oxc / 0 Boa**, no failures (`forin-final.log`).
-- Test262 accessor-name-inst/static: **84/84**, repeated optimized **84/84**.
-  Call/new directories: **285/289** at both settings. The four eval-tail-call
-  failures reproduce on starting revision `b02bd5e0` (4/4 failures), verified
-  with the same wrapper (`baseline-test262.log`).
-- Test262 for-in: **206/206** at both settings (`forin-test262-final.log`,
-  `forin-test262-optimized.log`). Arrow lexical this/arguments/new.target and
-  returned-new.target closure: **8/8** at both settings (`arrow-test262*.log`).
-- Ordinary for-in/deletion selection: **4/4** (`forin-ordinary.log`). The capture
-  fixture passes with counters enabled: 6 oxc / 2 Boa, both Boa requests for-of
-  (`forin-captures.log`).
-- `git diff --check` and `scripts/agents.py check --path .` pass. The interrupted
-  first for-in Test262 attempt is discarded; use the `*-final`/optimized logs.
+- Final full threshold-2 native assertion corpus: **886 variants, 4405 oxc /
+  0 Boa native requests, 9 oxc / 0 Boa eager children and 91 oxc / 0 Boa
+  islands**, no failures (`final4-assert.log`). Both default and unoptimized
+  configurations pass. Earlier complete runs also passed before the lifetime
+  and eval-context cost audit.
+- Actual binary/text encoding comparison plus `STATS=assert`, threshold 2:
+  **42 variants, 256 oxc / 0 Boa promotions, 7 oxc / 0 Boa eager children**,
+  no failures (`checked-selection.log`). Includes all changed paths and the
+  former native-islands/statement-islands output mismatches.
+- Checked independent corpus at threshold inf: **12 variants, no regressions**;
+  6 first-use native context requests and 1 eager child, all oxc. The test's
+  no-native-body-compilation-below-threshold invariant passes
+  (`checked-independent.log`).
+- Final destructuring-reference lifetime cleanup, actual encoding comparison:
+  **12 variants, 101 oxc / 0 Boa native requests and 1 oxc / 0 Boa eager child**,
+  no failures (`checked-assignment-final.log`). Precise eval-context flags:
+  **24 variants, 52 oxc / 0 Boa requests**, actual encoder comparison and no
+  failures (`checked-eval-final.log`).
+- New ordinary whole-module fixtures: 10/10 initial passing variants plus the
+  corrected direct-eval fixture 2/2 (`ordinary-new.log`, `ordinary-eval-final.log`).
+  Raw direct-eval syntax is inside a guarded source string.
+- Final Test262 direct eval + for-of: **1775/1778** at both settings
+  (`final-test262.log`, `final-test262-optimized.log`). Both `new.target-arrow.js`
+  variants reproduce on the starting binary (direct directory **334/336**).
+  The await-using module fresh-binding case fails during module resolution and
+  also reproduces at threshold 0 (`using-module-threshold0.log`).
+- Early commands accidentally set an unused encode-check variable. Their
+  statistics are valid, but their commit-message encoding labels are superseded
+  by the actual `FERROSCRIPT_CHECK_ENCODE=1` receipts above.
+- `git diff --check` and `scripts/agents.py check --path .` pass.
 
-## Remaining work and integrator selection
+## Integrator selection and remaining work
 
-Lane-check Test262 directories: `language/statements/class/accessor-name-inst`,
-`language/statements/class/accessor-name-static`, `language/expressions/call`,
-`language/expressions/new`, `language/statements/for-in`,
-`language/expressions/arrow-function`.
+Test262 directories: `language/eval-code/direct`, `language/statements/for-of`,
+`annexB/language/function-code`, `annexB/language/statements/if`,
+`language/statements/with`, `language/expressions/optional-chaining`.
 
-The focused `lexical-environments.js` assert selection still reaches Annex B
-block-function rejection (bytes 6324..6482). The old class-capture for-in
-rejection is gone; `tier0-class-field-captures.js` now reaches its existing
-for-of rejection (bytes 105..407). Non-leaf eager children, super-calling eager
-arrows, direct
-eval native bodies, assignment destructuring and Annex B work remain.
-Assert-on-all-tests and Boa removal have not been achieved. Run the standard
-lane check before merging, particularly Zoo and the native request counters.
+Run lane-check, particularly Zoo (splay/raytrace/richards/deltablue), preparation
+and output size. General native guards and the ordinary Boa compiler still exist;
+zero executed corpus fallbacks do not establish conformance for every syntax form.
+Preparation still has transitional Boa syntax/scopes. Broader deletion belongs to
+the preparation/front-end migration, not this native-emission lane.

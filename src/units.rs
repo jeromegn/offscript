@@ -18,6 +18,8 @@ use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruct
 
 pub(crate) mod script_record;
 mod entry_recipe;
+mod runtime_layout;
+mod runtime_names;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
 const VERSION: u32 = 12;
@@ -545,6 +547,7 @@ struct Lookups {
     arities: std::sync::OnceLock<crate::numeric_locals::RuntimeArities>,
     code_entries: std::sync::OnceLock<crate::function_tables::RuntimeEntries>,
     names: std::sync::OnceLock<std::sync::Arc<tarnik_ast::DataOffsets>>,
+    compact_names: std::sync::OnceLock<std::sync::Arc<runtime_names::Names>>,
 }
 
 impl Runtime {
@@ -593,6 +596,19 @@ impl Runtime {
         Ok(self.baseline_globals.get_or_init(|| baseline.module.globals.keys().cloned().collect()))
     }
 
+    fn compact_names(&self) -> Result<std::sync::Arc<dyn tarnik_ast::SharedDataLookup>> {
+        // A native view has already paid for the general owned dictionary.
+        // Reuse it for later direct/eval preparation rather than building or
+        // searching a second index on that path.
+        if let Some(names) = self.baseline.get().and_then(|baseline| baseline.module.shared_data_offsets.first()) {
+            return Ok(names.clone());
+        }
+        if let Some(names) = self.lookups.compact_names.get() { return Ok(names.clone()); }
+        let names = std::sync::Arc::new(runtime_names::Names::new(self.manifest.clone())?);
+        Ok(self.lookups.compact_names.get_or_init(|| names).clone())
+    }
+
+    #[cfg(test)]
     fn names(&self) -> Result<std::sync::Arc<tarnik_ast::DataOffsets>> {
         if let Some(names) = self.lookups.names.get() { return Ok(names.clone()); }
         if let Some(names) = self.baseline.get().and_then(|baseline| baseline.module.shared_data_offsets.first()) {
@@ -621,9 +637,9 @@ impl Runtime {
         let mut module = WatModule::new();
         module.shared_data_offsets.push(store_names(names_key, names));
         module.data_offset = start as usize;
-        let names = self.names()?;
+        let names = self.compact_names()?;
         crate::tier0::expressions::place(body, &mut module, start,
-            |bytes| names.get(bytes).copied())
+            |bytes| tarnik_ast::SharedDataLookup::offset(&*names, bytes))
     }
     fn arities(&self) -> Result<&crate::numeric_locals::RuntimeArities> {
         let baseline = self.baseline()?;
@@ -653,6 +669,7 @@ impl Runtime {
             crate::backend::Partition::Runtime(&mut state),
             |module| {
                 manifest = Some(describe(module, variant, options)?);
+                runtime_layout::pack(module);
                 Ok(())
             },
         )?;
@@ -1071,6 +1088,7 @@ fn compile_unit_inner(
     let forking = crate::timings::phase("fork runtime view");
     let mut translator = runtime.baseline()?.fork_unit(interner);
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     detach_runtime_bodies(&mut translator.module);
     drop(forking);
     // A unit numbered like an earlier version of its scripts (src/layout.rs)
@@ -1162,7 +1180,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     }
     let mut translator = if minimal {
         let mut module = WatModule::new();
-        module.shared_data_offsets.push(runtime.names()?);
+        module.shared_data_lookups.push(runtime.compact_names()?);
         module.data_offset = runtime.manifest.data_end as usize;
         let entry = match &runtime.manifest.entry {
             Some(entry) => entry.restore(),
@@ -1301,12 +1319,13 @@ fn unit_passes(
         // Resolve their creation metadata now, then remove guarded setup
         // programs before the numeric, suspension and local pipelines walk it.
         let offsets = private.then(|| (std::mem::take(&mut module.data_offsets),
-            std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+            std::mem::take(&mut module.shared_data_offsets), std::mem::take(&mut module.shared_data_lookups), module.data.len()));
         ensure!(time("early source descriptors", || jawsm::resolve_lazy_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?, "tier0 early source descriptors exceed address space");
         if options.optimize_function_tables { time("early share lazy stubs", || crate::lazy::share_stubs(&mut module, stubs))?; }
-        if let Some((offsets, shared, first)) = offsets {
+        if let Some((offsets, shared, compact, first)) = offsets {
             module.data_offsets = offsets;
             module.shared_data_offsets = shared;
+            module.shared_data_lookups = compact;
             for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
         }
         time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, script_roots))?;
@@ -1794,7 +1813,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-preparse-lexical-context-v84\0");
+        digest.update(b" tier0-preparse-arguments-bootstrap-text-v86\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3653,10 +3672,10 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
     // runtime IR, types, globals, or function-name counters. Keep canonical
     // runtime names shared, without cloning the native compiler's whole view.
-    let names = runtime.names()?;
+    let names = runtime.compact_names()?;
     let mut translator = time("direct data view", || {
         let mut module = WatModule::new();
-        module.shared_data_offsets.push(names);
+        module.shared_data_lookups.push(names);
         WasmTranslator::new(Interner::default(), module)
     });
     let start = data_start as usize;
@@ -3872,6 +3891,7 @@ fn compile_dynamic_unit(
     let scoped = request.kind == DynamicKind::ScopedFunction;
     translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) || scoped;
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     // Direct eval code called inside `with` resolves names through its
     // caller's object environments, like the code around the call.
     translator.with_depth =
@@ -3934,7 +3954,7 @@ fn compile_dynamic_unit(
     // Linked lazy descriptors are mutable at placement (namespace IDs). Never
     // canonicalize/share their blob with another script or a string literal.
     let private_sources = lazy.is_some().then(|| (std::mem::take(&mut module.data_offsets),
-        std::mem::take(&mut module.shared_data_offsets), module.data.len()));
+        std::mem::take(&mut module.shared_data_offsets), std::mem::take(&mut module.shared_data_lookups), module.data.len()));
     if early_sources {
         // The guarded early path has already placed and rewritten these.
     } else if shared || tier0.is_some() {
@@ -3944,9 +3964,10 @@ fn compile_dynamic_unit(
     } else {
         jawsm::resolve_function_sources(&mut module, &translator.source_table).map_err(anyhow::Error::msg)?;
     }
-    if let Some((offsets, shared_offsets, first)) = private_sources {
+    if let Some((offsets, shared_offsets, compact, first)) = private_sources {
         module.data_offsets = offsets;
         module.shared_data_offsets = shared_offsets;
+        module.shared_data_lookups = compact;
         for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
     }
     if let Some((_, _, patches)) = &mut tier0 {
@@ -4321,6 +4342,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         module.data_offset = start;
     }
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut direct = Vec::new();
     let mut parsed = Vec::new();
     let parsing = crate::timings::phase("lazy parse");
@@ -5375,13 +5397,40 @@ pub fn runtime_module(
             return Ok(module);
         }
     }
+    // Invoke the host's provider before taking our publication lock: providers
+    // may prepare other runtimes themselves.
     let wasm = wasm()?;
     ensure!(format!("{:016x}", fnv(&wasm)) == id, "unit was compiled against another runtime");
-    let module = wasmtime::Module::new(engine, &wasm).map_err(convert)?;
+    // Publish one complete bootstrap package per cold cache miss. Concurrent
+    // hosts otherwise compile the same runtime, and a losing same-process
+    // temporary-file writer can return before the winner publishes its code.
+    // Cache hits and hosts without a disk cache take no lock.
+    static BUILDING_NATIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _building = if store.is_some() && native.is_some() {
+        Some(BUILDING_NATIVE.lock().unwrap_or_else(|e| e.into_inner()))
+    } else { None };
     if let (Some(store), Some(native)) = (&store, &native) {
-        if let Ok(bytes) = module.serialize() {
-            let _ = store.write(native, &bytes);
-        }
+        if let Some(module) = map_native(engine, store, native) { return Ok(module); }
+    }
+    let module = wasmtime::Module::new(engine, &wasm).map_err(convert)?;
+    // Package the source-independent tier-0 shell and entry with the native
+    // runtime. An eager cache seed must also support a later interpreter-only
+    // process without constructing either native compiler.
+    if variant == Variant::Script && store.is_some() {
+        tier0_program_shell(engine, options)?;
+        on_compiler_thread(|| {
+            let runtime = runtime_metadata(variant, options)?;
+            prepare_tier0_entry(engine, &runtime, true)?;
+            if engine.ferroscript_has_quick_compiler() {
+                prepare_tier0_entry(engine, &runtime, false)?;
+            }
+            Ok(())
+        })?;
+    }
+    // The runtime artifact is the readiness marker: publish it only after
+    // its fixed tier-0 shell and entries can be loaded without compilation.
+    if let (Some(store), Some(native)) = (&store, &native) {
+        if let Ok(bytes) = module.serialize() { let _ = store.write(native, &bytes); }
     }
     Ok(module)
 }
@@ -5408,6 +5457,92 @@ pub fn compile_script_layout(
             crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
         })
     })
+}
+
+/// The CLI's fixed realm shell, independent of source and tier threshold.
+/// Keep it with shared runtime artifacts so a fresh script does not invoke
+/// Cranelift merely to wrap its data-only entry.
+pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::JavascriptOptions) -> Result<wasmtime::Module> {
+    let files = FileStore::open();
+    let stem = unit_tokens().map(|(_, current)| format!("runtime-tier0-shell-v1{current}-{:03x}", option_bits(options)));
+    let native = stem.as_ref().map(|stem| format!("{stem}-{:016x}.cwasm", engine_hash(engine)));
+    if let (Some(files), Some(native)) = (&files, &native) {
+        if let Some(module) = map_native(engine, files, native) { return Ok(module); }
+    }
+    static BUILDING_SHELL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _building = if files.is_some() && native.is_some() {
+        Some(BUILDING_SHELL.lock().unwrap_or_else(|e| e.into_inner()))
+    } else { None };
+    if let (Some(files), Some(native)) = (&files, &native) {
+        if let Some(module) = map_native(engine, files, native) { return Ok(module); }
+    }
+    let raw = stem.as_ref().map(|stem| format!("{stem}.wasm"));
+    let wasm = match (&files, &raw) {
+        (Some(files), Some(raw)) => files.read(raw, NATIVE_LIMIT),
+        _ => None,
+    };
+    let wasm = match wasm {
+        Some(wasm) => wasm,
+        None => {
+            let wasm = compile_page(&[], options)?.wasm;
+            if let (Some(files), Some(raw)) = (&files, &raw) { let _ = files.write(raw, &wasm); }
+            wasm
+        }
+    };
+    let module = wasmtime::Module::new(engine, &wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if let (Some(files), Some(native)) = (&files, &native) {
+        if let Ok(bytes) = module.serialize() { let _ = files.write(native, &bytes); }
+    }
+    Ok(module)
+}
+
+/// Prepare a standalone tiered script using the same independently linked
+/// representation as browser workers. Source-specific records stay on disk,
+/// outside the shared entry's native key, and leave memory after linking.
+/// The flag reports source preparation, for the host's allocator reclaimer.
+pub(crate) fn tier0_program_script(
+    engine: &wasmtime::Engine, source: &str, options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions,
+) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
+    use crate::embedding::{LazyScriptSnapshot, LazyScriptUnit};
+    let files = FileStore::open();
+    let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&lazy_identity(Variant::Script, &[source], options, lazy).bytes())));
+    let names = stem.as_ref().map(|stem| (format!("{stem}.wasm"), format!("{stem}.lazy-link")));
+    let cached = match (&files, &names) {
+        (Some(files), Some((wasm, link))) => files.read(wasm, NATIVE_LIMIT).zip(files.read(link, LAZY_DESCRIPTOR_LIMIT))
+            .and_then(|(wasm, link)| LazyScriptUnit::restore(wasm, &link, source).ok()),
+        _ => None,
+    };
+    let prepared = cached.is_none();
+    let unit = if let Some(unit) = cached { unit } else {
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, options, source.to_owned(), 0, lazy.clone());
+        let unit = crate::timings::time("compile", || crate::embedding::compile_lazy_script_snapshot(&snapshot))?;
+        if let (Some(files), Some((wasm, link))) = (&files, &names)
+            && unit.unit.data.len() as u64 <= LAZY_DESCRIPTOR_LIMIT {
+            if let Ok(metadata) = unit.link_metadata() {
+                if metadata.len() as u64 <= LAZY_DESCRIPTOR_LIMIT && files.write(wasm, &unit.unit.wasm).is_ok() {
+                    let _ = files.write(link, &metadata);
+                }
+            }
+        }
+        unit
+    };
+    let full = matches!(LazyBootstrapTier::from_env(), LazyBootstrapTier::Full);
+    // Shared entries already have their own bounded native cache. Native
+    // islands keep the existing source-specific reuse policy as well.
+    let native = if unit.uses_shared_entry()? { None } else { stem.map(|stem| format!("{stem}-{}-{:016x}-{}.cwasm",
+        if full { "full" } else { "quick" }, engine_hash(engine), sha256(format!("{:?}", engine.ferroscript_quick_compiler_settings()).as_bytes()))) };
+    let module = match (&files, &native) {
+        (Some(files), Some(native)) => map_native(engine, files, native),
+        _ => None,
+    };
+    let module = if let Some(module) = module { module } else {
+        let module = script_module(engine, &unit.unit.wasm, full)?;
+        if let (Some(files), Some(native)) = (&files, &native) {
+            if let Ok(bytes) = module.serialize() { let _ = files.write(native, &bytes); }
+        }
+        module
+    };
+    Ok((unit, module, prepared))
 }
 
 /// `compile_script` with functions that need not run at load compiled on

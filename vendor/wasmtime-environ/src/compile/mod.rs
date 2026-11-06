@@ -87,6 +87,28 @@ pub trait CacheStore: Send + Sync + std::fmt::Debug {
     fn insert(&self, key: &[u8], value: Vec<u8>) -> bool;
 }
 
+/// Immutable resolved settings, independent of compiler contexts and pools.
+#[derive(Clone)]
+pub struct CompilerMetadata {
+    /// Resolved compilation target.
+    pub triple: target_lexicon::Triple,
+    /// Resolved shared backend settings.
+    pub flags: Vec<(&'static str, FlagValue<'static>)>,
+    /// Resolved target-specific backend settings.
+    pub isa_flags: Vec<(&'static str, FlagValue<'static>)>,
+    /// Whether generated code requires target branch protection.
+    pub branch_protection: bool,
+}
+
+impl CompilerMetadata {
+    /// Compilation target.
+    pub fn triple(&self) -> &target_lexicon::Triple { &self.triple }
+    /// Shared settings.
+    pub fn flags(&self) -> &[(&'static str, FlagValue<'static>)] { &self.flags }
+    /// Target-specific settings.
+    pub fn isa_flags(&self) -> &[(&'static str, FlagValue<'static>)] { &self.isa_flags }
+}
+
 /// Abstract trait representing the ability to create a `Compiler` below.
 ///
 /// This is used in Wasmtime to separate compiler implementations, currently
@@ -132,6 +154,18 @@ pub trait CompilerBuilder: Send + Sync + fmt::Debug {
 
     /// Get the tunables used by this compiler.
     fn tunables(&self) -> Option<&Tunables>;
+
+    /// Resolve and validate configuration without retaining a compiler.
+    /// Backends can avoid compiler construction entirely (as Cranelift does).
+    fn metadata(&self) -> Result<CompilerMetadata> {
+        let compiler = self.build()?;
+        Ok(CompilerMetadata {
+            triple: compiler.triple().clone(),
+            flags: compiler.flags(),
+            isa_flags: compiler.isa_flags(),
+            branch_protection: compiler.is_branch_protection_enabled(),
+        })
+    }
 
     /// Builds a new [`Compiler`] object from this configuration.
     fn build(&self) -> Result<Box<dyn Compiler>>;
