@@ -41,8 +41,14 @@ introspection can fault them back in; lazy PLT records are separate. This is
 one madvise call, with no allocations or per-script work. Advice failure is a
 no-op. Other executable/library paths do not call it. The existing
 `FERROSCRIPT_HOST_STARTUP_LAYOUT=0` build opt-out disables it with the linker
-placement hints. The glibc requirement remains 2.34; RELR compression was
-rejected because it would require 2.36.
+placement hints. These clean pages remain in the global file cache: this
+reduces process PTE residency, not global file-cache capacity. The glibc
+requirement remains 2.34; RELR compression would require 2.36.
+
+A follow-up print/dom page-fault profile adds 85 startup placement hints for
+new deserializers and neighbors. Missing hints retain ordinary linking order.
+It removes about 0.8 MiB of extra touched host text introduced by the changed
+instantiations, with no runtime dispatch or per-operation work.
 
 ## Measurements
 
@@ -54,14 +60,21 @@ output. Seven alternating baseline/final pairs, direct-child wait4 medians:
 
 | Workload | Peak RSS KiB before -> final | Minor faults before -> final |
 | --- | ---: | ---: |
-| print(0) | 20,884 -> **18,800** | 1,865 -> **1,575** |
-| dom-shim.js | 22,160 -> **20,036** | 1,969 -> **1,656** |
-| dom + base page | 130,556 -> **128,448** | 28,399 -> **28,115** |
+| print(0) | 20,908 -> **18,584** | 1,863 -> **1,563** |
+| dom-shim.js | 22,120 -> **19,224** | 1,970 -> **1,639** |
+| dom + base page | 130,532 -> **128,504** | 28,356 -> **28,083** |
 
-Page instructions 1,220,269,288 -> 1,220,954,443 (**+0.06%**); user cycles
-1,079,653,765 -> 1,048,474,020 (-2.9%). Host activity and the allocator's
-one-second decay make page RSS and cycles variable. Integrator quiet
-main-relative gates remain outstanding; none were run here.
+Page instructions 1,220,214,673 -> 1,221,021,984 (**+0.07%**). CPU 10
+cycles were noisy, including +15.8% versus the intermediate loader binary.
+A quieter CPU 9 repeat (nine rounds, rotating/reversed order) gives:
+instructions 1,220,143,958 -> 1,220,941,919 (+0.07%); cycles
+897,582,761 -> 884,161,399 (-1.5%); user-mode page faults
+27,364 -> 27,463 (+0.36%). Final versus loader-only cycles are +0.66% there.
+The official e2e.py three-run check gives RSS 130,640 -> 128,200 KiB and
+page faults 27,416 -> 27,421. Its sequential CPU 10 cycle result rose 15.7%;
+this did not reproduce in the quieter rotated comparison. Host activity and
+one-second allocator decay remain sources of noise. Integrator quiet gates
+are outstanding; none were run here.
 
 Isolated metadata five-pair results: print/dom/page faults
 1,865/1,967/28,330 -> 1,571/1,656/28,129; peak RSS KiB
@@ -79,22 +92,25 @@ without timing/preload instrumentation. Both binaries use the same source.
 Copied cache files were fsynced before sampling so file dirtiness is not
 mistaken for private COW data. Values are **Rss / Private_Dirty KiB**:
 
-| Group | Base | Metadata | + Loader release |
-| --- | ---: | ---: | ---: |
-| Host executable text, after startup clustering | 6,712 / 0 | 7,328 / 0 | 7,480 / 0 |
-| Host rodata and ELF tables | 3,348 / 0 | 3,396 / 0 | 1,568 / 0 |
-| Host data, RELRO and GOT | 1,268 / 1,264 | 1,264 / 1,264 | 1,264 / 1,264 |
-| Malloc and writable anonymous mappings | 4,484 / 4,484 | 3,176 / 3,176 | 3,180 / 3,180 |
-| Runtime native text | 1,932 / 0 | 1,932 / 0 | 1,932 / 0 |
-| Runtime native metadata/data | 1,216 / 76 | 1,216 / 76 | 1,216 / 76 |
-| Mapped manifest | 0 / 0 | 372 / 0 | 372 / 0 |
-| Engine/entry artifacts | 48 / 0 | 48 / 0 | 48 / 0 |
-| Shared libraries | 2,292 / 52 | 2,276 / 52 | 2,276 / 52 |
-| Stacks and other mappings | 44 / 28 | 44 / 28 | 44 / 28 |
+| Group | Base | Final |
+| --- | ---: | ---: |
+| Host executable text, after startup clustering | 6,712 / 0 | 6,672 / 0 |
+| Host rodata and ELF tables | 3,348 / 0 | 1,784 / 0 |
+| Host data, RELRO and GOT | 1,268 / 1,264 | 1,268 / 1,264 |
+| Malloc and writable anonymous mappings | 4,484 / 4,484 | 3,180 / 3,180 |
+| Runtime native text | 1,932 / 0 | 1,932 / 0 |
+| Runtime native metadata/data | 1,216 / 76 | 1,216 / 76 |
+| Mapped manifest | 0 / 0 | 384 / 0 |
+| Engine/entry artifacts | 48 / 0 | 48 / 0 |
+| Shared libraries | 2,292 / 52 | 2,288 / 52 |
+| Stacks and other mappings | 44 / 28 | 44 / 28 |
 
-Anonymous memory falls 1,308 KiB. The manifest's retained mapping is 372 KiB
-of a 1,164 KiB file. Host code residency rises with the changed deserializers;
-resident pages include fault-around neighbors, not only executed instructions.
+Anonymous memory falls 1,304 KiB. The retained manifest mapping is 384 KiB
+of a 1,164 KiB file. Before the placement refresh, new deserializers raised
+host text to 7,328-7,480 KiB. Resident pages include fault-around neighbors,
+not only executed instructions. The release CLI is 88,001,240 bytes versus
+87,823,784 (+0.20%); runtime/unit formats are unchanged. Generated unit
+Wasm is byte-identical for print, dom-shim and page in the paired caches.
 The tiny script still instantiates no embedded RegExp/Intl/Temporal engine.
 The 48 KiB entry artifact is not evidence of an eager embedded-engine load.
 
@@ -106,15 +122,22 @@ pages are now discarded; the remaining host text is the largest group.
 
 Three focused Rust tests pass (`--lib -- compact_metadata_`): pool roundtrip,
 lookup/mutation/clone/deduplication; export ordering/replacement/deduplication;
-and manifest cloning across threads, file replacement and eviction. Release
+and manifest cloning across threads, file replacement and eviction. The
+owned/compact native-name equivalence test also passes. Release
 CLI exact-output checks pass for `tier0-deferred-name-integrity`,
 `tier0-linked-units`, `intl-number-format`, `temporal-zoned` at threshold 2,
 and deferred-name integrity with whole-module compilation. Every measured
-page produces the expected result. No Test262 selection was run locally.
+page produces the expected result, including the official e2e check. No
+Test262 selection was run locally. An initial unfiltered lib invocation was
+stopped; no full-lib result is claimed. Focused results are the checks above.
+Diff whitespace and `scripts/agents.py check --path .` pass.
 Integrator selections: `language/expressions/call`, `language/expressions/new`,
 `intl402/NumberFormat`.
 
 Remaining costs: native manifest fields, Wasmtime strings/type/instance data,
-allocator slack, and host text/rodata. New deserializers increased touched host text; a
-small placement refresh is being measured next. Shared library/public
-Wasmtime APIs and the library's allocator selection are unchanged.
+allocator slack, and host text/rodata. Host text is now the largest group;
+profile its residual scattered pages before a larger layout change. Further
+native-metadata borrowing can address only part of the remaining 3.1 MiB
+anonymous group. Shared library/public Wasmtime APIs and library allocator
+selection are unchanged. Keep the integrator's quiet cycles/fault/RSS and Zoo
+checks, particularly for mutation-heavy Wasmtime metadata users.
