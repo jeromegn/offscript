@@ -2136,18 +2136,29 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     } else { false };
     struct DynamicBindings(bool);
     impl<'a> oxc_ast_visit::Visit<'a> for DynamicBindings {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            if !self.0 { oxc_ast_visit::walk::walk_statement(self, statement); }
+        }
+        fn visit_expression(&mut self, expression: &Expression<'a>) {
+            if !self.0 { oxc_ast_visit::walk::walk_expression(self, expression); }
+        }
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
             let mut callee = &call.callee;
             while let Expression::ParenthesizedExpression(p) = callee { callee = &p.expression; }
             self.0 |= !call.optional && matches!(callee, Expression::Identifier(id) if id.name == "eval");
-            oxc_ast_visit::walk::walk_call_expression(self, call);
+            if !self.0 { oxc_ast_visit::walk::walk_call_expression(self, call); }
         }
     }
     use oxc_ast_visit::Visit as _;
     let mut dynamic = DynamicBindings(false);
-    dynamic.visit_formal_parameters(params);
-    if let Some(body) = body { dynamic.visit_function_body(body); }
-    if let Some(expression) = expression { dynamic.visit_expression(expression); }
+    // The catalog already propagates eval/with through ancestor scopes. A
+    // non-dynamic scope proves this complete subtree has no direct eval.
+    // `with`, synthetic inputs, and expression-only eval retain the exact scan.
+    if scope_id.and_then(|id| fields.scopes.get(id.index())).is_none_or(|scope| scope.dynamic) {
+        dynamic.visit_formal_parameters(params);
+        if let Some(body) = body { dynamic.visit_function_body(body); }
+        if let Some(expression) = expression { dynamic.visit_expression(expression); }
+    }
     let non_simple = params.rest.is_some() || params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
 
     // Closures and observed arguments need shared Scope storage. Leaf
