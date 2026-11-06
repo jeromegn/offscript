@@ -38,12 +38,13 @@ pub(crate) fn semantics(context: Context<'_>) -> oxc_semantic::SemanticBuilder<'
 /// its other tables costs an unnecessary full walk. Limit the source estimate
 /// by actual arena use so large comments/string literals do not over-reserve.
 pub(crate) fn capacity_stats(source: &str, arena: &oxc_allocator::Allocator) -> oxc_semantic::Stats {
-    let bytes = source.len().min(arena.used_bytes());
+    let ast_bytes = arena.used_bytes();
+    let bytes = source.len().min(ast_bytes);
     oxc_semantic::Stats::new(
         0,
-        (bytes / 128).max(16) as u32,
-        (bytes / 64).max(32) as u32,
-        (bytes / 16).max(64) as u32,
+        (bytes / 64).min(ast_bytes / 1024).max(16) as u32,
+        (bytes / 64).min(ast_bytes / 768).max(32) as u32,
+        (bytes / 16).min(ast_bytes / 192).max(64) as u32,
     )
 }
 

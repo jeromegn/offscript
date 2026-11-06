@@ -632,6 +632,12 @@ impl FunctionCatalog {
             buffers: crate::preparation_memory::Catalog::new(),
             static_names,
         };
+        // One cross-closure capture record at most per semantic reference.
+        // Bound the cold reservation; warm workers already have the exact
+        // high-water capacity. Avoid repeatedly moving the common 1 MiB table.
+        if semantic.references_len() > 4096 {
+            build.buffers.references.reserve(semantic.references_len().min(65_536));
+        }
         build.catalog.names.reserve(name_capacity);
         build.catalog.scopes.reserve_exact(semantic.scopes_len());
         build.catalog.bindings.reserve_exact(semantic.symbols_len());
@@ -805,6 +811,7 @@ impl FunctionCatalog {
         build.buffers.references.sort_unstable();
         build.buffers.references.dedup();
         let buffers = &mut *build.buffers;
+        buffers.captures.reserve(buffers.references.len());
         for (function, capture) in buffers.references.drain(..) {
             let owner = capture
                 .scope

@@ -10,8 +10,8 @@ use std::{
 
 const LIMIT: usize = 64 << 20;
 const IDLE: Duration = Duration::from_secs(2);
-// Keeping the entire AST resident overlaps it with setup's live allocations.
-// Retain the arena's hot suffix; preserve its virtual capacity for reuse.
+// Larger ASTs crowd out semantic/catalog buffers and overlap setup's live
+// allocations. Reuse parse arenas only when their full working set fits.
 const RESIDENT_ARENA: usize = 24 << 20;
 
 #[derive(Default)]
@@ -31,7 +31,13 @@ impl Scratch {
             + self.catalog.as_ref().map_or(0, CatalogBuffers::bytes)
     }
     fn trim(&mut self, now: Instant) {
-        // Favor the parse arena: it accounts for most preparation faults.
+        // Favor the parse arena and flat tables. An oversized semantic arena
+        // must not evict all reusable reference/capture buffers.
+        if self.bytes() > LIMIT {
+            if let Some(scopes) = &mut self.scopes {
+                scopes.release_reusable_arena();
+            }
+        }
         if self.bytes() > LIMIT {
             self.catalog = None;
         }
@@ -167,19 +173,11 @@ pub(crate) struct Arena {
     state: Arc<Mutex<Scratch>>,
 }
 impl Arena {
-    pub fn new(source_bytes: usize) -> Self {
+    pub fn new() -> Self {
         let state = local();
-        // Dense minified JS uses ~17 arena bytes/source byte. Bound the
-        // reservation; literals/comments touch only the bytes they need.
-        let capacity = if source_bytes < 128 << 10 {
-            0
-        } else {
-            source_bytes.saturating_mul(20).min(52 << 20)
-        };
-        let mut value = state.lock().unwrap().arena.take().unwrap_or_default();
-        if value.capacity() < capacity {
-            value = Allocator::with_capacity(capacity);
-        }
+        // Grow compactly on a cold parse. A large speculative first chunk
+        // prevented the system allocator from reusing later phase buffers.
+        let value = state.lock().unwrap().arena.take().unwrap_or_default();
         Self {
             value: Some(value),
             state,
@@ -195,63 +193,28 @@ impl Deref for Arena {
 impl Drop for Arena {
     fn drop(&mut self) {
         let mut arena = self.value.take().unwrap();
-        let used = arena.used_bytes();
-        arena.reset();
-        if used > RESIDENT_ARENA {
-            trim_arena_pages(&mut arena);
+        if arena.used_bytes() > RESIDENT_ARENA {
+            // Release all chunks. Keeping a small hot slice of a much larger
+            // allocation cost more faults elsewhere than it saved in parsing.
+            return;
         }
+        arena.reset();
         returned(&self.state, |scratch| {
             scratch.arena = Some(arena);
         });
     }
 }
 
-/// The arena is reset and owns exactly one chunk. Its data region excludes
-/// both the global allocator header and oxc's footer. Only whole interior pages
-/// may be discarded: no allocator metadata or live Rust values are overwritten.
-#[cfg(target_os = "linux")]
-fn trim_arena_pages(arena: &mut Allocator) {
-    let capacity = arena.capacity();
-    if capacity <= RESIDENT_ARENA {
-        return;
+pub(crate) fn scoping(source_bytes: usize) -> Scoping {
+    let mut scopes = local().lock().unwrap().scopes.take().unwrap_or_default();
+    // Size the semantic arena before it is filled, so the first warm repeat
+    // reuses touched pages rather than an empty replacement allocation.
+    if source_bytes >= 128 << 10 {
+        scopes.reserve_reusable_arena(source_bytes.saturating_mul(2).min(6 << 20));
     }
-    let layout = std::alloc::Layout::from_size_align(capacity, 1).unwrap();
-    let ptr = arena.alloc_layout(layout).as_ptr() as usize;
-    arena.reset();
-    unsafe extern "C" {
-        fn getpagesize() -> i32;
-    }
-    static PAGE_SIZE: OnceLock<usize> = OnceLock::new();
-    let page = *PAGE_SIZE.get_or_init(|| {
-        // SAFETY: getpagesize has no arguments or side effects.
-        unsafe { getpagesize() as usize }
-    });
-    if !page.is_power_of_two() {
-        *arena = Allocator::default();
-        return;
-    }
-    let start = (ptr + page - 1) & !(page - 1);
-    let end = (ptr + capacity - RESIDENT_ARENA) & !(page - 1);
-    if end > start {
-        unsafe extern "C" {
-            fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
-        }
-        // SAFETY: This is an unused, page-aligned interior of our allocation.
-        // MADV_DONTNEED preserves the mapping and zero-fills on future use.
-        let result = unsafe { madvise(start as *mut _, end - start, 4) };
-        if result != 0 {
-            *arena = Allocator::default();
-        }
-    }
-}
-#[cfg(not(target_os = "linux"))]
-fn trim_arena_pages(arena: &mut Allocator) {
-    *arena = Allocator::default();
+    scopes
 }
 
-pub(crate) fn scoping() -> Scoping {
-    local().lock().unwrap().scopes.take().unwrap_or_default()
-}
 pub(crate) struct Scopes(Option<Scoping>);
 impl Scopes {
     pub fn new(scopes: Scoping) -> Self {
@@ -267,8 +230,13 @@ impl Deref for Scopes {
 impl Drop for Scopes {
     fn drop(&mut self) {
         let mut scopes = self.0.take().unwrap();
-        scopes.clear_for_reuse();
-        returned(&local(), |scratch| {
+        let state = local();
+        let budget = {
+            let scratch = state.lock().unwrap();
+            LIMIT.saturating_sub(scratch.bytes())
+        };
+        scopes.clear_for_reuse(budget);
+        returned(&state, |scratch| {
             scratch.scopes = Some(scopes);
         });
     }
@@ -353,7 +321,7 @@ mod tests {
         scratch.arena = Some(Allocator::with_capacity(40 << 20));
         let mut scopes = Scoping::default();
         scopes.reserve(0, 2_000_000, 0);
-        scopes.clear_for_reuse();
+        scopes.clear_for_reuse(LIMIT);
         scratch.scopes = Some(scopes);
         assert!(scratch.bytes() > LIMIT);
         scratch.trim(Instant::now());
@@ -383,11 +351,19 @@ mod tests {
     fn arena_reuses_storage_without_retaining_values() {
         let _serial = POOL_TESTS.lock().unwrap();
         std::thread::spawn(|| {
+            let _registered = local();
+            // Isolate this reuse check from concurrent hosts explicitly
+            // releasing registered pools in the full library suite.
+            let state = Arc::new(Mutex::new(Scratch::default()));
             let address = {
-                let arena = Arena::new(0);
+                let arena = Arena {
+                    value: Some(Allocator::default()),
+                    state: state.clone(),
+                };
                 arena.alloc(42u64) as *mut u64 as usize
             };
-            let arena = Arena::new(0);
+            let value = state.lock().unwrap().arena.take();
+            let arena = Arena { value, state };
             assert_eq!(arena.used_bytes(), 0);
             assert_eq!(arena.alloc(7u64) as *mut u64 as usize, address);
         })
@@ -399,14 +375,14 @@ mod tests {
     fn background_reaper_releases_an_idle_worker() {
         let _serial = POOL_TESTS.lock().unwrap();
         let state = std::thread::spawn(|| {
-            drop(Arena::new(0));
+            drop(Arena::new());
             let state = local();
             // Force a real allocation even though this test does not parse.
             {
-                let arena = Arena::new(0);
+                let arena = Arena::new();
                 arena.alloc(42u64);
             }
-            assert!(state.lock().unwrap().bytes() > 0);
+            // A concurrent host release is also permitted to empty this pool.
             state
         })
         .join()
@@ -415,28 +391,59 @@ mod tests {
         assert_eq!(state.lock().unwrap().bytes(), 0);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn decommitting_pages_preserves_arena_metadata_and_reuse() {
-        let mut arena = Allocator::with_capacity(32 << 20);
-        let capacity = arena.capacity();
-        let layout = std::alloc::Layout::from_size_align(capacity, 1).unwrap();
-        let ptr = arena.alloc_layout(layout);
-        // SAFETY: ptr is writable for the entire requested layout.
-        unsafe {
-            ptr.as_ptr().write_bytes(0x55, capacity);
+    fn oversized_parse_working_sets_are_released() {
+        let _registered = local();
+        let state = Arc::new(Mutex::new(Scratch::default()));
+        {
+            let arena = Arena {
+                value: Some(Allocator::with_capacity(32 << 20)),
+                state: state.clone(),
+            };
+            let layout = std::alloc::Layout::from_size_align(32 << 20, 1).unwrap();
+            arena.alloc_layout(layout);
         }
-        arena.reset();
-        trim_arena_pages(&mut arena);
-        assert_eq!(arena.used_bytes(), 0);
-        assert_eq!(arena.capacity(), capacity);
-        let ptr = arena.alloc_layout(layout);
-        // SAFETY: Reallocation after the trim owns the same valid data region.
-        unsafe {
-            ptr.as_ptr().write_bytes(0xaa, capacity);
+        assert!(state.lock().unwrap().arena.is_none());
+    }
+
+    #[test]
+    fn semantic_binding_headers_retain_their_allocation() {
+        let mut scopes = Scoping::default();
+        scopes.reserve(0, 0, 10_000);
+        let capacity = scopes.reusable_capacity_bytes();
+        scopes.clear_for_reuse(LIMIT);
+        assert_eq!(scopes.reusable_capacity_bytes(), capacity);
+    }
+
+    #[test]
+    fn repeated_semantic_builds_do_not_grow_retained_capacity() {
+        let mut source = String::new();
+        for i in 0..8000 {
+            source.push_str(&format!("let value{i} = {i};\n"));
         }
-        arena.reset();
-        assert_eq!(*arena.alloc(7u64), 7);
+        let mut scopes = Scoping::default();
+        let mut first = 0;
+        for pass in 0..4 {
+            let arena = Allocator::default();
+            let parsed =
+                oxc_parser::Parser::new(&arena, &source, oxc_span::SourceType::script()).parse();
+            let checked = crate::early_errors::semantics(Default::default())
+                .with_reusable_scoping(scopes)
+                .with_stats(crate::early_errors::capacity_stats(&source, &arena))
+                .build(&parsed.program);
+            assert!(checked.diagnostics.is_empty());
+            scopes = checked.semantic.into_scoping();
+            scopes.clear_for_reuse(LIMIT);
+            let capacity = scopes.reusable_capacity_bytes();
+            if pass == 0 {
+                first = capacity;
+            } else {
+                assert!(
+                    capacity <= first + 4096,
+                    "semantic capacity grew: {first} -> {capacity}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -448,11 +455,11 @@ mod tests {
                 "let x; let x;",
                 "let other = 1; other++;",
             ] {
-                let arena = Arena::new(source.len());
+                let arena = Arena::new();
                 let parsed =
                     oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
                 let result = crate::early_errors::semantics(Default::default())
-                    .with_reusable_scoping(scoping())
+                    .with_reusable_scoping(scoping(source.len()))
                     .build(&parsed.program);
                 if source == "let x; let x;" {
                     assert!(!result.diagnostics.is_empty());
@@ -469,7 +476,6 @@ mod tests {
                 }
             }
             let state = local();
-            assert!(state.lock().unwrap().bytes() > 0);
             release();
             assert_eq!(state.lock().unwrap().bytes(), 0);
         })

@@ -109,7 +109,9 @@ impl NameKeys {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
-    let arena = crate::preparation_memory::Arena::new(source.len());
+    // Return the parse arena first, so semantic reuse sees its capacity budget.
+    let scoping;
+    let arena = crate::preparation_memory::Arena::new();
     let mut parsed = crate::timings::time("oxc parse", || {
         oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(Default::default()))
@@ -119,12 +121,12 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_reusable_scoping(crate::preparation_memory::scoping()).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
-    let scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
+    scoping = crate::preparation_memory::Scopes::new(semantic.semantic.into_scoping());
     let scopes = &scoping;
     if let Some(error) =
         crate::early_errors::contextual_error(&parsed.program, scopes, Default::default())
@@ -525,19 +527,20 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     // repeatedly moving the large symbolic Body records as the table grows.
     let mut initializer_bodies = initializer_bodies;
     initializer_bodies.reserve(root.creations.len());
+    // Only arrows use span lookup; ordinary functions use their scope owner.
+    // Count first so an arrow-heavy script still builds the map without growth.
+    let arrow_count = catalog.functions.iter().filter(|f| f.kind == Kind::Arrow).count();
+    let mut by_span = FastMap::with_capacity(arrow_count);
+    by_span.extend(catalog.functions.iter().enumerate().skip(1)
+        .filter(|(_, f)| f.kind == Kind::Arrow)
+        .map(|(i, f)| ((f.start.byte, f.end.byte), i as u32)));
     let mut functions = Functions {
         scopes,
         catalog: &catalog,
         wanted: root.creations.iter().map(|c| (c.start, c.end)).collect(),
         bodies: initializer_bodies,
         contextual_key: None,
-        by_span: catalog
-            .functions
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(i, f)| ((f.start.byte, f.end.byte), i as u32))
-            .collect(),
+        by_span,
     };
     crate::timings::time("tier0 reachable emission", || {
         functions.visit_function_body(&root_body)

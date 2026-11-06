@@ -1,86 +1,118 @@
 # Preparation working memory
 
-This lane owns transient parser/semantic/catalog storage. Unit format, runtime,
-execution heap, and retained unit representations are unchanged.
+Base: 92e2077b. Merged agent/prep-wall 1e00871e (resource/unit format v68).
+This lane changes preparation scratch and its host release boundary, not unit
+representations, runtime/engine configuration, or the execution heap.
 
 ## Implementation
 
-Each compiler thread has a source-free scratch pool. Catalog and direct tier-0
-preparation lease its oxc arena, cleared semantic flat tables/arena, numeric
-capture vectors, scope cursors, position requests, and method map. Leases own
-all active storage; no AST or borrowed name enters the pool. Early returns and
-unwinding drop leases normally. Scoping reset destroys self-referential
-contents before resetting its owner arena.
+Each compiler thread owns a pool capped at 64 MiB of returned backing capacity:
+oxc parse arenas, semantic flat tables and arena, scope-binding headers, numeric
+capture vectors, scope cursors, position requests, and the method-span map.
+Capacities include unused slots; fixed TLS/reaper bookkeeping is additional.
+No AST, borrowed name, semantic binding, or execution root enters the pool.
+Active leases own their data independently of the pool mutex.
 
-Returned backing capacity is capped at 64 MiB, preferring the parse arena.
-Large cold parses reserve at most 52 MiB without initializing unused bytes.
-Linux discards whole interior arena pages beyond a 24 MiB hot suffix after
-reset. Keeping every AST page resident raised base.js peak RSS from 141,388 to
-166,020 KiB; partial decommit is necessary to avoid overlapping that footprint
-with setup. Other platforms drop large arenas instead. Failed madvise also
-falls back to dropping the arena.
+Cold parse arenas grow compactly. Parse working sets over 24 MiB are released;
+smaller ones reset and retain their last chunk. Measurements rejected retaining
+small slices of large allocations: they displaced useful tables and worsened
+allocator reuse elsewhere. Large speculative first chunks also lost warm faults.
+For large scripts, the pool instead favors reusable semantic/catalog buffers.
 
-One process-wide sleeping reaper holds only weak pool references. Buffers expire
-after two seconds unused, including on a live but idle compiler thread. Thread
-exit drops its pool immediately. `target::release_preparation_memory()` releases
-unused scratch across compiler threads; active leases finish normally. Allocator
-backends can retain freed allocations outside this pool's ownership.
+Semantic reset destroys borrowed maps before resetting their owner. Empty
+binding-header vectors change element lifetime through safe empty-iterator
+collection; the pinned Rust compiler reuses their allocation (tested). Semantic
+arenas reserve up to 6 MiB before traversal and use observed working size when
+reset would otherwise retain an undersized chunk. Trimming can drop just the
+semantic arena while keeping flat stores. Oversized stores are dropped.
 
-`PROBE_WARM_PREPARE=1` measures a repeated source on one worker;
-`PROBE_PREPARE_PREFIX=/path/script.js` prepares a preceding script before the
-measured source. Both discard the prefix artifact. FERROSCRIPT_TIMINGS reports
-pooled capacities by category after each return.
+A single sleeping reaper holds weak pool references. Unused buffers expire after
+two seconds; thread exit releases its pool. `target::release_preparation_memory()`
+releases unused buffers across compiler threads. Active leases finish normally.
+The standalone host calls it after program/external-page preparation, before
+execution state allocates. Bowser can call it at its own preparation batch
+boundary. Allocator backends can retain freed pages outside pool ownership.
 
-## Attribution and experiments
+Semantic capacity estimates now use both source length and parsed arena size.
+The emission span map contains only arrows, its only lookup consumers. Capture
+scratch reserves a bounded initial capacity; Unicode position scratch is reused.
+Unit serialization and the tiered cache identity are unchanged by this lane.
 
-Parent: 92e2077b. Cached runtime, CPU 10, Bowser configuration, threshold 1000.
-Base.js preparation-window faults: parse 10,929; semantic 3,741; catalog 993;
-reachable emission 3,439; setup 4,142; whole window 27,202. Parse grew RSS by
-about 46 MiB; semantic by 11 MiB; catalog by 4 MiB; emission by 13 MiB.
+## Attribution
 
-Perf sampling requires `--user-callchains` on this host. A sampled parent run
-at period 17 attributed ~29% of faults to memmove, 8.4% to lhs parser writes,
-7.7% to sysmalloc, and 5.1% each to assignment parsing and semantic reference
-writes. Some samples were lost under host contention, so these are indicative.
-A scratch realloc/backtrace probe identified >1 MiB growth copying 4.78 MB in
-placement, 1.57 MB in data-segment vectors, 0.83 MB in semantic binding maps,
-and 0.79 MB in catalog capture collection. Placement/encoded output remain
-costs outside the pooled AST/catalog buffers.
+Cached runtime, CPU 10, Bowser probe configuration. Parent base.js window faults:
+parse 10,929; semantics 3,741; catalog 993; emission 3,439; setup 4,142; total
+27,202. RSS deltas were approximately +46/+11/+4/+13 MiB through emission.
 
-Arena use/capacity: base.js 45.0/67.1 MB; TypeScript 54.0/67.1 MB. A single
-reserved chunk lowers allocation traffic but did not materially lower faults.
-MADV_HUGEPAGE succeeded, but did not consistently reduce faults and increased
-system time/cycles; it is not retained.
+Perf sampling used `page-faults:u --user-callchains`, period 17. Indicative shares:
+memmove 29.2%, lhs parsing 8.4%, sysmalloc 7.7%, assignment parsing 5.1%, semantic
+reference writes 5.1%. The contended sample lost 61 events. A scratch realloc
+probe identified large growth copies: placement 4.78 MB, data-segment vectors
+1.57 MB, semantic scope headers 0.83 MB, catalog captures 0.79 MB.
 
-## Measurements (pre-merge development samples)
+Actual oxc counts (syntax-only probe):
 
-Medians of three, cached runtime, whole process RSS via wait4; counters cover
-only preparation. Heavy host contention makes cycles and wall time provisional.
-Warm comparisons below use the 24 MiB resident suffix, against the same parent.
-
-| Warm script | Instructions before/after | Cycles before/after | Faults before/after | ms before/after |
+| Source | AST arena MB | Scopes | Symbols | References |
 |---|---:|---:|---:|---:|
-| base.js | 1.0046G / 1.0047G | 1.191G / 1.147G | 10,670 / 9,903 | 274 / 264 |
-| typescript.js | 1.6189G / 1.6215G | 1.887G / 1.810G | 17,263 / 16,118 | 436 / 427 |
-| dom-shim.js | 3.671M / 3.672M | 2.490M / 1.983M | 18 / 28 | .58 / .54 |
+| base.js | 44.8 | 23,236 | 35,823 | 152,840 |
+| typescript.js | 53.9 | 44,288 | 64,869 | 240,956 |
 
-Cold process peak KiB before/after: base 141,388 / 146,076; TypeScript
-178,836 / 183,200; shim 63,784 / 64,108. Full-process minor faults:
-32,213 / 33,275; 46,054 / 46,527; 4,405 / 4,431. The change targets subsequent
-scripts, with a small cold RSS/fault cost that needs the integrator's gates.
-QuickJS-NG peaks: 35,852 / 67,852 / 13,992 KiB; process faults:
-8,607 / 16,638 / 268. Its compile-window instructions: 1.588G / 2.251G / 2.461M;
-initial quiet cycles: .636G / .902G / 1.103M; ms: 138 / 198 / .28.
+The old base scope reservation was 20,771, forcing header copies. The old
+TypeScript reference reservation was about 558,000. New density bounds reduce
+unused virtual capacity; this alone does not establish a resident-memory win.
+MADV_HUGEPAGE succeeded but increased system time without consistent fault/cycle
+savings, so no huge-page advice remains. Partial decommit was also rejected.
+
+## Final measurements
+
+Preparation-window medians, parent -> candidate, instructions/cycles/faults/ms.
+Three repetitions, except the cold TypeScript repeat uses five. Runtime cached;
+compilation of the runtime is outside the window. Host contention makes wall
+time and cycle differences less reliable than faults and RSS.
+
+| Cold source | Instructions | Cycles | Faults | ms |
+|---|---:|---:|---:|---:|
+| base.js | 1.00554G -> 1.00502G | 1.040G -> 1.050G | 27,203 -> 26,877 | 274 -> 275 |
+| typescript.js | 1.62001G -> 1.62041G | 1.170G -> 1.165G | 39,511 -> 41,329 | 291 -> 291 |
+| dom-shim.js | 3.697M -> 3.705M | 2.955M -> 3.159M | 52 -> 55 | .73 -> .80 |
+
+| One preceding identical script | Instructions | Cycles | Faults | ms |
+|---|---:|---:|---:|---:|
+| base.js | 1.00452G -> 1.00311G | 1.168G -> 1.086G | 10,675 -> 10,390 | 275 -> 260 |
+| typescript.js | 1.61909G -> 1.62160G | 1.473G -> 1.446G | 18,225 -> 12,340 | 333 -> 317 |
+| dom-shim.js | 3.676M -> 3.682M | 1.828M -> 1.827M | 18 -> 20 | .41 -> .42 |
+
+Cold whole-process peak KiB, wait4 median of three: base 141,388 -> 142,540;
+TypeScript 178,836 -> 182,208; shim 63,784 -> 63,484. Minor faults:
+32,213 -> 32,424; 46,054 -> 47,901; 4,405 -> 4,454. The TypeScript cold fault
+cost (+4.6% windowed) is close to the gate and needs the integrator's quiet check.
+
+QuickJS-NG compile windows (same three source order): instructions
+1.588G / 2.251G / 2.461M; cycles .826G / 1.077G / 1.170M; faults
+7,726 / 14,231 / 39; ms 185 / 246 / .31. Process peaks:
+35,852 / 67,852 / 13,992 KiB; faults 8,607 / 16,638 / 268.
+
+Independent full-page execution with explicit batch release: peak
+139,696 -> 142,740 KiB (+2.2%), faults 34,875 -> 34,946. Keeping scratch across
+execution previously raised page RSS about 10%; release at the boundary matters.
+Actual CLI e2e, shared engines, three runs: 171,416 KiB median peak,
+1.251G instructions, .496 s; all returned the expected page result.
 
 ## Validation and handoff
 
-Focused pool tests cover the combined capacity bound, oversize rejection,
-address reuse, idle expiry (including the background worker), explicit release,
-semantic reset/early errors, and safe reuse after page decommit.
-Corpus and final library validation are pending. Suggested Test262 directories:
-`language/statements/function` and `language/expressions/arrow-function`.
+Full `scripts/agent-cargo.sh test --lib`: 358 passed, 19 ignored, zero failures.
+All four filtered linked/independent corpus runs passed at inf and 2, with
+FERROSCRIPT_CHECK_ENCODE=1, default/unoptimized: 174 cases per run. Independent
+inf retains its no-native-function assertion. Pool tests cover bounds, oversize
+rejection, allocation reuse, repeated semantic builds, early errors, idle expiry,
+background release, and explicit release. An earlier full run was invalidated by
+rebuilding its executable while self-spawning tests ran; clean reruns passed.
 
-Remaining work: measure on a quiet host; verify the page prefix path; reduce
-cold copied bytes in placement and semantic binding-map headers. Further arena
-compaction needs evidence against its copying cost. The pool intentionally
-keeps no script-owned output buffers, names, AST references, or execution roots.
+Test262 for lane-check: `language/statements/function` and
+`language/expressions/arrow-function`. No Test262 selection or checkpoint gate
+was run in this lane. `scripts/agents.py check --path .` and diff checks passed.
+
+Probe knobs: PROBE_WARM_PREPARE=1; optional PROBE_PREPARE_WARMUPS=N;
+PROBE_PREPARE_PREFIX=path; PROBE_RELEASE_PREPARATION=1; PROBE_SCOPE_STATS=1.
+Remaining costs include the full large AST, unresolved-reference scratch, and
+placement/encoding copies. Profile those before changing shared representations.

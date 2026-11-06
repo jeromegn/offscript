@@ -257,7 +257,6 @@ mod scoping_cell {
         }
 
         /// Consume [`ScopingCell`] and return the [`Allocator`] it contains.
-        #[expect(dead_code)]
         #[inline(always)]
         pub fn into_owner(self) -> Allocator {
             self.0.into_owner()
@@ -304,24 +303,78 @@ pub struct ScopingInner<'cell> {
 
 // Symbol Table Methods
 impl Scoping {
+    /// Drop borrowed maps before resetting their owner. Mapping an empty
+    /// iterator erases only its element lifetime, entirely in safe Rust. The
+    /// pinned compiler collects this in place; correctness also permits a
+    /// fresh empty allocation if that optimization changes.
+    fn take_empty_bindings(&mut self) -> IndexVec<ScopeId, Bindings<'static>> {
+        self.cell.with_dependent_mut(|_, cell| {
+            let mut bindings = std::mem::take(&mut cell.bindings).raw;
+            bindings.clear();
+            IndexVec::from_vec(bindings.into_iter().map(|_| unreachable!()).collect())
+        })
+    }
+
     /// Clear script-owned data before returning these tables to a compiler pool.
     /// No source names, bindings, or semantic IDs survive. Flat stores and the
     /// last arena chunk remain allocated; the caller must bound their capacity.
-    pub fn clear_for_reuse(&mut self) {
+    pub fn clear_for_reuse(&mut self, capacity_limit: usize) {
         self.symbol_table.clear();
         self.scope_table.clear();
         self.references.clear();
         self.no_side_effects = FxHashSet::default();
         self.enum_data = EnumData::default();
         // Destroy all self-referential dependents before resetting their owner.
+        let bindings = self.take_empty_bindings();
+        let binding_bytes = bindings.raw.capacity() * std::mem::size_of::<Bindings<'static>>();
+        let used = self.cell.allocator_used_bytes();
         let cell = std::mem::replace(&mut self.cell, Self::default().cell);
         let mut allocator = cell.into_owner();
         allocator.reset();
+        // reset keeps only the last chunk, which can be smaller than the
+        // complete working set. Avoid geometric growth on every warm build.
+        let flat_bytes = self.symbol_table.capacity_bytes() + self.scope_table.capacity_bytes()
+            + self.references.raw.capacity() * std::mem::size_of::<Reference>() + binding_bytes;
+        let arena_limit = capacity_limit.saturating_sub(flat_bytes);
+        if used > arena_limit {
+            allocator = Allocator::default();
+        } else if allocator.capacity() < used || allocator.capacity() > arena_limit {
+            allocator = Allocator::with_capacity(used);
+        }
         self.cell = ScopingCell::new(allocator, |allocator| ScopingInner {
             symbol_names: ArenaVec::new_in(&allocator),
             resolved_references: ArenaVec::new_in(&allocator),
             symbol_redeclarations: FxHashMap::default(),
-            bindings: IndexVec::new(),
+            bindings,
+            root_unresolved_references: UnresolvedReferences::new_in(allocator),
+        });
+    }
+
+    /// Reserve an empty compiler arena before traversal, preserving warmed pages
+    /// when its existing chunk is already large enough.
+    pub fn reserve_reusable_arena(&mut self, capacity: usize) {
+        debug_assert!(self.symbols_is_empty() && self.scopes_len() == 0);
+        if self.cell.allocator_capacity() < capacity {
+            let bindings = self.take_empty_bindings();
+            self.cell = ScopingCell::new(Allocator::with_capacity(capacity), |allocator| ScopingInner {
+                symbol_names: ArenaVec::new_in(&allocator),
+                resolved_references: ArenaVec::new_in(&allocator),
+                symbol_redeclarations: FxHashMap::default(),
+                bindings,
+                root_unresolved_references: UnresolvedReferences::new_in(allocator),
+            });
+        }
+    }
+
+    /// Drop the cleared arena while preserving reusable flat table allocations.
+    pub fn release_reusable_arena(&mut self) {
+        debug_assert!(self.symbols_is_empty() && self.scopes_len() == 0);
+        let bindings = self.take_empty_bindings();
+        self.cell = ScopingCell::new(Allocator::default(), |allocator| ScopingInner {
+            symbol_names: ArenaVec::new_in(&allocator),
+            resolved_references: ArenaVec::new_in(&allocator),
+            symbol_redeclarations: FxHashMap::default(),
+            bindings,
             root_unresolved_references: UnresolvedReferences::new_in(allocator),
         });
     }
@@ -332,6 +385,7 @@ impl Scoping {
         self.symbol_table.capacity_bytes() + self.scope_table.capacity_bytes()
             + self.references.raw.capacity() * std::mem::size_of::<Reference>()
             + self.cell.allocator_capacity()
+            + self.cell.borrow_dependent().bindings.raw.capacity() * std::mem::size_of::<Bindings<'static>>()
     }
 
     /// Returns the number of symbols in this table.
