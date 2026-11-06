@@ -11,7 +11,7 @@ use ferroscript::{
 };
 use std::sync::{Arc, Mutex};
 use support::{Host, error, linker};
-use wasmtime::{Engine, Module, Store, Val};
+use wasmtime::{Engine, Store, Val};
 
 #[path = "../src/bin/shared/allocator.rs"]
 mod allocator;
@@ -47,6 +47,21 @@ fn mappings() -> serde_json::Value {
 }
 
 fn sample(phase: &str) {
+    // Diagnostic only. Keep raw per-mapping evidence as well as the summary;
+    // addresses can be matched with the GC/linear-memory ranges below and
+    // /proc task maps to distinguish reservations from touched pages.
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_MEMORY_SMAPS_DIR") {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SAMPLE: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::path::PathBuf::from(directory);
+        let index = SAMPLE.fetch_add(1, Ordering::Relaxed);
+        let snapshot = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(&directory)?;
+            std::fs::write(directory.join(format!("{index:03}.smaps")), std::fs::read("/proc/self/smaps")?)?;
+            std::fs::write(directory.join(format!("{index:03}.phase")), phase)
+        })();
+        if let Err(error) = snapshot { eprintln!("page-memory smaps: {error}"); }
+    }
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let field = |key: &str| {
         status
@@ -80,6 +95,12 @@ fn run() -> Result<()> {
     sample("start");
     let mut config = ferroscript::runtime_config();
     config.gc_heap_initial_size(8 << 20);
+    let quick = std::env::var("PROBE_CONFIG").as_deref() == Ok("bowser");
+    if quick {
+        config.consume_fuel(false).epoch_interruption(true).compiler_inlining(wasmtime::Inlining::No)
+            .gc_heap_initial_size(1 << 20).async_stack_size(8 << 20).max_wasm_stack(4 << 20)
+            .ferroscript_quick_compiler(Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)));
+    }
     let engine = Engine::new(&config).map_err(error)?;
     sample("engine");
     let runtime = units::runtime(Variant::Script, Default::default())?;
@@ -103,8 +124,9 @@ fn run() -> Result<()> {
         ""
     };
     let empty = runtime.compile_lazy_program(&[seed, "__fsDrain();"], &policy)?;
-    let module = units::script_module(&engine, &empty.wasm, true)?;
+    let module = units::script_module(&engine, &empty.wasm, !quick)?;
     let mut store = Store::new(&engine, Host::default());
+    store.set_epoch_deadline(1);
     ferroscript::configure_gc_heap(&mut store);
     let (instance, unit) =
         units::instantiate(&mut store, &linker(&engine)?, &base, &module).map_err(error)?;
@@ -147,9 +169,9 @@ fn run() -> Result<()> {
         let unit = embedding::compile_lazy_script_snapshot(&snapshot)?;
         sample(&format!("{path}: prepared"));
         let module = if unit.uses_shared_entry()? {
-            units::prepare_tier0_entry(&engine, &runtime, true)?
+            units::prepare_tier0_entry(&engine, &runtime, !quick)?
         } else {
-            Module::new(&engine, &unit.unit.wasm).map_err(error)?
+            units::script_module(&engine, &unit.unit.wasm, !quick)?
         };
         sample(&format!("{path}: native"));
         let entry = embedding::link_lazy_script_unit(&mut store, &unit, &module)?;
@@ -171,16 +193,22 @@ fn run() -> Result<()> {
 fn guest(store: &mut Store<Host>, instance: wasmtime::Instance) {
     let exports: Vec<_> = instance.exports(&mut *store).map(|e| (e.name().to_owned(), e.into_extern())).collect();
     let mut memories = std::collections::BTreeMap::new();
+    let mut memory_ranges = std::collections::BTreeMap::new();
     let mut tables = std::collections::BTreeMap::new();
     for (name, export) in exports {
         match export {
-            wasmtime::Extern::Memory(memory) => { memories.insert(name, memory.data_size(&*store)); }
+            wasmtime::Extern::Memory(memory) => {
+                memory_ranges.insert(name.clone(), (memory.data_ptr(&*store) as usize, memory.data_size(&*store)));
+                memories.insert(name, memory.data_size(&*store));
+            }
             wasmtime::Extern::Table(table) => { tables.insert(name, table.size(&*store)); }
             _ => {}
         }
     }
     eprintln!("page-memory guest {}", serde_json::json!({
         "gc_capacity_bytes": store.gc_heap_capacity(), "gc_occupied_bytes": store.gc_heap_allocated_bytes(),
+        "gc_base_address": store.gc_heap_base_address(), "gc_space_ranges": store.gc_heap_space_ranges(),
+        "linear_ranges": memory_ranges,
         "linear_capacity_bytes": memories, "table_entries": tables,
     }));
 }

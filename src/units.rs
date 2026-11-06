@@ -5077,26 +5077,77 @@ pub fn prepare_tier0_entry(engine: &wasmtime::Engine, runtime: &Runtime, full: b
 
 /// Compile an independent script's entry; guarded data-only entries reuse one
 /// immutable Module per runtime and exact Engine, outside source cache keys.
+/// Quick bootstrap modules up to 64 KiB reuse the bounded private disk cache.
+/// Hosts excluding origin code from that cache should use `quick_module`.
 pub fn script_module(engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> Result<wasmtime::Module> {
-    if !full { return quick_module(engine, wasm); }
+    if !full { return quick_module_with_cache(engine, wasm, true); }
     if let Some(module) = script_record::module(engine, wasm, true)? { return Ok(module); }
     wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
 /// Compile a waiting script with the Engine's quick compiler. Data-only
-/// entries share fixed code; ordinary native unit bodies remain source-specific.
+/// entries share fixed code; native bodies are not stored on disk. Use
+/// `script_module` to reuse small bootstrap artifacts across processes too.
 pub fn quick_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
+    quick_module_with_cache(engine, wasm, false)
+}
+
+fn quick_module_with_cache(engine: &wasmtime::Engine, wasm: &[u8], disk_cache: bool) -> Result<wasmtime::Module> {
     if let Some(module) = script_record::module(engine, wasm, false)? { return Ok(module); }
+    // Hashing/serializing large source-specific units would add work to cold
+    // preparation. Bootstrap shells are small; bound this path independently
+    // of FileStore's aggregate 512 MiB unit budget. No Engine/Module roots are
+    // retained in process by this cache.
+    let files = (disk_cache && small_quick_bootstrap(wasm)).then(FileStore::open).flatten();
+    let name = files.as_ref().and_then(|_| quick_module_cache_name(engine, wasm));
+    if let (Some(files), Some(name)) = (&files, &name) {
+        if let Some(module) = map_native(engine, files, name) { return Ok(module); }
+    }
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let mut builder = wasmtime::CodeBuilder::new(engine);
     builder.wasm_binary(wasm, None).map_err(convert)?.ferroscript_quick(true);
     let module = crate::timings::time("Wasmtime compile (quick)", || builder.compile_module()).map_err(convert)?;
-    if crate::timings::enabled() {
+    if name.is_some() || crate::timings::enabled() {
         if let Ok(native) = module.serialize() {
-            crate::timings::size("native code (serialized, quick)", native.len());
+            if let (Some(files), Some(name)) = (&files, &name) {
+                if native.len() as u64 <= NATIVE_LIMIT { let _ = files.write(name, &native); }
+            }
+            if crate::timings::enabled() {
+                crate::timings::size("native code (serialized, quick)", native.len());
+            }
         }
     }
     Ok(module)
+}
+
+fn small_quick_bootstrap(wasm: &[u8]) -> bool {
+    if wasm.len() > 64 << 10 { return false; }
+    // Native dynamic bodies already have a policy-controlled cache including
+    // their link records. Do not serialize/store them a second time here.
+    // Stop at exports; neither code bodies nor data need to be decoded.
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload {
+            Ok(wasmparser::Payload::ExportSection(exports)) => return exports.into_iter().any(|export| {
+                export.is_ok_and(|export| export.kind == wasmparser::ExternalKind::Func && export.name == "wasi:cli/run@0.2.1#run")
+            }),
+            Err(_) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn quick_module_cache_name(engine: &wasmtime::Engine, wasm: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let (_, current) = unit_tokens()?;
+    let mut digest = Sha256::new();
+    digest.update(b"ferroscript-small-quick-module-v1\0");
+    digest.update(engine_hash(engine).to_le_bytes());
+    // Compatibility deliberately excludes optimization/regalloc settings.
+    // Include the actual host configuration, including the no-quick fallback.
+    digest.update(format!("{:?}", engine.ferroscript_quick_compiler_settings()));
+    digest.update(wasm);
+    Some(format!("unit-v{VERSION}{current}-Q{:x}.cwasm", digest.finalize()))
 }
 
 /// `cached_module`, also storing the native code under the name of the
@@ -6702,6 +6753,52 @@ print(text.length + " " + text.charCodeAt(100000));
 print(eval("var local = read(10); local * 2"));"#;
         let outputs = run_units(Default::default(), &[script, "print(1);"]);
         assert_eq!(outputs[0], "12497500\n5000 k4999\n4999\nvalue 0 value 1500 value 2999 3000\n100001 233\n20\n");
+    }
+
+    #[test]
+    fn small_quick_module_cache_replays_and_separates_settings() {
+        let mut names = std::collections::HashSet::new();
+        for settings in [
+            Some((wasmtime::OptLevel::None, wasmtime::RegallocAlgorithm::Backtracking)),
+            Some((wasmtime::OptLevel::Speed, wasmtime::RegallocAlgorithm::Backtracking)),
+            None,
+        ] {
+            let mut config = crate::runtime_config();
+            config.ferroscript_quick_compiler(settings);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            // Unique to this test process, without altering executable code.
+            let wasm = wat::parse_str(format!(
+                "(module (@custom \"cache-test\" \"{}\") (func (export \"value\") (export \"wasi:cli/run@0.2.1#run\") (result i32) i32.const 42))",
+                std::process::id()
+            )).unwrap();
+            let name = quick_module_cache_name(&engine, &wasm).unwrap();
+            assert!(names.insert(name.clone()), "quick settings distinguish cache keys");
+            let files = FileStore::open().expect("private native cache");
+            quick_module(&engine, &wasm).unwrap();
+            assert!(map_native(&engine, &files, &name).is_none(), "uncached API keeps native bodies off disk");
+            let compiled = script_module(&engine, &wasm, false).unwrap();
+            assert!(map_native(&engine, &files, &name).is_some(), "published native artifact");
+            // A new Engine has its own type registry and no compiler contexts.
+            let fresh = wasmtime::Engine::new(&config).unwrap();
+            assert_eq!(quick_module_cache_name(&fresh, &wasm).unwrap(), name);
+            let replayed = script_module(&fresh, &wasm, false).unwrap();
+            let mut store = wasmtime::Store::new(&fresh, ());
+            let instance = wasmtime::Instance::new(&mut store, &replayed, &[]).unwrap();
+            assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "value").unwrap().call(&mut store, ()).unwrap(), 42);
+            assert_eq!(compiled.serialize().unwrap(), replayed.serialize().unwrap());
+            // Failed deserialization must compile and replace the bad entry.
+            files.write(&name, b"invalid native artifact").unwrap();
+            assert!(map_native(&fresh, &files, &name).is_none());
+            script_module(&fresh, &wasm, false).unwrap();
+            assert!(map_native(&fresh, &files, &name).is_some());
+            let other = wat::parse_str("(module)").unwrap();
+            assert_ne!(quick_module_cache_name(&fresh, &other).unwrap(), name);
+            assert!(!small_quick_bootstrap(&other));
+            assert!(small_quick_bootstrap(&wasm));
+            let mut large = wasm.clone();
+            large.resize((64 << 10) + 1, 0);
+            assert!(!small_quick_bootstrap(&large));
+        }
     }
 
     /// A unit compiled by the engine's quick compiler (`quick_module`, as
