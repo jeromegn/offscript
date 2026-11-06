@@ -65,12 +65,8 @@ pub(super) fn emit(
             .values()
             .any(|table| !table.functions.is_empty())
         || module.functions().iter().any(|function| {
-            function.name != "init"
-                && runtime
-                    .manifest
-                    .functions
-                    .get(&format!("${}", function.name))
-                    .is_none()
+            function.name != "init" && runtime.manifest.functions.get(&format!("${}", function.name))
+                .is_none_or(|existing| existing.hash != fnv(function.to_string().as_bytes()))
         })
     {
         return Ok(None);

@@ -685,3 +685,7 @@ oldest removed after writes, with old executable builds retired), alongside the
 eight-entry process cache. The audit also removes a duplicate record-section
 parse on quick native fallback; an unsupported unit now takes one eligibility
 scan before ordinary native compilation. Neither audit changes guest bytes.
+
+Eligibility also checks any regenerated runtime helper against the manifest's
+existing definition hash, just as ordinary unit emission does. A familiar name
+alone is not evidence that a remaining body can be replaced by an import.
