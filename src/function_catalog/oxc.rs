@@ -100,8 +100,7 @@ struct Build<'s, 'a> {
     context_barriers: Vec<usize>,
     synthetic_scopes: Vec<u32>,
     // Captures are assembled once, then flattened without per-function maps.
-    references: Vec<(u32, Capture)>,
-    methods: HashMap<u32, (Kind, u32)>,
+    buffers: crate::preparation_memory::Catalog,
     static_names: Option<PreparationNames<'a>>,
 }
 impl<'s, 'a: 's> Build<'s, 'a> {
@@ -152,6 +151,7 @@ impl<'s, 'a: 's> Build<'s, 'a> {
                 p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
             });
         let start = self
+            .buffers
             .methods
             .get(&span.end)
             .map_or(span.start, |&(_, start)| start);
@@ -180,7 +180,7 @@ impl<'s, 'a: 's> Build<'s, 'a> {
             mapped_arguments: false,
             asynchronous: false,
             generator: false,
-            method: self.methods.contains_key(&span.end),
+            method: self.buffers.methods.contains_key(&span.end),
             implicit_arguments: false,
             needs_arguments: false,
             captured_arguments: false,
@@ -263,7 +263,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                     (false, true) => Kind::Generator,
                     _ => Kind::Function,
                 };
-                if let Some(&(method, _)) = self.methods.get(&f.span.end) {
+                if let Some(&(method, _)) = self.buffers.methods.get(&f.span.end) {
                     if kind == Kind::Function {
                         kind = method;
                     }
@@ -379,7 +379,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                         }
                     }
                 }
-                self.methods.insert(m.value.span.end, (kind, start as u32));
+                self.buffers.methods.insert(m.value.span.end, (kind, start as u32));
             }
             AstKind::ObjectProperty(p) if p.method || p.kind != PropertyKind::Init => {
                 if let Expression::FunctionExpression(f) = &p.value {
@@ -388,7 +388,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
                         PropertyKind::Set => Kind::Setter,
                         _ => Kind::Method,
                     };
-                    self.methods.insert(f.span.end, (kind, p.span.start));
+                    self.buffers.methods.insert(f.span.end, (kind, p.span.start));
                 }
             }
             AstKind::IdentifierName(id) => self.static_name(id.name.as_str()),
@@ -512,7 +512,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
             }
         }
         if scope.is_none_or(|scope| self.catalog.scopes[scope as usize].function != current) {
-            self.references.push((
+            self.buffers.references.push((
                 current,
                 Capture {
                     name,
@@ -678,10 +678,15 @@ impl FunctionCatalog {
             delayed: 0,
             context_barriers: Vec::new(),
             synthetic_scopes: Vec::new(),
-            references: Vec::new(),
-            methods: HashMap::new(),
+            buffers: crate::preparation_memory::Catalog::new(),
             static_names,
         };
+        // One cross-closure capture record at most per semantic reference.
+        // Bound the cold reservation; warm workers already have the exact
+        // high-water capacity. Avoid repeatedly moving the common 1 MiB table.
+        if semantic.references_len() > 4096 {
+            build.buffers.references.reserve(semantic.references_len().min(65_536));
+        }
         build.catalog.names.reserve(name_capacity);
         build.catalog.scopes.reserve_exact(semantic.scopes_len());
         build.catalog.bindings.reserve_exact(semantic.symbols_len());
@@ -761,14 +766,9 @@ impl FunctionCatalog {
             cursor += count;
         }
         build.catalog.scope_bindings.resize(cursor as usize, 0);
-        let mut cursors: Vec<_> = build
-            .catalog
-            .scopes
-            .iter()
-            .map(|s| s.bindings.start)
-            .collect();
+        build.buffers.cursors.extend(build.catalog.scopes.iter().map(|s| s.bindings.start));
         for (id, b) in build.catalog.bindings.iter().enumerate() {
-            let cursor = &mut cursors[b.scope as usize];
+            let cursor = &mut build.buffers.cursors[b.scope as usize];
             build.catalog.scope_bindings[*cursor as usize] = id as u32;
             *cursor += 1;
         }
@@ -857,10 +857,11 @@ impl FunctionCatalog {
         }
         // A capture belongs to every intervening closure up to its declaration.
         // Sort/dedup once, not a hash allocation for each function.
-        build.references.sort_unstable();
-        build.references.dedup();
-        let mut captures = Vec::new();
-        for (function, capture) in build.references {
+        build.buffers.references.sort_unstable();
+        build.buffers.references.dedup();
+        let buffers = &mut *build.buffers;
+        buffers.captures.reserve(buffers.references.len());
+        for (function, capture) in buffers.references.drain(..) {
             let owner = capture
                 .scope
                 .map(|id| build.catalog.scopes[id as usize].function);
@@ -869,14 +870,14 @@ impl FunctionCatalog {
                 if Some(id) == owner {
                     break;
                 }
-                captures.push((id, capture));
+                buffers.captures.push((id, capture));
                 current = build.catalog.functions[id as usize].parent;
             }
         }
-        captures.sort_unstable();
-        captures.dedup();
-        build.catalog.captures.reserve_exact(captures.len());
-        for (id, capture) in captures {
+        buffers.captures.sort_unstable();
+        buffers.captures.dedup();
+        build.catalog.captures.reserve_exact(buffers.captures.len());
+        for (id, capture) in buffers.captures.drain(..) {
             build.catalog.captures.push(capture);
             build.catalog.functions[id as usize].captures.end += 1;
         }
@@ -895,7 +896,7 @@ impl FunctionCatalog {
                 f.end.utf16 = f.end.byte;
             }
         } else {
-            positions(source, &mut build.catalog.functions);
+            positions(source, &mut build.catalog.functions, &mut build.buffers.positions);
         }
         if let Some(names) = &mut build.static_names {
             // Property keys can overlap binding/reference names. Check each
@@ -908,8 +909,8 @@ impl FunctionCatalog {
 
 // Scan source once for all requested offsets. No UTF-16 source copy, and no
 // per-function prefix scans (quadratic on minified bundles).
-fn positions(source: &str, functions: &mut [Record]) {
-    let mut requests = Vec::with_capacity(functions.len() * 2);
+fn positions(source: &str, functions: &mut [Record], requests: &mut Vec<(u32, u32, bool)>) {
+    requests.reserve(functions.len() * 2);
     for (id, f) in functions.iter().enumerate() {
         // Catalog indices are u32 throughout. Keeping the sort records at
         // that width shrinks their allocation and copied bytes on 64-bit hosts.
@@ -918,7 +919,7 @@ fn positions(source: &str, functions: &mut [Record]) {
     }
     requests.sort_unstable();
     let (mut byte, mut utf16, mut line, mut column, mut cr) = (0usize, 0u32, 1u32, 1u32, false);
-    for (offset, id, end) in requests {
+    for (offset, id, end) in requests.drain(..) {
         let text = &source[byte..offset as usize];
         // Most shipped scripts use ASCII and LF. Count those contiguous bytes
         // in bulk; CRLF and Unicode keep the character-based general path.

@@ -30,6 +30,17 @@ fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let source = std::fs::read_to_string(args.get(1).context("source.js PHASE")?)?;
     let source_bytes = source.len();
+    if std::env::var_os("PROBE_SCOPE_STATS").is_some() {
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, &source, oxc_span::SourceType::script()).parse();
+        ensure!(parsed.diagnostics.is_empty(), "scope probe parse diagnostics");
+        let checked = oxc_semantic::SemanticBuilder::new_compiler().build(&parsed.program);
+        ensure!(checked.diagnostics.is_empty(), "scope probe semantic diagnostics");
+        let scopes = checked.semantic.scoping();
+        println!("{}", serde_json::json!({"source_bytes":source_bytes,"arena_bytes":arena.used_bytes(),
+            "scopes":scopes.scopes_len(),"symbols":scopes.symbols_len(),"references":scopes.references_len()}));
+        return Ok(());
+    }
     let phase = args.get(2).context("phase")?.clone();
     let quick = std::env::var("PROBE_CONFIG").as_deref() == Ok("bowser");
     ferroscript::set_wat_text(false);
@@ -51,8 +62,18 @@ fn run() -> Result<()> {
     let (mut store, mut instance) = start(&engine, &base, &empty_module)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
     drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
+    // Optional page/worker prefix. Compile on this same thread before the
+    // measured source, without keeping its prepared artifact alive.
+    if let Some(prefix) = std::env::var_os("PROBE_PREPARE_PREFIX") {
+        let source = std::fs::read_to_string(prefix)?;
+        let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0, policy.clone());
+        drop(embedding::compile_lazy_script_snapshot(&snapshot)?);
+    }
     // Optional steady compiler-worker comparison; default remains source-cold.
-    if std::env::var_os("PROBE_WARM_PREPARE").is_some() {
+    let warmups = if std::env::var_os("PROBE_WARM_PREPARE").is_some() {
+        std::env::var("PROBE_PREPARE_WARMUPS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1)
+    } else { 0 };
+    for _ in 0..warmups {
         let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.clone(), 0, policy.clone());
         drop(embedding::compile_lazy_script_snapshot(&snapshot)?);
     }
@@ -83,6 +104,9 @@ fn run() -> Result<()> {
             embedding::compile_lazy_script_snapshot(&snapshot)
         }));
         let unit = unit?;
+        if std::env::var_os("PROBE_RELEASE_PREPARATION").is_some() {
+            ferroscript::target::release_preparation_memory();
+        }
         let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
         let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
         let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;

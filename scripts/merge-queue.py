@@ -2,9 +2,10 @@
 """Merge an agent branch into the campaign trunk only when it passes every gate.
 
 In the trunk worktree, one merge at a time: merge the branch, reject protected
-paths, build, then run the library tests and js_regressions with both compiler
-configurations, any integration tests the branch changed, a Test262 selection, and the performance
-gate. The Test262 selection is the stratified sample plus the branch's --path
+paths, build, then run the native-path integration tests and any integration tests the
+branch changed, a Test262 selection, and the performance gate. The library tests and
+js_regressions run only with --full-tests: the integrator's lane check runs them before a
+branch is queued (user decision, 2026-11-06), and the full set runs before tier 0 ships. The Test262 selection is the stratified sample plus the branch's --path
 selections, compiled in the shipping configuration. A variant that passes on
 the trunk's recorded statuses must still pass. The performance gate measures
 the merged CLI alternately with the trunk's CLI from before the merge. Any
@@ -91,7 +92,7 @@ def release_build():
     return TRUNK / 'target/release/ferroscript'
 
 
-def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
+def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted, full_tests=False):
     changed = git('diff', '--name-only', head, 'HEAD').splitlines()
     blocked = [name for name in changed if agents.protected(name) and name not in allowed]
     if blocked:
@@ -100,7 +101,9 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
         raise Rejected('build failed')
     # The native TypeScript path shares the runtime but none of the Test262 or
     # js_regressions coverage, so its integration tests always run.
-    tests = ['--lib', '--test', 'js_regressions']
+    # The library tests and js_regressions run in the integrator's lane check before
+    # queueing; --full-tests repeats them here.
+    tests = ['--lib', '--test', 'js_regressions'] if full_tests else []
     for name in NATIVE_TESTS:
         tests += ['--test', name]
     for name in changed:
@@ -158,6 +161,7 @@ def merge(args):
         budgets = [arg for name in ('size', 'compile') if getattr(args, f'{name}_budget') is not None
                    for arg in (f'--{name}-budget', str(getattr(args, f'{name}_budget')))]
         record = {'branches': args.branches, 'trunk_before': head, 'paths': args.path, 'perf_budgets': budgets,
+                  'full_tests': args.full_tests,
                   'allowed_protected': args.allow_protected, 'accepted_regressions': args.accept_regression,
                   'started_utc': datetime.now(timezone.utc).isoformat()}
         with tempfile.TemporaryDirectory(prefix='merge-', dir=ROOT) as work:
@@ -187,7 +191,7 @@ def merge(args):
                 else:
                     try:
                         statuses, fixed, perf = gates(head, args.path, work, args.skip_perf, budgets, reference,
-                                                      args.allow_protected, args.accept_regression)
+                                                      args.allow_protected, args.accept_regression, args.full_tests)
                     except Rejected as reason:
                         record.update(result='rejected', reason=str(reason))
                     else:
@@ -231,6 +235,8 @@ def main():
     new.add_argument('--paths-from', type=Path, action='append', default=[],
                      help='file with one Test262 path per line, added to --path')
     new.add_argument('--skip-perf', action='store_true', help='skip the performance gate (integrator use)')
+    new.add_argument('--full-tests', action='store_true',
+                     help='also run the library tests and js_regressions (the lane check normally runs them)')
     new.add_argument('--size-budget', type=float, help='approve larger output growth for this merge, e.g. 0.05')
     new.add_argument('--compile-budget', type=float, help='approve slower compilation for this merge')
     new.add_argument('--accept-regression', action='append', default=[], metavar='METRIC',
