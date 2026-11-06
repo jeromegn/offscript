@@ -1512,10 +1512,14 @@ impl<'a> Emitter<'a, '_> {
                     self.next = mark;
                     return Some(());
                 }
-                if a.operator.as_str() == "??=" {
+                if matches!(a.operator.as_str(), "??=" | "&&=" | "||=") {
                     let reference = self.reference(a.left.as_simple_assignment_target()?, true)?;
                     self.read_reference(&reference);
-                    let done = self.jump(Op::JumpNotNullish);
+                    let done = self.jump(match a.operator.as_str() {
+                        "&&=" => Op::JumpFalse,
+                        "||=" => Op::JumpTrue,
+                        _ => Op::JumpNotNullish,
+                    });
                     self.expr(&a.right)?;
                     if Self::anonymous(&a.right) {
                         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }

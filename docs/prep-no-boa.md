@@ -28,4 +28,16 @@ native compilation remains a first-use cost.
 
 Validation: focused seven-file corpus at threshold 2, both optimizer settings:
 14 cases, 110 interpreter entries, 68 native compilations, zero failures.
-Further validation and remaining deliverables are recorded as work completes.
+At inf the same selection passes 14 cases, 788 interpreter entries and 30
+native compilations. Both runs include the register-leak checks.
+
+## Logical assignment
+
+Emit &&= and ||= with the same single-reference, conditional-store bytecode path
+as ??=. Previously an ordinary logical assignment forced a native owner/root.
+This avoids the invalid deferred-root path for computed class-field keys and
+keeps reference/key/RHS evaluation lazy. The regression checks class keys,
+getter/setter counts and single evaluation of the base and key.
+
+Focused encode-checked corpus: 2 optimizer variants, 12 entries and 12 native
+compilations, zero failures. Class Test262 selections are running.
