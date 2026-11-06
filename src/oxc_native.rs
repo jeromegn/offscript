@@ -199,6 +199,11 @@ pub(crate) fn translate(
     )
 }
 
+fn rejected<T>(reason: &'static str) -> Result<Option<T>> {
+    if stats() { eprintln!("ferroscript-oxc-native: rejection={reason}"); }
+    Ok(None)
+}
+
 fn with_function<T>(
     source: &str,
     function: &Function,
@@ -237,7 +242,7 @@ fn with_function<T>(
     // lowered and must not become the target function's environment plan.
     for _ in 0..shells {
         let Expression::ClassExpression(class) = expression else {
-            return Ok(None);
+            return rejected("wrapper");
         };
         let Some(method) = class.body.body.iter().find_map(|element| match element {
             ClassElement::MethodDefinition(m) if m.kind == MethodDefinitionKind::Constructor => {
@@ -245,16 +250,16 @@ fn with_function<T>(
             }
             _ => None,
         }) else {
-            return Ok(None);
+            return rejected("wrapper");
         };
         let Some(body) = &method.value.body else {
-            return Ok(None);
+            return rejected("wrapper");
         };
         let Some(Statement::ReturnStatement(ret)) = body.statements.first() else {
-            return Ok(None);
+            return rejected("wrapper");
         };
         let Some(value) = &ret.argument else {
-            return Ok(None);
+            return rejected("wrapper");
         };
         expression = value.get_inner_expression();
     }
@@ -277,7 +282,7 @@ fn with_function<T>(
     };
     let native = match expression {
         Expression::FunctionExpression(f) => {
-            let Some(body) = &f.body else { return Ok(None) };
+            let Some(body) = &f.body else { return rejected("wrapper") };
             jawsm::oxc::Function {
                 params: &f.params,
                 body: Some(body),
@@ -313,7 +318,7 @@ fn with_function<T>(
                 }
                 _ => None,
             }) else {
-                return Ok(None);
+                return rejected("wrapper");
             };
             jawsm::oxc::Function {
                 params: &f.params,
@@ -326,15 +331,15 @@ fn with_function<T>(
         // Ordinary object methods have no constructor or lexical-this context.
         Expression::ObjectExpression(o) if o.properties.len() == 1 => {
             let ObjectPropertyKind::ObjectProperty(p) = &o.properties[0] else {
-                return Ok(None);
+                return rejected("wrapper");
             };
             let Expression::FunctionExpression(f) = &p.value else {
-                return Ok(None);
+                return rejected("wrapper");
             };
             if !(p.method || p.kind != PropertyKind::Init) {
-                return Ok(None);
+                return rejected("wrapper");
             }
-            let Some(body) = &f.body else { return Ok(None) };
+            let Some(body) = &f.body else { return rejected("wrapper") };
             jawsm::oxc::Function {
                 params: &f.params,
                 body: Some(body),
@@ -343,7 +348,7 @@ fn with_function<T>(
                 suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
             }
         }
-        _ => return Ok(None),
+        _ => return rejected("wrapper"),
     };
     if !jawsm::oxc::supports(&native) {
         if stats() { eprintln!("ferroscript-oxc-native: rejection={}", jawsm::oxc::rejection(&native)); }
@@ -357,7 +362,7 @@ fn with_function<T>(
     let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
     catalog.inherit_context(context);
     let Some(root) = catalog.functions.iter().position(|f| f.start.byte == start) else {
-        return Ok(None);
+        return rejected("catalog-root");
     };
     let record = &catalog.functions[root];
     // All environments and captures come from this catalog. No structural
@@ -380,7 +385,7 @@ fn with_function<T>(
                     | Kind::DerivedConstructor
             )
     }) {
-        return Ok(None);
+        return rejected("body-context");
     }
     let wat = emit(
         &native,

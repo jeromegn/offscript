@@ -32,6 +32,9 @@ changed. Direct preparation remains the path from main.
   escaping branches add scope snapshots; ordinary loops keep their old emitted
   path. Completed/abandoned nested-loop snapshots and caught-throw roots are
   cleared. No new try region is added to a loop or labelled block.
+- Switch handles ordered selection, default placement, fallthrough, shared
+  lexical TDZ and suspended selectors. It reuses branch-destination scope cleanup;
+  only suspended tests need extra value locals.
 - Native statistics report rejection identifiers only on unsupported paths.
   Accepted subtrees/contextual Super no longer overwrite the actual rejection.
 
@@ -50,6 +53,7 @@ lowering change request totals. These are not full-corpus totals.
 | Tagged-template rejection group | 250 / 202 / 48 | 264 / 254 / 10 | 26 |
 | Delete | 136 / 118 / 18 | 154 / 150 / 4 | 16 |
 | Loop control | 102 / 60 / 42 | 124 / 94 / 30 | 10 |
+| Switch | 77 / 47 / 30 | 84 / 64 / 20 | 10 |
 
 - Every corresponding independent selection passes. Computed-reference focused
   selection and logical-assignment independent selection also pass with
@@ -60,7 +64,7 @@ lowering change request totals. These are not full-corpus totals.
   calls; delete ordering/strictness; captured loop scopes, nested labelled exits,
   finally overrides, zero iterations, and generator suspension.
 - Latest ordinary `oxc-native-*` selection: **56 default/unoptimized variants
-  pass**. Separate template/delete selections also pass (10 and 8 variants).
+  pass**. Separate template/delete/switch selections also pass (10, 8 and 2 variants).
 - Test262 at threshold 2: `language/statements/do-while` and
   `language/statements/labeled`, **107/107 pass**, repeated with
   `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: **107/107 pass**.
@@ -84,7 +88,7 @@ not measured; the integrator owns checkpoint gates and preparation measurements.
 
 Baseline diagnostic selection: 122 scripts / 244 variants, zero failures,
 1,424 / 1,024 / 400. It was derived from the old fallback log and is not claimed
-to cover every current fallback. Remaining groups include for-in/of, switches,
+to cover every current fallback. Remaining groups include for-in/of,
 class/private shapes, Annex B block functions, optional chains, destructuring
 assignments/catches, direct eval and deferred script/preparation helpers. The
 latter need script/borrowed-frame ABI handling, not ordinary function lowering.
@@ -99,4 +103,4 @@ Integrator Test262 directories: `language/literals/bigint`,
 `language/expressions/template-literal`, `language/expressions/delete`,
 `language/statements/for`, `language/statements/while`,
 `language/statements/do-while`, `language/statements/labeled`,
-`language/statements/try`, plus `language/expressions/super`.
+`language/statements/switch`, `language/statements/try`, plus `language/expressions/super`.

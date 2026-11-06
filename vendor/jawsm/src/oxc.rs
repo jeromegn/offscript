@@ -203,6 +203,8 @@ fn statement(s: &Statement<'_>) -> bool {
         }
         Statement::WhileStatement(s) => expression(&s.test) && statement(&s.body),
         Statement::DoWhileStatement(s) => expression(&s.test) && statement(&s.body),
+        Statement::SwitchStatement(s) => expression(&s.discriminant) && s.cases.iter()
+            .all(|c| c.test.as_ref().is_none_or(expression) && c.consequent.iter().all(statement)),
         Statement::BreakStatement(_) | Statement::ContinueStatement(_) => true,
         Statement::LabeledStatement(s) => statement(&s.body),
         Statement::ForStatement(s) => {
@@ -1348,6 +1350,7 @@ impl WasmTranslator {
                 code.extend(cleanup);
                 code
             }
+            Statement::SwitchStatement(s) => self.oxc_switch(s),
             Statement::WhileStatement(s) => self.oxc_while(&s.test, &s.body, false),
             Statement::DoWhileStatement(s) => self.oxc_while(&s.test, &s.body, true),
             Statement::ForStatement(s) => {
@@ -1488,6 +1491,58 @@ impl WasmTranslator {
         if do_while { body.extend(condition); }
         body.push(W::br(format!("{label}_loop")));
         code.push(W::block(&label, Signature::default(), vec![W::r#loop(format!("{label}_loop"), body)]));
+        code.extend(cleanup);
+        code
+    }
+    fn oxc_switch(&mut self, statement: &SwitchStatement<'_>) -> InstructionsList {
+        let target = self.random_block_name();
+        let discriminant = self.current_function().add_local("$switch_value", WasmType::Anyref);
+        let selected = self.current_function().add_local("$switch_case", WasmType::I32);
+        let mut code = self.oxc_expression(&statement.discriminant);
+        code.extend([W::local_set(&discriminant), W::i32_const(-1), W::local_set(&selected)]);
+        let locals = self.current_function().locals.len();
+        let (mut body, scope) = self.oxc_lexicals(statement.cases.iter().flat_map(|c| c.consequent.iter()), true);
+        let mut default = None;
+        for (index, case) in statement.cases.iter().enumerate() {
+            if let Some(test) = &case.test {
+                // Coroutine transforms require an empty operand stack while
+                // evaluating a test; ordinary switches need no extra local.
+                let (mut check, value) = if self.oxc_suspends() {
+                    let value = self.current_function().add_local("$case_value", WasmType::Anyref);
+                    let mut check = self.oxc_expression(test);
+                    check.extend([W::local_set(&value), W::local_get(&discriminant), W::local_get(&value)]);
+                    (check, Some(value))
+                } else {
+                    let mut check = vec![W::local_get(&discriminant)];
+                    check.extend(self.oxc_expression(test));
+                    (check, None)
+                };
+                check.extend([W::call("$strict_equal"), W::call("$cast_ref_to_i32_bool"),
+                    W::r#if(vec![W::i32_const(index as i32), W::local_set(&selected)], None)]);
+                if let Some(value) = value { check.extend([W::ref_null_any(), W::local_set(value)]); }
+                body.extend([W::local_get(&selected), W::i32_const(-1), W::I32Eq, W::r#if(check, None)]);
+            } else { default = Some(index); }
+        }
+        body.extend([W::ref_null_any(), W::local_set(discriminant)]);
+        if let Some(default) = default {
+            body.extend([W::local_get(&selected), W::i32_const(-1), W::I32Eq,
+                W::r#if(vec![W::i32_const(default as i32), W::local_set(&selected)], None)]);
+        }
+        self.break_targets.push(target.clone());
+        let mut cases = vec![];
+        for (index, case) in statement.cases.iter().enumerate() {
+            let mut consequent = vec![];
+            for statement in &case.consequent { consequent.extend(self.oxc_statement(statement)); }
+            cases.extend([W::local_get(&selected), W::i32_const(index as i32), W::I32LeS, W::r#if(consequent, None)]);
+        }
+        self.break_targets.pop();
+        self.pop_lexical_renames();
+        body.extend([W::local_get(&selected), W::i32_const(-1), W::I32Ne, W::r#if(cases, None)]);
+        if scope { body.extend([W::local_get("$scope"), W::call("$extract_parent_scope"), W::local_set("$scope")]); }
+        let (init, body, cleanup) = self.oxc_scope_target(body, &target, locals, false);
+        code.extend(init);
+        if cleanup.is_empty() { code.push(W::block(&target, Signature::default(), body)); }
+        else { code.extend(body); }
         code.extend(cleanup);
         code
     }
