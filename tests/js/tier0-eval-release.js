@@ -12,6 +12,9 @@ if (typeof evalRelease === 'function') {
     var constructed = Function('value', 'return value + ' + i);
     constructed(1); constructed(1); constructed(1);
     if (i % 30 === 0) evalReleaseConstructed.push([constructed, i]);
+    // A mixed setup helper's new-site cache must not pin this eval namespace.
+    var mixedFactory = evalRelease('"use strict"; (function mixed' + i + '() { var Local = class {}, value = new Local; return value; })');
+    mixedFactory();
     // Force a general unit miss after interpreter-only expressions too.
     evalRelease('var releaseTick = ' + i + '; releaseTick;');
   }
@@ -24,6 +27,7 @@ if (typeof evalRelease === 'function') {
     if (savedConstructor[0](2) !== savedConstructor[1] + 2) throw new Error('surviving constructor');
     if (savedConstructor[0].toString() !== 'function anonymous(value\n) {\nreturn value + ' + savedConstructor[1] + '\n}') throw new Error('surviving constructor source');
   }
+  mixedFactory = null;
   evalReleaseConstructed = null; constructed = null; savedConstructor = null;
   var evalReleaseKept = evalReleaseClosures[0][1];
   evalReleaseClosures = null; f = null; c = null; saved = null;

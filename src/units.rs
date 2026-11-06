@@ -1068,7 +1068,7 @@ fn unit_passes(
     options: crate::JavascriptOptions,
     arities: &crate::numeric_locals::RuntimeArities,
     lazy: &crate::bindings::Lazy,
-    setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool)>,
+    setup: Option<(&[jawsm::lazy::LazyStub], &mut Vec<(u32, String)>, bool, bool)>,
 ) -> Result<(WatModule, Vec<String>, crate::lazy::Resolved, bool)> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
@@ -1115,7 +1115,7 @@ fn unit_passes(
     }
     drop(binding_phase);
     let early_sources = setup.is_some();
-    if let Some((stubs, patches, private)) = setup {
+    if let Some((stubs, patches, private, script_roots)) = setup {
         // Binding analysis still needs the complete native helper bodies.
         // Resolve their creation metadata now, then remove guarded setup
         // programs before the numeric, suspension and local pipelines walk it.
@@ -1128,7 +1128,7 @@ fn unit_passes(
             module.shared_data_offsets = shared;
             for (offset, _) in module.data.iter().skip(first) { module.raw_data.insert(*offset); }
         }
-        time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, !translator.eval_code))?;
+        time("tier0 early setup", || crate::tier0::prepare_creators(&mut module, patches, &mut translator.tier0_creators, &mut translator.tier0_implicit_constructors, script_roots))?;
         // Missing-name lookup has a rename-compatible linear fallback. Never
         // feed removed helpers/stubs to each of the following native passes.
         let live: HashSet<_> = module.functions().into_iter().map(|f| f.name.as_str()).collect();
@@ -1263,7 +1263,7 @@ fn finish_unit(
         tier0_owners,
     };
     let passes = crate::timings::phase("passes");
-    let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false));
+    let setup = tier0.as_mut().map(|(_, _, patches)| (stubs.as_slice(), patches, false, true));
     let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &lazy_bindings, setup)?;
     drop(passes);
     let layout = crate::layout::active() && lazy.is_none();
@@ -1348,7 +1348,7 @@ fn finish_unit(
         index = Some((offset, size));
     }
     if let Some((_, _, patches)) = &mut tier0 {
-        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors, !translator.eval_code))?;
+        crate::timings::time("tier0 shared creators", || crate::tier0::share_creators(&mut module, patches, &translator.tier0_creators, &translator.tier0_implicit_constructors, true))?;
     }
     // The property sites' cells follow the data, outside the data segment:
     // the entry zeroes them, so they cost no bytes in the unit's Wasm.
@@ -1591,7 +1591,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-oxc-native-frontiers-setup-eval-roots-v45\0");
+        digest.update(b" tier0-oxc-native-frontiers-setup-eval-roots-v46\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3635,7 +3635,9 @@ fn compile_dynamic_unit(
         outer: BTreeMap::new(),
         tier0_owners,
     };
-    let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true));
+    // Function-constructor units are not eval_code, but their roots still use
+    // the releasable eval entry. Only classic scripts use early script roots.
+    let setup = tier0.as_mut().filter(|_| !layout).map(|(_, _, patches)| (stubs.as_slice(), patches, true, request.kind == DynamicKind::Script));
     let (mut module, site_functions, resolved, early_sources) = unit_passes(&mut translator, options, runtime.arities(), &bindings, setup)?;
     if layout {
         let runtime_types: HashSet<&str> = manifest.types.iter().flat_map(|(names, _)| names.iter().map(String::as_str)).collect();

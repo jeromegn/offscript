@@ -252,6 +252,7 @@ struct Program<'a> {
     module: &'a WatModule,
     script: bool,
     eval: bool,
+    cached_sites: bool,
     depth: usize,
     maximum: usize,
 }
@@ -363,7 +364,7 @@ impl Program<'_> {
                     if global.mutable || ty != "$Number" { return None; }
                     self.number(*value)?;
                 }
-                W::GlobalGet(name) | W::GlobalSet(name) if !self.eval && cached_global(name) => {
+                W::GlobalGet(name) | W::GlobalSet(name) if self.cached_sites && cached_global(name) => {
                     let global = self.module.globals.get(name.as_str())?;
                     if !global.mutable || !matches!(global.init.as_slice(), [W::RefNull(_)]) { return None; }
                     let get = matches!(instruction, W::GlobalGet(_));
@@ -713,6 +714,11 @@ pub(super) fn lower(
             module,
             script,
             eval: false,
+            // Eval/Function groups must release constructor caches with their
+            // native instance. The release pass clears native NewSite globals,
+            // but cannot clear cells in the Store-wide recipe constant table.
+            // Keep such helpers native until that table has group ownership.
+            cached_sites: script_roots,
             depth: 0,
             maximum: 0,
         };
@@ -1031,7 +1037,7 @@ pub(super) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
         code: vec![0; 8], relocations: Vec::new(), names: Vec::new(),
         locals: function.locals.keys().enumerate().map(|(i, name)| (name.as_str(), (4 + i) as u32)).collect(),
         signatures: &signatures, constants: Vec::new(), literals: Vec::new(), numbers: Vec::new(),
-        code_fixups: Vec::new(), cache_fixups: Vec::new(), module, script: false, eval: true, depth: 0, maximum: 0,
+        code_fixups: Vec::new(), cache_fixups: Vec::new(), module, script: false, eval: true, cached_sites: false, depth: 0, maximum: 0,
     };
     for (index, (_, ty)) in function.locals.iter().enumerate() {
         if *ty == T::I32 { program.op(1, 0, 0, 1); program.op(3, (4 + index) as u32, 1, 0); }
