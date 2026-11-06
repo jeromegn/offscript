@@ -255,6 +255,20 @@ pub fn run_lazy_program_with_reclaimer(
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
+        if lazy.tier_threshold.is_some_and(|threshold| threshold != 0) {
+            let shell = crate::units::tier0_program_shell(&engine, js)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            let (unit, module, prepared) = crate::units::tier0_program_script(&engine, source, js, lazy)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
+                crate::units::on_compiler_thread(|| {
+                    crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
+                    Ok(())
+                }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            }
+            crate::load_timings::mark("program native");
+            return run_module_with_script(&engine, &shell, options, Some((unit, module)));
+        }
         let (module, _program, prepared) = match crate::units::cached_lazy_module(&engine, source, js, lazy) {
             Some((module, program)) => (module, program, false),
             None => {
@@ -402,6 +416,13 @@ fn guest_print(store: &mut Store<Host>, text: &str) -> Result<()> {
 }
 
 fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
+    run_module_with_script(engine, module, options, None)
+}
+
+fn run_module_with_script(
+    engine: &Engine, module: &Module, options: RunOptions,
+    mut script: Option<(crate::embedding::LazyScriptUnit, Module)>,
+) -> Result<String> {
     // This standalone preparation batch is complete. Keep worker scratch
     // between consecutive compiles, but release it before execution allocates.
     crate::preparation_memory::release();
@@ -487,10 +508,22 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             if let Some(depth) = options.max_call_depth {
                 set_max_call_depth(&mut store, &runtime, depth)?;
             }
-            let run = instance
-                .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-                .context("expected a Ferroscript core Wasm artifact")?;
-            let result = run.call(&mut store, ()).with_context(|| {
+            let result = (|| -> Result<i32> {
+                if let Some((unit, module)) = &script {
+                    instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
+                    let entry = crate::embedding::link_lazy_script_unit(&mut store, unit, module)
+                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    // All stores now own their descriptors and linked guest data.
+                    // Release the transport Wasm/data before guest allocations.
+                    if page + 1 == pages { script = None; }
+                    instance.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED)?
+                        .call(&mut store, Some(entry))?;
+                    instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())
+                } else {
+                    instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                        .context("expected a Ferroscript core Wasm artifact")?.call(&mut store, ())
+                }
+            })().with_context(|| {
                 format!(
                     "guest execution; output: {}",
                     String::from_utf8_lossy(&store.data().stdout)
@@ -1039,6 +1072,26 @@ mod membership_allocation_probe {
 /// the host would abort the process instead of finishing.
 #[cfg(test)]
 mod host_entry_tests {
+    #[test]
+    fn tiered_standalone_uses_linked_shell_and_drains_jobs() {
+        run(|| {
+            for threshold in [2, u32::MAX] {
+                let lazy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                for (source, expected) in [
+                    (include_str!("../tests/js/tier0-standalone-shell.js"), include_str!("../tests/js/tier0-standalone-shell.stdout")),
+                    (include_str!("../tests/js/tier0-factory-native-child.js"), include_str!("../tests/js/tier0-factory-native-child.stdout")),
+                    (include_str!("../tests/js/tier0-suspension-async.js"), include_str!("../tests/js/tier0-suspension-async.stdout")),
+                ] {
+                    for _ in 0..2 {
+                        assert_eq!(super::run_lazy_program(source, &lazy, Default::default()).unwrap(), expected);
+                    }
+                }
+                assert!(super::run_lazy_program("throw new Error('standalone failure')", &lazy, Default::default())
+                    .unwrap_err().to_string().contains("scripts threw an uncaught exception"));
+            }
+        });
+    }
+
     const PROGRAM: &str = r#"
 var log = [];
 setTimeout(function () { log.push('timeout'); }, 0);
