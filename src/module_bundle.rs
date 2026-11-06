@@ -8,11 +8,9 @@ use boa_ast::{
     Expression,
     expression::literal::{Literal, PropertyDefinition},
     property::PropertyName,
-    scope::Scope,
     visitor::{VisitWith, Visitor},
 };
 use boa_interner::Interner;
-use boa_parser::{Parser, Source};
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::ControlFlow,
@@ -141,10 +139,8 @@ struct Needs {
 /// Parse and check one module, and record what it needs.
 /// `units`: the modules run as linked units, whose runtime compiles eval.
 fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(boa_ast::Module, Interner)> {
-    crate::early_errors::module(source)?;
     let mut interner = Interner::default();
-    let module = Parser::new(Source::from_bytes(source))
-        .parse_module(&Scope::default(), &mut interner)
+    let module = crate::script_frontend::parse_module(source, &mut interner)
         .map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
     crate::syntax_support::check_module(&module, &interner, units).with_context(|| name.to_owned())?;
     needs.asynchronous |= boa_ast::operations::contains(&module, boa_ast::operations::ContainsSymbol::AwaitExpression)
@@ -407,8 +403,7 @@ fn compile_whole(
                             return;
                         }
                         let result = (|| -> Result<()> {
-                            let parsed = Parser::new(Source::from_bytes(module.source.as_str()))
-                                .parse_module(&Scope::default(), &mut translator.interner)
+                            let parsed = crate::script_frontend::parse_module(module.source.as_str(), &mut translator.interner)
                                 .map_err(|error| anyhow::anyhow!("{}: {error}", module.key))?;
                             let script = crate::module_units::script(translator, &parsed, &module.key)?;
                             translator

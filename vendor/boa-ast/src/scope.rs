@@ -133,6 +133,24 @@ impl Scope {
             .all(|binding| !binding.escapes)
     }
 
+    /// Visit this scope's native layout without cloning strings or bindings.
+    /// The callback must not mutate this scope. Used by frontend adapters.
+    pub fn visit_binding_layout(&self, mut visit: impl FnMut(&JsString, bool)) {
+        for binding in self.inner.bindings.borrow().iter() {
+            visit(&binding.name, !binding.escapes);
+        }
+    }
+
+    /// Import frontend storage decisions in native binding order. Callers
+    /// assigning a complete layout must return `Some` for every binding;
+    /// `None` leaves an existing decision intact. Reorder once after import.
+    pub fn import_binding_layout(&self, mut storage: impl FnMut(&JsString) -> Option<bool>) {
+        for binding in self.inner.bindings.borrow_mut().iter_mut() {
+            if let Some(local) = storage(&binding.name) { binding.escapes = !local; }
+        }
+        self.reorder_binding_indices();
+    }
+
     /// Marks all bindings in this scope as escaping.
     pub fn escape_all_bindings(&self) {
         for binding in self.inner.bindings.borrow_mut().iter_mut() {
