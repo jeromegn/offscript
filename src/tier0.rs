@@ -2433,13 +2433,20 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // contextual expression islands retain the complete native fallback.
 
     if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || island_plan.patterns || constructor != 0) { return None; }
-    let duplicate_parameters = if !non_simple {
+    let duplicate_parameters = if non_simple { false }
+    else if params.items.len() <= 32 {
+        params.items.iter().enumerate().any(|(index, p)| {
+            let BindingPattern::BindingIdentifier(id) = &p.pattern else { return false; };
+            params.items[..index].iter().any(|p| matches!(&p.pattern,
+                BindingPattern::BindingIdentifier(previous) if previous.symbol_id.get() == id.symbol_id.get()))
+        })
+    } else {
         let mut seen = FastSet::with_capacity(params.items.len());
         params.items.iter().any(|p| match &p.pattern {
             BindingPattern::BindingIdentifier(id) => !seen.insert(id.symbol_id.get()),
             _ => false,
         })
-    } else { false };
+    };
     let exact_initializer = fields.field_initializers.contains_key(&(span.start, span.end));
     let mut eval_owner = scope_id.filter(|_| dynamic.0).and_then(|id| fields.scopes.get(id.index()))
         .and_then(|scope| fields.functions.get(scope.function as usize));
@@ -2483,7 +2490,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             release: Vec::new(),
             release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured,
             dynamic_bindings: dynamic.0,
-            own_scope: duplicate_parameters || script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
             arguments: !initializer && !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
@@ -2534,7 +2541,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 let slot = if existing { emitter.scope_bindings.iter().position(|&symbol| symbol == id.symbol_id.get().unwrap())? } else { emitter.scope_bindings.len() - 1 };
                 // The last occurrence initializes a duplicate binding and is
                 // the only parameter position mapped by sloppy arguments.
-                emitter.body.binding_flags[slot] = 8 | ((index as u32) << 9);
+                emitter.body.binding_flags[slot] = 8 | u32::try_from(index).ok()?.checked_mul(512)?;
+            } else if duplicate_parameters {
+                // Scope-free duplicates still use registers. Initialize each
+                // position explicitly so missing final arguments overwrite
+                // earlier values without allocating an environment.
+                emitter.op(Op::Argument); emitter.body.code.extend((index as u32).to_le_bytes());
+                emitter.reg_op(Op::Store, emitter.bindings[&id.symbol_id.get()?]);
             }
         }
         if !non_simple { emitter.body.parameters += 1; }
@@ -2545,6 +2558,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             *emitter.body.binding_flags.last_mut()? = 8;
         }
     }
+    if duplicate_parameters && !emitter.body.own_scope { emitter.body.parameters = 0; }
     let parameter_bindings = emitter.body.scope_keys.len();
     // Emit parameter initialization before hoisting body identifiers. Reads
     // resolved by oxc to an outer binding must not see a body var environment.

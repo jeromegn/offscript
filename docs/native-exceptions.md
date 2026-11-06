@@ -1,10 +1,11 @@
 # Tier 0 first-use native exceptions
 
-Duplicate sloppy parameters now use one Scope cell per unique binding. The
-initialization table stores each binding's last parameter index in flag bits
-9 and above; mapped arguments visit only those final positions. Missing final
-arguments initialize to undefined and leave earlier duplicates unmapped.
-Ordinary register-only functions keep their existing initialization path.
+Duplicate sloppy parameters use one storage location per unique binding.
+Scope-backed initialization stores each binding's last parameter index in flag
+bits 9 and above; mapped arguments visit only those final positions. Scope-free
+duplicates initialize registers directly without allocating a Scope. Missing
+final arguments overwrite earlier values with undefined and remain unmapped.
+Ordinary unique-parameter functions keep their existing register-copy path.
 The tiered cache identity is bumped for the metadata change.
 
 Validation: `tier_boundaries_execute_and_tier_up` passes. The filtered independent
@@ -12,8 +13,9 @@ corpus for `tier0-duplicate-parameters` at infinity passes in both optimization
 modes with zero first-use compilations. The regression covers missing arguments,
 argument mutation in both directions, captures, and repeated calls. No benchmark
 or checkpoint gates were run; removing first-use compilation is the expected
-latency/memory benefit. Metadata size is unchanged; a parameter-name set is
-transient during emission and duplicate functions allocate a Scope.
+latency/memory benefit. Metadata size is unchanged. Duplicate detection allocates no set for up to 32
+parameters; larger signatures use a transient set. Focused register/initializer
+checks pass at infinity, including missing register-backed duplicates.
 
 BigInt literals now read normalized decimal digits from static UTF-16 data
 into one Wasm I32Array and call the same `bigint_from_digits` helper as native

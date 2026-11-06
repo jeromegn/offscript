@@ -19,5 +19,6 @@ for (var i = 0; i < 4; i++) {
     check(duplicate(1, 2)() === 5, 'captured duplicate');
     missing(1);
     check(registers(1, 2, 3) === 5, 'duplicate without arguments');
+    check(Number.isNaN(registers(1, 2)), 'missing register duplicate');
 }
 console.log('tier0 duplicate parameters ok');
