@@ -784,8 +784,10 @@ impl FunctionCatalog {
 fn positions(source: &str, functions: &mut [Record]) {
     let mut requests = Vec::with_capacity(functions.len() * 2);
     for (id, f) in functions.iter().enumerate() {
-        requests.push((f.start.byte, id, false));
-        requests.push((f.end.byte, id, true));
+        // Catalog indices are u32 throughout. Keeping the sort records at
+        // that width shrinks their allocation and copied bytes on 64-bit hosts.
+        requests.push((f.start.byte, id as u32, false));
+        requests.push((f.end.byte, id as u32, true));
     }
     requests.sort_unstable();
     let (mut byte, mut utf16, mut line, mut column, mut cr) = (0usize, 0u32, 1u32, 1u32, false);
@@ -826,9 +828,9 @@ fn positions(source: &str, functions: &mut [Record]) {
             column,
         };
         if end {
-            functions[id].end = position;
+            functions[id as usize].end = position;
         } else {
-            functions[id].start = position;
+            functions[id as usize].start = position;
         }
     }
 }

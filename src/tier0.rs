@@ -2592,7 +2592,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
         .filter(|c| c.derived_context).filter_map(|c| c.island.map(|(kind, ordinal)| (c.owner, kind, ordinal))).collect();
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     let mut bytes = 0;
-    let mut placed = HashMap::<u32, u32>::new();
+    let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(bodies.len(), Default::default());
     for stub in stubs {
         if let Some(offset) = placed.get(&stub.candidate) {
             if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
