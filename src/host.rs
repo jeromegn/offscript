@@ -252,6 +252,19 @@ pub fn run_lazy_program_with_reclaimer(
     options: RunOptions,
     release_compiler_memory: Option<fn() -> bool>,
 ) -> anyhow::Result<String> {
+    run_lazy_program_with_reclaimers(source, lazy, options, release_compiler_memory, release_compiler_memory)
+}
+
+/// Allow startup to reuse a bounded allocator reserve while releasing the
+/// remaining preparation capacity; the second callback runs after the first
+/// native compiler view. Existing embedders can use the single-callback API.
+pub fn run_lazy_program_with_reclaimers(
+    source: &str,
+    lazy: &crate::lazy::LazyOptions,
+    options: RunOptions,
+    release_compiler_memory: Option<fn() -> bool>,
+    release_native_view_memory: Option<fn() -> bool>,
+) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
@@ -260,15 +273,17 @@ pub fn run_lazy_program_with_reclaimer(
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             let (unit, module, prepared) = crate::units::tier0_program_script(&engine, source, js, lazy)
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-            if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
+            if prepared && source.len() >= 1 << 20
+                && (release_compiler_memory.is_some() || release_native_view_memory.is_some()) {
                 crate::units::on_compiler_thread(|| {
-                    // The unit now owns everything linking needs. Do not let
-                    // freed preparation pages overlap runtime startup and the
-                    // first native view. Keep the later native-view release as
-                    // well: that construction has its own temporary buffers.
+                    // The unit owns its link inputs. The host may retain a
+                    // bounded reserve for startup, then release the remainder
+                    // after the native view's own temporary buffers die.
                     crate::preparation_memory::release();
-                    release();
-                    crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
+                    if let Some(release) = release_compiler_memory { release(); }
+                    if let Some(release) = release_native_view_memory {
+                        crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
+                    }
                     Ok(())
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             }
@@ -287,7 +302,7 @@ pub fn run_lazy_program_with_reclaimer(
                 (module, artifact.lazy_program.context("lazy artifact descriptors")?, true)
             }
         };
-        if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
+        if let Some(release) = release_native_view_memory.filter(|_| prepared && source.len() >= 1 << 20) {
             crate::units::on_compiler_thread(|| {
                 crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
                 Ok(())

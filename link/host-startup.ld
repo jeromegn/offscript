@@ -70,6 +70,7 @@ SECTIONS { .text.ferroscript_startup : {
   *(.text._RNvNtCs*_11ferroscript5tier09threshold)
   *(.text._RNCNvMs0_NtCs*_11ferroscript4lazyNtB7_11LazyOptions8from_env0B9_)
   *(.text._RNvNtCs*_11ferroscript4host31run_lazy_program_with_reclaimer)
+  *(.text._RNvNtCs*_11ferroscript4host32run_lazy_program_with_reclaimers)
   *(.text._RNvMs5_NtCs*_8wasmtime6configNtB5_6Config3new)
   *(.text._RNvMs3_NtCs*_8wasmtime6engineNtB5_6Engine3new)
   *(.text._RNvXsi_NtCs*_8wasmtime6configNtB5_6ConfigNtNtCs*_4core5clone5Clone5clone)
