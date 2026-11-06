@@ -180,7 +180,8 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.preparsed_names.push(name);
         }
         self.preparsed_functions.push((function_span, summary.nodes, summary.shareable));
-        let mut statements: Vec<_> = (0..=summary.scopes.len()).map(|_| ArenaVec::new_in(self)).collect();
+        let mut statements = ArenaVec::new_in(self);
+        let mut scope_statements: Vec<_> = (0..summary.scopes.len()).map(|_| ArenaVec::new_in(self)).collect();
         for child in summary.children {
             let scope = child.scope as usize;
             let body = self.materialize_summary(child.span, child.body);
@@ -204,7 +205,8 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
                 if child.declaration { Statement::FunctionDeclaration(function) }
                 else { Statement::ExpressionStatement(ExpressionStatement::boxed(child.span, Expression::FunctionExpression(function), self)) }
             };
-            statements[scope].push(statement);
+            if scope == 0 { statements.push(statement); }
+            else { scope_statements[scope - 1].push(statement); }
         }
         // Materialize only scope boundaries and child headers, in source order.
         // References to the function's own locals were resolved by the handler.
@@ -216,12 +218,13 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.preparsed_scopes.push(oxc_ast::preparse::ScopeSummary {
                 span: scope.span, declarations, references: Vec::new(), this: false, new_target: false,
             });
-            let mut body = std::mem::replace(&mut statements[index + 1], ArenaVec::new_in(self));
+            let mut body = std::mem::replace(&mut scope_statements[index], ArenaVec::new_in(self));
             body.sort_unstable_by_key(|statement| statement.span().start);
             let block = BlockStatement::boxed(scope.span, body, self);
-            statements[scope.parent as usize].push(Statement::BlockStatement(block));
+            let statement = Statement::BlockStatement(block);
+            if scope.parent == 0 { statements.push(statement); }
+            else { scope_statements[scope.parent as usize - 1].push(statement); }
         }
-        let mut statements = statements.swap_remove(0);
         statements.sort_unstable_by_key(|statement| statement.span().start);
         FunctionBody::boxed(span, directives, statements, self)
     }

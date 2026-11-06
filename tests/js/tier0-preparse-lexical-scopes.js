@@ -36,7 +36,15 @@ function loops() {
     for (const i in {a: 1, b: 2}) { result.push(() => i); }
     return result;
 }
-assert(loops().map(f => f()).join(','), '0,1,2,7,8,a,b');
+for (var repetition = 0; repetition < 5; repetition++) {
+    assert(loops().map(f => f()).join(','), '0,1,2,7,8,a,b');
+    var fresh = scoped(repetition);
+    assert(fresh[0](), repetition + 11);
+    assert(fresh[1](), repetition + 41);
+    assert(fresh[2](), repetition + 20);
+    assert(fresh[3](), repetition + 1);
+}
+
 function switches(key) {
     switch (key) {
         case 0: { const shared = 5; return () => shared; }

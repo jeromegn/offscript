@@ -95,6 +95,37 @@ the supplied main reference predates the required native-exceptions merge.
 These measurements therefore include that baseline difference; no fixed-cost
 saving is claimed. Recheck small-process RSS at the converged integration head.
 
+## Materialize only capturable regions
+
+A final allocation audit removes empty boundaries and regions without child
+functions. Children move to their nearest retained lexical owner; references and
+var/lexical conflicts are resolved before pruning. A summary without lexical
+regions no longer allocates a heap statement-bucket vector, including every
+summarized leaf. No copied summaries or additional persistent caches.
+Five-run receipt `target/mem-prep-session2/pruned-final` (same method):
+
+| Script/mode | I M | C least/median M | Window faults | Process faults | RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| base.js/main | 891.63 | 733.98/744.00 | 24,469 | 28,468 | 112,176 |
+| base.js/final | 927.19 | 754.35/760.90 | 20,872 | 24,847 | 100,120 |
+| typescript.js/main | 1393.13 | 1392.05/1835.00 | 36,728 | 43,758 | 150,976 |
+| typescript.js/final | 1381.48 | 1474.26/1602.02 | 26,796 | 33,848 | 120,072 |
+| dom-shim.js/main | 2.66 | 2.08/2.55 | 65 | 2,749 | 35,188 |
+| dom-shim.js/final | 3.03 | 2.20/2.34 | 52 | 2,805 | 33,284 |
+
+Final vs main: base I +4.0%, median C +2.3%, process faults -12.7%, RSS -10.7%;
+TypeScript I -0.8%, median C -12.7%, faults -22.6%, RSS -20.5%. Cycles are being
+repeated due to least/median disagreement. Fixed-cost RSS varies by about 2 MiB
+between epochs; dom-shim's latest RSS is -5.4%, instructions +0.37 M. Text grows
+13,680 B over the lexical step, data +488 B, BSS -1,976 B.
+
+The inherited default-parameter failure is fixed in `c6fed994`: body-level
+arguments shadowing preserves the implicit object only if parameters read it.
+The existing scan is reordered, with no extra traversal or object for rest/literal
+defaults that do not read it. New regressions cover let/const/function shadowing,
+escaping parameter arrows and native BigInt children. The final frozen CLI passes
+those cases, oxc-native-eager-child and promoted lexical parents at threshold 2.
+
 ## Validation
 
 Four focused syntax/catalog tests pass, including a no-AST callback for nested

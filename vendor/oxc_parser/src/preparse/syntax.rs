@@ -197,13 +197,36 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             }
             declarations.sort_unstable_by_key(|d| d.span.start);
         }
-        let scopes = if self.children.is_empty() { Vec::new() } else {
+        let scopes = if self.children.is_empty() { Vec::new() } else if self.block_bindings.is_empty() {
+            for child in &mut self.children { child.scope = 0; }
+            Vec::new()
+        } else {
+            // Only a region containing a descendant can expose its locals.
+            // Empty boundaries and leaf-only regions need no semantic scope,
+            // packet or AST block. Own-body uses were resolved above.
+            let mut descendants = vec![false; self.scopes.len() + 1];
+            for child in &self.children { descendants[child.scope as usize] = true; }
+            for index in (1..descendants.len()).rev() {
+                if descendants[index] {
+                    descendants[self.scopes[index - 1].parent as usize] = true;
+                }
+            }
             for ((_, scope), (span, flags)) in self.block_bindings.drain() {
-                self.scopes[scope as usize - 1].declarations.push(SummaryDeclaration { span, flags, name: None });
+                if descendants[scope as usize] {
+                    self.scopes[scope as usize - 1].declarations.push(SummaryDeclaration { span, flags, name: None });
+                }
             }
-            for scope in &mut self.scopes {
-                scope.declarations.sort_unstable_by_key(|declaration| declaration.span.start);
-            }
+            let mut owners = vec![0; descendants.len()];
+            let (mut original, mut retained) = (0, 0);
+            self.scopes.retain_mut(|scope| {
+                original += 1;
+                scope.parent = owners[scope.parent as usize];
+                let keep = !scope.declarations.is_empty();
+                owners[original] = if keep { retained += 1; retained } else { scope.parent };
+                if keep { scope.declarations.sort_unstable_by_key(|declaration| declaration.span.start); }
+                keep
+            });
+            for child in &mut self.children { child.scope = owners[child.scope as usize]; }
             std::mem::take(&mut self.scopes)
         };
         // Leaves cannot have captured locals; parents keep root declarations
