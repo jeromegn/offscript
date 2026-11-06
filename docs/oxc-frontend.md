@@ -1,86 +1,120 @@
-# Oxc native loop-exit performance repair
+# Oxc native computed classes, eager leaf children, wide calls and for-in
 
-Branch `agent/oxc-frontend`; session base `928463b7` (session 16).
-This session fixes the session 15 Zoo failure and rechecks session 16.
-No Boa fallback, runtime helper, unit format or cache identity changed.
+Branch `agent/oxc-frontend`, based on `b02bd5e0` (session 18).
+Tier-0 preparation recipes and emission, runtime helpers, unit formats and
+cache identities are unchanged. Boa remains reachable; this is not its deletion checkpoint.
 
-## Cause and fix
+## Changes
 
-The newly accepted `break` statements let oxc lower SplayTree's hot `splay_`
-function. `oxc_scope_target` saved/restored `$scope` for every escaping branch,
-even when the body could not change it. Its nullable snapshot and restoring
-cast made binding analysis opaque. The entire function lost local/scalar
-binding optimization: 68 name-keyed operations remained, including 41 reads,
-and a function Scope allocation. Boa's equivalent body had zero reads and zero
-Scope allocations.
+- `f008f56d`: native class heritage accepts every supported oxc expression,
+  retaining class-name TDZ and the existing constructor/prototype checks.
+- `5920aa11`: computed method keys use the string/Symbol helpers; computed field
+  keys convert once, in class-element order, and live under raw private offsets
+  in a per-class Scope. Static initialization follows all key evaluations.
+  Anonymous computed-field initializers receive names before their observable
+  static initialization. The selected-child class seam retains its old guards.
+- `0c41b47f`: eager ordinary leaf functions use oxc, including children of eval
+  units. Named expressions retain their immutable self environment; declarations
+  use the outer binding. Reuse the owner's oxc parse when available; parse extra
+  syntax only when an eager ordinary child exists. Children have explicit native
+  counters rather than hiding eager compilation behind their creator helper.
+- `054e260f`: calls, `new` and non-spread `super` calls above 64 arguments stream
+  into one JSArgs and reuse one value local. Remove the width guard. Preserve
+  receiver/argument order, constructor validation order, suspension and guarded
+  self-tail calls. Clear the buffer root before dispatch.
+- `52ba6bda`: native for-in uses the existing ordinary snapshot and lazy Proxy
+  helpers, including deletion-epoch checks. Retain head TDZ, per-iteration
+  captured environments, destructuring declarations, labels and cleanup.
+  Both native emitters now box primitive targets, matching the interpreter;
+  the eager compiler previously omitted string indices. The legacy borrowed
+  statement seam remains on its existing fallback.
+- `4f4cbfeb`: eager leaf arrows use oxc too, preserving eval-created lexical
+  this/arguments/new.target and super-property deletion. Classify parameter and
+  body lexical bindings named arguments before creating an implicit object.
+  Compute method keys without interning an unused placeholder string.
 
-The oxc lowering now checks scope mutations in the emitted body before creating
-a snapshot. Scope-preserving exits keep ordinary binding optimization, and
-iterations still emit their continue target. Bodies that may change scope,
-including raw instructions, retain the general restoration/cleanup path.
-Nested instructions are borrowed during this compiler-only scan; no payloads,
-containers or ASTs are copied. The scan runs only for escaping branches and
-stops at the first possible mutation.
+## Cost and memory
 
-Fixed oxc `splay_` has zero name-keyed reads, zero Scope allocations and no loop
-snapshot, matching Boa's fast path. The actual printed function bodies occupy
-18,972 bytes before and 15,363 after (Boa: 16,237); these are **WAT text** sizes,
-not binary Wasm or Cranelift code sizes. No aggregate RSS claim is made.
-The removed Scope/entry storage and snapshot root reduce live runtime state;
-scoped loops retain their previous costs. No new cache, queue, host crossing
-or persistent representation was introduced.
+Class plans and parsed ASTs die after compilation. No cache, queue, pool,
+request lifetime, native format or runtime representation changes.
+Computed method keys need only one reusable local. Field keys need one slot per
+computed field in the live class Scope; per-instance initialization neither
+re-evaluates keys nor repeats ToPropertyKey. Anonymous classes with computed
+fields need their own captured Scope. Static computed keys remain in that Scope.
+Uncomputed classes do not allocate the computed-element prefix vectors.
 
-## Measurements
+Eager children avoid Boa body lowering, but transitional outlining still has
+Boa syntax/scopes and can parse oxc owner syntax again. Non-leaf children and
+super-calling eager arrows keep the general fallback.
+Wide argument evaluation has a constant compiler/frame-local live set, one
+argument array and no intermediate array copy. Expression lowering itself still
+uses locals as needed. Earlier arguments stay rooted across yield/await.
+For-in adds no runtime enumeration representation. Plain heads retain the
+snapshot fast path; captured lexical heads allocate the required environments
+and use protected cleanup. Non-capturing heads avoid a new try region. Primitive
+boxing adds a once-per-loop ToObject call; object targets retain their identity.
 
-`bench/tier0/steady.py`, restricted to the four requested Zoo workloads by a
-scratch import wrapper; shipping release probe, CPU 10, three repetitions,
-three warmups, one compiler/Rayon thread. Compilation and tier-up occur outside
-the counted window; every sample checks zero steady-window compilations.
-All percentages below compare linked threshold 2 against linked eager execution.
-Two warmups give a different splay result; these runs match the integrator's
-three-warmup setting.
+Expected benefit is fewer Boa lowerings and bounded wide-call compiler live
+sets. Zoo, instructions, binary text size and print(0) peak RSS are left to the
+integrator as instructed. No resident-memory or speed improvement is claimed
+without those measurements. Boa is still reachable, so its removal checkpoint
+and the requested text/RSS receipt have not been reached.
 
-| Workload | Session 15 before | Session 15 fixed | Session 16 before | Session 16 fixed |
-| --- | ---: | ---: | ---: | ---: |
-| splay | +50.803% | +1.206% | +50.801% | +1.205% |
-| raytrace | -1.565% | -1.565% | -1.565% | -1.565% |
-| richards | -0.064% | -0.064% | -0.064% | -0.064% |
-| deltablue | +0.309% | +0.309% | +0.309% | +0.309% |
+## Validation
 
-Session 16 splay falls from 2,582,612,326 to 1,733,239,826 counted instructions
-(32.89% fewer). Its eager reference is 1,712,598,617 instructions.
+Receipts are under `target/oxc-keys/` (not committed). Threshold 2 where relevant;
+all compilation and Test262 commands use the agent wrappers.
 
-Session 15's reference probe was copied from the read-only check worktree at
-`2f398840`. Its fixed probe was rebuilt from that revision's three changed
-compiler files plus this fix, with session 16 sources restored afterwards.
-Session 16 was measured before and after the fix at `928463b7`.
-Receipts, matched binaries and generated WAT: `target/splay-fix/`;
-JSON files: `session15-before.json`, `session15-final.json`,
-`session16-before-warm3.json`, `session16-final.json`.
+- Final combined encode-checked assert selection: **12 linked variants,
+  52 oxc / 0 Boa promotions and 6 oxc / 0 Boa eager children**. Independent:
+  **12 variants, no regressions**, 63 oxc promotions and 6 oxc eager children
+  (`final2-selection.log`, `final2-independent.log`). Computed-key-closure and
+  eager-child ordinary recheck: 4/4 (`final2-ordinary.log`).
+- Suspending heritage and computed keys: two linked variants, **8 oxc / 0 Boa**,
+  no failures (`suspending-class.log`); two independent variants without
+  regressions and two ordinary variants pass (`suspending-independent.log`,
+  `suspending-ordinary.log`).
+- Classes, earlier encode-checked linked corpus: four variants, 16 promotions,
+  **16 oxc / 0 Boa**, no failures (`selection-final.log`).
+- Classes, encode-checked independent corpus with assert stats: four variants,
+  no regressions (`independent.log`). Ordinary class selection: 14/14 variants,
+  default and unoptimized (`ordinary.log`).
+- Native-only computed initializer naming check passes after warmup: function,
+  arrow, Symbol-keyed class and lone-surrogate-keyed class, including observed
+  names in static initialization (`naming-final.log`). The interpreter/eager
+  compiler still omit computed initializer names; keep this check separate.
+- Eager children, final encode-checked linked selection: six variants,
+  42 promotions, no failures or Boa fallback (`children-final.log`).
+- Wide calls, encode-checked linked selection: two variants, 18 promotions,
+  **18 oxc / 0 Boa**, no failures (`wide-final.log`). Ordinary eager-child/wide
+  selection: 4/4 variants (`wide-ordinary.log`).
+- For-in, encode-checked linked selection: four variants, 16 promotions,
+  **16 oxc / 0 Boa**, no failures (`forin-final.log`).
+- Test262 accessor-name-inst/static: **84/84**, repeated optimized **84/84**.
+  Call/new directories: **285/289** at both settings. The four eval-tail-call
+  failures reproduce on starting revision `b02bd5e0` (4/4 failures), verified
+  with the same wrapper (`baseline-test262.log`).
+- Test262 for-in: **206/206** at both settings (`forin-test262-final.log`,
+  `forin-test262-optimized.log`). Arrow lexical this/arguments/new.target and
+  returned-new.target closure: **8/8** at both settings (`arrow-test262*.log`).
+- Ordinary for-in/deletion selection: **4/4** (`forin-ordinary.log`). The capture
+  fixture passes with counters enabled: 6 oxc / 2 Boa, both Boa requests for-of
+  (`forin-captures.log`).
+- `git diff --check` and `scripts/agents.py check --path .` pass. The interrupted
+  first for-in Test262 attempt is discarded; use the `*-final`/optimized logs.
 
-## Correctness and handoff
+## Remaining work and integrator selection
 
-- Expanded `oxc-native-loop-control.js` with scope-preserving continue, nested
-  break, labelled break and parameter/var checks; ordinary whole-module
-  execution passes default and unoptimized configurations (2/2).
-- Encode-checked linked and independent threshold-2 selections each pass 10/10
-  variants, both compiler configurations: loop control, scope restoration,
-  switch, script ABI and class binding cases.
-- Test262 `language/statements/while` and `language/statements/break`:
-  112/112 at threshold 2, repeated with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`:
-  112/112. The CLI was rebuilt before both runs.
-- An initial test-wrapper invocation misplaced its filter before `--`, launching
-  unrelated ignored diagnostics. It was stopped and excluded; the reported
-  clean runs each executed exactly the requested corpus test.
+Lane-check Test262 directories: `language/statements/class/accessor-name-inst`,
+`language/statements/class/accessor-name-static`, `language/expressions/call`,
+`language/expressions/new`, `language/statements/for-in`,
+`language/expressions/arrow-function`.
 
-Diff checks and `scripts/agents.py check --path .` pass.
-
-Integrator Test262 directories: `language/statements/while`,
-`language/statements/break`, `language/statements/continue`. Run the standard
-lane check after this commit.
-
-Remaining risk: bodies that actually change scope still use conservative
-snapshots and may retain name-keyed bindings. This repair deliberately leaves
-that general path intact. Broader Scope snapshot analysis is a separate change.
-Fields and instance private branding remain the next frontend work; they were
-not started in this regression-repair session.
+The focused `lexical-environments.js` assert selection still reaches Annex B
+block-function rejection (bytes 6324..6482). The old class-capture for-in
+rejection is gone; `tier0-class-field-captures.js` now reaches its existing
+for-of rejection (bytes 105..407). Non-leaf eager children, super-calling eager
+arrows, direct
+eval native bodies, assignment destructuring and Annex B work remain.
+Assert-on-all-tests and Boa removal have not been achieved. Run the standard
+lane check before merging, particularly Zoo and the native request counters.

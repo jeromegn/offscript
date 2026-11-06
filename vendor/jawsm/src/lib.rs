@@ -1543,6 +1543,8 @@ pub struct WasmTranslator {
     // Root oxc compile scratch, restored/dropped after translating its subtree.
     // Capture positions are wrapper-local declaration byte offsets.
     oxc_plans: Vec<oxc::Plan>,
+    // Native class-side initializer inherited only by lexical constructor arrows.
+    oxc_constructor_initializer: Option<String>,
     oxc_classes: Vec<oxc::ClassSite>,
     oxc_templates: Vec<(u32, u32)>,
     oxc_captured: HashSet<u32>,
@@ -1740,6 +1742,7 @@ impl WasmTranslator {
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
             oxc_plans: Vec::new(),
+            oxc_constructor_initializer: None,
             oxc_classes: Vec::new(),
             oxc_templates: Vec::new(),
             oxc_captured: HashSet::new(),
@@ -10282,8 +10285,10 @@ impl WasmTranslator {
         evaluation.extend(var_initializer);
         evaluation.extend(target);
         evaluation.extend([
-            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
-            W::call("$fs_for_in_strategy"),
+            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"),
+            W::local_get(&iterable), W::call("$is_null_or_undefined"),
+            W::r#if(vec![W::ref_null_any(), W::local_set(&iterable)], Some(vec![W::local_get(&iterable), W::call("$ToObject"), W::local_set(&iterable)])),
+            W::local_get(&iterable), W::call("$fs_for_in_strategy"),
             W::local_set(&has_proxy),
             W::local_get(&has_proxy),
             W::I32Const(1),

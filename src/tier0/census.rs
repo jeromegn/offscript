@@ -64,10 +64,6 @@ impl<'a> Visit<'a> for Scan {
                     self.block("assignment operator");
                 }
             }
-            Expression::CallExpression(c) => {
-                if c.arguments.len() > 255 { self.block("call arity"); }
-            }
-            Expression::NewExpression(c) if c.arguments.len() > 255 => self.block("call arity"),
             Expression::Identifier(id) if id.name == "eval" => self.block("eval"),
             _ => {}
         }

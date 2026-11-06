@@ -10,7 +10,7 @@ use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 // Stop at the first non-arrow: ordinary nested functions own their receiver.
 fn lexical_cell(catalog: &FunctionCatalog, f: &crate::function_catalog::Function) -> bool {
     if f.kind != Kind::Arrow { return false; }
-    if f.new_target || f.super_property || f.super_call { return true; }
+    if f.direct_eval || f.new_target || f.super_property || f.super_call { return true; }
     if !f.needs_this { return false; }
     let mut parent = f.parent;
     while let Some(id) = parent {
@@ -184,17 +184,6 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 .insert((block.span.start, block.span.end), id);
             walk::walk_static_block(self, block);
         }
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if matches!(&call.callee, Expression::Identifier(id) if id.name == "eval") {
-                let mut class = self.current;
-                while let Some(id) = class {
-                    let row = &self.catalog.classes[id as usize];
-                    self.catalog.native_classes.insert(row.start);
-                    class = row.parent;
-                }
-            }
-            walk::walk_call_expression(self, call);
-        }
         fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
             if p.value.is_some() {
                 let mut record = self.catalog.functions[0].clone();
@@ -360,6 +349,9 @@ fn emit_prepared<'a>(
                     self.catalog,
                     &mut reason,
                 );
+                if body.is_none() && crate::lazy::stats() {
+                    eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", p.span.start, p.span.end);
+                }
                 self.retain(id, body);
             }
             walk::walk_property_definition(self, p);
@@ -387,6 +379,9 @@ fn emit_prepared<'a>(
                 self.catalog,
                 &mut reason,
             );
+            if body.is_none() && crate::lazy::stats() {
+                eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", block.span.start, block.span.end);
+            }
             self.retain(id, body);
             walk::walk_static_block(self, block);
         }
@@ -541,6 +536,7 @@ fn emit_prepared<'a>(
             // have already run in the enclosing frame and cannot stand alone;
             // retain eager bytecode rather than a first-call native fallback.
             let contextual_key = self.contextual_key == Some(f.span.start);
+            let in_with = self.catalog.scopes[facts.scope as usize].in_with;
             let deferred = if let Some(leaf) = self.plans.remove(&f.span.start) {
                 let body = f.body.as_deref().unwrap();
                 if body.statements.is_empty() { Some(PreparedBody::Leaf(leaf)) }
@@ -549,7 +545,7 @@ fn emit_prepared<'a>(
                     Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
                 }
-            } else if constructor == 0 && !contextual_key {
+            } else if constructor == 0 && !contextual_key && !in_with {
                 super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
@@ -587,6 +583,7 @@ fn emit_prepared<'a>(
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
+            let in_with = self.catalog.scopes[self.catalog.functions[id as usize].scope as usize].in_with;
             let body = self.plans.remove(&f.span.start).map(|mut leaf| {
                 leaf.arrow = true;
                 let ArrowFunctionBody::FunctionBody(body) = &f.body else { unreachable!("preparsed arrow body"); };
@@ -597,7 +594,7 @@ fn emit_prepared<'a>(
                         f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout")))
                 }
             })
-                .or_else(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok())
+                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()).flatten())
                 .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
