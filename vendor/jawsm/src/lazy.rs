@@ -572,6 +572,34 @@ impl WasmTranslator {
         let oxc_parsed = (!oxc_wrapped.is_empty()).then(|| oxc_parser::Parser::new(&oxc_arena, &oxc_wrapped, oxc_span::SourceType::script()).parse());
         let oxc_island_facts = oxc_parsed.as_ref().filter(|p| p.diagnostics.is_empty())
             .map(|p| crate::oxc_classes::collect(&p.program, prefix.len() as u32, requests, eager_arrows)).unwrap_or_default();
+        // Build catalog metadata once per owner, and share it across all eager
+        // child subtrees. Selected children keep their existing stub path.
+        let needs_catalog = (eager_functions && oxc_island_facts.functions.values().any(|f| !crate::oxc::leaf_function(f)))
+            || (eager_arrows && oxc_island_facts.arrows.values().any(|f| !crate::oxc::leaf_arrow(f)));
+        let eager_metadata = if needs_catalog {
+            oxc_parsed.as_ref().filter(|p| p.diagnostics.is_empty()).and_then(|parsed| {
+                let build = self.oxc_eager_metadata?;
+                let sources = self.function_sources.as_mut()?;
+                let span = body.source_span()?;
+                // Ensure the original script identity exists before creating
+                // wrapper-local source sites for grandchildren.
+                if sources.identity(&self.source_table).is_none() {
+                    sources.placeholder(&mut self.source_table, span, 0);
+                }
+                let identity = sources.identity(&self.source_table)?;
+                let base_unit = sources.template_offset(span.start());
+                build(self, &parsed.program, LazySource {
+                    text: &oxc_wrapped, prefix_units: prefix.len() as u32, base_unit, identity,
+                })
+            })
+        } else { None };
+        let catalog_eager = eager_metadata.is_some();
+        let previous_metadata = eager_metadata.map(|metadata| crate::oxc::Metadata {
+            plans: std::mem::replace(&mut self.oxc_plans, metadata.plans),
+            classes: std::mem::replace(&mut self.oxc_classes, metadata.classes),
+            templates: std::mem::replace(&mut self.oxc_templates, metadata.templates),
+            captured: std::mem::replace(&mut self.oxc_captured, metadata.captured),
+        });
         let oxc_regexps = if collect.islands.iter().any(|(_, island)| matches!(island, Island::Expression(boa_ast::Expression::RegExpLiteral(_)))) {
             body.source_span().and_then(|span| self.function_sources.as_mut()?.function_text(span))
                 .map(|source| crate::oxc::regexp_islands(source, kind)).unwrap_or_default()
@@ -638,23 +666,30 @@ impl WasmTranslator {
                 };
                 if self.oxc_selected_child(body) { return None; }
                 let key = (start.checked_sub(oxc_owner_base)?, end.checked_sub(oxc_owner_base)?);
-                oxc_island_facts.functions.get(&key).copied().filter(|f| crate::oxc::leaf_function(f))
+                oxc_island_facts.functions.get(&key).copied().filter(|f| if catalog_eager { crate::oxc::ordinary_function(f) } else { crate::oxc::leaf_function(f) })
             }).flatten();
             let arrow_syntax = if let Creation::Arrow(f) = creation {
                 if eager_arrows && !self.oxc_selected_child(f.body()) {
                     start.checked_sub(oxc_owner_base).zip(end.checked_sub(oxc_owner_base))
-                        .and_then(|key| oxc_island_facts.arrows.get(&key).copied()).filter(|f| crate::oxc::leaf_arrow(f))
+                        .and_then(|key| oxc_island_facts.arrows.get(&key).copied()).filter(|f| if catalog_eager { crate::oxc::supports(&crate::oxc::arrow_function(f)) } else { crate::oxc::leaf_arrow(f) })
                 } else { None }
             } else { None };
             let eager_oxc = syntax.is_some() || arrow_syntax.is_some();
             let code = if let Some(syntax) = arrow_syntax {
                 let arity = syntax.params.items.iter().take_while(|p| p.initializer.is_none()).count() as i32;
                 let site = self.function_sources.as_mut().unwrap().placeholder(&mut self.source_table, span, arity);
-                self.oxc_leaf_arrow_creation(syntax, site)
+                if catalog_eager {
+                    self.oxc_closure(&crate::oxc::arrow_function(syntax), syntax.span.start, false)
+                } else { self.oxc_leaf_arrow_creation(syntax, site) }
             } else if let Some(syntax) = syntax {
                 let arity = syntax.params.items.iter().take_while(|p| p.initializer.is_none()).count() as i32;
                 let site = self.function_sources.as_mut().unwrap().placeholder(&mut self.source_table, span, arity);
-                let code = self.oxc_leaf_creation_with_name(syntax, site, matches!(creation, Creation::Function(_)));
+                let code = if catalog_eager {
+                    self.oxc_closure(&crate::oxc::Function {
+                        params: &syntax.params, body: syntax.body.as_deref(), expression: None,
+                        arrow: false, suspension: u8::from(syntax.generator) | (u8::from(syntax.r#async) << 1),
+                    }, syntax.span.start, matches!(creation, Creation::Function(_)))
+                } else { self.oxc_leaf_creation_with_name(syntax, site, matches!(creation, Creation::Function(_))) };
                 if let Creation::Declaration(f) = creation { self.with_declared_function_name(code, &f.name()) } else { code }
             } else { match creation {
                 Creation::Function(f) => { let code = self.translate_function(f); self.translate_named_function_expression(f.name(), code) }
@@ -685,6 +720,12 @@ impl WasmTranslator {
             self.exit_lexical_function();
             self.exit_function();
             self.tier0_creators.push(Tier0Creator { owner, start, end, helper, child, private_name, declaration: None, island: None, derived_context });
+        }
+        if let Some(previous) = previous_metadata {
+            self.oxc_plans = previous.plans;
+            self.oxc_classes = previous.classes;
+            self.oxc_templates = previous.templates;
+            self.oxc_captured = previous.captured;
         }
         let requests: HashSet<_> = requests.iter().copied().collect();
             fn initialize(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>) {

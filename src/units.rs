@@ -1071,6 +1071,7 @@ fn compile_unit_inner(
     let forking = crate::timings::phase("fork runtime view");
     let mut translator = runtime.baseline()?.fork_unit(interner);
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     detach_runtime_bodies(&mut translator.module);
     drop(forking);
     // A unit numbered like an earlier version of its scripts (src/layout.rs)
@@ -3872,6 +3873,7 @@ fn compile_dynamic_unit(
     let scoped = request.kind == DynamicKind::ScopedFunction;
     translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) || scoped;
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     // Direct eval code called inside `with` resolves names through its
     // caller's object environments, like the code around the call.
     translator.with_depth =
@@ -4321,6 +4323,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         module.data_offset = start;
     }
     translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut direct = Vec::new();
     let mut parsed = Vec::new();
     let parsing = crate::timings::phase("lazy parse");
