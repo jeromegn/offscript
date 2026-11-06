@@ -49,3 +49,16 @@ function failure() {
   eq(new good().ok(), 7);
 }
 for (var i = 0; i < 4; i++) failure();
+function keyClosures(n) {
+ var saved;
+ class Base {}
+ class C extends (()=>Base)() {
+   [(saved=()=>C, 'value')]() { return n; }
+   static [(()=> 'staticKey')()]() { return n+1; }
+   [(function key() { return 'field'; })()] = n+2;
+ }
+ eq(saved(),C); eq(new C().value(),n); eq(C.staticKey(),n+1);
+ eq(new C().field,n+2);
+ return C;
+}
+for(var i=0;i<4;i++) keyClosures(i);

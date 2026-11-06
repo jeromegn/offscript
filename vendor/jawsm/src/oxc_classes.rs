@@ -210,7 +210,7 @@ pub(crate) struct Islands<'a> {
     pub classes: Classes,
     pub variables: Vec<&'a o::VariableDeclaration<'a>>,
     pub functions: Functions<'a>,
-    arrows: Arrows<'a>,
+    pub arrows: Arrows<'a>,
     pub assignments: Vec<&'a o::AssignmentExpression<'a>>,
     pub objects: Vec<&'a o::ObjectExpression<'a>>,
     pub templates: Vec<&'a o::TaggedTemplateExpression<'a>>,
@@ -220,11 +220,13 @@ pub(crate) fn collect<'a>(
     program: &o::Program<'a>,
     prefix: u32,
     requests: &[(u8, u32)],
+    eager_arrows: bool,
 ) -> Islands<'a> {
     struct Collect<'a, 'r> {
         requests: &'r [(u8, u32)],
         for_in: u32,
         root: bool,
+        eager_arrows: bool,
         prefix: u32,
         classes: Classes,
         variables: Vec<&'a o::VariableDeclaration<'a>>,
@@ -279,7 +281,7 @@ pub(crate) fn collect<'a>(
             if self.root {
                 self.root = false;
                 walk::walk_arrow_function_expression(self, f);
-            } else if f.r#async {
+            } else if f.r#async || self.eager_arrows {
                 if let (Some(start), Some(end)) = (
                     f.span.start.checked_sub(self.prefix),
                     f.span.end.checked_sub(self.prefix),
@@ -341,6 +343,7 @@ pub(crate) fn collect<'a>(
         requests,
         for_in: 0,
         root: true,
+        eager_arrows,
         prefix,
         classes: Classes::new(),
         variables: Vec::new(),
@@ -1261,9 +1264,11 @@ impl WasmTranslator {
                 code.append(&mut prefixes[index]);
                 if method.computed { code.push(W::local_set(computed_key.as_ref().unwrap())); }
             }
-            let text = method.private.map_or(method.key.as_slice(), |slot| plan.private[slot as usize].0.as_slice());
-            let key = self.interner.get_or_intern(text);
-            let key = self.add_symbol(key);
+            let key = (!method.computed).then(|| {
+                let text = method.private.map_or(method.key.as_slice(), |slot| plan.private[slot as usize].0.as_slice());
+                let key = self.interner.get_or_intern(text);
+                self.add_symbol(key)
+            });
             if let Some(slot) = method.private {
                 code.push(W::local_get(if method.is_static { &constructor } else { &prototype }));
                 code.extend(self.private_environment_instructions(0));
@@ -1271,7 +1276,7 @@ impl WasmTranslator {
                 code.extend(method_code(self, index));
                 if method.kind != 3 && method.kind != 5 { code.push(W::call("$fs_nonconstructible_without_prototype")); }
                 code.extend([W::i32_const(if method.kind == 1 { 1 } else if method.kind == 2 { 2 } else { 0 }),
-                    self.module.data_address(key), W::call("$fs_define_private_callable")]);
+                    self.module.data_address(key.unwrap()), W::call("$fs_define_private_callable")]);
                 continue;
             }
             code.extend([
@@ -1281,7 +1286,7 @@ impl WasmTranslator {
                     &prototype
                 }),
                 if method.computed { W::local_get(computed_key.as_ref().unwrap()) }
-                else { self.module.data_address(key) },
+                else { self.module.data_address(key.unwrap()) },
             ]);
             code.extend(method_code(self, index));
             if method.kind != 3 && method.kind != 5 {

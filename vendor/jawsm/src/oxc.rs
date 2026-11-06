@@ -444,6 +444,40 @@ pub(crate) fn simple_island_expression(e: &Expression<'_>) -> bool {
     check.0 && expression(e)
 }
 
+// Leaf bodies have no child functions or eval. An arguments reference can
+// therefore be classified without constructing scopes: parameters shadow the
+// implicit binding, and a body lexical binding needs the object only when a
+// parameter initializer actually reads the outer arguments binding.
+fn leaf_own_arguments(f: &oxc_ast::ast::Function<'_>, referenced: bool) -> bool {
+    use oxc_ast_visit::Visit;
+    if !referenced { return false; }
+    struct Binding(bool);
+    impl<'a> Visit<'a> for Binding {
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) { self.0 |= id.name == "arguments"; }
+    }
+    let mut binding = Binding(false);
+    for param in &f.params.items { binding.visit_binding_pattern(&param.pattern); }
+    if let Some(rest) = &f.params.rest { binding.visit_binding_pattern(&rest.rest.argument); }
+    if binding.0 { return false; }
+    if let Some(body) = &f.body {
+        for statement in &body.statements {
+            if let Statement::VariableDeclaration(v) = statement {
+                if v.kind != VariableDeclarationKind::Var {
+                    for declaration in &v.declarations { binding.visit_binding_pattern(&declaration.id); }
+                }
+            }
+        }
+    }
+    if !binding.0 { return true; }
+    struct Reference(bool);
+    impl<'a> Visit<'a> for Reference {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) { self.0 |= id.name == "arguments"; }
+    }
+    let mut reference = Reference(false);
+    reference.visit_formal_parameters(&f.params);
+    reference.0
+}
+
 /// Native leaf creations need no retained child plan or compatibility body.
 pub(crate) fn leaf_function(f: &oxc_ast::ast::Function<'_>) -> bool {
     use oxc_ast_visit::{Visit, walk};
@@ -458,6 +492,24 @@ pub(crate) fn leaf_function(f: &oxc_ast::ast::Function<'_>) -> bool {
     let mut children = Children(false);
     walk::walk_function(&mut children, f, oxc_syntax::scope::ScopeFlags::empty());
     !children.0 && ordinary_function(f)
+}
+
+pub(crate) fn leaf_arrow(f: &ArrowFunctionExpression<'_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Children(bool);
+    impl<'a> Visit<'a> for Children {
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) { self.0 = true; }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) { self.0 = true; }
+        fn visit_class(&mut self, _: &Class<'a>) { self.0 = true; }
+        fn visit_tagged_template_expression(&mut self, _: &TaggedTemplateExpression<'a>) { self.0 = true; }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if matches!(call.callee, Expression::Super(_)) { self.0 = true; }
+            else { walk::walk_call_expression(self, call); }
+        }
+    }
+    let mut children = Children(false);
+    walk::walk_arrow_function_expression(&mut children, f);
+    !children.0 && supports(&arrow_function(f))
 }
 
 fn binary(op: B) -> Option<&'static str> {
@@ -1424,6 +1476,7 @@ impl WasmTranslator {
         }
         let mut arguments = Arguments(false, false);
         arguments.visit_function(f, oxc_syntax::scope::ScopeFlags::empty());
+        arguments.0 = leaf_own_arguments(f, arguments.0);
         let strict = self.strict
             || f.body
                 .as_ref()
@@ -1458,6 +1511,26 @@ impl WasmTranslator {
             f.span.start,
             named,
         );
+        self.oxc_plans = plans;
+        code
+    }
+
+    pub(crate) fn oxc_leaf_arrow_creation(&mut self, f: &ArrowFunctionExpression<'_>, site: i32) -> InstructionsList {
+        use oxc_ast_visit::Visit;
+        struct Target(bool);
+        impl<'a> Visit<'a> for Target {
+            fn visit_new_target(&mut self, _: &NewTarget) { self.0 = true; }
+        }
+        let mut target = Target(false);
+        target.visit_arrow_function_expression(f);
+        let native = arrow_function(f);
+        let strict = self.strict || native.body.is_some_and(|body| body.directives.iter().any(|d| d.directive == "use strict"));
+        let plans = std::mem::replace(&mut self.oxc_plans, vec![Plan {
+            start: f.span.start, strict, own_arguments: false, mapped_arguments: false,
+            name: None, site, constructor: false, derived: false,
+            captures_lexical: true, new_target: target.0, super_cell: false,
+        }]);
+        let code = self.oxc_closure(&native, f.span.start, false);
         self.oxc_plans = plans;
         code
     }

@@ -561,7 +561,8 @@ impl WasmTranslator {
             Creation::Declaration(f) => !self.oxc_selected_child(f.body()),
             _ => false,
         });
-        let (oxc_wrapped, oxc_owner_base) = if eager_functions || requests.iter().any(|&(kind, _)| matches!(kind, 1 | 2 | 6 | 7 | 8 | 12 | 13 | 14)) {
+        let eager_arrows = collect.creations.iter().any(|creation| matches!(creation, Creation::Arrow(f) if !self.oxc_selected_child(f.body())));
+        let (oxc_wrapped, oxc_owner_base) = if eager_functions || eager_arrows || requests.iter().any(|&(kind, _)| matches!(kind, 1 | 2 | 6 | 7 | 8 | 12 | 13 | 14)) {
             body.source_span().and_then(|span| {
                 let sources = self.function_sources.as_mut()?;
                 let (base, _) = sources.byte_range(span);
@@ -570,7 +571,7 @@ impl WasmTranslator {
         } else { Default::default() };
         let oxc_parsed = (!oxc_wrapped.is_empty()).then(|| oxc_parser::Parser::new(&oxc_arena, &oxc_wrapped, oxc_span::SourceType::script()).parse());
         let oxc_island_facts = oxc_parsed.as_ref().filter(|p| p.diagnostics.is_empty())
-            .map(|p| crate::oxc_classes::collect(&p.program, prefix.len() as u32, requests)).unwrap_or_default();
+            .map(|p| crate::oxc_classes::collect(&p.program, prefix.len() as u32, requests, eager_arrows)).unwrap_or_default();
         let oxc_regexps = if collect.islands.iter().any(|(_, island)| matches!(island, Island::Expression(boa_ast::Expression::RegExpLiteral(_)))) {
             body.source_span().and_then(|span| self.function_sources.as_mut()?.function_text(span))
                 .map(|source| crate::oxc::regexp_islands(source, kind)).unwrap_or_default()
@@ -639,8 +640,18 @@ impl WasmTranslator {
                 let key = (start.checked_sub(oxc_owner_base)?, end.checked_sub(oxc_owner_base)?);
                 oxc_island_facts.functions.get(&key).copied().filter(|f| crate::oxc::leaf_function(f))
             }).flatten();
-            let eager_oxc = syntax.is_some();
-            let code = if let Some(syntax) = syntax {
+            let arrow_syntax = if let Creation::Arrow(f) = creation {
+                if eager_arrows && !self.oxc_selected_child(f.body()) {
+                    start.checked_sub(oxc_owner_base).zip(end.checked_sub(oxc_owner_base))
+                        .and_then(|key| oxc_island_facts.arrows.get(&key).copied()).filter(|f| crate::oxc::leaf_arrow(f))
+                } else { None }
+            } else { None };
+            let eager_oxc = syntax.is_some() || arrow_syntax.is_some();
+            let code = if let Some(syntax) = arrow_syntax {
+                let arity = syntax.params.items.iter().take_while(|p| p.initializer.is_none()).count() as i32;
+                let site = self.function_sources.as_mut().unwrap().placeholder(&mut self.source_table, span, arity);
+                self.oxc_leaf_arrow_creation(syntax, site)
+            } else if let Some(syntax) = syntax {
                 let arity = syntax.params.items.iter().take_while(|p| p.initializer.is_none()).count() as i32;
                 let site = self.function_sources.as_mut().unwrap().placeholder(&mut self.source_table, span, arity);
                 let code = self.oxc_leaf_creation_with_name(syntax, site, matches!(creation, Creation::Function(_)));
