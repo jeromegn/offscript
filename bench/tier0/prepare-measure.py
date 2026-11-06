@@ -71,7 +71,7 @@ def main():
             row['quickjs'].append(measured([str(a.quickjs.resolve()), str(source)], env, work, a.cpu))
         phases = list(a.phases)
         if key in a.details:
-            phases.extend(name for name in ['parse source', 'parse syntax', 'parse scopes', 'tier0 whole-script parse/scopes/emission', 'tier0 native shell', 'tier0 binding summaries', 'tier0 Boa fallback'] if name not in phases)
+            phases.extend(name for name in ['parse source', 'parse syntax', 'parse scopes', 'tier0 whole-script parse/scopes/emission', 'oxc preparation facts', 'tier0 native shell', 'tier0 source positions', 'tier0 binding summaries', 'static name prefix', 'lazy selection', 'lower', 'source descriptors', 'share lazy stubs', 'tier0 Boa fallback'] if name not in phases)
         for config in ['cli', 'bowser']:
             rows = {policy:{phase:[] for phase in phases} for policy in probes}
             row['configurations'][config] = rows

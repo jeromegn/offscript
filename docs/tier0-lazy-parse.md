@@ -582,31 +582,71 @@ or other worktree is changed and nothing is pushed.
 
 ## Direct-catalog continuation (2026-11-05, working receipt)
 
-This continuation starts at checkpoint `15305fea`. The no-native lane's branch
-was inspected through `b687df3f`, including its early setup encoder and deferred
-source/data placement. This lane leaves that placement and all recipe/native
-removal work alone. The catalog's oxc Body remains the sole owner of interpreter
-Scope layouts, with unchanged native-island and promotion bridges.
+This continuation starts at checkpoint `15305fea`. Production changes are
+`b89642c4`, ASCII indexing `f42d6be6`, lean parameter evidence `5dc9eafc`, and the
+native-boundary correction `257ce814`. Integration `15305fea` is an ancestor;
+the Test262 trunk merge is `b32a9877` (`dcf3ff59`). The no-native lane was inspected
+through `b687df3f`, including its early setup encoder and deferred source/data
+placement. This lane leaves that placement and native ASTs alone. Tiering remains
+opt-in, with positive-tier program identity `tier0-oxc-direct-selection-v44`.
+Default-off identities, embedding APIs and serialized formats are unchanged.
 
 Complete reconstructed summary trees now retain an interned selection plan:
-simple parameters, own declarations, conservative free-reference evidence,
-canonical names and source child identities. Selection uses sorted symbol sets
-and reuses the identifier vector for the final captures, avoiding repeated
-synthetic AST eligibility/name/declaration walks and per-function hash tables.
-Methods and lexical/private/constructor witnesses keep their existing native
-context lowering. Native boundaries keep their existing ordinal IDs; a tree
-with native fragments or an unsupported header retains AST selection. The
-whole-unit diagnostic fallback and mandatory selection/stub proof remain.
-A test compares planned candidates, canonical symbols and free names against
-the old selector over the identical reconstructed AST, including native parents.
+own declarations, conservative free-reference evidence, canonical names and
+source child identities. Simple parameters must belong to the root binding set;
+that guard lets selection reuse the declaration evidence without allocating a
+second parameter-ID vector. Selection reuses its sorted identifier vector for
+the final captures, avoiding repeated eligibility/name/declaration walks, three
+per-function hash tables and another sort. Parents with native fragments read a
+planned child's identifiers without revisiting its synthetic statements. Native
+boundaries keep their existing island IDs, and constructors keep their existing
+kind/initializer proof. Unsupported headers and fragment trees retain general
+AST selection. The original diagnostic fallback and selection/stub proof remain.
 
-A source-coverage upper bound now runs before building preparation facts.
-Cheap header and literal-density checks must precede that bound: otherwise a
-large literal IIFE spuriously covers the script and forces facts for callbacks
-that cannot repay the shell. Sparse scripts keep the existing parser and
-bytecode selection without allocating discarded facts. All pending AST borrows,
-summary strings, plan vectors and symbol/source maps are preparation-local.
-No runtime wrapper, Scope/Function/frame field, queue, cache or root is added.
+Ordinary reference witnesses can be omitted only when native binding analysis
+still has the evidence it needs. The oxc facts now retain each resolved capture's
+binding-owner Scope ID. A capture owned by a verified summarized function uses
+that Body's existing immutable layouts. Native function owners keep their Boa
+reference witnesses; block/class captures and class self-names stay conservative.
+Arguments, this, new.target, super and private-name witnesses retain their
+existing native context behavior. Native islands and promotion still compile
+against exactly the layouts the oxc Body owns; this change invents no layouts.
 
-Final measurements, gates, layouts and remaining costs will replace this
-working receipt before the checkpoint. Scratch stays in `target/lazy-parse3/`.
+The first broad conformance run exposed four losses in the strict/sloppy variants
+of `language/block-scope/shadowing/{dynamic-lookup-from-closure,lookup-from-closure}.js`.
+Removing all ordinary references made Boa mark a native ancestor's captured
+function-body let/const bindings local, allowing their keys to be renamed while
+the interpreter used the original names. Candidate/free-name equivalence alone
+did not prove that escape behavior. Those two full pre-correction reports and
+an outdated-CLI rerun are rejected, not gate passes. The corrected frozen CLI
+passes all 30 variants in the shadowing directory. The new exact-output
+`tests/js/tier0-native-binding-witness.js` covers strict/sloppy native parents,
+old closures, an interpreted middle function and class self-names; it also runs
+through the independent-unit API. The complete final comparisons are recorded
+below when finished.
+
+A source-coverage upper bound now precedes preparation-facts construction. Cheap
+header and literal-density checks must precede that bound: a large literal IIFE
+would otherwise mask sparse callbacks. Such scripts keep the original parser
+and bytecode selection without building discarded facts. The phase checks showed
+that inline0's residual regression was primarily the source-position index,
+rather than facts. ASCII scripts now scan byte line terminators without Unicode
+accounting; CRLF, lone CR and empty lines have an explicit regression. Restoration
+passes its owned sparse index to selection instead of scanning the source again.
+Unicode/scalar/UTF-16 correction behavior remains on the general path.
+
+This is a partial direct-catalog checkpoint. Binding declarations, child headers
+and lexical/native context still have synthetic ASTs; native fragments still
+need Boa. The selector retains its conservative child-local name evidence.
+General native lowering, passes and metadata placement are not eliminated here.
+Pending AST borrows, strings, plans, capture-owner maps and source indexes are
+preparation-local and bounded by functions and each body's unique names, including
+repeated evidence for ancestors. Filtered vectors can retain capacity until their
+preparation stage ends. Large final capture vectors shed disproportionate scratch
+capacity. No runtime wrapper, Function/Scope/frame field, queue, cache, root or
+host/Wasm crossing is added. Resident-memory effects require the measurements;
+fewer AST nodes or allocations alone are not an RSS claim.
+
+Final phase/script tables, conformance receipts, layout/code counts and remaining
+costs will replace this working receipt before the checkpoint. Scratch stays in
+`target/lazy-parse3/`; no Bowser or other worktree is changed and nothing is pushed.
