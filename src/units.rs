@@ -1999,14 +1999,18 @@ fn fill_unit_data(wasm: Vec<u8>, data: &[u8]) -> Result<Vec<u8>> {
         }
         // One segment, passive (flag 1), empty.
         ensure!(wasm.get(content..at) == Some(&[1, 1, 0][..]), "unexpected unit data section");
-        let mut section = vec![1, 1];
-        leb(data.len(), &mut section);
-        section.extend_from_slice(data);
+        // Write the payload straight into its final module. A temporary
+        // section would allocate and copy the complete multi-megabyte data
+        // segment while the source data and output are both still live.
+        let length_bytes = (usize::BITS - data.len().leading_zeros()).max(1).div_ceil(7) as usize;
+        let section_len = data.len().checked_add(2 + length_bytes).context("unit data section too large")?;
         let mut out = Vec::with_capacity(wasm.len() + data.len() + 8);
         out.extend_from_slice(&wasm[..start]);
         out.push(11);
-        leb(section.len(), &mut out);
-        out.extend_from_slice(&section);
+        leb(section_len, &mut out);
+        out.extend_from_slice(&[1, 1]);
+        leb(data.len(), &mut out);
+        out.extend_from_slice(data);
         out.extend_from_slice(&wasm[at..]);
         return Ok(out);
     }
