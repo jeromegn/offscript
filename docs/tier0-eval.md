@@ -1,7 +1,8 @@
 # Dynamic tier-zero execution
 
-Latest: the third-session checkpoint below interprets supported eval roots,
-ordinary direct-eval callers and Function-constructor bodies. Botguard's first
+Latest: the fourth-session checkpoint below integrates native-frontier
+preparation and early setup with the existing supported eval roots, ordinary
+direct-eval callers and Function-constructor bodies. Botguard's first
 eval performs no native compilation at either threshold. General root/caller
 fallbacks and cached-call overhead remain; the measured boundary is below.
 
@@ -750,3 +751,194 @@ callers, unsupported parameter forms and unoptimized dynamic units keep native
 fallbacks. There is no root OSR/promotion. Remaining work is cached context/setup
 cost, broader root/caller coverage, and measured preparation/placement costs;
 profiling those is the next step before changing architecture.
+
+## Fourth session: integration of native frontiers and early setup
+
+This session merges `agent/tier0-phase1` at `2e676e61` in `f19f34c2`, then
+`test262/trunk` at `df09efaf` in `46631ba5`. The ABI-union correction is
+`e07c58be`; final production source `f71a0321` also preserves dynamic root/cache
+lifetimes. No new eval syntax or caller support is added. The native-frontier
+preparation and early setup/site-data changes now coexist with the third
+session's releasable data roots and eval environment handling. Positive-tier
+cache identity is `tier0-oxc-native-frontiers-setup-eval-roots-v46`, distinct from
+both incoming v44 identities and the rejected intermediate v45. Off-mode
+identity is unchanged.
+
+The setup instruction map keeps integration's operations 0–21, including cached
+string/site reads and writes (12–14), immediate numbers (15), equality/array
+operations (16–18), pooled numbers (19), global lexical filtering (20), and
+strict-mode writes (21). Eval's runtime-global store, fresh RegExp construction
+and private root string operations move to 22, 23 and 24. A single operand-width
+function drives emission and dispatch advancement. Calls begin at 32; type,
+global and field operations follow the complete deduplicated ABI lists, ending
+at 184. The compiler checks that the complete space fits one byte and that the
+three eval handlers occupy their assigned slots. The independent ABI audit
+checks the union against both parent sources, including `$global_object` and
+`$global_this`.
+
+Script completion continues using borrowed-frame local 3. Eval completion and
+its lexical/variable Scopes, receiver and new.target map to the saved runtime
+globals. Early setup removes eligible helper bodies before later native passes;
+eval roots retain their existing late translation, private literals and common
+precompiled entry, rather than first wrapping a script recipe. Bodies with
+dynamic bindings retain their actual Boa syntax so native binding analysis still
+sees direct eval through the new frontier preparation. Exact source descriptors,
+namespace IDs, captures, strictness and native fallback behavior remain covered
+by their existing tests. `tier0-merged-recipes.js` adds an exact-output mixed
+script/eval regression with class fields, RegExp freshness, signed zero/fractional
+numbers, direct caller Scopes/this/new.target, nested completion and promotion.
+
+Cost model and audit: the merge adds no new per-call host crossing, Function or
+Scope wrapper, queue, runtime layout field or process cache. The encoder's new
+root-policy flag and fixup vectors are compiler-local; empty vectors allocate
+nothing. Setup pooling remains once per unit; immutable ABI lookup uses exact
+function lookup, preserving integration's avoidance of repeated whole-module
+scans. Root strings and numbers materialize on replay without adding permanent
+root-literal table entries. Helper caches, bytecode/site data, directory/table
+capacity and compiled native bodies retain their existing Store/group lifetimes.
+The RegExp recipe still rebuilds its private literal record on each occurrence.
+Escaped closures intentionally retain their environments. These remaining costs
+are not claimed as eliminated, and portable/native/image sizes do not sum to RSS.
+
+The initial audit found `$global_object` had been silently replaced by
+`$global_this` during Git's automatic merge. Focused tests passed through the
+general fallback, but that was not the complete ABI union. The correction above
+restores it; the interrupted precursor corpus/Test262 work is excluded from the
+final receipt. All checkpoint results below use the corrected production source.
+
+The expanded release regression also exposes a semantic lifetime collision:
+setup's shared cache table keeps NewSite objects, whose constructor/metadata
+references pin eval namespaces, whereas the existing release pass clears
+NewSite caches in native unit globals. The rejected combined path retains
+**131 namespaces** where the host assertion permits fewer than 12. Releasable
+eval/Function helpers now reject cached-site conversion and keep their native
+unit globals, preserving the existing release mechanism. Ordinary script units
+retain cached-site recipes; eval's immutable number pooling remains supported.
+The same mixed helper regression now passes at infinity and 2, including forced
+release, escaped closures and later linked namespaces. No table ownership or
+broader loader architecture is introduced.
+
+Early script-root selection now receives the actual unit kind. Function,
+GeneratorFunction, AsyncFunction and AsyncGeneratorFunction construction units
+are not marked eval_code, but must still use the releasable late root entry.
+Inferring that policy from eval_code made their roots native; the existing
+shared-data-entry host assertion rejected that precursor. The explicit policy
+restores constructor data roots. The final cache identity is v46 so earlier v45
+artifacts with these policies cannot be reused. These are merge corrections,
+not new eval features. Final gates are rerun after both corrections.
+
+### Final merged correctness gates
+
+Production source `f71a0321` passes the complete linked JS corpus in both
+compiler configurations: **724/724 at infinity**, with
+`FERROSCRIPT_CHECK_ENCODE=1`, **4,810,684 entries / zero compilations**;
+**724/724 at 2**, **7,696 entries / 3,523 compilations**. Every case leaves an
+empty interpreter register window. The expanded eval-release fixture and new
+mixed-recipe fixture also match QuickJS-NG's exact stdout.
+
+The four eval host tests, three background tests, thirteen embedding tests
+(including all ten non-ignored independent/script-unit tests), active/native
+release tests and five preparation proofs pass. The caller-retention test passes
+at infinity and 2; small versus 65,536-entry discarded callers still retain
+exactly **320,608 / 320,608** and **320,744 / 320,744 live guest bytes** after GC.
+DynamicState, Releasable, namespace, expression cache and Program remain
+**728 / 128 / 80 / 96 / 184 bytes**. These are host layouts and collected live
+guest allocations, not process RSS or committed-capacity measurements.
+
+All seven default-off minimal/Zoo Wasm artifacts remain byte-identical to the
+archived control. The ordinary release perf gate is skipped under the user's
+byte-identity waiver. The separate requested Zoo instruction gate and paired
+latency/cached-call measurements follow below. The full Test262 off/0/infinity/2
+matrix remains the final integration gate; this checkpoint selects threshold 2
+against off for its eval and class directories.
+
+Shipping off/2 and unoptimized off/2 each run **9,438 files / 18,343 variants**:
+**18,303 pass, 36 runtime failures, four unsupported**. All four passing sets
+have SHA-256 `9a7914140efd31568ea93f1e66a2602608fa1927697642d1dd0aab0f8893f56c`.
+There are **zero lost passes, zero gains and zero changed execution outcomes**
+against off in the same compiler configuration. The selected directories are
+eval-code, eval, Function, GeneratorFunction, AsyncFunction,
+AsyncGeneratorFunction, call, typeof, class statements and class expressions.
+Only the shipping reports are recorded with `test262-progress.py record`.
+Fourteen individual executions in each report have structured execution JSON
+without a top-level outcome field; unoptimized 2 has another 128 such cases.
+The comparison recovers their existing protocol JSON from execute stdout rather
+than treating absent report fields as semantic differences. No runner or adapter
+is changed. The receipt retains counts, hashes and all inherited failures.
+
+### Merged latency, cached calls and instruction gate
+
+Five alternating fresh processes per binary/threshold on CPU 2 are followed by
+a complete five-process repeat because the first threshold-10,000 pair has
+303.7/288.9 ms outliers. The table uses **all ten samples**, with no outlier
+removed. The repeat alone measures 30.70 → 25.53 ms at 10,000 and
+30.69 → 25.41 ms at 2. One compiler/Rayon thread, initialized shared runtime
+and fixed engines, the same 62,727-byte botguard body and QuickJS-NG binary as
+session three. The first guest eval turn excludes outer-script/runtime setup and
+later background worker drains. Shared-host times and Date.now's millisecond
+reference resolution still limit latency claims.
+
+| First eval, milliseconds | Session three, repeated control | Merged | QuickJS-NG |
+|---|---:|---:|---:|
+| Threshold 10,000 | 31.78 | **26.32** | 10 |
+| Threshold 2 | 30.75 | **26.19** | 7 |
+
+Every merged sample has **zero first-turn native callbacks and zero native Wasm
+bytes**. Median first-turn reductions are 17.2% and 14.8% in these paired runs.
+The merged botguard census remains **288/288 functions interpreted**, zero eager,
+609 scopes, 1,368 symbols and 7,171 references. Native-frontier preparation
+elides **170 bodies / 47,959 bytes** from Boa, with **214,832 bytes** of summary
+capacity, versus session three's 129 / 34,553 / 108,342. The unused transport
+shell remains 3,810 Wasm bytes, three bodies and 123 code bytes; it is not sent
+to native compilation. These are frontend/transport measurements, not a complete
+preparation profile or evidence of RSS savings.
+
+Cached costs use three fresh processes per case/engine and three 100,000-call
+batches per process, median of per-process medians, CPU 2 and identical eager
+callers. Values are **microseconds per call**; off is the native control.
+
+| Cached workload | Before off | Before 2 | Merged off | Merged 2 | QuickJS-NG |
+|---|---:|---:|---:|---:|---:|
+| Literal `1` | 2.26 | 2.32 | 2.27 | 2.26 | 0.71 |
+| Short indirect expression | 0.43 | 0.49 | 0.43 | 0.50 | 0.97 |
+| JSON object | 0.60 | 0.72 | 0.61 | 0.73 | 2.77 |
+| Short direct expression | 0.40 | 0.40 | 0.41 | **0.56** | 1.21 |
+| Function construction + call | 0.99 | 1.09 | 1.00 | 1.13 | 2.12 |
+
+There is no general cached-cost improvement. The ABI union now permits the short
+direct-expression root to use the shared data entry (zero cold native callbacks
+in all three probes), whereas its previous root used native fallback. Its cached
+cost increases **40%** over the matched before-2 control and 37% over merged off.
+The other small differences are retained without attributing them to a particular
+change. Context/setup profiling and cached-native parity remain next-session
+work; no new optimization or eval feature is started here.
+
+The release-settings Zoo instruction gate passes, three warmups/three samples,
+setup subtraction and **zero timed interpreter entries or compilations**:
+RayTrace −0.241%, Richards **+4.409%**, Navier–Stokes +0.037%, DeltaBlue +2.373%,
+Splay +1.087%, Crypto +0.033%. All remain within the unchanged 5% budget.
+
+### Fixed code and checkpoint boundary
+
+Relative to the frozen session-three probe, the fixed tiered runtime grows
+**1,494,973 → 1,498,210 Wasm bytes (+3,237)**. Matching quick-engine native census:
+**4,005 → 4,011 functions**, **4,879,279 → 4,892,988 body bytes (+13,709)**,
+**6,144,000 → 6,152,192 text bytes (+8,192)** and
+**9,673,864 → 9,683,440 serialized bytes (+9,576)**. These include the incoming
+no-native helpers and combined recipe vocabulary, not solely the lifetime guard.
+They are overlapping representations and must not be added as independent RSS.
+After four botguard turns, page-rounded linear memory remains **1,245,184 bytes
+at 10,000** and **1,376,256 at 2**, unchanged from the paired control. No process
+RSS or steady-memory reduction is claimed.
+
+The [machine receipt](benchmarks/tier0-eval-session4-2026-11-05.json) contains all
+ten botguard samples, the repeated-batch provenance, cached-call and Zoo samples,
+fixed-code counts, rejected precursors, host/corpus checks and Test262 hashes.
+The [passing set](benchmarks/tier0-eval-session4-2026-11-05-passing.json.gz) is
+independently comparable. Scratch and frozen binaries stay in
+`target/tier0-eval/session4/`; reproduce with its gate/measurement scripts and
+`bench/tier0/{eval,steady}.py`. `agents.py check --path .` and `git diff --check`
+pass. No protected runner, gate, agent script or aggregate ledger is modified;
+nothing is pushed or changed in Bowser or another worktree. Stop at this merged
+checkpoint. Broader eval coverage, the remaining native-fallback contexts,
+root OSR/promotion and cached-call overhead remain outside this session.
