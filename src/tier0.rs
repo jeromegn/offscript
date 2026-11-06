@@ -2725,11 +2725,25 @@ pub(crate) fn place(
     place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, Body>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
 }
 
-fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, Body>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+trait PlacementBody {
+    fn leaf(&self) -> Option<deferred::Leaf> { None }
+    fn into_body(self) -> Body;
+}
+impl PlacementBody for Body {
+    fn into_body(self) -> Body { self }
+}
+impl PlacementBody for deferred::PreparedBody {
+    fn leaf(&self) -> Option<deferred::Leaf> {
+        match self { Self::Leaf(leaf) => Some(*leaf), Self::Full(_) => None }
+    }
+    fn into_body(self) -> Body { self.into_body() }
+}
+
+fn place_inner<B: PlacementBody>(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, B>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -2759,9 +2773,21 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
             directory.extend(0u32.to_le_bytes());
             continue;
         }
-        let mut body = bodies
-            .remove(&stub.candidate)
-            .context("tier0 stub without bytecode")?;
+        let body = bodies.remove(&stub.candidate).context("tier0 stub without bytecode")?;
+        if let Some(leaf) = body.leaf() {
+            let module = &mut translator.module;
+            let at = (module.data_offset + 3) & !3;
+            ensure!(at.checked_add(36).is_some_and(|end| end <= i32::MAX as usize), "tier0 bytecode exceeds address space");
+            let code = leaf.place(stub.candidate, threshold, at, stub.context.as_ref().is_some_and(|c| c.lexical_cell));
+            if module.unit_data_base.is_some() { module.unit_data_relocations.push((at + 24, 0)); }
+            module.data_offset = at;
+            module.add_raw_data(code);
+            bytes += 36;
+            placed.insert(stub.candidate, at as u32);
+            directory.extend((at as u32).to_le_bytes());
+            continue;
+        }
+        let mut body = body.into_body();
         let lexical = stub.context.as_ref().is_some_and(|c| c.lexical_cell);
         if lexical {
             for &at in &body.context_ops {

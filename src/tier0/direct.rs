@@ -1,5 +1,6 @@
 //! Oxc-to-data preparation. Native source compilation is deferred to first use.
 use super::*;
+use super::deferred::PreparedBody;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use oxc_ast_visit::{Visit, walk};
 use std::collections::BTreeSet;
@@ -32,7 +33,7 @@ impl std::error::Error for Syntax {}
 pub(crate) struct Prepared {
     pub catalog: FunctionCatalog,
     pub root: Body,
-    pub bodies: HashMap<u32, Body>,
+    pub bodies: HashMap<u32, PreparedBody>,
     pub names: Vec<Vec<u16>>,
     declarations: HashSet<u32>,
     deferred_root: bool,
@@ -218,14 +219,14 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         params: &'a FormalParameters<'a>,
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'s FunctionCatalog,
-        bodies: HashMap<u32, Body>,
+        bodies: HashMap<u32, PreparedBody>,
         failed: Vec<u32>,
     }
     impl Initializers<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<Body>) {
             if let Some(mut body) = body.filter(supported) {
                 body.no_tierup = true;
-                self.bodies.insert(id, body);
+                self.bodies.insert(id, body.into());
             } else {
                 self.failed
                     .push(self.catalog.functions[id as usize].class.unwrap());
@@ -370,14 +371,15 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         scopes: &'s oxc_semantic::Scoping,
         catalog: &'b FunctionCatalog,
         wanted: HashSet<(u32, u32)>,
-        bodies: HashMap<u32, Body>,
+        bodies: HashMap<u32, PreparedBody>,
         by_span: FastMap<(u32, u32), u32>,
     }
     impl Functions<'_, '_> {
-        fn retain(&mut self, id: u32, body: Option<Body>) -> bool {
-            if let Some(body) = body.filter(supported) {
-                self.wanted
-                    .extend(body.creations.iter().map(|c| (c.start, c.end)));
+        fn retain(&mut self, id: u32, body: Option<PreparedBody>) -> bool {
+            if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
+                if let Some(body) = body.full() {
+                    self.wanted.extend(body.creations.iter().map(|c| (c.start, c.end)));
+                }
                 self.bodies.insert(id, body);
                 true
             } else {
@@ -389,7 +391,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
             if self.wanted.contains(&(block.span.start, block.span.end)) {
                 let id = self.catalog.field_initializers[&(block.span.start, block.span.end)];
-                if let Some(body) = self.bodies.get(&id) {
+                if let Some(body) = self.bodies.get(&id).and_then(PreparedBody::full) {
                     self.wanted
                         .extend(body.creations.iter().map(|c| (c.start, c.end)));
                 }
@@ -399,7 +401,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
             if self.wanted.contains(&(p.span.start, p.span.end)) {
                 let id = self.catalog.field_initializers[&(p.span.start, p.span.end)];
-                if let Some(body) = self.bodies.get(&id) {
+                if let Some(body) = self.bodies.get(&id).and_then(PreparedBody::full) {
                     self.wanted
                         .extend(body.creations.iter().map(|c| (c.start, c.end)));
                 }
@@ -420,7 +422,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             // Deferred emission has its own guarded range parser. Contextual
             // constructors and unsupported plans retain complete bytecode.
             let deferred = if constructor == 0 {
-                super::deferred::function(f, self.scopes, self.catalog, 0, false).ok()
+                super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
                 f,
@@ -429,7 +431,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 self.catalog,
                 constructor,
                 false,
-            ));
+            ).map(PreparedBody::from));
             if let Err(reason) = &body {
                 if crate::lazy::stats() {
                     eprintln!(
@@ -446,7 +448,7 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 id,
                 body.filter(|body| {
                     !self.catalog.functions[id as usize].new_target
-                        || !body.islands.iter().any(|site| matches!(site.1, 11 | 12))
+                        || body.full().is_none_or(|body| !body.islands.iter().any(|site| matches!(site.1, 11 | 12)))
                 }),
             ) {
                 walk::walk_function(self, f, flags);
@@ -457,8 +459,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = super::deferred::arrow(f, self.scopes, self.catalog).ok()
-                .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok());
+            let body = super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()
+                .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
             }
@@ -542,7 +544,7 @@ pub(crate) fn emit(
         if !visited.insert(id) {
             continue;
         }
-        if let Some(body) = prepared.bodies.get(&id) {
+        if let Some(body) = prepared.bodies.get(&id).and_then(PreparedBody::full) {
             pending.extend(body.creations.iter().map(|c| by_span[&(c.start, c.end)]));
         }
         active.push(id);
@@ -690,7 +692,7 @@ pub(crate) fn emit(
     if crate::lazy::stats() {
         let (interpreted, lazy) = active.iter().fold((0, 0), |(all, lazy), id| {
             match prepared.bodies.get(id) {
-                Some(body) => (all + 1, lazy + usize::from(body.deferred.is_some())),
+                Some(body) => (all + 1, lazy + usize::from(body.deferred())),
                 None => (all, lazy),
             }
         });
@@ -774,13 +776,13 @@ pub(crate) fn emit(
             prepared.catalog.functions[0].strict,
         ));
     }
-    bodies.insert(root_id, prepared.root);
+    bodies.insert(root_id, prepared.root.into());
     for id in stubs
         .iter()
         .map(|stub| stub.id)
         .chain(std::iter::once(root_id))
     {
-        let Some(body) = bodies.get_mut(&id) else {
+        let Some(body) = bodies.get_mut(&id).and_then(PreparedBody::full_mut) else {
             continue;
         };
         regexps.extend(
@@ -1018,15 +1020,12 @@ pub(crate) fn emit(
         }
     }
     stubs.push(stub(root_id, prepared.catalog.functions[0].strict, 0));
-    let root_bindings: Vec<_> = bodies
-        .get(&root_id)
-        .unwrap()
-        .scope_keys
+    let root_body = bodies.get_mut(&root_id).unwrap().full_mut().unwrap();
+    let root_bindings: Vec<_> = root_body.scope_keys
         .iter()
-        .zip(&bodies[&root_id].binding_flags)
-        .map(|(&key, &flags)| (bodies[&root_id].names[key as usize].clone(), flags))
+        .zip(&root_body.binding_flags)
+        .map(|(&key, &flags)| (root_body.names[key as usize].clone(), flags))
         .collect();
-    let root_body = bodies.get_mut(&root_id).unwrap();
     root_body.own_scope = false;
     root_body.arguments = false;
     root_body.scope_keys.clear();
@@ -1175,10 +1174,8 @@ mod tests {
         let cold = prepared.catalog.functions.iter().position(|f| {
             f.name.is_some_and(|name| prepared.catalog.name(name) == "cold")
         }).unwrap() as u32;
-        assert_eq!(prepared.bodies[&cold].code.len(), 36, "cold function has only a header");
-        assert!(prepared.bodies[&cold].deferred.is_some());
-        assert_eq!(&prepared.bodies[&cold].code[32..36], &u32::MAX.to_le_bytes());
-        assert!(prepared.bodies.values().any(|b| b.deferred.is_some() && !b.creations.is_empty()),
+        assert!(matches!(prepared.bodies[&cold], super::PreparedBody::Leaf(_)), "cold function stays compact");
+        assert!(prepared.bodies.values().any(|b| b.full().is_some_and(|body| body.deferred.is_some() && !body.creations.is_empty())),
             "factory keeps its child recipe plan");
         for threshold in [u32::MAX, 2] {
             let options = crate::JavascriptOptions::default();
