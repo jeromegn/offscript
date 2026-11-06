@@ -1,133 +1,115 @@
-# Guarded oxc native lowering (stage 3b)
+# Guarded oxc native lowering (stage 3c)
 
-Parent: `dd76f227`. This lane extends direct lowering at the shared native compile
-boundary; it does not edit preparation. Synchronous, background and first-call
-compiles all use `units::compile_lazy_unit`. Guard rejection precedes IR mutation
-and retains the catalog-owned Boa compatibility path.
+Parent: `9a29d1f6`. Native compiles share `units::compile_lazy_unit` for
+synchronous, background and first-call requests. Guard rejection precedes IR
+mutation and retains the catalog-owned Boa compatibility path. Preparation is
+owned by the prep-no-boa lane and is unchanged here.
 
-## Supported environments and creation
+## Parameters and binding patterns
 
-`src/oxc_native.rs` parses the deferred wrapper with oxc, checks its full grammar,
-and builds the engine catalog from the same AST/scoping. Accepted bodies create
-no Boa AST, structural collector, scope adapter or second reference analyzer.
+Direct native lowering now accepts recursively nested object/array binding
+patterns in var/let/const declarations, loop heads and formal parameters;
+defaults, computed property keys, object/array rest and rest parameters.
+Assignment destructuring remains guarded out.
 
-Direct lowering supports simple identifier parameters, mapped/implicit arguments,
-var hoisting, let/const body/block bindings, three-clause lexical loops, nested
-ordinary function expressions, arrows and body-level function declarations.
-The grammar guard checks nested bodies too. Annex B block functions, dynamic
-scope, contextual new.target/super/private names and suspension still fall back.
+Defaults test undefined only, preserve inferred names and initialize formals
+left to right. Parameter expressions predeclare every formal's TDZ cell; their
+closures retain that parameter Scope. A separate body Scope and the existing
+body-var hoisting marker give same-named vars independent copied cells and keep
+body declarations invisible to defaults. Literal-only identifier defaults and
+rest-only formals retain the ordinary single-Scope call path. Non-simple
+arguments objects are unmapped. Catalog facts decide implicit arguments and
+captures, including arrows in defaults.
 
-Catalog declaration positions determine captured lexical storage. Uncaptured
-bindings use the existing compact renamed-key ABI and localization passes,
-resetting TDZ on entry without per-block or per-iteration Scope allocations.
-Captured bindings, `arguments`, disabled localization and exhausted compact key
-space use normal Scope cells. Captured mutable for-heads copy into a sibling
-Scope before the first test and each update, preserving initializer/body/update
-closure identity. Empty and var-only loop heads do not copy cells.
+Object patterns evaluate their receiver once and require object-coercibility,
+including empty patterns. Repeated named gets use the original receiver. Only
+patterns with rest and selected properties allocate exclusion arrays; computed
+keys are converted once, with symbol identity preserved. Numeric keys use JS
+ToPropertyKey rather than Rust formatting. Lone surrogate keys use complete
+UTF-16 and remain distinct from escaped spelling.
 
-Nested native bodies use catalog strictness/arguments facts and the existing
-Function ABI, immutable self-name cells, inferred names, lexical-this binding,
-nonconstructibility and source descriptors. Source sites consume catalog UTF-16
-positions directly; no copied source or second position table is needed. Native
-nested bodies are eager within an accepted parent, matching the compatibility
-compiler. This does not make bytecode emission lazy.
+Array patterns reuse the native compiler's IteratorStepValue and IteratorClose
+helpers. Elisions skip value getters; exhausted iterators stay exhausted. Rest
+consumes into a fresh dense Array. Cleanup preserves throws over close failures
+and releases iterator/value/rest roots. Only array patterns add cleanup try
+regions. Object and scalar bindings stay straight-line. Lexical capture plans
+and per-iteration copying now enumerate all recursively bound names.
 
-Local bindings named `undefined` disable constant folding for that compile.
-Property names always retain their original keys, independent of lexical renames.
-The supported abrupt grammar needs no scope-cleanup try region around blocks or
-loops: return/throw leave the function. Named-expression creation retains its
-existing general name-environment helper.
+## Existing direct coverage
 
-## Other syntax and islands
+Lexical environments, ordinary nested closures/arrows/declarations, mapped
+arguments for simple formals, source/arity/name metadata and lexical this keep
+the stage-3b behavior. Captured cells use Scope storage; uncaptured lexicals use
+compact renamed keys and localization. Named-expression creation uses the
+existing immutable self-name environment. Native children are still eager
+within an accepted parent.
 
-The stage-3a grammar remains: ordinary methods; primitive/lone-surrogate/regexp
-literals; if/while/for; return/throw; arithmetic/comparisons/bitwise/logical/
-conditional/sequence/unary expressions; ordinary calls up to six arguments;
-property reads; identifier/named-property assignments and updates; computed
-writes with primitive literal keys. Calls preserve receiver and evaluation order
-under scalar and JSArgs ABIs. Strict ordinary returns retain guarded tail calls.
-
-Regexp islands use oxc literal plans plus a shared source-neutral emitter.
-Original-owner pattern/flags are matched in full UTF-16 at the transitional Boa
-structural seam. Helpers keep separate cached regexp records; evaluated objects
-and lastIndex remain fresh. Other island kinds retain Boa construction/lowering.
-More than eight plans use a temporary borrowed index instead of quadratic matching.
+The supported ordinary expression/statement grammar includes primitive,
+lone-surrogate and regexp literals; if/while/three-clause for; return/throw;
+arithmetic, comparison, bitwise, logical, conditional, sequence and unary
+expressions; property reads and identifier/named writes/updates; scalar calls up
+to six arguments; primitive computed writes. Ordinary strict returns retain
+guarded tail calls. Regexp islands use oxc literal plans and a shared emitter;
+other structural islands retain Boa.
 
 ## Cost and lifetime
 
-Accepted compiles avoid Boa parsing, native environment collection/indexing and
-catalog-to-Boa projection. Rejected compiles still pay an oxc parse/support walk;
-accepted ones pay one semantic/catalog pass. Native nested bodies are checked
-recursively, so deeply nested functions retain recursive traversal cost.
+Accepted requests avoid Boa parsing, structural collection, scope projection and
+a second reference analyzer. Rejected requests still pay the oxc parse/support
+walk; accepted ones pay semantic/catalog construction. Pattern traversal is
+linear in the current AST. Borrowed name vectors exist only during declaration
+or formal planning. No AST, source copy, cache, queue or retained collection is
+added. Scope cells, argument snapshots, iterator records, rest results and
+exclusion arrays remain real runtime allocations; generated cleanup code and
+parser arenas remain compile-time costs.
 
-Only final IR and source descriptors survive compilation. Nested plans contain
-scalar facts/interned names, and capture membership uses declaration offsets,
-not names (unrelated shadowed bindings keep their fast path). Both temporary
-collections are restored/dropped at the root compile boundary; no AST pointer,
-process cache, queue or source copy is added. Their bounds are the current
-function subtree. Captured loop copies clear temporary anyref locals after use.
-
-Global/undefined reads retain specialization; missing outer-name metadata uses
-by-name resolution. No new Scope allocation is added to previously eligible
-var-only functions. Captured lexical frames and eager native children remain
-real runtime/code costs. Temporary vectors, Scope entries/capacity, encoded IR,
-parser arenas, descriptors and fixed code/runtime costs must all be counted.
-No RSS, instruction, Wasm-size or runtime-speed improvement is claimed; checkpoint
-performance measurements belong to integrator lane-check.
+Literal defaults and rest-only lists add no parameter/body Scope allocation.
+General defaults conservatively use separate parameter/body Scopes, including
+bodies with no vars. Reducing that allocation is a remaining optimization.
+No RSS, instruction, output-size or runtime-speed improvement is claimed.
+Checkpoint performance measurements belong to integrator lane-check.
 
 ## Validation and coverage
 
-New regressions: `tests/js/oxc-native-lexicals.js` and
-`tests/js/oxc-native-closures.js`. The latter covers old closures across tier-up,
-mutable/const/block captures, per-iteration initializer/body/update cells,
-declaration hoisting, mapped arguments captured by arrows, nested lexical this,
-self names, inferred names, constructibility, source/arity and TDZ after return.
+`tests/js/oxc-native-patterns.js` exercises parameter TDZ, default closures,
+body-var copying, hidden body names, unmapped arguments, inferred names,
+recursive patterns, computed-key order, rest, block captures, loop captures,
+var hoisting, empty object errors, surrogate/numeric keys and abrupt close.
 
-`FERROSCRIPT_OXC_NATIVE_STATS=1` counts actual root body requests and outlining
-requests as total/oxc/boa. Nested native bodies compiled inside one parent are
-not additional tier-up requests. Counts depend on native cache misses. The
-ignored `oxc_native::tests::coverage` audit uses the production guard without
-executing Wasm; these static counts are not execution-weighted coverage.
+Static audit uses the production guard without executing Wasm. After patterns:
+- tests/js: 2,552/4,350 (58.7%); islands 25/216.
+- base.js: 8,368/15,451 (54.2%); islands 242/1,611.
+- Previous checkpoint: tests/js 2,453/4,306; base.js 8,160/15,451.
 
-Lexical-only checkpoint: tests/js 2,299/4,271 (53.8%); base.js 7,792/15,451
-(50.4%). Islands unchanged at 25/214 and 242/1,611. Focused four-file threshold-2
-corpus: 8 cases, 24/28 actual body requests and 2/4 islands through oxc; no
-failures. Inf selection: 4 cases, no native compilation or failures. The lexical
-regression passes both ordinary-module variants. Test262 let/const directories:
-558/558 variants at threshold 2 with each optimization setting.
+Focused threshold-2 corpus: 2 cases (both optimization settings and text
+encoding), 70 body requests = 56 oxc + 14 Boa; 4 islands = 0 oxc + 4 Boa;
+zero failures. Ordinary unoptimized regression passes. Test262
+`language/expressions/function/dstr`: 372/372 at threshold 2 with each
+optimization setting.
+Logs: `target/oxc-stage3c/` (untracked).
 
-Closure checkpoint: tests/js 2,453/4,306 (57.0%); base.js 8,160/15,451 (52.8%).
-Island ratios remain unchanged. Three-file focused corpus (new regressions plus
-lexical-environments), threshold 2: 6 cases, 122/144 body requests through oxc,
-0/20 islands; no failures. Same selection at inf: 6 cases, no compilations or
-failures. Five existing regressions (oxc-catalog-layouts, lazy-installed-closures,
-lexical-fallback-bindings, oxc-native-lowering, tier0-lexical), threshold 2:
-10 cases, 66/84 body requests and 2/6 islands through oxc; no failures. Every
-corpus run checks both optimization settings and text encoding. Both new tests
-pass both ordinary-module variants (4/4). Test262 block-scope and arrow-function:
-930/930 variants at threshold 2 with each optimization setting. Agent workflow
-and whitespace checks pass. Logs live under `target/oxc-stage3b-*` (untracked).
+An initial invocation put the filter before the agent wrapper's `--`, causing
+unrelated ignored diagnostics to run and fail for missing measurement inputs.
+Correctly filtered reruns are `patterns-focused.log` and `coverage.log`.
 
-Full tests/js coverage at inf/2, ordinary modules, base.js executed/fallback
-counts, Zoo and preparation comparisons are reserved for integrator lane-check
-under the instruction not to run checkpoint gates here. Enable native stats.
+Full tests/js execution and base.js execution counts, Zoo and preparation
+comparisons are reserved for integrator lane-check under the instruction not to
+run checkpoint gates here. Enable `FERROSCRIPT_OXC_NATIVE_STATS=1`; its totals
+are request counts, not syntax-category or execution-frequency breakdowns.
 
-Integrator Test262 selection: `language/statements/{let,const,for}`,
-`language/block-scope`, `language/expressions/{arrow-function,function}`,
-`language/statements/function`, and `built-ins/RegExp`.
+## Remaining stages and gate selection
 
-## Remaining stages
+Next: class bodies/fields/private/super/constructors, generator/async suspension,
+then remaining island kinds; make nested native bodies lazy where cheap.
+Dynamic scope, Annex B, arrays/objects/templates, optional chains, spread/new,
+switch/labels/break/continue and try/finally still need direct lowering. General
+computed writes need a shared once-only ToPropertyKey plan.
 
-Next: destructuring/default/rest parameters and parameter-copy environments;
-then classes/fields/private/super/constructors; then generator/async suspension;
-then remaining expression/statement and borrowed-frame island kinds. Dynamic
-scope, Annex B block declarations, arrays/objects/templates, optional chains,
-spread/new/eval, switch/labels/break/continue and try/finally still need direct
-lowering. General computed writes need one shared ToPropertyKey plan.
+Integrator Test262 selection: `language/expressions/function/dstr`,
+`language/expressions/function` (default/rest cases),
+`language/statements/variable/dstr`, `language/statements/{let,const,for}/dstr`,
+and `language/expressions/arrow-function`.
 
-Tiering-off still uses Boa. Script/module roots, dynamic creation paths and
-remaining backend/unit consumers must migrate before removing the compatibility
-collector/projection/wrappers and vendored Boa. The shared native name-key encoder
-also still uses the Boa interner. Stage 3b is incomplete; tiered mode still calls
-Boa for the guarded fallback and non-regexp structural islands. Coordinate direct
-preparation/first-use points with agent/prep-no-boa; do not edit preparation here.
+Tiering-off, remaining guarded fallbacks, script/module roots and dynamic native
+consumers still use Boa. The shared native name-key encoder uses its interner.
+Stage 3c and removal of Boa are not complete.

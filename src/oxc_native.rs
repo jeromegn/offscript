@@ -178,7 +178,6 @@ fn with_function<T>(
             || f.new_target
             || f.super_call
             || f.super_property
-            || !f.simple_parameters
             || !matches!(f.kind, Kind::Function | Kind::Arrow | Kind::Method)
     }) {
         return Ok(None);

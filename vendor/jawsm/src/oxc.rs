@@ -17,10 +17,14 @@ pub struct Function<'a, 'b> {
 }
 
 pub fn supports(f: &Function<'_, '_>) -> bool {
-    f.params.rest.is_none()
-        && f.params.items.iter().all(|p| {
-            p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
-        })
+    f.params
+        .rest
+        .as_ref()
+        .is_none_or(|r| pattern(&r.rest.argument))
+        && f.params
+            .items
+            .iter()
+            .all(|p| pattern(&p.pattern) && p.initializer.as_ref().is_none_or(|e| expression(e)))
         && f.body.is_none_or(|b| {
             b.statements.iter().all(|s| match s {
                 Statement::FunctionDeclaration(f) => ordinary_function(f),
@@ -28,6 +32,76 @@ pub fn supports(f: &Function<'_, '_>) -> bool {
             })
         })
         && f.expression.is_none_or(expression)
+}
+fn pattern(p: &BindingPattern<'_>) -> bool {
+    match p {
+        BindingPattern::BindingIdentifier(_) => true,
+        BindingPattern::AssignmentPattern(p) => pattern(&p.left) && expression(&p.right),
+        BindingPattern::ObjectPattern(p) => {
+            p.properties.iter().all(|p| {
+                (if p.computed {
+                    p.key.as_expression().is_some_and(expression)
+                } else {
+                    matches!(
+                        p.key,
+                        PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_)
+                    ) || p.key.as_expression().is_some_and(expression)
+                }) && pattern(&p.value)
+            }) && p.rest.as_ref().is_none_or(|r| pattern(&r.argument))
+        }
+        BindingPattern::ArrayPattern(p) => {
+            p.elements.iter().all(|p| p.as_ref().is_none_or(pattern))
+                && p.rest.as_ref().is_none_or(|r| pattern(&r.argument))
+        }
+    }
+}
+fn bound_names<'a, 'b>(p: &'b BindingPattern<'a>, out: &mut Vec<&'b BindingIdentifier<'a>>) {
+    match p {
+        BindingPattern::BindingIdentifier(id) => out.push(id),
+        BindingPattern::AssignmentPattern(p) => bound_names(&p.left, out),
+        BindingPattern::ObjectPattern(p) => {
+            for p in &p.properties {
+                bound_names(&p.value, out);
+            }
+            if let Some(r) = &p.rest {
+                bound_names(&r.argument, out);
+            }
+        }
+        BindingPattern::ArrayPattern(p) => {
+            for p in p.elements.iter().flatten() {
+                bound_names(p, out);
+            }
+            if let Some(r) = &p.rest {
+                bound_names(&r.argument, out);
+            }
+        }
+    }
+}
+fn parameter_expressions(p: &BindingPattern<'_>) -> bool {
+    match p {
+        BindingPattern::BindingIdentifier(_) => false,
+        BindingPattern::AssignmentPattern(_) => true,
+        BindingPattern::ObjectPattern(p) => {
+            p.properties
+                .iter()
+                .any(|p| p.computed || parameter_expressions(&p.value))
+                || p.rest
+                    .as_ref()
+                    .is_some_and(|r| parameter_expressions(&r.argument))
+        }
+        BindingPattern::ArrayPattern(p) => {
+            p.elements.iter().flatten().any(parameter_expressions)
+                || p.rest
+                    .as_ref()
+                    .is_some_and(|r| parameter_expressions(&r.argument))
+        }
+    }
+}
+fn simple_parameters(p: &FormalParameters<'_>) -> bool {
+    p.rest.is_none()
+        && p.items.iter().all(|p| {
+            p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+        })
 }
 fn ordinary_function(f: &oxc_ast::ast::Function<'_>) -> bool {
     !f.r#async
@@ -85,10 +159,10 @@ fn variable(s: &VariableDeclaration<'_>) -> bool {
         VariableDeclarationKind::Var
             | VariableDeclarationKind::Let
             | VariableDeclarationKind::Const
-    ) && s.declarations.iter().all(|d| {
-        matches!(d.id, BindingPattern::BindingIdentifier(_))
-            && d.init.as_ref().is_none_or(expression)
-    })
+    ) && s
+        .declarations
+        .iter()
+        .all(|d| pattern(&d.id) && d.init.as_ref().is_none_or(expression))
 }
 fn assignment(op: A) -> Option<&'static str> {
     Some(match op {
@@ -289,28 +363,81 @@ impl WasmTranslator {
                 resource_depth: 0,
             }));
         let outer_strict = std::mem::replace(&mut self.strict, env.strict);
+        let non_simple = !simple_parameters(f.params);
+        // Literal defaults cannot read a TDZ or capture the parameter scope.
+        // Keep their ordinary single-frame call path, including rest identifiers.
+        let literal_defaults = f.params.items.iter().all(|p| {
+            matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+                && p.initializer.as_ref().is_none_or(|e| {
+                    matches!(
+                        e.get_inner_expression(),
+                        Expression::NumericLiteral(_)
+                            | Expression::BooleanLiteral(_)
+                            | Expression::NullLiteral(_)
+                            | Expression::StringLiteral(_)
+                    )
+                })
+        }) && f
+            .params
+            .rest
+            .as_ref()
+            .is_none_or(|r| matches!(r.rest.argument, BindingPattern::BindingIdentifier(_)));
+        let parameter_scope = !literal_defaults
+            && (f
+                .params
+                .items
+                .iter()
+                .any(|p| p.initializer.is_some() || parameter_expressions(&p.pattern))
+                || f.params
+                    .rest
+                    .as_ref()
+                    .is_some_and(|r| parameter_expressions(&r.rest.argument)));
         if env.own_arguments {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::local_get("$arguments"),
-                W::i32_const(i32::from(env.strict)),
+                W::i32_const(i32::from(env.strict || non_simple)),
                 W::call("$declare_arguments"),
             ]);
         }
+        // Predeclare every non-simple formal before running any initializer.
+        // Default closures retain this scope; body vars get independent cells.
+        if parameter_scope {
+            let mut names = Vec::new();
+            for p in &f.params.items {
+                bound_names(&p.pattern, &mut names);
+            }
+            if let Some(r) = &f.params.rest {
+                bound_names(&r.rest.argument, &mut names);
+            }
+            for id in names {
+                let key = self.oxc_key(id.name.as_str());
+                let address = self.module.data_address(key);
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"),
+                    address,
+                    W::call("$fs_predeclare_parameter"),
+                ]);
+            }
+        }
         for (index, parameter) in f.params.items.iter().enumerate() {
-            let BindingPattern::BindingIdentifier(id) = &parameter.pattern else {
-                unreachable!()
-            };
-            let key = self.oxc_key(id.name.as_str());
-            let code = vec![
-                W::local_get("$scope"),
-                self.module.data_address(key),
+            let value = vec![
                 W::local_get("$arguments"),
                 W::i32_const(index as i32),
                 W::call("$get_arguments_element"),
-                W::i32_const(VarType::Param.to_i32()),
-                W::call("$declare_variable"),
             ];
+            let value =
+                self.oxc_default(value, parameter.initializer.as_deref(), &parameter.pattern);
+            let code = self.oxc_pattern(&parameter.pattern, value, VarType::Param);
+            self.current_function().add_instructions(code);
+        }
+        if let Some(rest) = &f.params.rest {
+            let value = vec![
+                W::local_get("$arguments"),
+                W::i32_const(f.params.items.len() as i32),
+                W::call("$get_arguments_rest"),
+            ];
+            let code = self.oxc_pattern(&rest.rest.argument, value, VarType::Param);
             self.current_function().add_instructions(code);
         }
         if env.mapped_arguments && !f.params.items.is_empty() {
@@ -339,6 +466,14 @@ impl WasmTranslator {
                 self.current_function()
                     .add_instruction(W::call("$fs_finish_mapped_arguments"));
             }
+        }
+        if parameter_scope {
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"),
+                W::call("$new_scope"),
+                W::local_set("$scope"),
+                W::call("$fs_body_variable_scope"),
+            ]);
         }
         if let Some(body) = f.body {
             let (predeclared, _) = self.oxc_lexicals(body.statements.iter(), false);
@@ -427,6 +562,14 @@ impl WasmTranslator {
         let sym = self.interner.get_or_intern(name);
         self.add_symbol(sym)
     }
+    fn oxc_property_key(&mut self, name: &oxc_ast::StaticPropertyName<'_>) -> i32 {
+        if let Some(name) = name.as_str() {
+            return self.oxc_key(name);
+        }
+        let units: Vec<u16> = name.as_js_str().encode_utf16().collect();
+        let sym = self.interner.get_or_intern(units.as_slice());
+        self.add_symbol(sym)
+    }
     fn oxc_binding_key(&mut self, name: &str) -> i32 {
         let sym = self.interner.get_or_intern(name);
         self.add_identifier(&crate::Identifier::new(sym))
@@ -456,10 +599,11 @@ impl WasmTranslator {
     fn oxc_next_iteration(&mut self, v: &VariableDeclaration<'_>) -> InstructionsList {
         let mut code = Vec::new();
         let mut copies = Vec::with_capacity(v.declarations.len());
+        let mut names = Vec::new();
         for d in &v.declarations {
-            let BindingPattern::BindingIdentifier(id) = &d.id else {
-                unreachable!()
-            };
+            bound_names(&d.id, &mut names);
+        }
+        for id in names {
             let key = self.oxc_binding_key(id.name.as_str());
             let value = self
                 .current_function()
@@ -507,12 +651,11 @@ impl WasmTranslator {
     {
         let declared: Vec<_> = declarations
             .flat_map(|v| {
-                v.declarations.iter().map(move |d| {
-                    let BindingPattern::BindingIdentifier(id) = &d.id else {
-                        unreachable!()
-                    };
-                    (id, v.kind)
-                })
+                let mut names = Vec::new();
+                for d in &v.declarations {
+                    bound_names(&d.id, &mut names);
+                }
+                names.into_iter().map(move |id| (id, v.kind))
             })
             .collect();
         let names: Vec<_> = declared
@@ -739,31 +882,305 @@ impl WasmTranslator {
             _ => unreachable!("checked before lowering"),
         }
     }
+    fn oxc_default(
+        &mut self,
+        mut value: InstructionsList,
+        default: Option<&Expression<'_>>,
+        pattern: &BindingPattern<'_>,
+    ) -> InstructionsList {
+        if let Some(default) = default {
+            let selected = self
+                .current_function()
+                .add_local("$pattern_default", WasmType::Anyref);
+            let name = match pattern {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                _ => None,
+            };
+            let mut fallback = self.oxc_named_expression(default, name);
+            fallback.push(W::local_set(&selected));
+            value.extend([
+                W::local_set(&selected),
+                W::local_get(&selected),
+                W::RefTest(WasmType::NullRef),
+                W::r#if(fallback, None),
+                W::local_get(&selected),
+                W::ref_null_any(),
+                W::local_set(&selected),
+            ]);
+        }
+        value
+    }
+
+    fn oxc_pattern(
+        &mut self,
+        p: &BindingPattern<'_>,
+        value: InstructionsList,
+        kind: VarType,
+    ) -> InstructionsList {
+        match p {
+            BindingPattern::BindingIdentifier(id) => {
+                let key = if matches!(kind, VarType::Var | VarType::Param) {
+                    self.oxc_key(id.name.as_str())
+                } else {
+                    self.oxc_binding_key(id.name.as_str())
+                };
+                let mut code = Vec::new();
+                self.append_pattern_binding(&mut code, key, value, Some(&kind));
+                code
+            }
+            BindingPattern::AssignmentPattern(p) => {
+                let value = self.oxc_default(value, Some(&p.right), &p.left);
+                self.oxc_pattern(&p.left, value, kind)
+            }
+            BindingPattern::ObjectPattern(p) => {
+                let source = self
+                    .current_function()
+                    .add_local("$pattern_source", WasmType::Anyref);
+                let mut code = value;
+                code.extend([
+                    W::local_set(&source),
+                    W::local_get(&source),
+                    W::call("$fs_object_pattern_require"),
+                ]);
+                // No exclusion array or key wrapper on the ordinary no-rest path.
+                let excluded = (p.rest.is_some() && !p.properties.is_empty()).then(|| {
+                    self.current_function()
+                        .add_local("$pattern_excluded", WasmType::Anyref)
+                });
+                if let Some(excluded) = &excluded {
+                    code.extend([
+                        W::ref_null_any(),
+                        W::i32_const(p.properties.len() as i32),
+                        W::array_new("$AnyrefArray"),
+                        W::local_set(excluded),
+                    ]);
+                }
+                for (index, property) in p.properties.iter().enumerate() {
+                    let mut selected = vec![W::local_get(&source)];
+                    let named = !property.computed
+                        && matches!(
+                            property.key,
+                            PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_)
+                        );
+                    if named && excluded.is_none() {
+                        let name = property.key.static_name().expect("checked property name");
+                        let key = self.oxc_property_key(&name);
+                        selected.extend([
+                            self.module.data_address(key),
+                            W::call("$get_property_value"),
+                        ]);
+                    } else {
+                        if !named {
+                            selected
+                                .extend(self.oxc_expression(property.key.as_expression().unwrap()));
+                            selected.push(W::call("$ToPropertyKey"));
+                        } else {
+                            let name = property.key.static_name().expect("checked property name");
+                            let key = self.oxc_property_key(&name);
+                            selected.extend([
+                                self.module.data_address(key),
+                                W::call("$offset_to_string"),
+                            ]);
+                        }
+                        if let Some(excluded) = &excluded {
+                            selected.extend([
+                                W::local_get(excluded),
+                                W::ref_cast(WasmType::r#ref("$AnyrefArray")),
+                                W::i32_const(index as i32),
+                                W::call("$fs_destructure_get_property"),
+                            ]);
+                        } else {
+                            selected.push(W::call("$get_property_or_array_value"));
+                        }
+                    }
+                    code.extend(self.oxc_pattern(&property.value, selected, kind.clone()));
+                }
+                if let Some(rest) = &p.rest {
+                    let mut value = vec![W::local_get(&source)];
+                    if let Some(excluded) = &excluded {
+                        value.extend([
+                            W::local_get(excluded),
+                            W::ref_cast(WasmType::r#ref("$AnyrefArray")),
+                            W::call("$fs_copy_object_rest"),
+                        ]);
+                    } else {
+                        value.push(W::call("$fs_copy_object_rest_empty"));
+                    }
+                    code.extend(self.oxc_pattern(&rest.argument, value, kind));
+                }
+                let mut cleanup = vec![W::ref_null_any(), W::local_set(&source)];
+                if let Some(excluded) = excluded {
+                    cleanup.extend([W::ref_null_any(), W::local_set(excluded)]);
+                }
+                // Completed straight-line patterns release roots without adding
+                // a try region. On throws the function frame is discarded.
+                code.extend(cleanup);
+                code
+            }
+            BindingPattern::ArrayPattern(p) => {
+                let source = self
+                    .current_function()
+                    .add_local("$pattern_source", WasmType::Anyref);
+                let iterator = self
+                    .current_function()
+                    .add_local("$pattern_iterator", WasmType::Anyref);
+                let next = self
+                    .current_function()
+                    .add_local("$pattern_next", WasmType::Anyref);
+                let step = self
+                    .current_function()
+                    .add_local("$pattern_step", WasmType::Anyref);
+                let value_local = self
+                    .current_function()
+                    .add_local("$pattern_value", WasmType::Anyref);
+                let done = self
+                    .current_function()
+                    .add_local("$pattern_done", WasmType::I32);
+                let mut code = value;
+                code.extend([W::local_set(&source), W::i32_const(1), W::local_set(&done)]);
+                let mut bindings = vec![
+                    W::local_get(&source),
+                    W::call("$get_iterator"),
+                    W::local_set(&iterator),
+                    W::ref_null_any(),
+                    W::local_set(&source),
+                    W::local_get(&iterator),
+                    W::call("$get_iterator_next_method"),
+                    W::local_set(&next),
+                    W::i32_const(0),
+                    W::local_set(&done),
+                ];
+                for element in &p.elements {
+                    if element.is_none() {
+                        self.ensure_pattern_elision_step();
+                    }
+                    bindings.extend(Self::pattern_iterator_step(
+                        &iterator,
+                        &next,
+                        &done,
+                        &step,
+                        &value_local,
+                        element.is_some(),
+                    ));
+                    if let Some(element) = element {
+                        bindings.extend(self.oxc_pattern(
+                            element,
+                            vec![W::local_get(&value_local)],
+                            kind.clone(),
+                        ));
+                    }
+                }
+                let rest_array = p.rest.as_ref().map(|rest| {
+                    let array = self
+                        .current_function()
+                        .add_local("$pattern_rest", WasmType::Anyref);
+                    let loop_label = format!("{array}_loop");
+                    let break_label = format!("{array}_break");
+                    let mut consume = vec![
+                        W::i32_const(0),
+                        W::call("$create_array"),
+                        W::local_set(&array),
+                    ];
+                    let mut iteration = vec![W::local_get(&done), W::br_if(&break_label)];
+                    iteration.extend(Self::pattern_iterator_step(
+                        &iterator,
+                        &next,
+                        &done,
+                        &step,
+                        &value_local,
+                        true,
+                    ));
+                    iteration.extend([
+                        W::local_get(&done),
+                        W::br_if(&break_label),
+                        W::local_get(&array),
+                        W::ref_cast(WasmType::r#ref("$Array")),
+                        W::local_get(&value_local),
+                        W::call("$fs_spread_append"),
+                        W::br(&loop_label),
+                    ]);
+                    consume.push(W::block(
+                        &break_label,
+                        Signature::default(),
+                        vec![W::r#loop(&loop_label, iteration)],
+                    ));
+                    consume.push(W::local_get(&array));
+                    bindings.extend(self.oxc_pattern(&rest.argument, consume, kind));
+                    array
+                });
+                code.extend(crate::finally::lower_with_completion(
+                    self.current_function(),
+                    bindings,
+                    |completion| {
+                        let mut cleanup = vec![
+                            W::ref_null_any(),
+                            W::local_set(&source),
+                            W::ref_null_any(),
+                            W::local_set(&next),
+                            W::ref_null_any(),
+                            W::local_set(&step),
+                            W::ref_null_any(),
+                            W::local_set(&value_local),
+                        ];
+                        if let Some(array) = rest_array {
+                            cleanup.extend([W::ref_null_any(), W::local_set(array)]);
+                        }
+                        cleanup.extend([
+                            W::local_get(&done),
+                            W::I32Eqz,
+                            W::r#if(
+                                vec![
+                                    W::local_get(&iterator),
+                                    W::ref_null_any(),
+                                    W::local_set(&iterator),
+                                    W::local_get(completion),
+                                    W::i32_const(2),
+                                    W::I32Eq,
+                                    W::call("$fs_iterator_close"),
+                                ],
+                                Some(vec![W::ref_null_any(), W::local_set(&iterator)]),
+                            ),
+                        ]);
+                        cleanup
+                    },
+                ));
+                code
+            }
+        }
+    }
     fn oxc_variable(&mut self, s: &VariableDeclaration<'_>) -> InstructionsList {
         let mut c = vec![];
         for d in &s.declarations {
-            let BindingPattern::BindingIdentifier(id) = &d.id else {
-                unreachable!()
+            let kind = match s.kind {
+                VariableDeclarationKind::Let => VarType::Let,
+                VariableDeclarationKind::Const => VarType::Const,
+                _ => VarType::Var,
             };
-            let key = if s.kind == VariableDeclarationKind::Var {
-                self.oxc_key(id.name.as_str())
+            if let BindingPattern::BindingIdentifier(id) = &d.id {
+                let key = if s.kind == VariableDeclarationKind::Var {
+                    self.oxc_key(id.name.as_str())
+                } else {
+                    self.oxc_binding_key(id.name.as_str())
+                };
+                c.extend([W::local_get("$scope"), self.module.data_address(key)]);
+                c.extend(d.init.as_ref().map_or_else(
+                    || vec![W::ref_null_any()],
+                    |e| self.oxc_named_expression(e, Some(id.name.as_str())),
+                ));
+                c.extend([
+                    W::i32_const(
+                        if d.init.is_none() && s.kind == VariableDeclarationKind::Var {
+                            crate::VAR_WITHOUT_INITIALIZER
+                        } else {
+                            kind.to_i32()
+                        },
+                    ),
+                    W::call("$declare_variable"),
+                ]);
             } else {
-                self.oxc_binding_key(id.name.as_str())
-            };
-            c.extend([W::local_get("$scope"), self.module.data_address(key)]);
-            c.extend(d.init.as_ref().map_or_else(
-                || vec![W::ref_null_any()],
-                |e| self.oxc_named_expression(e, Some(id.name.as_str())),
-            ));
-            c.extend([
-                W::i32_const(match s.kind {
-                    VariableDeclarationKind::Let => VarType::Let.to_i32(),
-                    VariableDeclarationKind::Const => VarType::Const.to_i32(),
-                    _ if d.init.is_some() => VarType::Var.to_i32(),
-                    _ => crate::VAR_WITHOUT_INITIALIZER,
-                }),
-                W::call("$declare_variable"),
-            ]);
+                let value = self.oxc_expression(d.init.as_ref().expect("pattern initializer"));
+                c.extend(self.oxc_pattern(&d.id, value, kind));
+            }
         }
         c
     }
@@ -1210,7 +1627,7 @@ pub struct RegExp {
 /// the original owner range and lower only literal facts parsed by oxc. Matching
 /// the complete pattern/flags guards the seam against differing traversal order.
 pub fn regexp_islands(source: &str, kind: crate::lazy::LazyKind) -> Vec<RegExp> {
-    use oxc_ast_visit::{Visit, walk};
+    use oxc_ast_visit::{walk, Visit};
     let arena = oxc_allocator::Allocator::default();
     let wrapped = match kind {
         crate::lazy::LazyKind::Method | crate::lazy::LazyKind::BaseConstructor => {
