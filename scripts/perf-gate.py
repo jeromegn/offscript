@@ -374,6 +374,10 @@ def compare(baseline, candidate, budgets):
                 # Peak RSS of identical binaries varies by up to about 2 MiB
                 # (allocation timing); a regression must exceed that as well.
                 failed = failed and entry[key] - old[key] > RSS_NOISE_KIB
+            if key == 'run_peak_rss_kib':
+                # Report only: a run's peak follows GC timing (identical binaries
+                # differed by 9.7%, about 25 MB, on splay), unlike a compile's.
+                failed = False
             rows.append((f'{name}.{key}', old[key], entry[key], change, failed))
     return rows
 
@@ -403,7 +407,7 @@ def main():
     parser.add_argument('--size-budget', type=float, default=0.02, help='largest allowed output-size growth')
     parser.add_argument('--fault-budget', type=float, default=0.05, help='largest allowed compile page-fault growth')
     parser.add_argument('--rss-budget', type=float, default=0.05,
-                        help='largest allowed peak resident memory growth, for compiles and Zoo runs')
+                        help='largest allowed compile peak resident memory growth (Zoo run peaks are reported only)')
     parser.add_argument('--scaling-budget', type=float, default=4.5,
                         help='largest allowed instructions(4n)/instructions(n) of the string-append workload')
     parser.add_argument('--output', type=Path, help='write the measurements and comparison as JSON')
