@@ -1130,10 +1130,11 @@ mod host_entry_tests {
             let engine = super::run_engine(&Default::default()).unwrap();
             let options = Default::default();
             let shell = crate::units::tier0_program_shell(&engine, options).unwrap();
+            assert!(!engine.ferroscript_compiler_initialized(), "fixed shell cache miss");
             let (unit, module, _) = crate::units::tier0_program_script(
                 &engine, "function answer() { return 42; } print(answer());", options, &lazy,
             ).unwrap();
-            assert!(!engine.ferroscript_compiler_initialized());
+            assert!(!engine.ferroscript_compiler_initialized(), "fixed entry cache miss");
             let output = super::run_module_with_script(&engine, &shell, Default::default(), Some((unit, module))).unwrap();
             assert_eq!(output, "42\n");
             assert!(!engine.ferroscript_compiler_initialized());

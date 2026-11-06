@@ -5375,14 +5375,22 @@ pub fn runtime_module(
             return Ok(module);
         }
     }
+    // Invoke the host's provider before taking our publication lock: providers
+    // may prepare other runtimes themselves.
     let wasm = wasm()?;
     ensure!(format!("{:016x}", fnv(&wasm)) == id, "unit was compiled against another runtime");
-    let module = wasmtime::Module::new(engine, &wasm).map_err(convert)?;
+    // Publish one complete bootstrap package per cold cache miss. Concurrent
+    // hosts otherwise compile the same runtime, and a losing same-process
+    // temporary-file writer can return before the winner publishes its code.
+    // Cache hits and hosts without a disk cache take no lock.
+    static BUILDING_NATIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _building = if store.is_some() && native.is_some() {
+        Some(BUILDING_NATIVE.lock().unwrap_or_else(|e| e.into_inner()))
+    } else { None };
     if let (Some(store), Some(native)) = (&store, &native) {
-        if let Ok(bytes) = module.serialize() {
-            let _ = store.write(native, &bytes);
-        }
+        if let Some(module) = map_native(engine, store, native) { return Ok(module); }
     }
+    let module = wasmtime::Module::new(engine, &wasm).map_err(convert)?;
     // Package the source-independent tier-0 shell and entry with the native
     // runtime. An eager cache seed must also support a later interpreter-only
     // process without constructing either native compiler.
@@ -5396,6 +5404,11 @@ pub fn runtime_module(
             }
             Ok(())
         })?;
+    }
+    // The runtime artifact is the readiness marker: publish it only after
+    // its fixed tier-0 shell and entries can be loaded without compilation.
+    if let (Some(store), Some(native)) = (&store, &native) {
+        if let Ok(bytes) = module.serialize() { let _ = store.write(native, &bytes); }
     }
     Ok(module)
 }
@@ -5431,6 +5444,13 @@ pub(crate) fn tier0_program_shell(engine: &wasmtime::Engine, options: crate::Jav
     let files = FileStore::open();
     let stem = unit_tokens().map(|(_, current)| format!("runtime-tier0-shell-v1{current}-{:03x}", option_bits(options)));
     let native = stem.as_ref().map(|stem| format!("{stem}-{:016x}.cwasm", engine_hash(engine)));
+    if let (Some(files), Some(native)) = (&files, &native) {
+        if let Some(module) = map_native(engine, files, native) { return Ok(module); }
+    }
+    static BUILDING_SHELL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _building = if files.is_some() && native.is_some() {
+        Some(BUILDING_SHELL.lock().unwrap_or_else(|e| e.into_inner()))
+    } else { None };
     if let (Some(files), Some(native)) = (&files, &native) {
         if let Some(module) = map_native(engine, files, native) { return Ok(module); }
     }

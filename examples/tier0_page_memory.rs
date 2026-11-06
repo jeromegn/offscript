@@ -85,7 +85,30 @@ fn sample(phase: &str) {
         let snapshot = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(&directory)?;
             std::fs::write(directory.join(format!("{index:03}.smaps")), std::fs::read("/proc/self/smaps")?)?;
-            std::fs::write(directory.join(format!("{index:03}.phase")), phase)
+            std::fs::write(directory.join(format!("{index:03}.phase")), phase)?;
+            // Present file-code pages attribute resident executable text to
+            // symbols without reading (and thereby faulting) that text.
+            use std::io::{Read, Seek, SeekFrom};
+            let executable = std::env::current_exe()?;
+            let mut pagemap = std::fs::File::open("/proc/self/pagemap")?;
+            let mut resident = Vec::new();
+            for line in std::fs::read_to_string("/proc/self/maps")?.lines() {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                if fields.get(1).is_none_or(|p| !p.contains('x'))
+                    || fields.get(5).is_none_or(|p| std::path::Path::new(p) != executable) { continue; }
+                let Some((start, end)) = fields[0].split_once('-') else { continue; };
+                let (Ok(start), Ok(end), Ok(offset)) = (u64::from_str_radix(start, 16), u64::from_str_radix(end, 16), u64::from_str_radix(fields[2], 16)) else { continue; };
+                // This Linux host uses 4 KiB base pages.
+                let mut entries = vec![0u8; ((end - start) / 4096 * 8) as usize];
+                pagemap.seek(SeekFrom::Start(start / 4096 * 8))?;
+                pagemap.read_exact(&mut entries)?;
+                for (page, entry) in entries.chunks_exact(8).enumerate() {
+                    if u64::from_le_bytes(entry.try_into().unwrap()) >> 63 != 0 {
+                        resident.push(offset + page as u64 * 4096);
+                    }
+                }
+            }
+            std::fs::write(directory.join(format!("{index:03}.code-pages.json")), serde_json::to_vec(&resident)?)
         })();
         if let Err(error) = snapshot { eprintln!("page-memory smaps: {error}"); }
     }
