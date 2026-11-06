@@ -17,6 +17,7 @@ struct Scan {
     children: usize,
     complex_layout: bool,
     statement_depth: usize,
+    root_lexical: Option<u32>,
 }
 struct Nesting {
     depth: usize,
@@ -84,7 +85,7 @@ impl<'a> Visit<'a> for Scan {
         if id.name == "eval" { self.blocked.get_or_insert("eval reference"); }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-        self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.statement_depth != 1)
+        self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.root_lexical != Some(v.span.start))
             || v.declarations
                 .iter()
                 .any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
@@ -95,6 +96,12 @@ impl<'a> Visit<'a> for Scan {
         walk::walk_catch_clause(self, c);
     }
     fn visit_statement(&mut self, statement: &Statement<'a>) {
+        // A for-head declaration has the same statement depth as a root
+        // declaration, but creates a loop environment absent from this plan.
+        self.root_lexical = match statement {
+            Statement::VariableDeclaration(v) if self.statement_depth == 0 => Some(v.span.start),
+            _ => None,
+        };
         if matches!(statement, Statement::FunctionDeclaration(_)) && self.statement_depth != 0 {
             self.blocked.get_or_insert("block function declaration");
             return;

@@ -1,117 +1,115 @@
-# Shared runtime metadata and bounded first-call emission
+# Lazy emission checkpoint fixes
 
-Base: `cdc6bdd6`, branch `agent/lazy-emit`. No Boa lowering, native-shell
-construction, parser validation, runner, adapter or gate changes.
+Base: `69f47988`, branch `agent/lazy-emit`.
 
-## Ownership and cost
+## Fixed failures
 
-The per-script fork previously copied the runtime's function indexes, globals,
-types, data segments and translator maps. Its matched tiny-script window costs
-4.255M instructions before and 0.040M after (three-process medians, 99.0% less).
+- The compact factory scanner treated a lexical declaration in a root `for`
+  header as a function-body declaration because both have statement depth 1.
+  Its creation plan omitted the loop environment. Binding analysis then told a
+  promoted child to skip the environment holding `i`/`x`, causing the optimized
+  lexical and iteration failures (and the swallowed async rejection).
+  Eligibility now compares the declaration's source start with an actual root
+  declaration statement. Loop factories retain full emission and exact owners;
+  true root lexical factories remain lazy. This also covers for-in and for-of.
+- `fs_dictionary_index` assumed the shared slot cache existed. Tier 0's per-site
+  Function reader can call it with lookup optimization disabled, when the cache
+  base is zero. `Promise.all` then wrote slot 7 at address 1782, overwriting four
+  bytes of the runtime's `getOwnPropertyNames` name. Later first-call emission
+  could not find the canonical name and produced a different property key.
+  A temporary store watchpoint identified `fs_dictionary_index` through
+  `fs_read_own_entry_at` / `fs_read_function_at`. Both shared-cache reads and
+  writes now check the existing enable flag, retaining dictionary lookup.
 
-- Process-owned `Built` now retains a portable immutable runtime view, keyed by
-  the existing variant/options configuration slot. `RuntimeView` contains owned
-  instruction trees, never `Rc<RefCell<_>>`; Rust checks its Send/Sync boundary.
-  Other compiler threads restore local IR handles/signatures once, without
-  rerunning runtime generation or installers.
-- Types, imports, tags, canonical data and names use Arc tables. Translator
-  counters/bindings and globals have immutable bases with unit-owned overrides;
-  only changed entries copy. Mutable whole-table passes retain a materializing
-  fallback. Global initializer copies detach nested instructions.
-- A runtime's frozen function table and indexes are shared by unit forks. Each
-  unit owns its new definitions and explicit overrides. Existing function keys
-  survive freezing; the separate unit namespace preserves shadowing/removal.
-  Missing immutable ABI names no longer scan every runtime function.
-- Writable unit data contains only its own segments. Reverse-name native
-  analyses borrow the inherited runtime prefix through `all_data`; canonical
-  lookups, including the binding optimizer's `arguments` key, use shared offsets.
-- Read-only arity/code-entry/shared-entry caches use shared Arc/OnceLock storage
-  across compiler threads. Mutable IR remains confined to its compiler thread.
+Regressions: `tier0-deferred-loop-owners.js` exercises captured for/for-of/for-in
+bindings across promotion; `tier0-deferred-name-integrity.js` checks static text
+and subsequent first-call name lookup after Promise.all. Existing failures pass
+without changing their tests. All diagnostic instrumentation was removed.
 
-The portable snapshot adds fixed runtime-owned headers/instruction storage;
-worker-local function headers, global initializers and handles still restore
-once per thread. Native units can detach type tables and the 18 read-body
-helpers when their passes mutate them. Native analyses still scan/decode names,
-and frozen/local lookups can require two table probes. No RSS reduction is
-claimed. The matched host probe ELF adds 104,704 bytes of `.text` (0.25%)
-and 9,600 bytes of `.rodata`, fixed per process in this build profile. All roots have the existing Built configuration or compiler-thread
-lifetime; there is no source cache, request queue or guest root added here.
+## Native work at infinity
 
-## First-call eligibility
+The final encode-checked corpus with `FERROSCRIPT_LAZY_NATIVE_CACHE=0` reproduces
+**131 native compilation attempts**, matching the checkpoint count. All 131
+correspond to first-call emission failures; there are **zero name-collision
+fallbacks**. These are not hotness promotions. Infinity disables the call-count
+trigger, while an unsupported deferred body still compiles before executing it.
 
-Base.js now defers **13,815 / 15,451 functions (89.4%)**, up from 13,349 (86.4%).
-The 466 additions are 66 root-lexical/expression-arrow factories and 400 base
-constructors. Root `let`/`const` share the existing function environment and
-preserve TDZ/const flags, captured cells, release maps and creator identities.
-Expression-bodied arrows use the same root-only creation table as block bodies.
+`c644e527` changed catalog selection from eager emission to guarded placeholders.
+For admitted leaves, unsupported syntax/context is now discovered at first call
+rather than preparation. The trace includes named expression self bindings and
+immutable writes, private/super context, BigInt bodies, and other bytecode limits.
+Examples: recursive `function f`, private `inc() { this.#v++; }`, and a generator
+child containing `0n`. The native path preserves their original context and
+semantics. Earlier zero runtime attempts did not count preparation's native
+islands. Retaining this fallback avoids eagerly emitting every leaf again; full
+support for those contexts is separate interpreter work.
 
-Only leaf base constructors without field declarations are admitted. Reparse
-uses an anonymous class wrapper, and first-call placement preserves the existing
-constructor flag. Derived constructors, fields (conservatively including static
-fields), and constructor child closures retain the eager path. No initializer
-hook can be confused with the first-call creator pointer. There is no unit
-format change; the tiered lazy cache identity remains v49.
+All affected tests and attempted batches (optimized / unoptimized):
 
-Base.js's **1,636 remaining eager bodies**, first blocking guard:
+| tests/js case | Attempts |
+| --- | ---: |
+| `arithmetic-pair-locals` | 1 / 1 |
+| `arrow-super-call` | 1 / 1 |
+| `call-protocol-direct-calls` | 1 / 1 |
+| `json-native` | 1 / 1 |
+| `lazy-installed-closures` | 3 / 3 |
+| `lexical-environments` | 4 / 4 |
+| `named-function-expression-immutable` | 2 / 2 |
+| `numeric-tail-calls` | 1 / 1 |
+| `optional-chain-private-super` | 2 / 2 |
+| `parallel-frontend-identities` | 1 / 1 |
+| `private-logical-assignment` | 5 / 5 |
+| `remainder-operator` | 1 / 1 |
+| `runtime-logical-guards` | 12 / 12 |
+| `scalar-self-tail-calls` | 2 / 2 |
+| `simple-parameter-scope-rest` | 1 / 1 |
+| `stack-overflow-accounting` | 3 / 3 |
+| `stack-overflow-recursion` | 5 / 5 |
+| `temporal-instant-duration` | 2 / 2 |
+| `temporal-zoned` | 2 / 2 |
+| `tier0-class-body-context` | 2 / 2 |
+| `tier0-factories` | 1 / 1 |
+| `tier0-factory-native-child` | 1 / 1 |
+| `tier0-fallback` | 2 / 2 |
+| `tier0-function-constructors` | 1 / 0 |
+| `tier0-lazy-context` | 2 / 2 |
+| `tier0-lazy-parse` | 1 / 1 |
+| `tier0-shared-creators` | 2 / 2 |
+| `typedarray_callback_methods` | 3 / 3 |
+| `using-in-for-head` | 1 / 1 |
 
-| Guard | Count | Why retained |
-| --- | ---: | --- |
-| Constructor fields / derived context | 634 | Initializer hooks and super/receiver state |
-| Private / super context | 480 | Enclosing class/private/home-object environment |
-| Nested lexical / pattern layout | 226 | Child creators need block/catch/pattern environments |
-| Native island | 177 | Existing helper/site identity must be prepared |
-| Constructor creation plan | 59 | Constructor creator/hook context |
-| Nested non-simple parameters | 59 | Separate parameter/body environments |
-| Source size >32 KiB | 1 | Bound synchronous first-call parse/emission work |
+## Cost, ownership and compatibility
 
-Other general guards (eval, with, block functions, suspending children, AST
-depth) remain, with zero first-blocker occurrences in this base.js census.
-Coverage now exposes `deferred_eligible` and `deferred_guards`; records retain
-no extra per-function guard string or AST. Existing native fallback runs before
-any body code if bounded first-call emission cannot support the body.
+Shared runtime metadata, lazy root lexical/expression-arrow factories and leaf
+base constructors remain enabled. The scanner adds one transient optional source
+start and a constant-time comparison per declaration; it retains no extra AST or
+per-function metadata. Only factories needing loop environments lose eligibility.
+The dictionary helper allocates/copies nothing and adds no roots or cache storage;
+with caching disabled it skips the invalid shared accesses. Its enable flag is
+immutable, so folding in optimized runtimes is expected, not measured here.
 
-## Matched preparation measurements
+There is no bytecode/descriptor/unit format change; cache identity stays v49.
+No new YouTube, Zoo, RSS or code-size measurement was run. The integrator should
+confirm the prior preparation gains with its checkpoint measurements. Remaining
+costs include full emission for loop factories and first-call native fallbacks.
 
-Instructions in millions, medians of three independent source-cold processes:
+## Validation and handoff
 
-| Script | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| Synthetic inline, 100 bytes | 8.911 | 3.119 | -65.0% |
-| dom-shim.js, 9,395 bytes | 55.998 | 51.545 | -8.0% |
-| base.js, 2,658,706 bytes | 7,728.564 | 7,772.780 | +0.57% |
+- Reproduced every reported failure in the filtered corpus, including infinity
+  for prelude_globals; disabled native caching also reproduced them.
+- After fixes, focused encode-checked threshold-2 corpus: 16 cases, zero failures.
+- Full encode-checked corpus, native cache disabled, both compiler variants:
+  infinity **740 cases, 4,811,058 interpreter entries, 131 compilations, 0 failures**;
+  threshold 2 **740 cases, 7,811 entries, 3,725 compilations, 0 failures**.
+- Ordinary `js_regressions`, default and unoptimized: 8/8 deferred fixture cases.
+  The strengthened static-name assertion subsequently passed both ordinary
+  variants and filtered encode-checked infinity / 2 (2 cases each).
+- Test262 threshold 2: **954/954 unoptimized and 954/954 optimized**.
+  One initial all-passing run was invalidated by a concurrent CLI rebuild;
+  the two recorded final runs used a stable CLI.
+- Final `git diff --check` and `scripts/agents.py check --path .`: pass.
 
-`examples/tier0_prepare`, agent test262 profile, Bowser quick compiler, CPU 11,
-one compiler/Rayon thread, cached fixed runtime/engines outside `total`.
-Snapshot/cache-key construction, frontend, native lookup and link are inside;
-execution is excluded. Shared-host wall times support no latency claim. This is
-not the integrator's release checkpoint. Base.js has no preparation-speed win
-in these samples; the fixed-cost win is for small scripts. Unit bytes: inline
-781 unchanged, dom-shim 11,576 unchanged, base.js 1,584,377 -> 1,520,882 (-4.0%).
-[Samples and census](benchmarks/lazy-emit-metadata.json).
-
-## Validation and integration
-
-- Portable metadata equivalence on another compiler thread; shared lookup-cache
-  identity; original function-key stability; inherited data borrowing; mutable
-  overrides and shadow removal leave the baseline unchanged.
-- Six first-call layout/eligibility tests and the existing parallel function
-  worker ordering/signature test pass.
-- Filtered corpus: new factories, linked units, eval roots, class constructors;
-  8 cases each at infinity and 2, both compiler variants, pass. New fixture also
-  passes ordinary whole-module execution in both variants. It covers TDZ/const,
-  independent captures, lexical this/arguments and promotion, non-simple/block
-  fallbacks, constructor return kinds, call-without-new and field hooks.
-- Test262 threshold 2: 667/667 unoptimized and 667/667 optimized. Selection:
-  `language/expressions/arrow-function`, `built-ins/Reflect/construct`, plus
-  `language/expressions/class/elements/ctor-called-after-fields-init.js` and
-  `language/expressions/class/constructor-this-tdz-during-initializers.js`.
-  Initial optimized failures exposed the inherited `arguments` lookup and were
-  fixed before the final rerun.
-- `git diff --check` and `scripts/agents.py check --path .`: pass.
-
-Lane-check: the two Test262 directories above; class expressions are useful
-additional fallback coverage. The integrator owns Zoo, full corpus, full JS
-regressions, output and release preparation gates. Next: use that checkpoint to
-assess the small base.js preparation regression; larger remaining savings need
-the oxc lane's direct catalog/native lowering. This lane changes no catalog
-record format and retains the current Body/creation-plan seam.
+Lane-check directories: `language/statements/for`, `built-ins/Promise/all`.
+`language/statements/for-in` and `language/statements/for-of` are useful additional
+owner-layout coverage. Next: integrator checkpoint/performance comparisons;
+then extend compact plans with explicit loop environments only if worthwhile.

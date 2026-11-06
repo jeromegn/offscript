@@ -29728,18 +29728,23 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = map.entries;
             let size: i32 = map.size;
             let cache_slot: i32 = (key ^ (key >> 9)) & 511;
-            let i: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
-            if i < size {
-                let candidate: Nullable<Property> = entries[i];
-                if !ref_test!(candidate, null) {
-                    if (candidate as Property).key == key { return i; }
+            let i: i32 = 0;
+            // Tier 0 has per-site cells even without the shared lookup caches.
+            // In that configuration the shared cache offset is zero, not storage.
+            if fs_lookup_cache_enabled {
+                i = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
+                if i < size {
+                    let candidate: Nullable<Property> = entries[i];
+                    if !ref_test!(candidate, null) {
+                        if (candidate as Property).key == key { return i; }
+                    }
                 }
             }
             if (map.key_filter & fs_map_key_bit(key)) == 0 { return -1; }
             if fs_is_global_property_map(map) { return fs_global_own_property_index(map, key); }
             i = fs_dictionary_slot(map, key);
             let index: PropertyValuesArray = map.values;
-            if i >= 0 && len!(index) <= 1 { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
+            if fs_lookup_cache_enabled && i >= 0 && len!(index) <= 1 { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
             return i;
         }
 
