@@ -1610,7 +1610,33 @@ impl WasmTranslator {
     // cleared here as well, including a labelled continue over several loops.
     fn oxc_scope_target(&mut self, body: InstructionsList, target: &str, locals: usize, repeat: bool)
         -> (InstructionsList, InstructionsList, InstructionsList) {
-        if !crate::finally::branches_out(&body) { return (vec![], body, vec![]); }
+        // A branch cannot abandon a lexical environment when the body never
+        // changes $scope. Besides avoiding the snapshot on every iteration,
+        // keep this common path in the binding optimizer's ordinary local ABI.
+        fn changes_scope(body: &[W]) -> bool {
+            body.iter().any(|instruction| match instruction {
+                W::LocalSet(name) | W::LocalTee(name) => name == "$scope",
+                // Raw instructions are not proven scope preserving.
+                W::Identifier(_) => true,
+                W::Block { instructions, .. } | W::Loop { instructions, .. } =>
+                    changes_scope(&instructions.borrow()),
+                W::If { then, r#else } => changes_scope(&then.borrow())
+                    || r#else.as_ref().is_some_and(|body| changes_scope(&body.borrow())),
+                W::Try { try_block, catches, catch_all } => changes_scope(&try_block.borrow())
+                    || catches.iter().any(|(_, body)| changes_scope(&body.borrow()))
+                    || catch_all.as_ref().is_some_and(|body| changes_scope(&body.borrow())),
+                _ => false,
+            })
+        }
+        if !crate::finally::branches_out(&body) {
+            return (vec![], body, vec![]);
+        }
+        if !changes_scope(&body) {
+            // Iterations still need their continue target. Non-iteration
+            // callers wrap the body in the target when cleanup is empty.
+            let body = if repeat { vec![W::block(target, Signature::default(), body)] } else { body };
+            return (vec![], body, vec![]);
+        }
         let nested: Vec<_> = self.current_function().locals.keys().skip(locals)
             .filter(|name| name.starts_with("$oxc_loop_scope")).cloned().collect();
         let saved = self.current_function().add_local("$oxc_loop_scope", WasmType::ref_null("$Scope"));

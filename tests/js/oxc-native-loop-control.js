@@ -39,6 +39,22 @@ function dos() {
   check(k === 2);
   return out.join(',');
 }
+// Scope-preserving exits use the ordinary var/parameter binding path, including
+// exits over nested loops and a label around a non-iteration block.
+function plain(n) {
+  var sum = 0, j = 0;
+  outer: while (n > 0) {
+    n--;
+    if (n === 3) continue;
+    while (true) {
+      j++;
+      if (n === 1) break outer;
+      skip: { if (n === 2) break skip; sum += n; }
+      break;
+    }
+  }
+  return sum + ':' + j + ':' + n;
+}
 function* suspended() {
   outer: for (let i = 0; i < 3; i++) {
     try {
@@ -54,6 +70,7 @@ for (var attempt = 0; attempt < 4; attempt++) {
   check(nested() === '100,0,100,1');
   check(whiles(4) === '4,2,1,7' && whiles(0) === '7');
   check(dos() === '3,4,5');
+  check(plain(6) === '9:4:1' && plain(0) === '0:0:0');
   var g = suspended();
   check(g.next().value() === 0 && g.next().value === 10);
   check(g.next().value() === 1 && g.next().value === 11);
