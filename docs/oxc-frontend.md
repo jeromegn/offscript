@@ -38,6 +38,11 @@ changed. Direct preparation remains the path from main.
 - Destructuring catch predeclares every binding before keys/defaults/iterator
   steps run, preserving TDZ and iterator closing. Simple catch identifiers keep
   their existing Annex B behavior.
+- Final super repair preserves `this` resolution, key-expression evaluation,
+  base capture, then key coercion before read/modify/write or after a simple
+  assignment RHS. Effectful reads/tags use the same corrected base ordering;
+  literal reads keep their old path. The expanded class-super regression covers
+  prototype changes during both key evaluation and RHS evaluation.
 - Native statistics report rejection identifiers only on unsupported paths.
   Accepted subtrees/contextual Super no longer overwrite the actual rejection.
 
@@ -46,7 +51,7 @@ changed. Direct preparation remains the path from main.
 All linked/independent selections below use threshold 2 and both optimization
 variants. Counts are **requests / oxc / Boa**, compared with the same preexisting
 scripts in the session baseline; new regressions and different native-child
-lowering change request totals. These are not full-corpus totals.
+lowering change request totals. The table records step snapshots; these are not full-corpus totals.
 
 | Step | Before | After | Linked variants |
 | --- | --- | --- | --- |
@@ -77,6 +82,11 @@ lowering change request totals. These are not full-corpus totals.
   `language/statements/labeled`, **107/107 pass**, repeated with
   `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: **107/107 pass**. Switch also passes
   **216/216** at threshold 2 in both optimization settings.
+- Try directory: **386/388** in both settings. The two failures are sloppy/strict
+  `language/statements/try/completion-values.js` (`39` versus `undefined`). Both
+  also fail on the current eager Boa path and the pre-session
+  `target/baseline-ferroscript`, with the same message; they are not introduced
+  by this lane. Receipts: `try-completion-{eager,baseline}.log`.
 - Three-sample Zoo after every step, warmed execution with setup subtracted,
   threshold 2 versus linked eager: raytrace about **-1.67%**, richards about
   **-0.06%**, deltablue **+0.16%**, all within +5%. Probe uses the agent wrapper's
@@ -85,9 +95,23 @@ lowering change request totals. These are not full-corpus totals.
 - `git diff --check` and `scripts/agents.py check --path .` pass at each commit.
   Other receipts are under `target/remaining-native/`, not committed.
 
+## Final source selection and repair
+
+`final-order-selection.log`: **258 variants, zero failures**, 1,572 requests /
+1,328 oxc / **244 Boa**, versus the same preexisting selection's 1,418 / 1,020 /
+**398 Boa**. The eight new regressions add no Boa fallbacks. The unchanged
+14,000-argument `large-local-slots.js` was excluded from this repair rerun; it
+passed both variants in the earlier broader run. This is a filtered selection,
+not a full tests/js assertion. The final independent super selection and both
+ordinary class-super variants pass. Final three-sample Zoo is -1.671%, -0.061%,
++0.160% (raytrace/richards/deltablue); `order-zoo.json`. The probe disables dynamic
+native disk caching, so it compiles the current frontend before each window.
+
 ## Costs and remaining work
 
 No persistent cache, runtime helper, host crossing or retained AST was added.
+Template offsets add one Vec field to the compiler translator and bounded
+per-body scratch; no AST or populated offset vector survives the compile.
 Remaining allocations include runtime BigInt construction, first-use frozen
 arrays/site registry entries, and each tagged call's argument buffer. Compound
 nonliteral keys add a reference-key call; literal keys/simple writes do not.
@@ -97,10 +121,11 @@ not measured; the integrator owns checkpoint gates and preparation measurements.
 
 Baseline diagnostic selection: 122 scripts / 244 variants, zero failures,
 1,424 / 1,024 / 400. It was derived from the old fallback log and is not claimed
-to cover every current fallback. Remaining groups include for-in/of,
-class/private shapes, Annex B block functions, optional chains, destructuring
-assignments, direct eval and deferred script/preparation helpers. The
-latter need script/borrowed-frame ABI handling, not ordinary function lowering.
+to cover every current fallback. Final selected Boa groups: 88 deferred
+whole-script helpers and 156 ordinary bodies, including 62 class/private-shape rejections, 22 for-of, 14 Annex B block functions,
+14 optional chains, 14 calls, and smaller groups. Direct eval and destructuring
+assignments also remain. Script helpers need script/borrowed-frame ABI handling,
+not ordinary function lowering.
 The two eager-child fallbacks are eval-bearing arrows created by indirect eval
 in `oxc-catalog-layouts.js` and `tier0-deferred-preparation.js`. The 64-argument
 call/new guard remains; implement streaming arguments after the body/child work.

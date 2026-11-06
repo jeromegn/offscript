@@ -2156,9 +2156,14 @@ impl WasmTranslator {
                 let key = self.current_function().add_local("$key", WasmType::Anyref);
                 if matches!(object, Expression::Super(_)) {
                     let mut prefix = self.oxc_super_guard();
-                    prefix.extend([W::call("$get_super"), W::local_set(&receiver)]);
                     prefix.extend(self.oxc_expression(expression));
-                    prefix.extend([W::call("$ToPropertyKey"), W::local_set(&key)]);
+                    prefix.extend([W::local_set(&key), W::call("$get_super"), W::local_set(&receiver)]);
+                    if will_read {
+                        prefix.extend([W::local_get(&key), W::call("$ToPropertyKey"), W::local_set(&key)]);
+                    }
+                    let mut write = vec![W::local_get(&receiver), W::local_get(&key)];
+                    if !will_read { write.push(W::call("$ToPropertyKey")); }
+                    write.extend([self.oxc_super_receiver(), W::local_get(value), W::call("$fs_set_super_property")]);
                     return (
                         prefix,
                         vec![
@@ -2167,13 +2172,7 @@ impl WasmTranslator {
                             self.oxc_super_receiver(),
                             W::call("$fs_get_property_with_receiver"),
                         ],
-                        vec![
-                            W::local_get(&receiver),
-                            W::local_get(&key),
-                            self.oxc_super_receiver(),
-                            W::local_get(value),
-                            W::call("$fs_set_super_property"),
-                        ],
+                        write,
                     );
                 }
                 let mut prefix = self.oxc_expression(object);
@@ -3282,33 +3281,18 @@ impl WasmTranslator {
             }
             Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
                 let mut code = self.oxc_super_guard();
-                if self.oxc_suspends() {
-                    let base = self
-                        .current_function()
-                        .add_local("$super_base", WasmType::Anyref);
-                    let key = self
-                        .current_function()
-                        .add_local("$super_key", WasmType::Anyref);
-                    code.extend([W::call("$get_super"), W::local_set(&base)]);
-                    code.extend(self.oxc_expression(&e.expression));
-                    code.extend([
-                        W::local_set(&key),
-                        W::local_get(&base),
-                        W::local_get(&key),
-                        W::ref_null_any(),
-                        W::local_set(&base),
-                        W::ref_null_any(),
-                        W::local_set(&key),
-                    ]);
-                } else {
+                if primitive_key(&e.expression) {
+                    // Literal key evaluation has no observable side effects.
                     code.push(W::call("$get_super"));
                     code.extend(self.oxc_expression(&e.expression));
+                } else {
+                    let key = self.current_function().add_local("$super_key", WasmType::Anyref);
+                    code.extend(self.oxc_expression(&e.expression));
+                    code.extend([W::local_set(&key), W::call("$get_super"), W::local_get(&key),
+                        W::ref_null_any(), W::local_set(key)]);
                 }
-                code.extend([
-                    W::call("$ToPropertyKey"),
-                    self.oxc_super_receiver(),
-                    W::call("$fs_get_property_with_receiver"),
-                ]);
+                code.extend([W::call("$ToPropertyKey"), self.oxc_super_receiver(),
+                    W::call("$fs_get_property_with_receiver")]);
                 code
             }
             Expression::StaticMemberExpression(e) => {
