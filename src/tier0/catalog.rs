@@ -59,7 +59,7 @@ struct CensusRow {
 impl Catalog {
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
         match &self.early_error {
-            Some(error) => anyhow::bail!("JavaScript parse: {error}"),
+            Some(error) => anyhow::bail!("{error}"),
             None => Ok(()),
         }
     }

@@ -452,7 +452,7 @@ impl FunctionCatalog {
         });
         if let Some(error) = parsed.diagnostics.first() {
             anyhow::bail!(
-                "JavaScript parse: {}",
+                "{}",
                 crate::early_errors::diagnostic(source, error)
             );
         }
@@ -461,12 +461,12 @@ impl FunctionCatalog {
         });
         if let Some(error) = semantic.diagnostics.first() {
             anyhow::bail!(
-                "JavaScript parse: {}",
+                "{}",
                 crate::early_errors::diagnostic(source, error)
             );
         }
         if let Some(error) = crate::early_errors::contextual_error(&parsed.program, semantic.semantic.scoping(), context) {
-            anyhow::bail!("JavaScript parse: {error}");
+            anyhow::bail!("{error}");
         }
         Ok(crate::timings::time("oxc function catalog", || {
             let mut catalog = Self::build(source, &parsed.program, semantic.semantic.scoping());
