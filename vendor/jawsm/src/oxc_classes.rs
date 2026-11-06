@@ -114,10 +114,17 @@ pub(crate) struct Islands<'a> {
     pub functions: Functions<'a>,
     pub assignments: Vec<&'a o::AssignmentExpression<'a>>,
     pub objects: Vec<&'a o::ObjectExpression<'a>>,
+    pub templates: Vec<&'a o::TaggedTemplateExpression<'a>>,
 }
 
-pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> {
-    struct Collect<'a> {
+pub(crate) fn collect<'a>(
+    program: &o::Program<'a>,
+    prefix: u32,
+    requests: &[(u8, u32)],
+) -> Islands<'a> {
+    struct Collect<'a, 'r> {
+        requests: &'r [(u8, u32)],
+        for_in: u32,
         root: bool,
         prefix: u32,
         classes: Classes,
@@ -125,8 +132,9 @@ pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> 
         functions: Functions<'a>,
         assignments: Vec<&'a o::AssignmentExpression<'a>>,
         objects: Vec<&'a o::ObjectExpression<'a>>,
+        templates: Vec<&'a o::TaggedTemplateExpression<'a>>,
     }
-    impl<'a> Collect<'a> {
+    impl<'a> Collect<'a, '_> {
         fn initializer(&mut self, e: &o::Expression<'a>) {
             match e.get_inner_expression() {
                 o::Expression::ClassExpression(c) => self.visit_class(c),
@@ -137,7 +145,17 @@ pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> 
             }
         }
     }
-    impl<'a> Visit<'a> for Collect<'a> {
+    impl<'a> Visit<'a> for Collect<'a, '_> {
+        fn visit_statement(&mut self, statement: &o::Statement<'a>) {
+            if matches!(statement, o::Statement::ForInStatement(_)) {
+                let ordinal = self.for_in;
+                self.for_in += 1;
+                if self.requests.contains(&(11, ordinal)) {
+                    return;
+                }
+            }
+            walk::walk_statement(self, statement);
+        }
         fn visit_function(&mut self, f: &o::Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
             if self.root {
                 self.root = false;
@@ -156,6 +174,9 @@ pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> 
             }
         }
         fn visit_expression(&mut self, e: &o::Expression<'a>) {
+            if let o::Expression::TaggedTemplateExpression(t) = e {
+                self.templates.push(self.alloc(t));
+            }
             if let o::Expression::AssignmentExpression(a) = e {
                 if matches!(a.right.get_inner_expression(), o::Expression::ClassExpression(c) if c.id.is_none())
                 {
@@ -202,6 +223,8 @@ pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> 
         }
     }
     let mut collect = Collect {
+        requests,
+        for_in: 0,
         root: true,
         prefix,
         classes: Classes::new(),
@@ -209,6 +232,7 @@ pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> 
         functions: Functions::new(),
         assignments: Vec::new(),
         objects: Vec::new(),
+        templates: Vec::new(),
     };
     collect.visit_program(program);
     Islands {
@@ -217,6 +241,7 @@ pub(crate) fn collect<'a>(program: &o::Program<'a>, prefix: u32) -> Islands<'a> 
         functions: collect.functions,
         assignments: collect.assignments,
         objects: collect.objects,
+        templates: collect.templates,
     }
 }
 
@@ -388,6 +413,27 @@ impl WasmTranslator {
         Some(self.translate_named_function_expression(name, code))
     }
 
+    fn oxc_class_matches(
+        &mut self,
+        c: &ClassExpression,
+        syntax: &o::Expression<'_>,
+        base: u32,
+        prefix: u32,
+    ) -> bool {
+        let o::Expression::ClassExpression(syntax) = syntax.get_inner_expression() else {
+            return false;
+        };
+        let Some(span) = c.source_span() else {
+            return false;
+        };
+        let Some(sources) = self.function_sources.as_mut() else {
+            return false;
+        };
+        let (start, end) = sources.byte_range(span);
+        start.checked_sub(base) == syntax.span.start.checked_sub(prefix)
+            && end.checked_sub(base) == syntax.span.end.checked_sub(prefix)
+    }
+
     pub(crate) fn oxc_class_expression(
         &mut self,
         e: &Expression,
@@ -398,6 +444,49 @@ impl WasmTranslator {
         let c = class_expression(e)?;
         let plan = self.oxc_class_plan(c, classes, base)?;
         Some(self.emit_oxc_class(c, plan, inferred))
+    }
+
+    pub(crate) fn oxc_template_island(
+        &mut self,
+        e: &Expression,
+        facts: &Islands<'_>,
+        base: u32,
+        prefix: u32,
+        ordinal: u32,
+    ) -> Option<InstructionsList> {
+        let Expression::TaggedTemplate(template) = e else {
+            return None;
+        };
+        let syntax = *facts.templates.get(ordinal as usize)?;
+        if syntax.quasi.quasis.len() != template.raws().len()
+            || syntax.quasi.quasis.len() > i32::MAX as usize
+        {
+            return None;
+        }
+        let position = template.position()?;
+        let (start, _) = self
+            .function_sources
+            .as_mut()?
+            .byte_range(boa_ast::Span::new(position, position));
+        if start.checked_sub(base)? != syntax.quasi.span.start.checked_sub(prefix)? {
+            return None;
+        }
+        let (site, mut code) = self.emit_template_object(
+            template.identifier(),
+            Some(position),
+            syntax.quasi.quasis.len(),
+            |translator, index| {
+                let quasi = &syntax.quasi.quasis[index];
+                let raw = translator.oxc_units(quasi.value.raw.encode_utf16());
+                let cooked = quasi.value.cooked.map_or_else(
+                    || vec![W::ref_null_any()],
+                    |cooked| translator.oxc_units(cooked.encode_utf16()),
+                );
+                (raw, cooked)
+            },
+        );
+        code.push(W::global_get(site));
+        Some(code)
     }
 
     pub(crate) fn oxc_object_island(
@@ -449,6 +538,9 @@ impl WasmTranslator {
                 }
                 P::Property(_, init) if !p.method && p.kind == o::PropertyKind::Init => {
                     if let Some(c) = class_expression(init) {
+                        if !self.oxc_class_matches(c, &p.value, base, prefix) {
+                            return None;
+                        }
                         self.oxc_class_plan(c, &facts.classes, base)?;
                     } else if self
                         .oxc_creation_plan(init, &facts.functions, base)
@@ -513,6 +605,7 @@ impl WasmTranslator {
         e: &Expression,
         classes: &Classes,
         base: u32,
+        prefix: u32,
         assignment: Option<&&o::AssignmentExpression<'_>>,
     ) -> Option<InstructionsList> {
         let Expression::Assign(a) = e else {
@@ -520,6 +613,9 @@ impl WasmTranslator {
         };
         let assignment = assignment?;
         let c = class_expression(a.rhs())?;
+        if !self.oxc_class_matches(c, &assignment.right, base, prefix) {
+            return None;
+        }
         let plan = self.oxc_class_plan(c, classes, base)?;
         self.oxc_island_assignment(assignment, |translator, inferred| {
             translator.emit_oxc_class(c, plan, inferred)
@@ -551,18 +647,7 @@ impl WasmTranslator {
             }
             if let Some(init) = v.init() {
                 if let Some(c) = class_expression(init) {
-                    let o::Expression::ClassExpression(syntax) =
-                        d.init.as_ref()?.get_inner_expression()
-                    else {
-                        return None;
-                    };
-                    let (start, end) = self.function_sources.as_mut()?.byte_range(c.source_span()?);
-                    if (start.checked_sub(base)?, end.checked_sub(base)?)
-                        != (
-                            syntax.span.start.checked_sub(prefix)?,
-                            syntax.span.end.checked_sub(prefix)?,
-                        )
-                    {
+                    if !self.oxc_class_matches(c, d.init.as_ref()?, base, prefix) {
                         return None;
                     }
                     self.oxc_class_plan(c, classes, base)?;

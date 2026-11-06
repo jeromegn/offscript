@@ -1996,7 +1996,7 @@ impl WasmTranslator {
         ]);
         code
     }
-    fn oxc_units(&mut self, units: impl Iterator<Item = u16>) -> InstructionsList {
+    pub(crate) fn oxc_units(&mut self, units: impl Iterator<Item = u16>) -> InstructionsList {
         let units: Vec<u16> = units.collect();
         let (offset, length) = if units.is_empty() {
             (-1, 0)

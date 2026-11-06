@@ -7257,7 +7257,21 @@ impl WasmTranslator {
     }
 
     pub(crate) fn translate_template_object(&mut self, template: &TaggedTemplate) -> (String, InstructionsList) {
-        let key = (self.tagged_template_source, template.identifier());
+        self.emit_template_object(template.identifier(), template.position(), template.raws().len(), |translator, index| {
+            let raw_utf16 = translator.interner.resolve_expect(template.raws()[index]).utf16().to_vec();
+            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { translator.insert_data(&raw_utf16) };
+            let raw = vec![translator.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")];
+            let cooked = if let Some(cooked) = template.cookeds()[index] {
+                let utf16 = translator.interner.resolve_expect(cooked).utf16().to_vec();
+                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { translator.insert_data(&utf16) };
+                vec![translator.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]
+            } else { vec![W::ref_null_any()] };
+            (raw, cooked)
+        })
+    }
+
+    pub(crate) fn emit_template_object(&mut self, identifier: u64, position: Option<boa_ast::Position>, count: usize, mut element: impl FnMut(&mut Self, usize) -> (InstructionsList, InstructionsList)) -> (String, InstructionsList) {
+        let key = (self.tagged_template_source, identifier);
         let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
             existing.clone()
         } else {
@@ -7273,36 +7287,33 @@ impl WasmTranslator {
 
         let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
         let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
-        let count = template.raws().len() as i32; // checked by syntax_support
+        let count = count as i32; // checked by syntax_support
         let mut initialize = vec![
             W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
             W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
         ];
-        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
-            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
-            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
-            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
-                W::i32_const(index as i32), self.module.data_address(offset), W::i32_const(length),
-                W::call("$new_static_string"), W::call("$fs_template_set")]);
+        for index in 0..count as usize {
+            let (raw, cooked) = element(self, index);
+            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
+            initialize.extend(raw);
+            initialize.push(W::call("$fs_template_set"));
             initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
-            if let Some(cooked) = cooked {
-                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
-                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
-                initialize.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
-            } else { initialize.push(W::ref_null_any()); }
+            initialize.extend(cooked);
             initialize.push(W::call("$fs_template_set"));
         }
         initialize.extend([
             W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
             W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
             W::call("$fs_template_finish"), W::global_set(site.as_str()),
+            W::ref_null(WasmType::ref_null("$Array")), W::local_set(&raw_local),
+            W::ref_null(WasmType::ref_null("$Array")), W::local_set(&cooked_local),
         ]);
         // A factory's native children can be recreated by its hot batch. Their
         // local globals are distinct but must refer to the original site object.
         // An initial shared site always follows an emitted stub, so its namespace
         // is reserved (empty lazy programs cannot accidentally share base zero).
         if let Some((script, base)) = self.tier0_template_context.filter(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()) {
-            if let Some(position) = template.position() {
+            if let Some(position) = position {
                 let offset = self.function_sources.as_mut().expect("tiered source").template_offset(position);
                 let key = (u64::from(script) << 32) | u64::from(offset);
                 let namespace = if let Some(base) = base { W::i32_const(base as i32) } else {
