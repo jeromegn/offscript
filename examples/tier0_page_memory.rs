@@ -16,6 +16,36 @@ use wasmtime::{Engine, Module, Store, Val};
 #[path = "../src/bin/shared/allocator.rs"]
 mod allocator;
 
+/// Diagnostic only: distinguish resident file/code pages from anonymous
+/// capacity. smaps_rollup supplies totals; smaps identifies the mappings.
+fn mappings() -> serde_json::Value {
+    let mut totals = std::collections::BTreeMap::<String, u64>::new();
+    let executable = std::env::current_exe().unwrap_or_default();
+    let executable = executable.to_string_lossy();
+    let mut kind = "anonymous";
+    for line in std::fs::read_to_string("/proc/self/smaps").unwrap_or_default().lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.first().is_some_and(|s| s.contains('-')) {
+            let path = fields.get(5).copied().unwrap_or("");
+            kind = if path.ends_with(".cwasm") { "native-artifact" }
+                else if path == executable { if fields.get(1).is_some_and(|s| s.contains('x')) { "host-code" } else { "host-data" } }
+                else if path.starts_with('/') { "other-file" }
+                else if path.starts_with("[stack") { "stack" }
+                else { "anonymous" };
+        } else if let Some(rss) = line.strip_prefix("Rss:") {
+            *totals.entry(kind.to_owned()).or_default() += rss.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        }
+    }
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+    let rollup: std::collections::BTreeMap<_, _> = rollup.lines().filter_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if key.contains(' ') { return None; }
+        let value = value.split_whitespace().next()?.parse::<u64>().ok()?;
+        Some((key, value))
+    }).collect();
+    serde_json::json!({"rss_kib_by_mapping": totals, "rollup_kib": rollup})
+}
+
 fn sample(phase: &str) {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let field = |key: &str| {
@@ -29,7 +59,8 @@ fn sample(phase: &str) {
         "page-memory {}",
         serde_json::json!({"phase": phase,
         "rss_kib": field("VmRSS:"), "peak_kib": field("VmHWM:"),
-        "anon_kib": field("RssAnon:"), "file_kib": field("RssFile:")})
+        "anon_kib": field("RssAnon:"), "file_kib": field("RssFile:"),
+        "mappings": std::env::var_os("FERROSCRIPT_MEMORY_DETAILS").map(|_| mappings())})
     );
 }
 fn main() -> Result<()> {
@@ -46,10 +77,13 @@ fn run() -> Result<()> {
         "[--warm] source.js... required"
     );
     ferroscript::set_wat_text(false);
+    sample("start");
     let mut config = ferroscript::runtime_config();
     config.gc_heap_initial_size(8 << 20);
     let engine = Engine::new(&config).map_err(error)?;
+    sample("engine");
     let runtime = units::runtime(Variant::Script, Default::default())?;
+    sample("runtime bytes and manifest");
     let base = units::runtime_module(
         &engine,
         Variant::Script,
@@ -57,6 +91,7 @@ fn run() -> Result<()> {
         &runtime.manifest.id,
         || Ok(runtime.wasm.clone()),
     )?;
+    sample("runtime native");
     let policy = LazyOptions {
         tier_threshold: Some(1000),
         batch_bytes: 1,
@@ -83,6 +118,7 @@ fn run() -> Result<()> {
         "bootstrap failed"
     );
     sample("bootstrap");
+    guest(&mut store, instance);
     if warming {
         return Ok(());
     }
@@ -124,9 +160,27 @@ fn run() -> Result<()> {
             .call(&mut store, &[], &mut [Val::AnyRef(None)])
             .map_err(error)?;
         sample(&format!("{path}: executed"));
+        guest(&mut store, instance);
     }
     timings::set_phase_observer(None);
     timings::set_phase_completion_observer(None);
     print!("{}", String::from_utf8_lossy(&store.data().output));
     Ok(())
+}
+
+fn guest(store: &mut Store<Host>, instance: wasmtime::Instance) {
+    let exports: Vec<_> = instance.exports(&mut *store).map(|e| (e.name().to_owned(), e.into_extern())).collect();
+    let mut memories = std::collections::BTreeMap::new();
+    let mut tables = std::collections::BTreeMap::new();
+    for (name, export) in exports {
+        match export {
+            wasmtime::Extern::Memory(memory) => { memories.insert(name, memory.data_size(&*store)); }
+            wasmtime::Extern::Table(table) => { tables.insert(name, table.size(&*store)); }
+            _ => {}
+        }
+    }
+    eprintln!("page-memory guest {}", serde_json::json!({
+        "gc_capacity_bytes": store.gc_heap_capacity(), "gc_occupied_bytes": store.gc_heap_allocated_bytes(),
+        "linear_capacity_bytes": memories, "table_entries": tables,
+    }));
 }

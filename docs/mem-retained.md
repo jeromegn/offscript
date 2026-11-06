@@ -1,122 +1,142 @@
-# Retained memory lane
+# Retained runtime memory
 
-Session 2 base: `691b2f37`; merged requested main `06c35bd3` in `555a3943`.
-Manifest version remains 12; combined tiered cache identity is
-`tier0-retained-oxc-native-v70`. The merge preserves deferred native views and
-moves their initialization ahead of the new oxc native-lowering attempt.
+Session 3 base: `5687ad8a`, branch `agent/mem-retained`.
+Runtime manifest version remains 12; no Wasm or unit-format change.
 
-## Changes
+## Ownership change
 
-- `2c2cb4b7`: outline generated runtime body builders into cold functions.
-  Signature-only views no longer visit the entry/exit pages of the complete
-  builders. Baseline had 1,871 builders totaling 17.77 MB of native code, 964
-  larger than a page. Outlined body builders total 16.99 MB; signatures occupy
-  about 0.72 MB. Function ordering, signatures, locals and instructions agree
-  with the original full/filtered views. No runtime/unit format change.
-- `124ec58a`: CLI jemalloc oversize threshold 8 -> 4 MiB. Requests greater than
-  4 MiB use its separate oversize arena; ordinary arenas keep one-second dirty
-  and muzzy decay. This avoids mixing large temporary preparation buffers with
-  smaller allocations. The library does not install an allocator. This is not
-  the rejected whole-arena purge from session 1. Two and six MiB thresholds
-  were also tried; four MiB gave the best RSS/fault combination on this page.
-- `8dfad9ca`: the text encoder now appends a passive data payload directly to its final
-  Wasm rather than copying through an intermediate section Vec. The page's
-  payload is 5,374,388 bytes. This affects the text/check-encode path; the
-  ordinary direct binary encoder already bypassed this helper.
-- `examples/tier0_page_memory.rs` attributes independent script preparation,
-  native entry loading, linking, execution, and the first native promotion.
-  It samples Linux process RSS, anonymous/file RSS and peak RSS. Diagnostic
-  I/O is not timed.
+The script runtime is 1,502,210 Wasm bytes. Previously, the process-wide
+`Built` cache retained a Vec, and every compiler thread's `Runtime` retained
+another independent Vec. Native code and auxiliary engine artifacts already
+used Wasmtime's `deserialize_open_file`; auxiliary engines already instantiate
+on first use. This change preserves those paths.
 
-## Page measurements
+- The process cache now retains a verified, open raw-Wasm cache inode. It maps
+  the file only while validating it or materializing bytes for a caller, then
+  unmaps it. Replacement and eviction cannot invalidate the open inode.
+- Private compiler-only views use the manifest and keep no Wasm buffer.
+  Compilation, eval, independent scripts, background promotion and the CLI's
+  deferred allocator-release callback use these views.
+- The public `runtime()` and `Runtime::build` APIs retain their public mutable
+  `Vec<u8>` and their existing per-thread identity. A public request after a
+  metadata request materializes its own buffer. An internal request after a
+  public request reuses the existing public view, avoiding a second native IR
+  view. Immutable manifest/lookups/native baseline remain shared.
+- The CLI's cold runtime-native compilation fallback materializes bytes only
+  for `runtime_module`; it drops that buffer after compilation. A native-cache
+  hit does not materialize it.
+- Mapping failure falls back to positional I/O. Missing/unwritable cache storage
+  uses an owned process buffer. A failed publication never adopts an old cache
+  file. The original cache permission/size checks and checksum checks remain.
 
-Release CLI, CPU 10, one compiler thread, all fixed runtime engines seeded,
-source/unit/native-batch caches cold. Medians of three fresh processes.
-`bench/tier0/e2e.py --shared-engines --policies tiered` concatenates dom-shim,
-base and the driver into **one classic script**, unlike independent linking.
-Minor faults below are separate direct-child `wait4` medians, without perf's
-own footprint. Counts include preparation and execution.
+The steady ordinary CLI path removes one process buffer plus one buffer per
+compiler thread, rather than replacing a Vec by a permanently resident mapping.
+One inode is retained per initialized configuration, with the same lifetime and
+configuration bound as `Built`; metadata/public views have at most two slots
+per thread and configuration. Thread-local views and their mappings cannot
+escape through the public API. Explicit public views and the Browser
+`Compilation.runtime: Arc<[u8]>` transport boundary still own Wasm bytes.
 
-| Stage | e2e peak KiB | e2e instructions M | Direct minor faults |
+## Measurements
+
+Measurements and diagnostics are under `target/mem-retained/session3/` (not
+committed). Baselines use the saved release CLI from the session's starting
+head; each binary gets its own seeded runtime cache. Cold page caches copy
+only `runtime-*` artifacts. One compiler thread, one Rayon thread, CPU 10.
+All accepted page runs print `object,object,object,undefined`.
+
+Final release CLI, compared with the starting head:
+
+| Metric | Before | After | Change |
 | --- | ---: | ---: | ---: |
-| Merged baseline | 170,236 | 1,265.05 | 29,359 |
-| Outline body builders | 155,100 | 1,264.53 | 29,237 |
-| Four MiB allocator threshold (shipping CLI) | 140,124 | 1,265.17 | 25,853 |
-| Remove text-only intermediate copy | 140,508 | 1,264.83 | 25,906 |
+| e2e peak RSS KiB (median of 3) | 141,440 | 141,932 | +0.35% |
+| e2e instructions M (median of 3) | 1,264.80 | 1,259.54 | -0.42% |
+| Direct child peak RSS KiB (5 alternating pairs) | 140,656 | 140,416 | -0.17% |
+| Direct child minor faults (same pairs) | 25,812 | 25,028 | -3.04% |
+| Perf instructions M (7 alternating pairs) | 1,264.15 | 1,259.00 | -0.41% |
+| Perf user cycles M (same pairs) | 1,421.01 | 1,411.95 | -0.64% |
+| Perf user faults (same pairs) | 24,510 | 24,070 | -1.80% |
 
-The final binary page peak is down **17.5%**, instructions effectively flat,
-and direct minor faults down **11.8%** from the merged baseline. The last row
-is flat relative to its predecessor; it makes no binary-path saving claim.
-Separate perf runs: baseline 1,265.94M instructions / 28,182 user faults;
-outlined 1,264.00M / 27,908; four MiB 1,264.05M / 24,497; final 1,264.36M /
-24,538. Perf's child-inclusive RSS is not the tiny-script floor measurement.
+The page's peak is effectively flat; this is a fault/retention improvement,
+not a claimed large page-RSS reduction. User cycles are a small improvement
+under shared-host conditions and still need the integrator's quiet gate.
+The external minimal-script smaps snapshot (3 fresh cold-source pairs) falls
+from **40,420 to 38,460 KiB RSS (-4.85%)**, with anonymous RSS falling from
+**8,948 to 5,984 KiB (-33.1%)**. Only runtime artifacts are seeded for each
+snapshot; a source-cache hit skips preparation and is a different workload.
+Host-code RSS rises by 784 KiB in these snapshots; the anonymous saving more
+than offsets it. Native-artifact RSS is 6,408 KiB in both.
 
-Allocator-only alternating runs on the same outlined binary confirmed memory
-and fault reductions. Cycles were noisy: first seven-pair medians +5.0%, second
--8.5%; neither is a speed claim. Quiet integrator cycles gating remains needed.
-Final seven-pair alternating merged-baseline/final medians: direct RSS
-165,544/139,904 KiB, minor faults 29,394/25,829; instructions
-1,264.502/1,264.431M, cycles 1,532.314/1,456.904M (-4.9%), user faults
-28,057/24,319 (-13.3%). This supports keeping both wins; wall times remain noisy.
-`print(0)` before/after allocator change: 39,388/40,140 KiB, 3,198/3,203 minor
-faults, 60.159/60.166M instructions; essentially unchanged.
+Requested `rss-measure.py` comparison, Bowser probe configuration, absolute
+private cache paths, medians of three captured `wait4` samples:
 
-QuickJS-NG **compile and run**, using `/data/ferro-agents/probes/tier0-qjs-run`
-on exactly the same concatenated page: **35,912 KiB**, **8,651 minor faults**
-(median of three), correct `object,object,object,undefined` output. This replaces
-session 1's less directly comparable standalone qjs CLI reference.
+| Source | main RSS KiB | Final RSS KiB | main faults | Final faults |
+| --- | ---: | ---: | ---: | ---: |
+| print(0) | 60,320 | 39,476 | 4,401 | 2,867 |
+| dom-shim | 61,008 | 39,864 | 4,449 | 2,936 |
 
-## Phase attribution
+That reference resolves to `tier0_prepare-main-06c35bd3`, so this comparison
+includes prior lane commits. The starting-head CLI comparison above isolates
+this session. The tool normally reports minimum peak RSS; the wrapper captures
+its raw samples to report the requested medians without changing the tool.
 
-Representative diagnostic RSS samples (MiB), not performance measurements:
+The first file-only experiment removed ~1.5 MiB of resident anonymous memory
+in a minimal-script smaps snapshot, but page peak increased from 141,440 to
+143,772 KiB. That experiment alone was not accepted as a memory win. Adding
+metadata-only private views produced an intermediate page peak of 138,656 KiB
+and 1,259.82M instructions versus 141,440 KiB / 1,264.80M at the starting head.
+Final numbers below supersede this intermediate executable.
 
-| Exact e2e script phase | Merged | Outlined | Four MiB |
-| --- | ---: | ---: | ---: |
-| Preparation complete | 115.4 | ~115 | 99.0 |
-| Program native loaded | 126.8 | 126.4 | 110.2 |
-| Runtime instantiated | 128.6 | 128.0 | 111.9 |
-| First native runtime view complete | 161 | 147 | 130 |
-| Execution complete | 162.9 | 153.7 | 137.5 |
+A probe invocation with a relative `--work` disabled the private cache (the
+cache requires absolute paths) and rebuilt the complete runtime. Its ~268 MiB
+results are invalid for the cached fixed floor and are excluded.
 
-At execution end, merged anon/file RSS was 107.5/55.4 MiB; outlined 113.1/40.6;
-four MiB 97.0/40.4. Outlining removes file-backed compiler-page residency;
-segregating large allocations reduces anonymous allocator capacity. Guest linear
-memory was ~1.4 MiB resident across runtime/unit and GC heap ~4 MiB; virtual
-reservations and linear capacity are not resident bytes.
+## Fixed-floor attribution
 
-Independent diagnostic, four MiB configuration, fresh process after `--warm`:
-bootstrap 40,544 KiB; dom prepared/linked/executed 41,276/41,580/41,648;
-base prepared 124,224, linked 129,712, first promotion begin/end 133,816/140,168,
-base executed 145,892; driver/check finish 145,900. First native view alone adds
-3,936 KiB, mostly file pages. These figures describe a different link path and
-are not substituted for the exact e2e comparison.
+The diagnostic example now reports smaps_rollup, RSS by executable code/data,
+compiled artifact, other files and anonymous mappings, plus guest GC capacity,
+occupied bytes, linear-memory capacities and table entries. These diagnostic
+reads/allocations are not performance measurements. The CLI's minimal-script
+snapshot uses `print(0); while (true) {}` to keep it alive for external smaps
+sampling; it is distinct from the terminating `print(0)` peak measurement.
 
-Run the diagnostic with a private `FERROSCRIPT_CACHE_DIR`: first pass `--warm`
-with no sources, then pass dom-shim.js, base.js, bench.js and a check script as
-separate arguments. Set compiler/Rayon threads to one. Rebuilds have distinct
-cache ownership identities, so warm with the same probe binary being measured.
+The final diagnostic bootstrap had 453,656 occupied GC bytes despite an 8 MiB
+logical heap, 1,427 entries in each of the three code tables, 64 register roots,
+one cached constant, and 23 auxiliary-engine entry slots. The normal runtime
+already starts the register/constant tables empty. Engine placeholder memory
+is demand-paged; logical capacities and GC reservations are not resident bytes.
+The independently linked page diagnostic ends at 3,348,432 occupied GC bytes
+with the same 8 MiB capacity, and 6,356,992 bytes of main linear memory. Its
+process RSS is 153,076 KiB (109,792 KiB anonymous). This is a different path
+from the e2e measurement, and the legacy diagnostic API also retains its public
+Wasm Vec. GC growth does not explain this diagnostic's execution peak.
+Changing stack reservations or the initial GC capacity without measuring
+resident pages and collection work would not establish a fixed-floor saving.
 
-## Validation and remaining costs
+## Validation and follow-up
 
-Full-versus-filtered runtime baseline comparison passes in Script, unoptimized
-Script, Test262 and Browser configurations. Filtered encode-checked threshold-2 linked
-corpus and independent inf corpus each pass 18 cases; the latter verifies no native work below
-threshold. Arrow-function Test262 at threshold 2: **643/643**, both without and
-with optional optimizations. Page stdout is correct in every accepted run.
-Within each encoding mode, the large page's dumped modules are byte-identical
-before/after copy removal. Text-path whole-page peak remains effectively flat.
+The focused cache test covers replacement, unlink/eviction, four concurrent
+readers and independent mutable results. The API-order test covers metadata
+then public requests and public then metadata requests, shared metadata,
+public bytes/checksum, and byte-identical compilation. Existing cross-thread
+metadata isolation and descriptor/native-cache replay tests also pass.
 
-Integrator Test262 directory: `language/expressions/arrow-function`; prior lane
-coverage remains `built-ins/Function/prototype/toString` and
-`language/statements/function`. Run the normal lane-check/merge gates; no gates,
-runner, adapter, campaign or progress files changed.
+Filtered encode-checked tier-0 corpus at threshold 2: six cases, 70 interpreter
+entries and 48 native compilations, no failures. The same three files
+(`tier0-arrows`, `tier0-control`, `tier0-deferred-emission`) independently linked
+at inf: six cases, zero regressions and zero native compilation below the
+threshold. Both compiler configurations are included. The changed mapping
+test was rerun after the final mapping safety check and passes.
 
-Remaining costs: preparation's anonymous footprint still dominates and includes
-live compiler data and allocator capacity;
-source/catalog/bytecode materialization and independent-link descriptor copies
-need ownership/layout work. Runtime Wasm remains a public Vec with ~1.5 MB copies
-in process/thread views; replacing its ownership must preserve API compatibility.
-Native promotion still touches generic compiler/Wasmtime code even after body
-builders are separated. Session 1's explicit allocator-release API remains opt-in:
-whole-arena purging previously exceeded the page-fault budget. Bounded arenas,
-idle release and further transient-buffer work should be measured separately.
+Integrator Test262 selections: `language/expressions/arrow-function`,
+`built-ins/Function/prototype/toString`, and `built-ins/eval` (compile-only,
+native promotion and eval share the changed views). No Test262 runner,
+adapter, gate, campaign or progress file changed. Run the normal integrator
+memory/cycles and merge gates; this session does not run checkpoint gates.
+
+Remaining costs: explicit legacy API raw bytes, Browser transport bytes,
+manifest/type metadata, native runtime code residency, and native promotion's
+compiler working set. The fixed floor's host executable code is much larger
+than the live guest GC data. Profile those resident code pages before proposing
+another compiler/runtime representation change. This session does not change
+GC growth, stacks or table sizing without evidence of a resident-memory win.

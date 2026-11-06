@@ -269,7 +269,7 @@ pub fn run_lazy_program_with_reclaimer(
         };
         if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
             crate::units::on_compiler_thread(|| {
-                crate::units::runtime(crate::units::Variant::Script, js)?.release_preparation_memory(release);
+                crate::units::runtime_metadata(crate::units::Variant::Script, js)?.release_preparation_memory(release);
                 Ok(())
             }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
         }

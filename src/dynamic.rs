@@ -1575,7 +1575,7 @@ fn compile_expression<T: crate::embedding::Host>(
     let names_key = (state.id, state.names_generation);
     let start = unit_arena(caller, memory, bound)?;
     let unit = crate::units::on_compiler_thread(|| {
-        crate::units::runtime(variant, options)?.place_eval_expression(body, start, names_key, &names)
+        crate::units::runtime_metadata(variant, options)?.place_eval_expression(body, start, names_key, &names)
     })?;
     if unit.data.len() > bound { return Err(anyhow::anyhow!("eval data exceeds storage bound").into()); }
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
@@ -2485,7 +2485,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_translation_attempts += 1; }
         let (reply, measured) = crate::timings::time("lazy batch", || {
             crate::units::on_compiler_thread(|| {
-                let compile = || crate::timings::time("lazy compiler runtime", || crate::units::runtime(variant, options))
+                let compile = || crate::timings::time("lazy compiler runtime", || crate::units::runtime_metadata(variant, options))
                     .map(|runtime| runtime.compile_lazy_for_cache(request, cache.is_some()));
                 if profiling {
                     let (reply, phases) = crate::timings::capture(compile);
@@ -2923,7 +2923,7 @@ pub fn snapshot_independent_script_unit<T:crate::embedding::Host>(store:&mut imp
 }
 pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> {
     let (compiled,placement)=crate::units::on_compiler_thread(||->Result<_>{
-        let runtime=crate::units::runtime(snapshot.variant,snapshot.options)?;
+        let runtime=crate::units::runtime_metadata(snapshot.variant,snapshot.options)?;
         if snapshot.position_independent {
             let mut request=snapshot.request.clone();let placement=runtime.independent_layout();
             request.data_start=placement.0;request.table_length=placement.1;request.names=Default::default();request.names_key=(0,0);
@@ -3891,7 +3891,7 @@ fn compiler(
     threshold: Option<u32>,
 ) -> Result<Reply> {
     crate::units::on_compiler_thread(|| {
-        crate::units::runtime(variant, options).map(|runtime| match threshold {
+        crate::units::runtime_metadata(variant, options).map(|runtime| match threshold {
             Some(threshold) => runtime.compile_tiered_eval(request, threshold),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
                 unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None,
