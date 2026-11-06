@@ -2140,6 +2140,7 @@ impl WasmTranslator {
             .current_function()
             .add_local("$callee", WasmType::Anyref);
         let mut call_this = W::ref_null_any();
+        let mut method_name = None;
         let mut c = match e.callee.get_inner_expression() {
             Expression::PrivateFieldExpression(m) => {
                 let receiver = self
@@ -2171,10 +2172,11 @@ impl WasmTranslator {
                 call_this = W::local_get(&receiver);
                 let mut c = self.oxc_expression(&m.object);
                 c.push(W::local_tee(&receiver));
+                method_name = Some(m.property.name.as_str());
                 let key = self.oxc_key(m.property.name.as_str());
                 c.extend([
                     self.module.data_address(key),
-                    W::call("$fs_read_named_property"),
+                    W::call("$fs_get_call_property"),
                 ]);
                 c
             }
@@ -2201,7 +2203,7 @@ impl WasmTranslator {
                     c.push(W::local_tee(&receiver));
                     c.extend(self.oxc_expression(&m.expression));
                 }
-                c.push(W::call("$get_property_or_array_value"));
+                c.push(W::call("$fs_get_computed_call_property"));
                 c
             }
             _ => self.oxc_expression(&e.callee),
@@ -2216,7 +2218,15 @@ impl WasmTranslator {
         }
         let width = if args.len() <= 4 { 4 } else { 6 };
         let mut call = vec![W::local_get(&callee), call_this.clone()];
-        if self.optimize_scalar_arguments && args.len() <= 6 {
+        let intrinsic = method_name
+            .filter(|_| self.optimize_scalar_arguments && tail.is_none())
+            .and_then(|method| crate::intrinsics::find(method, args.len()));
+        if let Some(intrinsic) = intrinsic {
+            // Share Boa's identity-guarded helper. It calls the already resolved
+            // callee with the same receiver/arguments when the builtin changed.
+            call.extend(args.iter().map(W::local_get));
+            call.push(W::call(intrinsic.helper()));
+        } else if self.optimize_scalar_arguments && args.len() <= 6 {
             for i in 0..width {
                 call.push(
                     args.get(i)
