@@ -89,6 +89,7 @@ impl Build<'_> {
             method: self.methods.contains_key(&span.end),
             implicit_arguments: false,
             needs_arguments: false,
+            captured_arguments: false,
             needs_this: false,
             new_target: false,
             super_property: false,
@@ -386,6 +387,10 @@ impl<'a> Visit<'a> for Build<'_> {
             ));
         }
         if implicit_arguments {
+            if let Some(scope) = scope {
+                let owner = self.catalog.scopes[scope as usize].function;
+                if owner != current { self.catalog.functions[owner as usize].captured_arguments = true; }
+            }
             self.lexical(|f| f.needs_arguments = true);
         }
     }
@@ -436,10 +441,13 @@ impl FunctionCatalog {
         };
     }
     pub fn parse(source: &str) -> anyhow::Result<Self> {
+        Self::parse_context(source, false, Default::default())
+    }
+    pub fn parse_context(source: &str, module: bool, context: crate::early_errors::Context<'_>) -> anyhow::Result<Self> {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = crate::timings::time("oxc parse", || {
-            oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::script())
-                .with_options(crate::early_errors::options(Default::default()))
+            oxc_parser::Parser::new(&allocator, source, if module { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::script() })
+                .with_options(crate::early_errors::options(context))
                 .parse()
         });
         if let Some(error) = parsed.diagnostics.first() {
@@ -449,7 +457,7 @@ impl FunctionCatalog {
             );
         }
         let semantic = crate::timings::time("oxc scopes", || {
-            crate::early_errors::semantics(Default::default()).build(&parsed.program)
+            crate::early_errors::semantics(context).build(&parsed.program)
         });
         if let Some(error) = semantic.diagnostics.first() {
             anyhow::bail!(
@@ -457,8 +465,13 @@ impl FunctionCatalog {
                 crate::early_errors::diagnostic(source, error)
             );
         }
+        if let Some(error) = crate::early_errors::contextual_error(&parsed.program, semantic.semantic.scoping(), context) {
+            anyhow::bail!("JavaScript parse: {error}");
+        }
         Ok(crate::timings::time("oxc function catalog", || {
-            Self::build(source, &parsed.program, semantic.semantic.scoping())
+            let mut catalog = Self::build(source, &parsed.program, semantic.semantic.scoping());
+            catalog.inherit_context(context);
+            catalog
         }))
     }
     pub fn captured(
@@ -558,6 +571,7 @@ impl FunctionCatalog {
             method: false,
             implicit_arguments: false,
             needs_arguments: false,
+            captured_arguments: false,
             needs_this: false,
             new_target: false,
             super_property: false,

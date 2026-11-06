@@ -35,6 +35,14 @@ pub(crate) enum Storage {
     Scope,
 }
 
+/// Bindings introduced by the native environment ABI rather than oxc symbols.
+#[derive(Clone, Copy)]
+pub(crate) enum SyntheticBinding {
+    Arguments,
+    SelfName,
+    Global,
+}
+
 #[derive(Debug)]
 pub(crate) struct Function {
     pub start: Position,
@@ -58,6 +66,7 @@ pub(crate) struct Function {
     pub method: bool,
     pub implicit_arguments: bool,
     pub needs_arguments: bool,
+    pub captured_arguments: bool,
     pub needs_this: bool,
     pub new_target: bool,
     pub super_property: bool,
@@ -135,6 +144,20 @@ pub(crate) struct FunctionCatalog {
 }
 
 impl FunctionCatalog {
+    /// Native implicit arguments is synthesized by environment construction.
+    /// Lexical capture and dynamic access require an environment cell. Ordinary
+    /// local uses need no cell. No reference walk in the native AST.
+    pub fn native_synthetic_local(&self, function: u32, binding: SyntheticBinding) -> bool {
+        match binding {
+            SyntheticBinding::Arguments => {
+                let f = &self.functions[function as usize];
+                !f.captured_arguments && !self.scopes[f.scope as usize].dynamic
+            }
+            // Name environments are outside the native function/initializer
+            // boundary. Globals are observable through the global environment.
+            SyntheticBinding::SelfName | SyntheticBinding::Global => false,
+        }
+    }
     pub fn scope_bindings(&self, scope: u32) -> impl Iterator<Item = &Binding> {
         let range = &self.scopes[scope as usize].bindings;
         self.scope_bindings[range.start as usize..range.end as usize]
@@ -216,6 +239,8 @@ mod tests {
         assert_eq!(report.functions, catalog.functions.len() - 1);
         assert_eq!(report.unmatched_functions, 0);
         assert_eq!(report.mismatches, 0, "{:?}", report.differences);
+        let fresh = crate::script_frontend::parse_catalog(source, &mut interner, &catalog).unwrap();
+        assert_eq!(fresh, script, "layout assignment must not depend on prior escape analysis");
         let inner = catalog
             .functions
             .iter()
@@ -332,6 +357,7 @@ mod tests {
                 report.fallback_scopes,
                 report.synthetic_bindings
             );
+            println!("SHAPES {} exact={} split={} implicit={}", path.display(), report.exact_scopes, report.split_scopes, report.implicit_scopes);
             for difference in report.differences {
                 println!("DIFF {} {difference}", path.display());
             }
@@ -360,5 +386,6 @@ mod tests {
             unmatched, 0,
             "every explicit native function needs a catalog identity"
         );
+        assert_eq!(fallback, 0, "no environment may retain an analyzer layout");
     }
 }
