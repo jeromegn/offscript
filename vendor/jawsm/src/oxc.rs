@@ -693,7 +693,12 @@ impl WasmTranslator {
         if !self.current_function().params.iter().any(|(name, _)| name.as_ref().is_some_and(|name| name == "$this")) {
             self.current_function().add_local_exact("$this", WasmType::Anyref);
         }
-        self.current_function().add_instructions(vec![W::global_get("$global_this"), W::local_set("$this")]);
+        let this = self.init_this();
+        self.current_function().add_instructions(vec![this, W::local_set("$this")]);
+        if let Some(environment) = self.eval_environment.clone() {
+            self.current_function().add_local_exact("$new_target", WasmType::Anyref);
+            self.current_function().add_instructions(vec![W::global_get(&environment.new_target), W::local_set("$new_target")]);
+        }
         if direct_eval || !self.oxc_annex.is_empty() {
             self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
             self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
@@ -1197,9 +1202,17 @@ impl WasmTranslator {
                 _ => {}
             }
         }
-        variables.sort_unstable(); variables.dedup();
+        if self.eval_code {
+            // Eval var creation is observable through global property order.
+            // Keep source order while deduplicating without quadratic scans.
+            let mut seen = std::collections::HashSet::with_capacity(variables.len());
+            variables.retain(|name| seen.insert(*name));
+        } else { variables.sort_unstable(); variables.dedup(); }
         functions.sort_unstable(); functions.dedup();
         let mut code = vec![W::i32_const(i32::from(strict)), W::global_set("$global_strict_mode")];
+        if self.eval_code {
+            code.extend(self.oxc_eval_declarations(strict, &variables, &functions, &lexicals));
+        } else {
         for (name, _) in &lexicals {
             let key = self.oxc_key(name);
             code.extend([W::local_get("$scope"), self.module.data_address(key), W::call("$fs_validate_global_lexical")]);
@@ -1226,6 +1239,7 @@ impl WasmTranslator {
         }
         code.extend(declarations);
         code.push(W::call("$fs_script_lexicals_instantiated"));
+        }
         if let Some(directive) = body.directives.last().filter(|_| self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion"))) {
             let units: Vec<u16> = directive.expression.value.encode_utf16().collect();
             let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
@@ -1234,6 +1248,62 @@ impl WasmTranslator {
         let parts = body.statements.iter().map(|s| self.oxc_statement(s)).collect();
         code.extend(self.oxc_split_parts(parts));
         vec![W::block("$fs_script_boundary", Signature::default(), code)]
+    }
+
+    fn oxc_eval_declarations(&mut self, strict: bool, variables: &[&str], functions: &[&str], lexicals: &[(&str, i32)]) -> InstructionsList {
+        let environment = self.eval_environment.clone();
+        let caller_scope = |name: &str| [W::global_get(name), W::ref_cast(WasmType::r#ref("$Scope"))];
+        let mut code = Vec::new();
+        if strict {
+            if let Some(environment) = &environment { code.extend(caller_scope(&environment.scope)); }
+            else { code.push(W::local_get("$scope")); }
+            code.extend([W::call("$new_scope"), W::local_set("$scope")]);
+        } else {
+            code.extend([W::i32_const(4), W::global_set("$fs_eval_configurable")]);
+            if let Some(environment) = &environment {
+                let check = if !environment.global && environment.parameter_expressions { "$fs_eval_check_parameter" } else { "$fs_eval_check_var" };
+                for name in variables {
+                    let key = self.oxc_key(name);
+                    code.extend(caller_scope(&environment.scope));
+                    code.extend(caller_scope(&environment.var_scope));
+                    code.extend([self.module.data_address(key), W::call(check)]);
+                }
+                if !environment.global { code.extend(caller_scope(&environment.var_scope)); code.push(W::local_set("$scope")); }
+            }
+            if environment.as_ref().is_none_or(|environment| environment.global) {
+                for name in variables {
+                    let key = self.oxc_key(name);
+                    code.extend([W::local_get("$scope"), self.module.data_address(key), W::call("$fs_validate_global_var")]);
+                }
+                for name in functions {
+                    let key = self.oxc_key(name);
+                    code.extend([self.module.data_address(key), W::call("$fs_validate_global_function")]);
+                }
+            }
+        }
+        for name in variables {
+            let key = self.oxc_key(name);
+            code.extend([W::local_get("$scope"), self.module.data_address(key), W::ref_null_any(),
+                W::i32_const(crate::VAR_WITHOUT_INITIALIZER), W::call("$declare_variable")]);
+        }
+        code.push(W::call("$fs_script_lexicals_instantiated"));
+        if !strict {
+            if !self.oxc_annex.is_empty() { code.extend([W::local_get("$scope"), W::local_set("$annex_b_var_scope")]); }
+            self.current_function().add_local_exact("$fs_eval_var_environment", WasmType::r#ref("$Scope"));
+            self.current_function().add_local_exact("$fs_eval_lexical_scope", WasmType::r#ref("$Scope"));
+            code.extend([W::local_get("$scope"), W::local_set("$fs_eval_var_environment")]);
+            if let Some(environment) = &environment { code.extend(caller_scope(&environment.scope)); }
+            else { code.push(W::local_get("$scope")); }
+            code.extend([W::call("$new_scope"), W::local_set("$scope")]);
+        }
+        for &(name, kind) in lexicals {
+            let key = self.oxc_key(name);
+            code.extend([W::local_get("$scope"), self.module.data_address(key), W::i32_const(kind), W::call("$fs_predeclare_lexical")]);
+        }
+        if !strict {
+            code.extend([W::local_get("$scope"), W::local_set("$fs_eval_lexical_scope"), W::i32_const(0), W::global_set("$fs_eval_configurable")]);
+        }
+        code
     }
 
     fn oxc_arguments_forwarder(&mut self, body: &FunctionBody<'_>) -> Option<InstructionsList> {

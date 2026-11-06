@@ -3619,6 +3619,15 @@ impl Runtime {
                 no_arguments: request.in_field_initializer,
                 ..Default::default()
             };
+            if lazy.is_none() && crate::oxc_native::eager_enabled() {
+                let arena = oxc_allocator::Allocator::default();
+                if let Some(script) = crate::oxc_native::Script::prepare_eval(&arena, &request.body, context)
+                    .map_err(|error| if error.is::<crate::oxc_native::Syntax>() { DynamicError::Syntax(error.to_string()) } else { unsupported(error) })? {
+                    let text = Text { parsed: &request.body, shown: None };
+                    return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
+                        Interner::default(), track, relocatable, None).map_err(unsupported);
+                }
+            }
             let mut native_eval_catalog = None;
             let eval_catalog = if lazy.is_some() {
                 let catalog = crate::tier0::Catalog::direct_eval(&request.body, context);
@@ -3690,6 +3699,21 @@ impl Runtime {
                 source.into()
             }
         };
+        if lazy.is_none() && crate::oxc_native::eager_enabled() {
+            let arena = oxc_allocator::Allocator::default();
+            if let Some(script) = crate::oxc_native::Script::prepare(&arena, &source)
+                .map_err(|error| if error.is::<crate::oxc_native::Syntax>() { DynamicError::Syntax(error.to_string()) } else { unsupported(error) })? {
+                let shown = match request.kind {
+                    DynamicKind::Eval | DynamicKind::Script | DynamicKind::ScopedFunction => None,
+                    kind => Some(format!("({} anonymous({}\n) {{\n{}\n}})", kind.prefix(), request.parameters, request.body)),
+                };
+                let text = Text { parsed: &source, shown: shown.as_ref().map(|text| jawsm::ShownSource {
+                    text, at: (2 + request.kind.prefix().len()) as u32, inserted: "anonymous".len() as u32,
+                }) };
+                return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
+                    Interner::default(), track, relocatable, None).map_err(unsupported);
+            }
+        }
         let prepared = if prepare {
             let mut catalogs = crate::timings::time("tier0 whole-script parse/scopes/emission", || vec![crate::tier0::Catalog::prepare(&source)]);
             catalogs[0].validate().map_err(|error| DynamicError::Syntax(error.to_string()))?;
@@ -4025,7 +4049,7 @@ fn compile_dynamic_unit(
     let (lowered, mut sources) = crate::script_sources::transient(|| {
         time("lower", || {
             if let Some(emit) = native_module { emit(&mut translator) }
-            else if let Some((mut script, arena)) = native_script { script.translate(&mut translator, arena) }
+            else if let Some((mut script, arena)) = native_script { script.translate_showing(&mut translator, arena, text.shown) }
             else if lazy.is_none() && request.kind == DynamicKind::Script && text.shown.is_none()
                 && crate::oxc_native::eager_enabled()
                 && crate::oxc_native::translate_script(&mut translator, text.parsed)? {
@@ -7417,6 +7441,7 @@ print(eval("var local = read(10); local * 2"));"#;
                    function direct() { return eval("(x => x + 1)"); }
                    show(direct());
                    show(Function("a", "return a").bind(null));"#,
+                include_str!("../tests/js/oxc-dynamic-native.js"),
                 "print(1);",
             ]);
             assert_eq!(
@@ -7440,6 +7465,7 @@ print(eval("var local = read(10); local * 2"));"#;
                 .join("\n"),
                 "{options:?}"
             );
+            assert_eq!(outputs[1], include_str!("../tests/js/oxc-dynamic-native.stdout"));
         }
     }
 
