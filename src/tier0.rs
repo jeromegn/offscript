@@ -204,6 +204,7 @@ enum Op {
     Template,
     RegExp,
     InitializerName,
+    SiteClosure,
     ResourceNew,
     ResourceAdd,
     ResourceDispose,
@@ -2742,11 +2743,27 @@ pub(crate) fn place(
     place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, Body>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: FastMap<u32, deferred::PreparedBody>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
 }
 
-fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, Body>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+trait PlacementBody {
+    const COMPACT_LEAVES: bool = false;
+    fn leaf(&self) -> Option<deferred::Leaf> { None }
+    fn into_body(self) -> Body;
+}
+impl PlacementBody for Body {
+    fn into_body(self) -> Body { self }
+}
+impl PlacementBody for deferred::PreparedBody {
+    const COMPACT_LEAVES: bool = true;
+    fn leaf(&self) -> Option<deferred::Leaf> {
+        match self { Self::Leaf(leaf) => Some(*leaf), Self::Full(_) => None }
+    }
+    fn into_body(self) -> Body { self.into_body() }
+}
+
+fn place_inner<B: PlacementBody, S: std::hash::BuildHasher>(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, B, S>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -2764,6 +2781,34 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
     let patterns: HashMap<_, _> = translator.tier0_creators.iter().filter_map(|creator| creator.declaration.map(|ordinal| ((creator.owner, ordinal), creator.helper.clone()))).collect();
     let mut bytes = 0;
     let mut placed = foldhash::HashMap::<u32, u32>::with_capacity_and_hasher(bodies.len(), Default::default());
+    if B::COMPACT_LEAVES {
+        // Leaf headers have no names, layouts or operands to lower. Put them
+        // in one aligned raw block, with independent counters/forwarding cells.
+        // The native Body specialization eliminates this whole branch.
+        let module = &mut translator.module;
+        let at = (module.data_offset + 3) & !3;
+        let capacity = bodies.len().checked_mul(36).context("tier0 header size overflow")?;
+        ensure!(at.checked_add(capacity).is_some_and(|end| end <= i32::MAX as usize), "tier0 bytecode exceeds address space");
+        let mut code = Vec::new();
+        for stub in stubs {
+            let Some(leaf) = bodies.get(&stub.candidate).and_then(PlacementBody::leaf) else { continue; };
+            placed.entry(stub.candidate).or_insert_with(|| {
+                if code.is_empty() { code.reserve(capacity); }
+                let start = code.len();
+                let offset = at + start;
+                code.resize(start + 36, 0);
+                leaf.write(&mut code[start..], stub.candidate, threshold, offset,
+                    stub.context.as_ref().is_some_and(|c| c.lexical_cell));
+                if module.unit_data_base.is_some() { module.unit_data_relocations.push((offset + 24, 0)); }
+                bytes += 36;
+                offset as u32
+            });
+        }
+        if !code.is_empty() {
+            module.data_offset = at;
+            module.add_raw_data(code);
+        }
+    }
     for stub in stubs {
         if let Some(offset) = placed.get(&stub.candidate) {
             if islands.contains_key(&(stub.candidate, jawsm::lazy::TIER0_FIELD_INITIALIZER, 0)) {
@@ -2776,9 +2821,8 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
             directory.extend(0u32.to_le_bytes());
             continue;
         }
-        let mut body = bodies
-            .remove(&stub.candidate)
-            .context("tier0 stub without bytecode")?;
+        let body = bodies.remove(&stub.candidate).context("tier0 stub without bytecode")?;
+        let mut body = body.into_body();
         let lexical = stub.context.as_ref().is_some_and(|c| c.lexical_cell);
         if lexical {
             for &at in &body.context_ops {
