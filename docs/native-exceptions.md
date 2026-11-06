@@ -22,8 +22,8 @@ per digit; arithmetic/conversion costs remain the existing runtime's.
 
 Validation: filtered BigInt independent corpus passes in both optimization modes
 at infinity (zero first-use compiles) and threshold 2 (heat promotions observed).
-BigInt Test262 at threshold 2 passes all 154 variants. Tiering-off optimized
-Test262 is also selected for the same directory.
+BigInt Test262 passes all 154 variants at threshold 2 and in the optimized
+tiering-off selection.
 
 Async resource scopes now use the native disposal helpers in bytecode, with
 suspension in the caller's existing frame. Nullish entries, plain synchronous
@@ -54,9 +54,16 @@ The eval/context and direct-class independent fixtures pass at infinity with
 zero first-use compiles, and at 2 with promotions. New coverage includes default
 parameters, escaped parameter closures, arrow this/new.target, spread eval,
 shadowed eval, constructor defaults, initializer eval, and method super eval.
-The eval-code/async-function optimized Test262 selection is running.
+Eval-code/async-function optimized Test262 passes 613/615 at 2 and 611/615
+with tiering off. The two threshold-2 failures also fail with tiering off.
 Eval metadata adds ten bytes per site; private names are shared per body and
 interned as immutable unit data. Ordinary opcodes/calls acquire no eval work.
 
-Remaining: other unsupported initializers, with object environments required by
-the pinned class-context fixture, and global zero-counter assertions.
+Static initializers now interpret debugger statements as no-ops. Eval in arrows
+created by an initializer inherits its no-arguments/new.target context, stopping
+at an intervening ordinary function. The initializer regression passes in both
+optimization modes at infinity with zero first-use work. It combines static
+blocks, BigInt fields, function-valued fields, eval and lexical field arrows.
+
+Remaining: with object environments required by the pinned class-context
+fixture, block functions in native setup contexts, and global zero assertions.

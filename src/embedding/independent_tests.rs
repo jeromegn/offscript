@@ -76,7 +76,7 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
                 "resource owners must not defer a native script preparation context");
         }
         if threshold != 2 {
-            if parts.iter().any(|part| part.contains("tier0 using cleanup ok") || part.contains("tier0 eval contexts ok") || part.contains("tier0 await using ok") || part.contains("using in for head ok") || part.contains("tier0 duplicate parameters ok") || part.contains("oxc bigint literals ok")) {
+            if parts.iter().any(|part| part.contains("tier0 using cleanup ok") || part.contains("tier0 eval contexts ok") || part.contains("tier0 await using ok") || part.contains("using in for head ok") || part.contains("tier0 duplicate parameters ok") || part.contains("oxc bigint literals ok") || part.contains("tier0 initializer contexts ok")) {
                 assert_eq!(compilations, 0, "resource scopes and duplicate parameters stay entirely interpreted");
             }
             assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");

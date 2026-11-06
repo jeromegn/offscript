@@ -1961,7 +1961,7 @@ impl<'a> Emitter<'a, '_> {
                     self.end_branch(0);
                 }
             }
-            Statement::EmptyStatement(_) => {}
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::ExpressionStatement(s) => {
                 self.expr(&s.expression)?;
                 if let Some(slot) = self.completion_register { self.reg_op(Op::Store, slot); }
@@ -2440,12 +2440,16 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             _ => false,
         })
     } else { false };
-    let initializer = fields.field_initializers.contains_key(&(span.start, span.end));
+    let exact_initializer = fields.field_initializers.contains_key(&(span.start, span.end));
     let mut eval_owner = scope_id.filter(|_| dynamic.0).and_then(|id| fields.scopes.get(id.index()))
         .and_then(|scope| fields.functions.get(scope.function as usize));
     while eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::Arrow) {
         eval_owner = eval_owner.and_then(|f| f.parent).and_then(|id| fields.functions.get(id as usize));
     }
+    let initializer = exact_initializer || arrow && dynamic.0 && fields.field_initializers.keys().any(|&(start, end)| {
+        start <= span.start && span.end <= end
+            && eval_owner.is_none_or(|owner| owner.start.byte < start || owner.end.byte > end)
+    });
     let eval_function = !script && (initializer || eval_owner.map_or(!arrow, |f| f.kind != crate::function_catalog::Kind::Script))
         || fields.enclosing.new_target;
     let eval_derived = constructor == 2 || arrow && eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::DerivedConstructor);
