@@ -55,3 +55,18 @@ from either fixed-cost change. Both thresholds are inf and 2.
 Integrator Test262 directories: language/expressions/function,
 language/expressions/arrow-function, language/expressions/class,
 language/expressions/object, language/eval-code, language/statements/with.
+
+## TypeScript: positions and direct name placement
+
+ASCII/LF source-position spans count bytes and newlines in bulk; CR, CRLF and
+Unicode keep the character-based fallback. Direct placement now keeps one
+UTF-8 spelling -> canonical address cache per emission, avoiding native symbol
+interning and its second UTF-16 string/index representation. Native placement
+continues to use WasmTranslator::name_key. All caches die with the emission.
+
+Paired release totals: TypeScript 2.4469G -> 2.2882G (-6.49%); base.js 1.1453G
+-> 1.0930G (-4.57%); dom-shim 6.661M -> 6.344M. Both configurations agree.
+Wasm sizes are unchanged. oxc-source-positions.js covers ASCII, astral text,
+CR/LF/CRLF and U+2028/U+2029, reflection, and repeated calls through promotion.
+It and oxc-preparation-names pass ordinary default/unoptimized execution.
+The catalog's existing focused scope/UTF-16 test passes.

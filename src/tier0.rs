@@ -2568,14 +2568,14 @@ pub(crate) fn place(
     bodies: HashMap<u32, Body>,
     threshold: u32,
 ) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, false)
+    place_inner(translator, stubs, bodies, threshold, false, jawsm::WasmTranslator::name_key)
 }
 
-pub(crate) fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, Body>, threshold: u32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
-    place_inner(translator, stubs, bodies, threshold, true)
+fn place_direct(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], bodies: HashMap<u32, Body>, threshold: u32, names: &mut direct::NameKeys) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+    place_inner(translator, stubs, bodies, threshold, true, |translator, name| names.key(&mut translator.module, name))
 }
 
-fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, Body>, threshold: u32, native: bool) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
+fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::LazyStub], mut bodies: HashMap<u32, Body>, threshold: u32, native: bool, mut name_key: impl FnMut(&mut jawsm::WasmTranslator, &str) -> i32) -> Result<Option<(usize, usize, Vec<(u32, String)>)>> {
     if stubs.is_empty() {
         // A script with no source functions can still have a data setup
         // program. Its empty directory reserves no guest bytes.
@@ -2630,7 +2630,7 @@ fn place_inner(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::lazy::Laz
         let keys: Vec<_> = body
             .names
             .iter()
-            .map(|name| translator.name_key(name))
+            .map(|name| name_key(translator, name))
             .collect();
         let literals: Vec<_> = body
             .strings

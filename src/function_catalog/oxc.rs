@@ -783,17 +783,33 @@ fn positions(source: &str, functions: &mut [Record]) {
     requests.sort_unstable();
     let (mut byte, mut utf16, mut line, mut column, mut cr) = (0usize, 0u32, 1u32, 1u32, false);
     for (offset, id, end) in requests {
-        for ch in source[byte..offset as usize].chars() {
-            utf16 += ch.len_utf16() as u32;
-            match ch {
-                '\n' if cr => {}
-                '\r' | '\n' | '\u{2028}' | '\u{2029}' => {
-                    line += 1;
-                    column = 1;
-                }
-                _ => column += 1,
+        let text = &source[byte..offset as usize];
+        // Most shipped scripts use ASCII and LF. Count those contiguous bytes
+        // in bulk; CRLF and Unicode keep the character-based general path.
+        if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+            let bytes = text.as_bytes();
+            utf16 += bytes.len() as u32;
+            if let Some(last) = bytes.iter().rposition(|&ch| ch == b'\n') {
+                line += bytes.iter().filter(|&&ch| ch == b'\n').count() as u32
+                    - u32::from(cr && bytes.first() == Some(&b'\n'));
+                column = (bytes.len() - last) as u32;
+            } else {
+                column += bytes.len() as u32;
             }
-            cr = ch == '\r';
+            if !bytes.is_empty() { cr = false; }
+        } else {
+            for ch in source[byte..offset as usize].chars() {
+                utf16 += ch.len_utf16() as u32;
+                match ch {
+                    '\n' if cr => {}
+                    '\r' | '\n' | '\u{2028}' | '\u{2029}' => {
+                        line += 1;
+                        column = 1;
+                    }
+                    _ => column += 1,
+                }
+                cr = ch == '\r';
+            }
         }
         byte = offset as usize;
         let position = Position {

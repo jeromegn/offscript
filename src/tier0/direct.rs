@@ -23,6 +23,20 @@ pub(crate) struct Prepared {
     deferred_root: bool,
 }
 
+/// Direct data placement has no native symbols to intern. Remember only the
+/// UTF-8 spelling and its canonical address, for this emission's lifetime.
+#[derive(Default)]
+pub(super) struct NameKeys(FastMap<String, i32>);
+impl NameKeys {
+    pub(super) fn key(&mut self, module: &mut tarnik_ast::WatModule, name: &str) -> i32 {
+        if let Some(&key) = self.0.get(name) { return key; }
+        let bytes = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let key = module.add_data(bytes).0 as i32;
+        self.0.insert(name.into(), key);
+        key
+    }
+}
+
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
@@ -229,6 +243,7 @@ pub(crate) fn emit(
     threshold: u32,
     id_base: u32,
 ) -> Result<Option<Emitted>> {
+    let mut name_keys = NameKeys::default();
     let mut active = Vec::new();
     let by_end: FastMap<_, _> = prepared
         .catalog
@@ -346,7 +361,7 @@ pub(crate) fn emit(
         recipe.address(site);
         recipe.call(crate::lazy::SHARED_FACTORY);
         if let Some(name) = f.name {
-            let key = translator.name_key(prepared.catalog.name(name));
+            let key = name_keys.key(&mut translator.module, prepared.catalog.name(name));
             recipe.set(5);
             if named {
                 recipe.local(4);
@@ -541,7 +556,7 @@ pub(crate) fn emit(
     root_body.binding_flags.clear();
     root_body.release.clear();
     let (directory, _, native_patches) =
-        super::place_direct(translator, &stubs, bodies, threshold)?
+        super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys)?
             .context("direct bytecode directory missing")?;
     ensure!(
         native_patches.is_empty(),
@@ -583,7 +598,7 @@ pub(crate) fn emit(
     root.global_set("$global_strict_mode");
     // Complete validation precedes all declaration changes.
     for (name, flags) in &root_bindings {
-        let key = translator.name_key(name) as u32;
+        let key = name_keys.key(&mut translator.module, name) as u32;
         root.local(0);
         root.address(key);
         root.call(if flags & 3 != 0 {
@@ -605,12 +620,12 @@ pub(crate) fn emit(
         }
     }
     for name in &declarations {
-        root.address(translator.name_key(name) as u32);
+        root.address(name_keys.key(&mut translator.module, name) as u32);
         root.call("$fs_validate_global_function");
     }
     for (name, flags) in &root_bindings {
         root.local(0);
-        root.address(translator.name_key(name) as u32);
+        root.address(name_keys.key(&mut translator.module, name) as u32);
         if flags & 3 != 0 {
             root.int(*flags);
             root.call("$fs_predeclare_global_lexical");
@@ -622,7 +637,7 @@ pub(crate) fn emit(
     }
     for name in declarations {
         root.local(0);
-        root.address(translator.name_key(name) as u32);
+        root.address(name_keys.key(&mut translator.module, name) as u32);
         root.null();
         root.int(16);
         root.call("$declare_variable");
