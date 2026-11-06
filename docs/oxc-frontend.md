@@ -49,22 +49,24 @@ successful binding. Ordinary functions nested in constructors get their own
 this context. Derived-constructor arrows and lexical new.target arrows retain
 the general cell-based path. Class creation and initializer islands remain Boa.
 
-## Existing direct coverage
+## Suspension and existing coverage
 
-Lexical environments, ordinary nested closures/arrows/declarations, mapped
-arguments for simple formals, source/arity/name metadata and lexical this keep
-the stage-3b behavior. Captured cells use Scope storage; uncaptured lexicals use
-compact renamed keys and localization. Named-expression creation uses the
-existing immutable self-name environment. Native children are still eager
-within an accepted parent.
+Generator, async and async-generator roots/nested bodies use the existing
+coroutine transforms and function-kind decorators. Yield/await markers preserve
+resume/throw/return; async parameter failures reject. Delegation shares one
+source-neutral sync/async yield-star emitter with Boa. Completed delegation
+releases iterator/next/resume/result roots. Only suspending functions spill
+binary/compound/binding operands and computed receivers into snapshot locals;
+ordinary functions keep their existing stack path. Generator lexical cells
+respect the backend's no-localization rule; async frame locals remain opt-in.
 
-The supported ordinary expression/statement grammar includes primitive,
-lone-surrogate and regexp literals; if/while/three-clause for; return/throw;
-arithmetic, comparison, bitwise, logical, conditional, sequence and unary
-expressions; property reads and identifier/named writes/updates; scalar calls up
-to six arguments; primitive computed writes. Ordinary strict returns retain
-guarded tail calls. Regexp islands use oxc literal plans and a shared emitter;
-other structural islands retain Boa.
+Lexical environments, nested ordinary closures/arrows/declarations, mapped
+simple arguments and source/arity/name metadata retain stage-3b behavior.
+Captured cells use Scope storage; uncaptured ordinary lexicals use compact
+renamed keys. Native children remain eager within an accepted parent.
+Supported ordinary grammar includes scalar literals/operators, property access,
+assignments, bounded calls, if/while/for and return/throw. Regexp islands use oxc
+plans and a shared emitter; other structural islands still construct Boa ASTs.
 
 ## Cost and lifetime
 
@@ -107,11 +109,13 @@ Pattern/class combined threshold-2 corpus: 4 cases, 124/152 body requests
 through oxc, 28 Boa; 0/4 islands; no failures. Both optimization settings and
 text encoding checked. Class ordinary regression passes. Test262 super and
 class private-methods: 194/194 variants with each optimization setting.
+After suspension: tests/js 2,956/4,420 (66.9%), base.js 8,716/15,451 (56.4%);
+islands 25/220 and 242/1,611. Suspension regression: 2 threshold-2 cases,
+34/44 oxc bodies, 10 Boa; no failures. It covers expression operands, receivers,
+patterns, loop closures, nested kinds, yield-star, async delegation, default
+rejection and iterator close on generator return. Ordinary regression passes.
+Test262 generators + async-function: 707/707 with each optimization setting.
 Logs: `target/oxc-stage3c/` (untracked).
-
-An initial invocation put the filter before the agent wrapper's `--`, causing
-unrelated ignored diagnostics to run and fail for missing measurement inputs.
-Correctly filtered reruns are `patterns-focused.log` and `coverage.log`.
 
 Full tests/js execution and base.js execution counts, Zoo and preparation
 comparisons are reserved for integrator lane-check under the instruction not to
@@ -120,8 +124,8 @@ are request counts, not syntax-category or execution-frequency breakdowns.
 
 ## Remaining stages and gate selection
 
-Next: generator/async suspension, then remaining island kinds; make nested
-native bodies lazy where cheap. Derived arrows still need contextual cells.
+Next: remaining island kinds; make nested native bodies lazy where cheap.
+Derived arrows still need contextual cells.
 Dynamic scope, Annex B, arrays/objects/templates, optional chains, spread/new,
 switch/labels/break/continue and try/finally still need direct lowering. General
 computed writes need a shared once-only ToPropertyKey plan.
@@ -130,7 +134,8 @@ Integrator Test262 selection: `language/expressions/function/dstr`,
 `language/expressions/function` (default/rest cases),
 `language/statements/variable/dstr`, `language/statements/{let,const,for}/dstr`,
 `language/expressions/arrow-function`, `language/expressions/super`, and
-`language/expressions/class/elements/private-methods`.
+`language/expressions/class/elements/private-methods`,
+`language/expressions/{generators,async-function,async-generator}`.
 
 Tiering-off, remaining guarded fallbacks, script/module roots and dynamic native
 consumers still use Boa. The shared native name-key encoder uses its interner.

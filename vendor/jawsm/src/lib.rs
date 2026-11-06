@@ -7486,8 +7486,13 @@ impl WasmTranslator {
         let Some(target) = yield_expression.target() else {
             return vec![W::ref_null_any()];
         };
+        let value = self.translate_expression(target, true);
+        self.emit_yield_star(value, will_use_return)
+    }
+
+    fn emit_yield_star(&mut self, value: InstructionsList, will_use_return: bool) -> InstructionsList {
         if self.in_async_generator() {
-            return self.translate_async_yield_star_expression(target, will_use_return);
+            return self.emit_async_yield_star(value, will_use_return);
         }
 
         let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
@@ -7583,7 +7588,7 @@ impl WasmTranslator {
             ),
         ];
 
-        let mut instructions = self.translate_expression(target, true);
+        let mut instructions = value;
         instructions.extend([
             W::call("$get_iterator"), W::local_set(&iterator),
             W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
@@ -7591,18 +7596,19 @@ impl WasmTranslator {
             W::i32_const(0), W::local_set(&mode),
             W::block(&break_label, Signature::default(), vec![W::r#loop(&loop_label, iteration)]),
         ]);
-        if will_use_return {
-            instructions.push(W::local_get(&step));
-        }
+        instructions.extend([W::ref_null_any(), W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&next_method), W::ref_null_any(), W::local_set(&resume_value)]);
+        if will_use_return { instructions.push(W::local_get(&step)); }
+        instructions.extend([W::ref_null_any(), W::local_set(&step)]);
         instructions
     }
 
     /// Async `yield*` (15.5.5 with generatorKind async). Every delegate result
     /// is awaited before it is checked; its value is yielded without a further
     /// await, and resumption completions are forwarded to next/throw/return.
-    fn translate_async_yield_star_expression(
+    fn emit_async_yield_star(
         &mut self,
-        target: &Expression,
+        value: InstructionsList,
         will_use_return: bool,
     ) -> InstructionsList {
         let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
@@ -7703,7 +7709,7 @@ impl WasmTranslator {
             ),
         ];
 
-        let mut instructions = self.translate_expression(target, true);
+        let mut instructions = value;
         instructions.extend([
             W::call("$fs_get_async_iterator"), W::local_set(&iterator),
             W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
@@ -7713,9 +7719,10 @@ impl WasmTranslator {
             W::ref_null_any(), W::local_set(&iterator),
             W::ref_null_any(), W::local_set(&next_method),
         ]);
-        if will_use_return {
-            instructions.push(W::local_get(&step));
-        }
+        instructions.extend([W::ref_null_any(), W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&next_method), W::ref_null_any(), W::local_set(&resume_value)]);
+        if will_use_return { instructions.push(W::local_get(&step)); }
+        instructions.extend([W::ref_null_any(), W::local_set(&step)]);
         instructions
     }
 

@@ -14,6 +14,7 @@ pub struct Function<'a, 'b> {
     pub body: Option<&'b FunctionBody<'a>>,
     pub expression: Option<&'b Expression<'a>>,
     pub arrow: bool,
+    pub suspension: u8,
 }
 
 pub fn supports(f: &Function<'_, '_>) -> bool {
@@ -104,16 +105,15 @@ fn simple_parameters(p: &FormalParameters<'_>) -> bool {
         })
 }
 fn ordinary_function(f: &oxc_ast::ast::Function<'_>) -> bool {
-    !f.r#async
-        && !f.generator
-        && f.body.as_ref().is_some_and(|body| {
-            supports(&Function {
-                params: &f.params,
-                body: Some(body),
-                expression: None,
-                arrow: false,
-            })
+    f.body.as_ref().is_some_and(|body| {
+        supports(&Function {
+            params: &f.params,
+            body: Some(body),
+            expression: None,
+            arrow: false,
+            suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
         })
+    })
 }
 fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Function<'a, 'b> {
     Function {
@@ -124,6 +124,7 @@ fn arrow_function<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Function<'a, 'b
         },
         expression: f.body.as_expression(),
         arrow: true,
+        suspension: u8::from(f.r#async) << 1,
     }
 }
 fn statement(s: &Statement<'_>) -> bool {
@@ -235,7 +236,7 @@ fn expression(e: &Expression<'_>) -> bool {
         | Expression::NewTarget(_)
         | Expression::RegExpLiteral(_) => true,
         Expression::FunctionExpression(f) => ordinary_function(f),
-        Expression::ArrowFunctionExpression(f) => !f.r#async && supports(&arrow_function(f)),
+        Expression::ArrowFunctionExpression(f) => supports(&arrow_function(f)),
         Expression::ParenthesizedExpression(e) => expression(&e.expression),
         Expression::BinaryExpression(e) => {
             binary(e.operator).is_some() && expression(&e.left) && expression(&e.right)
@@ -248,6 +249,8 @@ fn expression(e: &Expression<'_>) -> bool {
         Expression::UnaryExpression(e) => e.operator != U::Delete && expression(&e.argument),
         Expression::PrivateFieldExpression(e) => !e.optional && expression(&e.object),
         Expression::PrivateInExpression(e) => expression(&e.right),
+        Expression::YieldExpression(e) => e.argument.as_ref().is_none_or(expression),
+        Expression::AwaitExpression(e) => expression(&e.argument),
         Expression::StaticMemberExpression(e) => !e.optional && member_base(&e.object),
         Expression::ComputedMemberExpression(e) => {
             !e.optional && member_base(&e.object) && expression(&e.expression)
@@ -429,15 +432,32 @@ impl WasmTranslator {
                 W::local_set("$new_target"),
             ]);
         }
-        self.enter_lexical_function(true);
-        self.tail_self_targets
-            .push(
-                (env.strict && !f.arrow && !env.derived).then(|| crate::TailSelfTarget {
+        self.suspending_function_stack.push(f.suspension != 0);
+        self.async_function_scopes.push(f.suspension == 2);
+        self.suspendable_function_scopes.push(f.suspension != 0);
+        self.enter_lexical_function(
+            f.suspension == 0 || (f.suspension == 2 && self.native_async_locals),
+        );
+        if f.suspension & 1 != 0 {
+            self.current_function()
+                .add_local_exact("$__generator_context", WasmType::I32);
+            self.generator_functions.push(name.clone());
+        }
+        if f.suspension == 2 {
+            self.async_functions.push(name.clone());
+        }
+        if f.suspension == 3 {
+            self.async_generator_functions.push(name.clone());
+        }
+        self.tail_self_targets.push(
+            (env.strict && !f.arrow && !env.derived && f.suspension == 0).then(|| {
+                crate::TailSelfTarget {
                     name: None,
                     function: name.clone(),
                     resource_depth: 0,
-                }),
-            );
+                }
+            }),
+        );
         let outer_strict = std::mem::replace(&mut self.strict, env.strict);
         let non_simple = !simple_parameters(f.params);
         // Literal defaults cannot read a TDZ or capture the parameter scope.
@@ -478,6 +498,10 @@ impl WasmTranslator {
         }
         // Predeclare every non-simple formal before running any initializer.
         // Default closures retain this scope; body vars get independent cells.
+        if f.suspension == 2 {
+            self.current_function()
+                .add_instruction(W::call("$async_function_start"));
+        }
         if parameter_scope {
             let mut names = Vec::new();
             for p in &f.params.items {
@@ -575,6 +599,9 @@ impl WasmTranslator {
                 false,
             );
         }
+        self.suspending_function_stack.pop();
+        self.async_function_scopes.pop();
+        self.suspendable_function_scopes.pop();
         self.derived_constructor_frames.pop();
         self.derived_super_cell_frames.pop();
         self.derived_lexical_context_frames.pop();
@@ -616,6 +643,12 @@ impl WasmTranslator {
             W::i32_const(plan.site),
             W::call("$fs_function_with_site"),
         ];
+        match f.suspension {
+            1 => code.push(W::call("$fs_generator_function")),
+            2 => code.push(W::call("$fs_async_function")),
+            3 => code.push(W::call("$fs_async_generator_function")),
+            _ => {}
+        }
         if f.arrow {
             code.extend([
                 W::global_get("$current_home_object"),
@@ -749,6 +782,10 @@ impl WasmTranslator {
             .map(|(id, _)| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
             .collect();
         let localized = self.localize_lexicals
+            && self
+                .lexical_functions
+                .last()
+                .is_some_and(|f| f.allow_renames)
             && names.iter().zip(&declared).all(|(name, (id, _))| {
                 name.sym() != boa_interner::Sym::ARGUMENTS
                     && !self.oxc_captured.contains(&id.span.start)
@@ -954,6 +991,7 @@ impl WasmTranslator {
                     body: f.body.as_deref(),
                     expression: None,
                     arrow: false,
+                    suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
                 };
                 let creation = self.oxc_closure(&native, f.span.start, false);
                 let name = crate::Identifier::new(self.interner.get_or_intern(id.name.as_str()));
@@ -967,6 +1005,38 @@ impl WasmTranslator {
             Statement::VariableDeclaration(s) => self.oxc_variable(s),
             _ => unreachable!("checked before lowering"),
         }
+    }
+    fn oxc_suspends(&self) -> bool {
+        self.suspending_function_stack
+            .last()
+            .copied()
+            .unwrap_or(false)
+    }
+    // Coroutine transforms snapshot locals, not the Wasm operand stack.
+    fn oxc_pair(&mut self, left: &Expression<'_>, right: &Expression<'_>) -> InstructionsList {
+        let mut code = self.oxc_expression(left);
+        if self.oxc_suspends() {
+            let lhs = self
+                .current_function()
+                .add_local("$operand_lhs", WasmType::Anyref);
+            let rhs = self
+                .current_function()
+                .add_local("$operand_rhs", WasmType::Anyref);
+            code.push(W::local_set(&lhs));
+            code.extend(self.oxc_expression(right));
+            code.extend([
+                W::local_set(&rhs),
+                W::local_get(&lhs),
+                W::local_get(&rhs),
+                W::ref_null_any(),
+                W::local_set(&lhs),
+                W::ref_null_any(),
+                W::local_set(&rhs),
+            ]);
+        } else {
+            code.extend(self.oxc_expression(right));
+        }
+        code
     }
     fn oxc_default(
         &mut self,
@@ -1011,7 +1081,22 @@ impl WasmTranslator {
                     self.oxc_binding_key(id.name.as_str())
                 };
                 let mut code = Vec::new();
-                self.append_pattern_binding(&mut code, key, value, Some(&kind));
+                if self.oxc_suspends() {
+                    let saved = self
+                        .current_function()
+                        .add_local("$binding_selected", WasmType::Anyref);
+                    code.extend(value);
+                    code.push(W::local_set(&saved));
+                    self.append_pattern_binding(
+                        &mut code,
+                        key,
+                        vec![W::local_get(&saved)],
+                        Some(&kind),
+                    );
+                    code.extend([W::ref_null_any(), W::local_set(&saved)]);
+                } else {
+                    self.append_pattern_binding(&mut code, key, value, Some(&kind));
+                }
                 code
             }
             BindingPattern::AssignmentPattern(p) => {
@@ -1078,6 +1163,24 @@ impl WasmTranslator {
                         } else {
                             selected.push(W::call("$get_property_or_array_value"));
                         }
+                    }
+                    if property.computed && self.oxc_suspends() {
+                        // Everything between receiver and the get/exclusion suffix
+                        // computes one key; materialize it with an empty stack.
+                        let key = self
+                            .current_function()
+                            .add_local("$pattern_computed_key", WasmType::Anyref);
+                        let suffix = if excluded.is_some() { 4 } else { 1 };
+                        let tail = selected.split_off(selected.len() - suffix);
+                        selected.remove(0);
+                        selected.extend([
+                            W::local_set(&key),
+                            W::local_get(&source),
+                            W::local_get(&key),
+                            W::ref_null_any(),
+                            W::local_set(&key),
+                        ]);
+                        selected.extend(tail);
                     }
                     code.extend(self.oxc_pattern(&property.value, selected, kind.clone()));
                 }
@@ -1248,11 +1351,23 @@ impl WasmTranslator {
                 } else {
                     self.oxc_binding_key(id.name.as_str())
                 };
-                c.extend([W::local_get("$scope"), self.module.data_address(key)]);
-                c.extend(d.init.as_ref().map_or_else(
+                let mut value = d.init.as_ref().map_or_else(
                     || vec![W::ref_null_any()],
                     |e| self.oxc_named_expression(e, Some(id.name.as_str())),
-                ));
+                );
+                let saved = if self.oxc_suspends() && d.init.is_some() {
+                    let saved = self
+                        .current_function()
+                        .add_local("$declaration_value", WasmType::Anyref);
+                    c.append(&mut value);
+                    c.push(W::local_set(&saved));
+                    value.push(W::local_get(&saved));
+                    Some(saved)
+                } else {
+                    None
+                };
+                c.extend([W::local_get("$scope"), self.module.data_address(key)]);
+                c.extend(value);
                 c.extend([
                     W::i32_const(
                         if d.init.is_none() && s.kind == VariableDeclarationKind::Var {
@@ -1263,6 +1378,9 @@ impl WasmTranslator {
                     ),
                     W::call("$declare_variable"),
                 ]);
+                if let Some(saved) = saved {
+                    c.extend([W::ref_null_any(), W::local_set(saved)]);
+                }
             } else {
                 let value = self.oxc_expression(d.init.as_ref().expect("pattern initializer"));
                 c.extend(self.oxc_pattern(&d.id, value, kind));
@@ -1611,8 +1729,23 @@ impl WasmTranslator {
                     .add_local("$receiver", WasmType::Anyref);
                 call_this = W::local_get(&receiver);
                 let mut c = self.oxc_expression(&m.object);
-                c.push(W::local_tee(&receiver));
-                c.extend(self.oxc_expression(&m.expression));
+                if self.oxc_suspends() {
+                    let key = self
+                        .current_function()
+                        .add_local("$call_key", WasmType::Anyref);
+                    c.push(W::local_set(&receiver));
+                    c.extend(self.oxc_expression(&m.expression));
+                    c.extend([
+                        W::local_set(&key),
+                        W::local_get(&receiver),
+                        W::local_get(&key),
+                        W::ref_null_any(),
+                        W::local_set(&key),
+                    ]);
+                } else {
+                    c.push(W::local_tee(&receiver));
+                    c.extend(self.oxc_expression(&m.expression));
+                }
                 c.push(W::call("$get_property_or_array_value"));
                 c
             }
@@ -1730,11 +1863,32 @@ impl WasmTranslator {
                     body: f.body.as_deref(),
                     expression: None,
                     arrow: false,
+                    suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
                 };
                 self.oxc_closure(&native, f.span.start, true)
             }
             Expression::ArrowFunctionExpression(f) => {
                 self.oxc_closure(&arrow_function(f), f.span.start, false)
+            }
+            Expression::YieldExpression(e) => {
+                let mut code = e
+                    .argument
+                    .as_ref()
+                    .map_or_else(|| vec![W::ref_null_any()], |e| self.oxc_expression(e));
+                if e.delegate {
+                    return self.emit_yield_star(code, true);
+                }
+                code.push(W::call(if self.in_async_generator() {
+                    "$__yield_async__"
+                } else {
+                    "$__yield__"
+                }));
+                code
+            }
+            Expression::AwaitExpression(e) => {
+                let mut code = self.oxc_expression(&e.argument);
+                code.push(self.await_marker(true));
+                code
             }
             Expression::NewTarget(_) => {
                 let value = self
@@ -1762,8 +1916,7 @@ impl WasmTranslator {
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             Expression::BinaryExpression(e) => {
-                let mut c = self.oxc_expression(&e.left);
-                c.extend(self.oxc_expression(&e.right));
+                let mut c = self.oxc_pair(&e.left, &e.right);
                 c.push(W::call(binary(e.operator).unwrap()));
                 c
             }
@@ -1871,8 +2024,28 @@ impl WasmTranslator {
             }
             Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
                 let mut code = self.derived_this_access_guard();
-                code.push(W::call("$get_super"));
-                code.extend(self.oxc_expression(&e.expression));
+                if self.oxc_suspends() {
+                    let base = self
+                        .current_function()
+                        .add_local("$super_base", WasmType::Anyref);
+                    let key = self
+                        .current_function()
+                        .add_local("$super_key", WasmType::Anyref);
+                    code.extend([W::call("$get_super"), W::local_set(&base)]);
+                    code.extend(self.oxc_expression(&e.expression));
+                    code.extend([
+                        W::local_set(&key),
+                        W::local_get(&base),
+                        W::local_get(&key),
+                        W::ref_null_any(),
+                        W::local_set(&base),
+                        W::ref_null_any(),
+                        W::local_set(&key),
+                    ]);
+                } else {
+                    code.push(W::call("$get_super"));
+                    code.extend(self.oxc_expression(&e.expression));
+                }
                 code.extend([
                     W::call("$ToPropertyKey"),
                     W::local_get("$this"),
@@ -1890,8 +2063,7 @@ impl WasmTranslator {
                 c
             }
             Expression::ComputedMemberExpression(e) => {
-                let mut c = self.oxc_expression(&e.object);
-                c.extend(self.oxc_expression(&e.expression));
+                let mut c = self.oxc_pair(&e.object, &e.expression);
                 c.push(W::call("$get_property_or_array_value"));
                 c
             }
@@ -1902,9 +2074,19 @@ impl WasmTranslator {
                     .add_local("$assigned", WasmType::Anyref);
                 let (mut c, read, write) =
                     self.oxc_reference(assignment_target(&e.left).unwrap(), &value);
-                if !e.operator.is_assign() {
+                let previous = if !e.operator.is_assign() && self.oxc_suspends() {
+                    let previous = self
+                        .current_function()
+                        .add_local("$compound_previous", WasmType::Anyref);
                     c.extend(read);
-                }
+                    c.push(W::local_set(&previous));
+                    Some(previous)
+                } else {
+                    if !e.operator.is_assign() {
+                        c.extend(read);
+                    }
+                    None
+                };
                 let inferred = if e.operator.is_assign() {
                     match assignment_target(&e.left).unwrap() {
                         Target::Identifier(name) => Some(name),
@@ -1914,6 +2096,15 @@ impl WasmTranslator {
                     None
                 };
                 c.extend(self.oxc_named_expression(&e.right, inferred));
+                if let Some(previous) = previous {
+                    c.extend([
+                        W::local_set(&value),
+                        W::local_get(&previous),
+                        W::local_get(&value),
+                        W::ref_null_any(),
+                        W::local_set(previous),
+                    ]);
+                }
                 if let Some(op) = assignment(e.operator) {
                     c.push(W::call(op));
                 }

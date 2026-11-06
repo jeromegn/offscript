@@ -174,27 +174,30 @@ fn with_function<T>(
         _ => expression.span().start,
     };
     let native = match expression {
-        Expression::FunctionExpression(f) if !f.r#async && !f.generator => {
+        Expression::FunctionExpression(f) => {
             let Some(body) = &f.body else { return Ok(None) };
             jawsm::oxc::Function {
                 params: &f.params,
                 body: Some(body),
                 expression: None,
                 arrow: false,
+                suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
             }
         }
-        Expression::ArrowFunctionExpression(f) if !f.r#async => match &f.body {
+        Expression::ArrowFunctionExpression(f) => match &f.body {
             ArrowFunctionBody::FunctionBody(body) => jawsm::oxc::Function {
                 params: &f.params,
                 body: Some(body),
                 expression: None,
                 arrow: true,
+                suspension: u8::from(f.r#async) << 1,
             },
             body => jawsm::oxc::Function {
                 params: &f.params,
                 body: None,
                 expression: body.as_expression(),
                 arrow: true,
+                suspension: u8::from(f.r#async) << 1,
             },
         },
         Expression::ClassExpression(c)
@@ -215,6 +218,7 @@ fn with_function<T>(
                 body: f.body.as_deref(),
                 expression: None,
                 arrow: false,
+                suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
             }
         }
         // Ordinary object methods have no constructor or lexical-this context.
@@ -225,7 +229,7 @@ fn with_function<T>(
             let Expression::FunctionExpression(f) = &p.value else {
                 return Ok(None);
             };
-            if !(p.method || p.kind != PropertyKind::Init) || f.r#async || f.generator {
+            if !(p.method || p.kind != PropertyKind::Init) {
                 return Ok(None);
             }
             let Some(body) = &f.body else { return Ok(None) };
@@ -234,6 +238,7 @@ fn with_function<T>(
                 body: Some(body),
                 expression: None,
                 arrow: false,
+                suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
             }
         }
         _ => return Ok(None),
@@ -263,6 +268,9 @@ fn with_function<T>(
             || !matches!(
                 f.kind,
                 Kind::Function
+                    | Kind::Generator
+                    | Kind::Async
+                    | Kind::AsyncGenerator
                     | Kind::Arrow
                     | Kind::Method
                     | Kind::Getter
