@@ -1,143 +1,129 @@
-# Retained manifest and native metadata
+# Host startup text and relocation data
 
-Base: `c7db7777`, branch `agent/mem-retained`. Evidence and measurement scripts
-are in `target/mem-retained/session10/` (uncommitted). This replaces the previous
-session's handoff; its CLI allocator policy remains in effect.
+Branch `agent/mem-retained`, merged `a71575b5` at `6383d57d` (unit cache
+identity v86). This session changes only Linux x86-64 optimized CLI placement
+hints and diagnostic tools. Evidence is under `target/mem-retained/session11/`
+(uncommitted). Previous allocator, borrowed-manifest and lazy-compiler changes
+remain in effect.
 
-## Metadata change and cost
+## Cost and change
 
-Unix runtime loads borrow entity declarations and hex name bytes from the
-verified, immutable cache mapping. Each slice owns an Arc and byte range, so
-clones, cross-thread reads, cache replacement and eviction preserve its bytes.
-Postcard validates UTF-8 once; lookup does no decoding, copying or allocation.
-After decoding the structural fields, Linux discards the mapping's resident
-pages; later reads fault in the strings they actually use. The owned decoder
-remains the fallback off Unix and when mmap fails. The public manifest's
-`name_bytes` is now an immutable text wrapper that dereferences to `str`;
-construction from a String uses `.into()`.
+A cached runtime still touches scattered executable pages during host setup,
+metadata decoding, source preparation and teardown. Linux fault-around maps
+neighboring functions that were never executed. This is fixed process startup
+cost, rather than per-guest-operation allocation traffic.
 
-Wasmtime deserialization stores string-to-Atom lookup as sorted four-byte
-Atoms instead of an eager hash table. Core module exports retain declaration
-order in packed entries with a sorted u32 lookup index. Mutable compilation
-pools/maps keep hash lookup. Insertion into a deserialized collection builds
-its hash map once, fallibly, before replacing the compact index. Existing
-string insertion needs no materialization. Duplicate decoding retains the
-previous first-string / last-export-value behavior. Clones preserve Atom IDs
-and independent ownership. Both serialized formats are unchanged, including
-old native-cache compatibility; no runtime or unit version changed.
+The startup layout adds 112 function-section hints from cached-runtime,
+source-cold print/dom-shim fault and instruction samples. Moving those functions
+together avoids bringing in cold neighbors. No code is removed, no calls are
+redirected, and no runtime allocation, copying, cache or retention is added.
+Unmatched sections keep ordinary placement. Existing platform/profile guards
+and `FERROSCRIPT_HOST_STARTUP_LAYOUT=0` still apply. Runtime and unit formats
+are unchanged; no additional cache identity bump is needed.
 
-Costs: immutable lookups become binary searches; decoding sorts small indexes.
-Strings in Wasmtime still have individual owned boxes. Manifest structural
-vectors, tables and native-only fields remain owned. The mapping retains its
-full virtual range, but unused pages are reclaimable. This adds no unbounded
-cache: indexes belong to their existing manifest/module and die with it.
+`bench/tier0/host-resident-profile.py` reads present PTE bits from a stopped
+process's pagemap, or saved file-page offsets, and intersects them with ELF
+sections and symbol extents. JSON includes attribution by defining crate and
+function, with padding separate and overlapping aliases counted once.
+Generic instantiations belong to their defining crate (for example core drop
+code), not necessarily to the type appearing in their arguments. These are
+resident bytes, **not executed instructions**; mincore alone cannot establish
+process RSS. Example:
 
-## Loader input
+```
+python3 bench/tier0/host-resident-profile.py --binary PATH --pid PID --output OUT.json
+```
 
-The optimized Linux x86-64 CLI now discards complete file-backed pages of
-`.rela.dyn` at main entry. The loader has already applied these dynamic
-relocations. Read-only bytes and virtual addresses remain intact, so later
-introspection can fault them back in; lazy PLT records are separate. This is
-one madvise call, with no allocations or per-script work. Advice failure is a
-no-op. Other executable/library paths do not call it. The existing
-`FERROSCRIPT_HOST_STARTUP_LAYOUT=0` build opt-out disables it with the linker
-placement hints. These clean pages remain in the global file cache: this
-reduces process PTE residency, not global file-cache capacity. The glibc
-requirement remains 2.34; RELR compression would require 2.36.
+`host-text-profile.py` now documents instruction sampling and preserves the
+loader-metadata boundary symbols when regenerating the linker script. It
+previously dropped these required symbols. Missing hints remain harmless.
 
-A follow-up print/dom page-fault profile adds 85 startup placement hints for
-new deserializers and neighbors. Missing hints retain ordinary linking order.
-It removes about 0.8 MiB of extra touched host text introduced by the changed
-instantiations, with no runtime dispatch or per-operation work.
+## Focused measurements
 
-## Measurements
+Release CLIs, one compiler/Rayon thread, cached runtime/engine artifacts,
+source-cold private cache per process. Artifacts are rekeyed between the
+layout-only binaries; runtime formats and content are identical. Every run
+checks exact output. These are focused comparisons, not checkpoint gates.
+The page is dom-shim + base from the earlier e2e fixture.
 
-Release CLIs, CPU 10, one compiler/Rayon thread, fixed cached runtime and engine
-artifacts, private source-cold cache per run. Runtime artifacts were copied and
-rekeyed only because their Wasm and serialized formats are identical. Page is
-the dom-shim + base source used by `bench/tier0/e2e.py`, with its exact expected
-output. Seven alternating baseline/final pairs, direct-child wait4 medians:
+Nine alternating pairs on CPU 9, direct-child wait4 medians:
 
-| Workload | Peak RSS KiB before -> final | Minor faults before -> final |
+| Workload | Peak RSS KiB before -> after | Minor faults before -> after |
 | --- | ---: | ---: |
-| print(0) | 20,908 -> **18,584** | 1,863 -> **1,563** |
-| dom-shim.js | 22,120 -> **19,224** | 1,970 -> **1,639** |
-| dom + base page | 130,532 -> **128,504** | 28,356 -> **28,083** |
+| print(0) | 19,292 -> **18,440** | 1,571 -> **1,568** |
+| dom-shim.js | 20,816 -> **19,648** | 1,659 -> **1,650** |
+| dom + base page | 116,308 -> **115,484** | 24,781 -> **24,768** |
 
-Page instructions 1,220,214,673 -> 1,221,021,984 (**+0.07%**). CPU 10
-cycles were noisy, including +15.8% versus the intermediate loader binary.
-A quieter CPU 9 repeat (nine rounds, rotating/reversed order) gives:
-instructions 1,220,143,958 -> 1,220,941,919 (+0.07%); cycles
-897,582,761 -> 884,161,399 (-1.5%); user-mode page faults
-27,364 -> 27,463 (+0.36%). Final versus loader-only cycles are +0.66% there.
-The official e2e.py three-run check gives RSS 130,640 -> 128,200 KiB and
-page faults 27,416 -> 27,421. Its sequential CPU 10 cycle result rose 15.7%;
-this did not reproduce in the quieter rotated comparison. Host activity and
-one-second allocator decay remain sources of noise. Integrator quiet gates
-are outstanding; none were run here.
+Page perf medians: instructions 1,249,849,321 -> 1,249,815,923 (-0.003%);
+cycles 898,063,237 -> 899,618,519 (+0.17%); user page faults
+24,096 -> 24,109 (+0.054%). CLI size is unchanged: **88,833,192 bytes**.
 
-Isolated metadata five-pair results: print/dom/page faults
-1,865/1,967/28,330 -> 1,571/1,656/28,129; peak RSS KiB
-20,900/21,968/130,580 -> 20,892/21,856/130,920; page instructions +0.04%.
-This primarily improves faults and live anonymous memory. Isolated loader
-release: print/dom/page RSS KiB 20,628/21,724/125,984 ->
-18,944/19,928/128,384; faults 1,573/1,655/28,099 -> 1,573/1,652/28,096.
-The page RSS increase in that first short run did not reproduce in the
-seven-pair baseline comparison above; no precise page-RSS speedup is claimed.
+An earlier seven-pair CPU 10 run gives print/dom/page peak RSS
+19,344/20,804/116,164 -> 18,624/19,500/113,076 KiB, with faults
+1,571/1,661/24,776 -> 1,571/1,645/24,761. Instructions rose 0.015%; cycles
+rose 5.7%. The quieter repeat above did not reproduce the cycle increase.
+A byte-identical safe-ICF control also had a 19% cycle difference on CPU 10;
+shared-host timing and allocator decay make small RSS/cycle changes noisy.
+The repeated small-script RSS reduction and text attribution support the win;
+no precise page-RSS saving beyond the reported medians is claimed.
 
-## Attribution
+## Attribution and remaining data
 
-Live smaps after `print(0)` in a stopped interpreted `while(true)` script,
-without timing/preload instrumentation. Both binaries use the same source.
-Copied cache files were fsynced before sampling so file dirtiness is not
-mistaken for private COW data. Values are **Rss / Private_Dirty KiB**:
+End-of-print pagemap snapshots (diagnostic preload only): resident host text
+7,402 -> 6,806 KiB. A separately stopped, freshly prepared
+`print(0); while(true) {}` process gives 7,598 -> 6,842 KiB. Source-cache hits
+omit preparation code, so these must not be compared with source-cold runs.
+The preload snapshots attribute resident text as follows (KiB):
 
-| Group | Base | Final |
+| Defining crate/group | Before | After |
 | --- | ---: | ---: |
-| Host executable text, after startup clustering | 6,712 / 0 | 6,672 / 0 |
-| Host rodata and ELF tables | 3,348 / 0 | 1,784 / 0 |
-| Host data, RELRO and GOT | 1,268 / 1,264 | 1,268 / 1,264 |
-| Malloc and writable anonymous mappings | 4,484 / 4,484 | 3,180 / 3,180 |
-| Runtime native text | 1,932 / 0 | 1,932 / 0 |
-| Runtime native metadata/data | 1,216 / 76 | 1,216 / 76 |
-| Mapped manifest | 0 / 0 | 384 / 0 |
-| Engine/entry artifacts | 48 / 0 | 48 / 0 |
-| Shared libraries | 2,292 / 52 | 2,288 / 52 |
-| Stacks and other mappings | 44 / 28 | 44 / 28 |
+| ferroscript | 1,205 | 1,076 |
+| core | 1,169 | 990 |
+| alloc | 642 | 542 |
+| wasmtime | 569 | 564 |
+| std | 449 | 424 |
+| hashbrown | 377 | 368 |
+| wasmtime_internal_cranelift | 198 | 146 |
+| Boa crates combined | 269 | 226 |
 
-Anonymous memory falls 1,304 KiB. The retained manifest mapping is 384 KiB
-of a 1,164 KiB file. Before the placement refresh, new deserializers raised
-host text to 7,328-7,480 KiB. Resident pages include fault-around neighbors,
-not only executed instructions. The release CLI is 88,001,240 bytes versus
-87,823,784 (+0.20%); runtime/unit formats are unchanged. Generated unit
-Wasm is byte-identical for print, dom-shim and page in the paired caches.
-The tiny script still instantiates no embedded RegExp/Intl/Temporal engine.
-The 48 KiB entry artifact is not evidence of an eager embedded-engine load.
+Large resident neighbors include wasmparser's Operator formatter and compiler
+translation code. Their residency does not show they run on a cache hit.
+No Boa usage was edited. Anonymous/C/padding and generic core code prevent
+these crate totals from being a complete subsystem ownership attribution.
 
-A separate pagemap/ELF-section sample attributes **1,668 KiB** of baseline
-residency to `.rela.dyn`, the loader's relocation input. These consumed
-pages are now discarded; the remaining host text is the largest group.
+There are **71,827 relative relocations**. `.data.rel.ro` contains 42,611
+pointers into rodata, 14,644 into text, and 4,218 into RELRO itself.
+The loader writes 291 RELRO pages and 21 GOT pages. Resident section bytes
+remain about 1,164 KiB RELRO and 78 KiB GOT after placement. Packing input
+records cannot eliminate these relocated target pages.
 
-## Validation and handoff
+Tested `-Wl,--icf=safe`: byte-identical CLI, no benefit. Tested
+`-Wl,-z,pack-relative-relocs`: `.rela.dyn` shrinks to 3,432 bytes plus a
+20,472-byte RELR section; CLI shrinks 1,703,192 bytes to 87,130,000.
+Five CPU 9 pairs give print/dom/page faults 1,567/1,649/24,769 ->
+1,541/1,623/24,748. Peak RSS 18,544/19,624/115,404 ->
+18,344/19,844/115,164 KiB; no consistent RSS gain. RELRO/GOT sizes remain
+unchanged. This adds `GLIBC_ABI_DT_RELR` (glibc 2.36), so it is **not enabled**:
+the current mandatory baseline stays glibc 2.34. Existing consumed-RELA
+page discard already removes most steady input residency.
 
-Three focused Rust tests pass (`--lib -- compact_metadata_`): pool roundtrip,
-lookup/mutation/clone/deduplication; export ordering/replacement/deduplication;
-and manifest cloning across threads, file replacement and eviction. The
-owned/compact native-name equivalence test also passes. Release
-CLI exact-output checks pass for `tier0-deferred-name-integrity`,
-`tier0-linked-units`, `intl-number-format`, `temporal-zoned` at threshold 2,
-and deferred-name integrity with whole-module compilation. Every measured
-page produces the expected result, including the official e2e check. No
-Test262 selection was run locally. An initial unfiltered lib invocation was
-stopped; no full-lib result is claimed. Focused results are the checks above.
-Diff whitespace and `scripts/agents.py check --path .` pass.
-Integrator selections: `language/expressions/call`, `language/expressions/new`,
-`intl402/NumberFormat`.
+Further data reduction needs fewer absolute pointers, not just relocation
+packing. One anonymous 70,512-byte char-to-slice table matches regex-syntax's
+simple case-fold table; TypeScript diagnostic tables are another candidate.
+Compact offsets or narrower dependency features merit separate validation;
+blanket Unicode disabling, unsafe ICF and changing PIE are not proposed.
 
-Remaining costs: native manifest fields, Wasmtime strings/type/instance data,
-allocator slack, and host text/rodata. Host text is now the largest group;
-profile its residual scattered pages before a larger layout change. Further
-native-metadata borrowing can address only part of the remaining 3.1 MiB
-anonymous group. Shared library/public Wasmtime APIs and library allocator
-selection are unchanged. Keep the integrator's quiet cycles/fault/RSS and Zoo
-checks, particularly for mutation-heavy Wasmtime metadata users.
+## Validation and integration
+
+Release CLI exact-output checks pass at threshold 2 for
+`tier0-deferred-name-integrity`, `tier0-linked-units`, `intl-number-format`
+and `temporal-zoned`; CLI help passes. All measured print/dom/page runs pass.
+Diagnostic scripts compile, and attributed function-byte totals equal the
+executable section-byte totals in both saved captures. Diff whitespace and
+`scripts/agents.py check --path .` pass.
+
+No local Test262 or checkpoint gates were run. Integrator Test262 selections:
+`language/expressions/call`, `language/expressions/new`, `intl402/NumberFormat`.
+Next: run the integrator's quiet gates and refresh hints after Boa removal.
+Residual text is still mostly fault-around neighbors; RELRO remains dirty
+because its absolute pointer targets must retain relocated values.
