@@ -1794,7 +1794,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-retained-oxc-native-v70\0");
+        digest.update(b" tier0-retained-oxc-native-prep-pool-v71\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3474,6 +3474,18 @@ impl Runtime {
         self.compile_dynamic_tracked(request,true,false,None)
     }
     pub(crate) fn compile_lazy_script(&self, request: &DynamicRequest, independent: bool, lazy: &crate::lazy::LazyOptions) -> std::result::Result<CompiledLazyUnit, DynamicError> {
+        // Direct tiered preparation borrows source and derives its placement
+        // separately. Only the native fallback needs an owned rebased request.
+        let mut rebased;
+        let request = if independent && (request.kind != DynamicKind::Script || !lazy.tier_threshold.is_some_and(|n| n != 0)) {
+            rebased = request.clone();
+            let placement = self.independent_layout();
+            rebased.data_start = placement.0;
+            rebased.table_length = placement.1;
+            rebased.names = Default::default();
+            rebased.names_key = (0, 0);
+            &rebased
+        } else { request };
         self.compile_dynamic_tracked(request, true, independent, Some(lazy))
     }
     pub(crate) fn compile_tiered_eval(&self, request: &DynamicRequest, threshold: u32) -> std::result::Result<CompiledLazyUnit, DynamicError> {
@@ -3627,6 +3639,11 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     policy: &crate::lazy::LazyOptions, track: bool, relocatable: bool,
 ) -> Result<Option<CompiledLazyUnit>> {
     use crate::timings::time;
+    // Independent snapshots carry source only. Rebase borrowed input without
+    // cloning the full source String or retaining the realm's canonical names.
+    let (data_start, table_length) = if relocatable { runtime.independent_layout() }
+        else { (request.data_start, request.table_length) };
+    let request_names = if relocatable { &[][..] } else { request.names.as_slice() };
     let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body, runtime.variant != Variant::Browser))?;
     let Some(prepared) = prepared else { return Ok(None) };
     // Direct setup only places data and fixed-ABI recipes. It does not inspect
@@ -3638,21 +3655,21 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         module.shared_data_offsets.push(names);
         WasmTranslator::new(Interner::default(), module)
     });
-    let start = request.data_start as usize;
+    let start = data_start as usize;
     ensure!(start >= runtime.manifest.data_end as usize && start % 4 == 0, "invalid direct data start");
     if relocatable {
         translator.module.unit_data_base = Some(start);
-        translator.module.unit_table_base = Some(request.table_length);
+        translator.module.unit_table_base = Some(table_length);
     }
-    if !request.names.is_empty() {
-        translator.module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+    if !request_names.is_empty() {
+        translator.module.shared_data_offsets.insert(0, store_names(request.names_key, request_names));
     }
     translator.module.data_offset = start;
     translator.module.unit_lazy_sites = Some(Vec::new());
     // Dependencies are drawn exclusively from the request's canonical names.
     // Independent units have none: tracking, hashing and sorting all of their
     // own/runtime name hits cannot produce a dependency.
-    let lookups = (track && !request.names.is_empty())
+    let lookups = (track && !request_names.is_empty())
         .then(|| translator.module.track_data_lookups());
     let source_identity = jawsm::script_identity(&request.body);
     let emitted = time("tier0 direct setup", || crate::tier0::direct::emit(prepared, &mut translator,
@@ -3675,7 +3692,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     ensure!(program.matches_sources(&[&request.body]), "direct source identity collision");
     let module = &mut translator.module;
     let lazy_sites = module.unit_lazy_sites.as_ref().unwrap().iter().map(|&site|
-        u32::try_from(site)?.checked_sub(request.data_start).context("direct lazy site precedes data"))
+        u32::try_from(site)?.checked_sub(data_start).context("direct lazy site precedes data"))
         .collect::<Result<Vec<_>>>()?;
     let end = (module.data_offset + 3) & !3;
     let mut data = vec![0; end - start];
@@ -3685,13 +3702,13 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         if module.is_name(at) { names.push((u32::try_from(at)?, bytes)); }
     }
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;
-    crate::tier0::linked::append(&mut wasm, module, request.data_start, &names, Some((emitted.directory, emitted.count)))?;
+    crate::tier0::linked::append(&mut wasm, module, data_start, &names, Some((emitted.directory, emitted.count)))?;
     let dependencies = lookups.map(|lookups| {
         let mut offsets: Vec<_> = lookups.borrow().iter().copied().collect(); offsets.sort_unstable();
         offsets.into_iter().filter_map(|offset| {
             let offset = u32::try_from(offset).ok()?;
-            let at = request.names.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
-            Some(request.names[at].clone())
+            let at = request_names.binary_search_by_key(&offset, |(at, _)| *at).ok()?;
+            Some(request_names[at].clone())
         }).collect()
     }).unwrap_or_default();
     Ok(Some(CompiledLazyUnit { unit: DynamicUnit { wasm, data, names, sources },
