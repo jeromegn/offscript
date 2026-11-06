@@ -844,12 +844,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                  local.get $scope local.get $binding i32.load i32.const 2147483647 i32.and call $fs_predeclare_parameter
                else
                local.get $scope local.get $binding i32.load i32.const 2147483647 i32.and
-               local.get $index local.get $record i32.load offset=4 i32.lt_u
+               local.get $flags i32.const 8 i32.and
                if (result anyref)
-                 local.get $index local.get $count i32.lt_u
-                 if (result anyref) local.get $arguments local.get $index array.get $JSArgs else ref.null any end
+                 local.get $flags i32.const 9 i32.shr_u local.get $count i32.lt_u
+                 if (result anyref) local.get $arguments local.get $flags i32.const 9 i32.shr_u array.get $JSArgs else ref.null any end
                else ref.null any end
-               local.get $flags call $declare_variable
+               local.get $flags i32.const 511 i32.and call $declare_variable
                end
              end
              local.get $index i32.const 1 i32.add local.set $index br $bindings
@@ -862,10 +862,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              local.get $scope local.get $record i32.load offset=4 call $fs_init_mapped_arguments
              i32.const 0 local.set $index
              block $mapping_done loop $mapping
-               local.get $index local.get $record i32.load offset=4 i32.ge_u br_if $mapping_done
-               local.get $scope local.get $index
-               local.get $record i32.load offset=24 local.get $index i32.const 3 i32.shl i32.add i32.load i32.const 2147483647 i32.and
-               call $fs_map_argument
+               local.get $index local.get $record i32.load offset=28 i32.ge_u br_if $mapping_done
+               local.get $record i32.load offset=24 local.get $index i32.const 3 i32.shl i32.add local.set $binding
+               local.get $binding i32.load offset=4 local.tee $flags i32.const 8 i32.and
+               if
+                 local.get $scope local.get $flags i32.const 9 i32.shr_u
+                 local.get $binding i32.load i32.const 2147483647 i32.and call $fs_map_argument
+               end
                local.get $index i32.const 1 i32.add local.set $index br $mapping
              end end
              local.get $scope call $fs_finish_mapped_arguments

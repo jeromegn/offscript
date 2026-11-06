@@ -76,8 +76,8 @@ fn run_parts_initial(parts: &[String], independent: bool, options: crate::Javasc
                 "resource owners must not defer a native script preparation context");
         }
         if threshold != 2 {
-            if parts.iter().any(|part| part.contains("tier0 using cleanup ok")) {
-                assert_eq!(compilations, 0, "synchronous resource scopes stay entirely interpreted");
+            if parts.iter().any(|part| part.contains("tier0 using cleanup ok") || part.contains("tier0 duplicate parameters ok")) {
+                assert_eq!(compilations, 0, "resource scopes and duplicate parameters stay entirely interpreted");
             }
             assert_eq!(totals.heat_promotions, 0, "no heat promotions below the threshold");
             // Native-only functions and borrowed helpers compile on first use,

@@ -2424,6 +2424,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // contextual expression islands retain the complete native fallback.
 
     if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || island_plan.patterns || constructor != 0) { return None; }
+    let duplicate_parameters = if !non_simple {
+        let mut seen = FastSet::with_capacity(params.items.len());
+        params.items.iter().any(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => !seen.insert(id.symbol_id.get()),
+            _ => false,
+        })
+    } else { false };
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
@@ -2454,7 +2461,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             release: Vec::new(),
             release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured,
             dynamic_bindings: dynamic.0,
-            own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
+            own_scope: duplicate_parameters || script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
             arguments: !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
@@ -2492,11 +2499,16 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         emitter.completion_register = Some(slot);
         emitter.op(Op::Undefined); emitter.reg_op(Op::Store, slot);
     }
-    for param in &params.items {
+    for (index, param) in params.items.iter().enumerate() {
         for id in pattern_names(&param.pattern) {
-            if emitter.bindings.contains_key(&id.symbol_id.get()?) { *reason = "duplicate parameter"; return None; }
+            let existing = emitter.bindings.contains_key(&id.symbol_id.get()?);
             if emitter.binding(id).is_none() { *reason = "special parameter binding"; return None; }
-            if non_simple { *emitter.body.binding_flags.last_mut()? = 8; }
+            if emitter.body.own_scope {
+                let slot = if existing { emitter.scope_bindings.iter().position(|&symbol| symbol == id.symbol_id.get().unwrap())? } else { emitter.scope_bindings.len() - 1 };
+                // The last occurrence initializes a duplicate binding and is
+                // the only parameter position mapped by sloppy arguments.
+                emitter.body.binding_flags[slot] = 8 | ((index as u32) << 9);
+            }
         }
         if !non_simple { emitter.body.parameters += 1; }
     }
@@ -2702,12 +2714,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     } else {
         emitter.body.deferred = Some(span.size() as usize);
     }
-    for flag in emitter.body.binding_flags.iter_mut().take(emitter.body.parameters as usize) { *flag = 8; }
+    
     if emitter.body.own_scope && (island_plan.closures || emitter.body.arguments) {
         emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
             // Mapped arguments can escape even without an explicit closure.
             // Their parameter aliases keep the same cells after this return.
-            if emitter.body.arguments && slot < emitter.body.parameters as usize { return false; }
+            if emitter.body.arguments && slot < parameter_bindings { return false; }
             if scope_id.is_none() { return false; }
             !dynamic.0 && !fields.captured(symbol, scopes)
         }).collect();
@@ -2751,7 +2763,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             let mut bindings = BTreeMap::new();
             for (slot, &index) in body.scope_keys.iter().enumerate() {
                 let id = translator.name_key(&body.names[index as usize]);
-                let flags = body.binding_flags[slot] as i32;
+                let flags = (body.binding_flags[slot] & 511) as i32;
                 bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: !body.dynamic_bindings });
             }
             if body.arguments {
@@ -3339,11 +3351,11 @@ mod tests {
                         assert!(attempts > 0, "actual tier-1 compilation: {attempts}");
                     } else {
                         let preparation = u64::from(threshold != 0 && source.contains("tier0 class context ok"));
-                        let native_body = u64::from(threshold != 0 && source.contains("tier0 fallback ok"));
+                        let native_body = 0;
                         assert_eq!(attempts as u64, preparation + native_body, "exact first-use native work");
                         let totals = &store.data().embedded.lazy_totals;
                         assert_eq!(totals.heat_promotions, 0, "no below-threshold promotion");
-                        assert_eq!(totals.first_use_body_compilations, native_body, "only the existing native-only duplicate-parameter body");
+                        assert_eq!(totals.first_use_body_compilations, native_body, "duplicate-parameter bodies stay interpreted");
                         assert_eq!(totals.first_use_compilations, preparation + native_body);
                         let profiles = store.data_mut().embedded.take_lazy_profiles();
                         let directory = read(&mut store, "global/fs_tier0_directory") as usize;
