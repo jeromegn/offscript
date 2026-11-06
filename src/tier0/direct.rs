@@ -34,7 +34,7 @@ pub(crate) struct Prepared {
     pub catalog: FunctionCatalog,
     pub root: Body,
     pub bodies: FastMap<u32, PreparedBody>,
-    pub names: Vec<Vec<u16>>,
+    pub names: crate::function_catalog::StaticNames,
     declarations: HashSet<u32>,
     deferred_root: bool,
 }
@@ -618,16 +618,22 @@ pub(crate) fn emit(
     }
     active.sort_unstable();
     // Establish the complete static-name prefix before placing any data.
-    for units in prepared.names {
-        // insert_data copies the contiguous UTF-16 buffer. The Wasm data ABI
-        // is little endian; retain explicit conversion on other hosts.
-        #[cfg(target_endian = "little")]
-        translator.insert_data(&units);
-        #[cfg(target_endian = "big")]
-        translator
-            .module
-            .add_data(units.into_iter().flat_map(u16::to_le_bytes).collect());
-    }
+    // Seed only small prefixes. Large scripts keep the bounded, on-demand
+    // name cache rather than retaining every cold property spelling in it.
+    let seed_names = prepared.names.len() <= 512;
+    prepared.names.for_each(|units, short| {
+        let offset = {
+            #[cfg(target_endian = "little")]
+            { translator.insert_data(units).0 }
+            #[cfg(target_endian = "big")]
+            { translator.module.add_data(units.iter().copied().flat_map(u16::to_le_bytes).collect()).0 as i32 }
+        };
+        if seed_names {
+            if let Some((bytes, len)) = short {
+                name_keys.0.insert(CachedName::Inline { bytes, len }, offset);
+            }
+        }
+    });
     let mut functions = Vec::with_capacity(active.len());
     // Global-only names can start at the global environment after promotion.
     // Dynamic environments retain the complete by-name fallback. Store only

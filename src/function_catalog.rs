@@ -3,6 +3,7 @@
 //! No source copies, AST pointers, semantic IDs, or interners escape construction.
 pub(crate) mod boa;
 mod oxc;
+pub(crate) use oxc::StaticNames;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Position {
