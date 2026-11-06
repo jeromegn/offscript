@@ -643,7 +643,10 @@ impl WasmTranslator {
             }
             if mapped.len() < f.params.items.len() {
                 self.current_function()
-                    .add_instruction(W::call("$fs_finish_mapped_arguments"));
+                    .add_instructions(vec![
+                        W::local_get("$scope"),
+                        W::call("$fs_finish_mapped_arguments"),
+                    ]);
             }
         }
         if parameter_scope {

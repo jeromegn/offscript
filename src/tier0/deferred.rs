@@ -106,6 +106,11 @@ impl<'a> Visit<'a> for Scan<'a> {
         if Some(id.name.as_str()) == self.private_name { self.blocked.get_or_insert("named expression binding"); }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+        // For-head declarations do not pass through visit_statement. Resource
+        // cleanup still requires eager/native eligibility, including in leaves.
+        if !matches!(v.kind, VariableDeclarationKind::Var | VariableDeclarationKind::Let | VariableDeclarationKind::Const) {
+            self.blocked.get_or_insert("resource declaration");
+        }
         self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.root_lexical != Some(v.span.start))
             || v.declarations
                 .iter()
