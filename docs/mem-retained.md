@@ -71,17 +71,37 @@ behavior. With a diagnostic fixed 1 MiB glibc mmap threshold, head instead
 has fewer faults than before (CLI 36,179 versus 36,737). No glibc setting or
 allocator-priming allocation is added to production.
 
+## Retire emission-only catalog tables
+
+Direct preparation now moves only functions, captures, classes, private names
+and names into `PlacementCatalog`. It summarizes dynamic/with scope state once.
+Bindings, scope binding lists, scopes and construction indexes die before setup
+allocates output. The move adds no copied table or cache. A separate placement
+type makes accidental later use of retired binding tables a compile error.
+Deferred plans already own their layouts; native compilation reparses source.
+
+Three-pair TypeScript process medians, merged head -> placement:
+CLI faults 36,417 -> 35,486; Bowser 36,323 -> 35,445. Before (`a71575b5`)
+was 35,588/35,101 in the same run. Peak stays around 124,000 KiB; no peak
+improvement is claimed. The windowed total improves 28,046 -> 27,176 faults,
+but remains above before's 26,360. Instructions rise about 0.3%, principally
+from moving deallocation into the catalog phase rather than later setup.
+Five-pair page repeat, startup-reserve-only -> placement: peak 90,840 ->
+90,384 KiB, faults 24,291 -> 24,110. Print/dom peaks +312/+404 KiB and faults
++4/+2 in that repeat; fixed-text placement remains a small remaining cost.
+
 ## Validation and next step
 
 Encode-checked release CLI: tier0-linked-units, tier0-deferred-name-integrity,
 and lazy-recovery-reflection pass at thresholds 2 and inf. Reflection is padded
 above 1 MiB and exercises the callbacks, Unicode source, aliases and promotion.
-No runner, adapter, gates, agent scripts or campaign ledgers changed.
+All five direct-placement Rust tests pass, including packed-data equivalence,
+script completion and interpreted/native linking. No runner, adapter, gates,
+agent scripts or campaign ledgers changed.
 Integrator Test262 selections: built-ins/Function/prototype/toString and
 language/function-code.
 
-Next: retire catalog scope/binding tables before setup, retaining mapped
-manifest strings and the small-script savings. Confirm the resulting
-TypeScript faults and RSS before keeping that separate change. Remaining
+Next: avoid duplicate capture-ancestor records during catalog construction,
+and refresh placement of newly introduced cold-load code if beneficial. Remaining
 costs include live descriptors/source, the fixed runtime/native compiler view,
 and memory reservations; this policy bounds dirty reuse, not virtual mappings.
