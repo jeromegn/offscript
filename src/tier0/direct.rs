@@ -472,7 +472,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             // have already run in the enclosing frame and cannot stand alone;
             // retain eager bytecode rather than a first-call native fallback.
             let contextual_key = self.contextual_key == Some(f.span.start);
-            let deferred = if constructor == 0 && !contextual_key {
+            let in_with = self.catalog.scopes[facts.scope as usize].in_with;
+            let deferred = if constructor == 0 && !contextual_key && !in_with {
                 super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
@@ -510,7 +511,8 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()
+            let in_with = self.catalog.scopes[self.catalog.functions[id as usize].scope as usize].in_with;
+            let body = (!in_with).then(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()).flatten()
                 .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);

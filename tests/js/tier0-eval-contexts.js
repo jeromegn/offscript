@@ -1,3 +1,9 @@
+// Ordinary whole-module hosts cannot lower direct eval. The focused Rust
+// test also extracts this source to exercise the direct data entry.
+var contextEval = globalThis.eval;
+if (typeof contextEval === 'function') {
+  contextEval(`
+// tier0-context-source
 function same(actual, expected, label) {
   if (actual !== expected) throw Error(label + ': ' + actual);
 }
@@ -35,3 +41,6 @@ if (typeof globalThis.eval === 'function') {
   }
 }
 print('tier0 eval contexts ok');
+// tier0-context-end
+`);
+} else { print('tier0 eval contexts ok'); }

@@ -15,6 +15,7 @@ function missing(a, a) {
     check(arguments[0] === 1, 'missing duplicate remains unmapped');
 }
 function registers(a, b, a) { return a + b; }
+check(registers.length === 3 && duplicate.length === 2, 'formal length metadata');
 for (var i = 0; i < 4; i++) {
     check(duplicate(1, 2)() === 5, 'captured duplicate');
     missing(1);

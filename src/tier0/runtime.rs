@@ -473,7 +473,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     crate::ecmascript::raw(module, "fs_tier0_leave_scope",
         &[("$scope", T::r#ref("$Scope"))], Some(T::r#ref("$Scope")),
         &[("$layout", T::I32), ("$i", T::I32)],
-        "local.get $scope struct.get $Scope $entries i32.const 1 array.get $EntriesArray ref.cast (ref i31) i31.get_u local.set $layout
+        "local.get $scope struct.get $Scope $size i32.const 0 i32.lt_s if
+           local.get $scope struct.get $Scope $parent ref.as_non_null return end
+         local.get $scope struct.get $Scope $entries i32.const 1 array.get $EntriesArray ref.cast (ref i31) i31.get_u local.set $layout
          block $done loop $clear
            local.get $i local.get $layout i32.load i32.ge_u br_if $done
            local.get $layout i32.const 4 i32.add local.get $i i32.const 3 i32.shl i32.add i32.load i32.const 0 i32.lt_s
@@ -720,6 +722,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $array i32.const 10 i32.const 0 call $bigint_from_digits");
     handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $fs_tier0_bigint_literal local.set $acc".into());
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {}", get(5), direct_eval.replace("offset=10", "offset=9").replace("offset=14", "offset=13").replace("offset=8 call $fs_direct_eval", "offset=7 call $fs_direct_eval")));
+    handlers.extend(super::object_env::handlers(module, save_scope, get));
+    handlers.push("local.get $function_scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -732,6 +736,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         5, 1, 1, 8, 8, 11, 11, 9,
         5, 5, 5, 5, 18, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
         1, 3, 4, 5, 9, 17,
+        1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
