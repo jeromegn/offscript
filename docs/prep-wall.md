@@ -1,74 +1,57 @@
 # Preparation costs
 
-Scope: preparation only; emission selection and deferred native contexts stay
-unchanged. Merged `agent/prep-no-boa` (4306de2c) cleanly before changes.
+Scope: fixed per-script preparation work, then TypeScript preparation. Emission
+policy, native fallback contexts, validation goals and the unit format stay
+unchanged. Base is d0adb959. Scratch measurements live in target/prep-wall/s3.
 
-## Measurement
+## Fixed runtime work
 
-`tier0_prepare SOURCE total`, cached runtime, source-cold processes, CPU 4,
-`perf stat -e instructions:u` with acknowledged phase enable/disable FIFOs,
-median of three. Built through `scripts/agent-cargo.sh`: **test262 profile**,
-not the integrator's release profile; compare these rows only with each other.
-Scratch logs and the measurement driver live in `target/prep-wall/`.
+Direct oxc preparation now creates an empty data-placement module, sharing the
+runtime's immutable canonical-name offsets. It no longer clones runtime types,
+functions, globals, counters, or bodies just to emit data and fixed-ABI recipes.
+Native compilation retains its full runtime view and fallback behavior.
 
-| Step | base.js instructions | typescript.js instructions |
-| --- | ---: | ---: |
-| Merged baseline | 2,384,443,074 | 5,383,372,293 |
-| Internal foldhash maps/sets | 2,130,821,444 | 4,766,584,697 |
-| Semantic capacity estimates | 2,104,473,251 | 4,736,493,923 |
-| Reuse dynamic scope facts | 2,058,042,365 | 4,651,043,282 |
-| Fuse static names into catalog | 2,039,436,322 | 4,626,662,669 |
+The fixed script-entry Wasm bytes are shared across compiler threads through
+one Arc<OnceLock<Vec<u8>>> per built runtime configuration. This removes repeat
+encoding when a worker first sees a runtime whose entry was already prepared.
+The existing runtime configuration cache owns its lifetime; no script data,
+Store handles, or unbounded source cache is added. Concurrent first users can
+still compute the template twice; only one immutable result is retained.
 
-The first step saves 10.6% / 11.5%. Internal emitter bindings, declaration and
-name indexes, catalog construction maps, direct setup lookups, island sites,
-recipe locals and link-name bookkeeping use randomized foldhash. Shared map
-interfaces retain their existing types. No cache or additional retained state.
+Release tier0_prepare, cached runtime, source-cold processes, CPU 12, median of
+three, phase=total, both CLI and Bowser configurations. Measurement driver:
+bench/tier0/prepare-measure.py --phases=total --details=none. Local perf requires
+sudo -n -E; a wrapper under target supplies that without changing host settings.
+The ordinary helper and probes otherwise run unchanged.
 
-Capacity estimates remove Counter's complete AST pre-pass in compiler mode.
-Initial scopes/symbols/references reserve source bytes / 128, / 64, / 16,
-bounded by actual arena bytes, with small minimum capacities. Underestimates
-grow normally. This saves another 1.24% / 0.63%. Sample frontend RSS peaks:
-base 394 -> 394 MiB, TypeScript 223 -> 221 MiB; these are process samples,
-not isolated semantic-table live sizes. Wall times were noisy.
+| Script | Baseline | Data-only view | Shared entry | QuickJS-NG |
+| --- | ---: | ---: | ---: | ---: |
+| dom-shim.js | 10.537M | 7.092M | 6.655M | 2.460M |
+| scheduler.js | 9.845M | 6.446M | 6.017M | 5.139M |
+| typescript.js | 2.4523G | 2.4471G | 2.4466G | 2.2508G |
 
-The dynamic-binding scan skips scopes the catalog proves contain neither eval
-nor `with`. Conservative/dynamic or synthetic scopes retain the scan, which
-now stops on its first direct eval. Nested eval remains conservative, including
-eval in children. This saves another 2.21% / 1.80%, with no new retained data.
+CLI medians above; Bowser small-script medians differ by less than 0.06M.
+The paired shared-entry run remeasured data-only at 7.087M / 6.453M / 2.4472G.
+Thus about 3.8M fixed instructions are removed per small script. Template
+sharing accounts for about 0.44M on a cold worker, not on subsequent compiles.
+Wasm sizes are unchanged. No resident-memory reduction has been established:
+the avoided allocation/copy traffic is clear, but process memory includes
+preparation of the fixed runtime and allocator-retained pages.
 
-Static names and declaration ends now collect during the catalog walk.
-Distinct borrowed UTF-8 spellings convert once to the same UTF-16 BTreeSet;
-lone surrogates retain exact UTF-16 fallback storage. This saves another
-0.90% / 0.52% and removes the separate AST traversal. The temporary name set
-now overlaps catalog construction; it is consumed before root emission.
+Twenty small-script perf record windows corroborated runtime-module cloning
+and destruction as the first target. The TypeScript profile also identifies
+catalog source-position scanning, repeated name lookup/conversion and
+allocation as remaining costs. Small scripts still exceed QuickJS-NG.
 
-Total instruction reductions: **14.47% base / 14.06% TypeScript**. Probe Wasm
-sizes are unchanged at every step: 1,983,374 / 4,853,540 bytes. Resident memory
-did not improve: repeat source-cold process peaks were about 156 -> 159 MiB
-for base and 220 -> 223 MiB for TypeScript. First base processes retained much
-more fixed runtime/native setup memory (373–394 MiB) than later processes;
-these are whole-process peaks, not isolated preparation live-data counts.
+## Validation
 
-## Validation and handoff
+Filtered oxc-,tier0- linked corpus: 134 cases per threshold before the new
+source-position fixture; 10 inherited failures (the same four scripts per
+optimization setting, plus two class-body-context register-leak reports).
+A saved pre-session baseline reproduces all ten. Independent corpus: eight
+inherited failures per threshold, matching the prior session. No new failures
+from either fixed-cost change. Both thresholds are inf and 2.
 
-Each step runs the filtered `oxc-,tier0-` JS corpus at thresholds `inf` and `2`
-(both optimized/unoptimized execution variants inside the corpus).
-The merged baseline and all four steps have the same eight independent
-corpus failures at each threshold: arrows, class-body-context, class-context,
-and lazy-parse, once per optimization setting. No additional failures.
-Final selection: 134 cases per threshold (132 before the new regression).
-The new regression also passes the ordinary `js_regressions` runner.
-`scripts/agents.py check --path .` and `git diff --check` pass.
-Integrator Test262 selections: `language/expressions/function`,
-`language/expressions/arrow-function`, `language/eval-code`,
-`language/statements/with`, `language/expressions/object`,
-`language/expressions/class`.
-
-`oxc-preparation-names.js` covers cold names, quoted/private keys, astral and
-lone-surrogate keys, and repeated execution through promotion.
-
-Remaining costs include eager semantic analysis, emission walks, duplicate
-catalog name ownership, position sorting, and per-pointer link relocation.
-Next: run the integrator's release lane-check and reprofile before pursuing
-those smaller costs. No unit format, cache identity, emission selection, or
-deferred-native context representation changed.
+Integrator Test262 directories: language/expressions/function,
+language/expressions/arrow-function, language/expressions/class,
+language/expressions/object, language/eval-code, language/statements/with.

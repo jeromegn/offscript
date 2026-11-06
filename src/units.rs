@@ -532,7 +532,9 @@ pub struct Runtime {
 
 #[derive(Default)]
 struct Lookups {
-    script_entry: std::cell::OnceCell<Vec<u8>>,
+    // Entry code depends only on this runtime configuration. Compiler workers
+    // share it with the thread that prepared the runtime, just like its manifest.
+    script_entry: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
     arities: std::cell::OnceCell<crate::numeric_locals::RuntimeArities>,
     code_entries: std::cell::OnceCell<crate::function_tables::RuntimeEntries>,
 }
@@ -3519,8 +3521,14 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     use crate::timings::time;
     let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare(&request.body))?;
     let Some(prepared) = prepared else { return Ok(None) };
-    let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(Interner::default()));
-    detach_runtime_bodies(&mut translator.module);
+    // Direct setup only places data and fixed-ABI recipes. It does not inspect
+    // runtime IR, types, globals, or function-name counters. Keep canonical
+    // runtime names shared, without cloning the native compiler's whole view.
+    let mut translator = time("direct data view", || {
+        let mut module = WatModule::new();
+        module.shared_data_offsets = runtime.baseline.module.shared_data_offsets.clone();
+        WasmTranslator::new(Interner::default(), module)
+    });
     let start = request.data_start as usize;
     ensure!(start >= runtime.manifest.data_end as usize && start % 4 == 0, "invalid direct data start");
     if relocatable {
@@ -4486,6 +4494,7 @@ thread_local! {
 struct Built {
     wasm: Vec<u8>,
     manifest: std::sync::Arc<Manifest>,
+    script_entry: std::sync::Arc<std::sync::OnceLock<Vec<u8>>>,
 }
 
 type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::sync::Arc<Built>, String>>>;
@@ -4522,7 +4531,8 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 runtime
             }
         };
-        let built = std::sync::Arc::new(Built { wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
+        let built = std::sync::Arc::new(Built { wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone(),
+            script_entry: runtime.lookups.script_entry.clone() });
         own = Some(runtime);
         Ok(built)
     });
@@ -4542,7 +4552,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 baseline,
                 baseline_globals,
                 fingerprint,
-                lookups: Lookups::default(),
+                lookups: Lookups { script_entry: built.script_entry.clone(), ..Default::default() },
             }
         }
     };
