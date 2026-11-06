@@ -3535,10 +3535,16 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         translator.module.unit_data_base = Some(start);
         translator.module.unit_table_base = Some(request.table_length);
     }
-    translator.module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+    if !request.names.is_empty() {
+        translator.module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+    }
     translator.module.data_offset = start;
     translator.module.unit_lazy_sites = Some(Vec::new());
-    let lookups = track.then(|| translator.module.track_data_lookups());
+    // Dependencies are drawn exclusively from the request's canonical names.
+    // Independent units have none: tracking, hashing and sorting all of their
+    // own/runtime name hits cannot produce a dependency.
+    let lookups = (track && !request.names.is_empty())
+        .then(|| translator.module.track_data_lookups());
     let source_identity = jawsm::script_identity(&request.body);
     let emitted = time("tier0 direct setup", || crate::tier0::direct::emit(prepared, &mut translator,
         &request.body, source_identity, policy.tier_threshold.unwrap(), 0))?;
@@ -3567,9 +3573,9 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let end = (module.data_offset + 3) & !3;
     let mut data = vec![0; end - start];
     let mut names = Vec::new();
-    for (at, bytes) in module.data.iter().filter(|(at, _)| *at >= start) {
-        data[at - start..at - start + bytes.len()].copy_from_slice(bytes);
-        if module.is_name(*at) { names.push((u32::try_from(*at)?, bytes.clone())); }
+    for (at, bytes) in std::mem::take(&mut module.data).into_iter().filter(|(at, _)| *at >= start) {
+        data[at - start..at - start + bytes.len()].copy_from_slice(&bytes);
+        if module.is_name(at) { names.push((u32::try_from(at)?, bytes)); }
     }
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;
     crate::tier0::linked::append(&mut wasm, module, request.data_start, &names, Some((emitted.directory, emitted.count)))?;

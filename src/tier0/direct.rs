@@ -30,7 +30,31 @@ pub(super) struct NameKeys(FastMap<String, i32>);
 impl NameKeys {
     pub(super) fn key(&mut self, module: &mut tarnik_ast::WatModule, name: &str) -> i32 {
         if let Some(&key) = self.0.get(name) { return key; }
-        let bytes = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // Most names are short ASCII spellings already placed by the static
+        // prefix (or supplied by the runtime). Probe their UTF-16 bytes on the
+        // stack; allocate an owned byte vector only for a genuinely new name.
+        if name.len() <= 64 && name.is_ascii() {
+            let mut bytes = [0; 128];
+            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) {
+                word[0] = byte;
+            }
+            let bytes = &bytes[..name.len() * 2];
+            let key = module.data_offset_of(bytes)
+                .unwrap_or_else(|| module.add_data(bytes.to_vec()).0) as i32;
+            self.0.insert(name.into(), key);
+            return key;
+        }
+        let bytes = if name.is_ascii() {
+            // Exact-size stores avoid growing a Vec through the general
+            // UTF-16/flat-map iterator.
+            let mut bytes = vec![0; name.len() * 2];
+            for (word, &byte) in bytes.chunks_exact_mut(2).zip(name.as_bytes()) {
+                word[0] = byte;
+            }
+            bytes
+        } else {
+            name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        };
         let key = module.add_data(bytes).0 as i32;
         self.0.insert(name.into(), key);
         key
@@ -276,30 +300,28 @@ pub(crate) fn emit(
         active.push(id);
     }
     active.sort_unstable();
-    let ids: FastMap<_, _> = active
-        .iter()
-        .enumerate()
-        .map(|(id, &record)| (record, id as u32 + id_base))
-        .collect();
     // Establish the complete static-name prefix before placing any data.
     for units in prepared.names {
+        // insert_data copies the contiguous UTF-16 buffer. The Wasm data ABI
+        // is little endian; retain explicit conversion on other hosts.
+        #[cfg(target_endian = "little")]
+        translator.insert_data(&units);
+        #[cfg(target_endian = "big")]
         translator
             .module
             .add_data(units.into_iter().flat_map(u16::to_le_bytes).collect());
     }
     let mut functions = Vec::with_capacity(active.len());
     let free = Vec::new();
-    let mut sites = FastMap::new();
     let mut blob = Vec::with_capacity(16 + active.len() * 20);
     blob.extend((identity.0 as u32).to_le_bytes());
     blob.extend(((identity.0 >> 32) as u32).to_le_bytes());
     blob.extend(identity.1.to_le_bytes());
     blob.extend(0u32.to_le_bytes());
-    for &record in &active {
+    for (index, &record) in active.iter().enumerate() {
         let f = &prepared.catalog.functions[record as usize];
-        let id = ids[&record];
+        let id = index as u32 + id_base;
         let offset = blob.len();
-        sites.insert(record, offset);
         blob.extend(f.start.utf16.to_le_bytes());
         blob.extend(f.end.utf16.to_le_bytes());
         blob.extend((offset as u32).to_le_bytes());
@@ -338,9 +360,11 @@ pub(crate) fn emit(
     translator.module.data_offset = base;
     translator.module.add_raw_data(blob);
     let mut recipes = FastMap::new();
-    for &record in &active {
+    // Site records have a fixed stride and the same order as descriptors.
+    // Neither their addresses nor descriptor IDs need a per-script index.
+    for (index, &record) in active.iter().enumerate() {
         let f = &prepared.catalog.functions[record as usize];
-        let site = u32::try_from(base + sites[&record])?;
+        let site = u32::try_from(base + 16 + index * 20)?;
         translator
             .module
             .unit_lazy_sites
@@ -397,8 +421,8 @@ pub(crate) fn emit(
     let mut contexts = Vec::new();
     let mut helper_contexts = FastMap::new();
     let mut deferred = Vec::new();
-    for &record in &active {
-        let id = ids[&record];
+    for (index, &record) in active.iter().enumerate() {
+        let id = index as u32 + id_base;
         let f = &prepared.catalog.functions[record as usize];
         stubs.push(stub(id, f.strict, f.length));
         if let Some(body) = prepared.bodies.remove(&record) {
