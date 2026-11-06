@@ -20,6 +20,7 @@ mod runtime;
 pub(crate) mod linked;
 mod suspension;
 mod resources;
+mod object_env;
 pub(crate) mod expressions;
 pub(crate) mod deferred;
 pub(crate) use catalog::{Catalog, Coverage};
@@ -209,6 +210,21 @@ enum Op {
     ResourceAdd,
     ResourceDispose,
     NamedSiteClosure,
+    BigInt,
+    DirectEvalSpread,
+    WithEnter,
+    WithRead,
+    WithResolve,
+    WithTypeofName,
+    WithDelete,
+    WithWrite,
+    WithReadReference,
+    WithWriteVar,
+    WithReferenceThis,
+    AnnexB,
+    ArgumentVector,
+    ArgumentSet,
+    DeleteSuper,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -228,6 +244,8 @@ pub(crate) struct Body {
     templates: Vec<TemplateSite>,
     class_sources: Vec<(usize, u32, u32, Option<u32>)>,
     no_tierup: bool,
+    // Legacy catalog fallback witness. Supported eval instructions carry
+    // their context in operands and leave this unset.
     has_direct_eval: bool,
     code: Vec<u8>,
     context_ops: Vec<usize>,
@@ -313,7 +331,7 @@ enum PatternKey<'a> { Name(&'a str), Expression(&'a PropertyKey<'a>) }
 struct Prepared<'a> { target: Target<'a>, default: Option<&'a Expression<'a>>, reference: Option<Reference<'a>> }
 
 #[derive(Clone)]
-enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16), Resources(u16) }
+enum CleanupKind<'a> { Handler, Finally(&'a BlockStatement<'a>), Iterator(u16), AsyncIterator(u16), PatternIterator(u16, u16), Resources(u16, bool) }
 #[derive(Clone)]
 struct Cleanup<'a> { slot: u16, depth: usize, branches: usize, catches: usize, kind: CleanupKind<'a> }
 
@@ -350,6 +368,10 @@ struct Emitter<'a, 's> {
     last_call: Option<usize>,
     dynamic_bindings: bool,
     completion_register: Option<u16>,
+    eval_flags: u16,
+    in_parameters: bool,
+    with_bindings: bool,
+    function_scope_id: Option<oxc_syntax::scope::ScopeId>,
 }
 
 impl<'a> Emitter<'a, '_> {
@@ -359,6 +381,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn op(&mut self, op: Op) {
         self.last_call = None;
+        let op = if self.with_bindings { object_env::opcode(op) } else { op };
         let op = if self.body.constructor == 2 {
             match op { Op::This => Op::DerivedThis, Op::SuperBase => Op::DerivedSuperBase, Op::Return => Op::DerivedReturn, _ => op }
         } else { op };
@@ -400,11 +423,9 @@ impl<'a> Emitter<'a, '_> {
         Some(register)
     }
     fn binding(&mut self, id: &BindingIdentifier<'a>) -> Option<u16> {
-        let name = id.name.as_str();
-        let symbol = id.symbol_id.get()?;
-        if name == "arguments" || name == "eval" {
-            return None;
-        }
+        self.bind_name(id.name.as_str(), id.symbol_id.get()?)
+    }
+    fn bind_name(&mut self, name: &'a str, symbol: oxc_syntax::symbol::SymbolId) -> Option<u16> {
         if let Some(&register) = self.bindings.get(&symbol) {
             return Some(register);
         }
@@ -504,12 +525,15 @@ impl<'a> Emitter<'a, '_> {
         self.dynamic_bindings || self.field_captures.captured(symbol, self.scopes)
     }
     fn enter_lexicals(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<bool> {
+        let layout = self.lexical_layout(declarations, classes)?;
+        self.enter_layout(layout)
+    }
+    fn lexical_layout(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<LexicalLayout> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for declaration in declarations {
-            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using => 1, VariableDeclarationKind::Var => continue, _ => return self.unsupported("resource binding") };
+            let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
             for declarator in &declaration.declarations {
                 for id in pattern_names(&declarator.id) {
-                    if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
                     let symbol = id.symbol_id.get()?;
                     self.bindings.insert(symbol, 0);
                     let captured = self.captured(symbol);
@@ -528,12 +552,11 @@ impl<'a> Emitter<'a, '_> {
             let key = self.name_index(id.name.as_str());
             layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured });
         }
-        self.enter_layout(layout)
+        Some(layout)
     }
     fn enter_pattern_scope(&mut self, pattern: &'a BindingPattern<'a>) -> Option<bool> {
         let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
         for id in pattern_names(pattern) {
-            if id.name == "arguments" || id.name == "eval" { return self.unsupported("special lexical binding"); }
             let symbol = id.symbol_id.get()?;
             self.bindings.insert(symbol, 0);
             let captured = self.captured(symbol);
@@ -556,8 +579,51 @@ impl<'a> Emitter<'a, '_> {
     fn enter_block<I>(&mut self, statements: I) -> Option<bool>
     where I: IntoIterator<Item = &'a Statement<'a>>, I::IntoIter: Clone {
         let statements = statements.into_iter();
-        self.enter_lexicals(statements.clone().filter_map(|statement| if let Statement::VariableDeclaration(v) = statement { Some(v.as_ref()) } else { None }),
-            statements.filter_map(|statement| if let Statement::ClassDeclaration(c) = statement { Some(c.as_ref()) } else { None }))
+        let mut layout = self.lexical_layout(statements.clone().filter_map(|statement| if let Statement::VariableDeclaration(v) = statement { Some(v.as_ref()) } else { None }),
+            statements.clone().filter_map(|statement| if let Statement::ClassDeclaration(c) = statement { Some(c.as_ref()) } else { None }))?;
+        let functions: Vec<_> = statements.filter_map(|statement| if let Statement::FunctionDeclaration(f) = statement { Some(f.as_ref()) } else { None }).collect();
+        let mut seen = FastSet::new();
+        for f in functions.iter().rev() {
+            self.declarations.insert(f.span.end | 0x8000_0000);
+            let id = f.id.as_ref()?;
+            if !seen.insert(id.name.as_str()) { continue; }
+            self.bindings.insert(id.symbol_id.get()?, 0);
+            let key = self.name_index(id.name.as_str());
+            // Block functions can recursively capture their own binding.
+            layout.bindings.push(LexicalBinding { key, flags: 2, release: false });
+            layout.captured = true;
+        }
+        let entered = self.enter_layout(layout)?;
+        seen.clear();
+        for f in functions.iter().rev() {
+            let name = f.id.as_ref()?.name.as_str();
+            if !seen.insert(name) { continue; }
+            self.closure(f.span);
+            self.name(Op::InitLexical, name); self.body.code.push(2);
+        }
+        Some(entered)
+    }
+    fn annex_binding(&self, function: &Function<'a>) -> Option<oxc_syntax::symbol::SymbolId> {
+        if self.strict || function.r#async || function.generator { return None; }
+        let name = function.id.as_ref()?.name.as_str();
+        if name == "arguments" && self.body.arguments { return None; }
+        if self.body.scope_keys.iter().enumerate().any(|(slot, &key)| {
+            self.body.binding_flags[slot] & 8 != 0 && self.body.names[key as usize] == name
+        }) { return None; }
+        if let Some(&key) = self.name_indices.get(name) {
+            let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
+            if self.environments.iter().take(self.environments.len().saturating_sub(own_block)).any(|&index| {
+                self.body.layouts[index].bindings.iter().any(|binding| binding.key == key && binding.flags & 3 != 0)
+            }) { return None; }
+        }
+        let root = self.function_scope_id?;
+        let symbol = *self.scopes.get_bindings(root).get(name)?;
+        if self.scopes.symbol_flags(symbol).is_block_scoped() { return None; }
+        let block = self.scopes.scope_parent_id(function.scope_id.get()?)?;
+        for scope in self.scopes.scope_ancestors(block).skip(1).take_while(|&scope| scope != root) {
+            if self.scopes.get_bindings(scope).get(name).is_some_and(|&id| self.scopes.symbol_flags(id).is_block_scoped()) { return None; }
+        }
+        Some(symbol)
     }
     fn leave_scopes(&mut self, count: usize) -> Option<()> {
         if count != 0 { self.op(Op::LeaveScope); self.word(count.try_into().ok()?); }
@@ -605,7 +671,7 @@ impl<'a> Emitter<'a, '_> {
             let catches = self.catch_names.split_off(cleanup.catches);
             match cleanup.kind {
                 CleanupKind::Handler => {},
-                CleanupKind::Resources(resources) => self.dispose_resources(resources, false),
+                CleanupKind::Resources(resources, asynchronous) => self.dispose_resources(resources, asynchronous, false)?,
                 CleanupKind::Finally(block) => self.finalizer(block)?,
                 CleanupKind::Iterator(iterator) => self.reg_op(Op::IteratorClose, iterator),
                 CleanupKind::AsyncIterator(iterator) => self.async_close(iterator, false)?,
@@ -717,9 +783,6 @@ impl<'a> Emitter<'a, '_> {
         if asynchronous && self.body.suspension & 2 == 0 { return self.unsupported("suspension"); }
         let mark = self.next;
         let declaration = if let ForStatementLeft::VariableDeclaration(v) = &statement.left { Some(v.as_ref()) } else { None };
-        if declaration.is_some_and(|v| matches!(v.kind, VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing)) {
-            return self.unsupported("per-iteration resource binding");
-        }
         // The TDZ environment covers RHS evaluation, but iterator methods run
         // in the outer environment. Each item receives a fresh lexical Scope.
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
@@ -743,16 +806,19 @@ impl<'a> Emitter<'a, '_> {
         let cleanup_depth = self.cleanups.len();
         let depth = self.environments.len();
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
+        let resources = self.begin_resources(declaration)?;
         self.reg_op(Op::Load, value);
+        if let Some(v) = declaration { self.add_resource(v.kind)?; }
         self.clear(value);
         if let Some(v) = declaration {
             let d = v.declarations.first()?;
-            self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+            self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
         } else {
             self.target(Target::Assignment(statement.left.as_assignment_target()?))?;
         }
         self.branches.push(Branch { breaks: vec![], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: cleanup_depth });
         self.statement(&statement.body)?;
+        self.end_resources(resources)?;
         self.leave_block(entered)?;
         let continue_to = self.body.code.len();
         self.end_handler(slot);
@@ -801,7 +867,7 @@ impl<'a> Emitter<'a, '_> {
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
         self.reg_op(Op::Load, value); self.clear(value);
         if let Some(v) = declaration {
-            self.target(Target::Binding(&v.declarations.first()?.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+            self.target(Target::Binding(&v.declarations.first()?.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
         } else { self.target(Target::Assignment(statement.left.as_assignment_target()?))?; }
         self.branches.push(Branch { breaks: vec![exhausted], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: self.cleanups.len() });
         self.statement(&statement.body)?;
@@ -814,7 +880,6 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn identifier_reference(&mut self, id: &'a IdentifierReference<'a>) -> Option<Reference<'a>> {
-        if id.name == "eval" { return self.unsupported("eval"); }
         if let Some(register) = self.local(id) {
             if !self.body.own_scope { return Some(Reference::Local(register)); }
         }
@@ -836,6 +901,11 @@ impl<'a> Emitter<'a, '_> {
         let reference = match target {
             Target::Assignment(t) => if let Some(t) = t.as_simple_assignment_target() { Some(self.reference(t, false)?) } else { None },
             Target::Identifier(id, _) => Some(self.identifier_reference(id)?),
+            Target::Binding(BindingPattern::BindingIdentifier(id), 4) if self.with_bindings => {
+                let scope = self.temp()?;
+                self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+                Some(Reference::Binding(id.name.as_str(), scope))
+            }
             _ => None,
         };
         Some(Prepared { target, default, reference })
@@ -1008,29 +1078,30 @@ impl<'a> Emitter<'a, '_> {
             return self.island(v.span.start);
         }
 
-        if v.kind == VariableDeclarationKind::AwaitUsing { return self.unsupported("async resource binding"); }
         for d in &v.declarations {
             let BindingPattern::BindingIdentifier(id) = &d.id else {
                 self.expr(d.init.as_ref()?)?;
-                self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const => 1, _ => 2 }))?;
+                self.target(Target::Binding(&d.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
                 continue;
             };
             if let Some(init) = &d.init {
+                let reference = if self.with_bindings && v.kind == VariableDeclarationKind::Var {
+                    let slot = self.temp()?;
+                    self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, slot);
+                    Some(slot)
+                } else { None };
                 self.named_expr(init, id.name.as_str())?;
-                if v.kind == VariableDeclarationKind::Using {
-                    let resources = self.cleanups.iter().rev().find_map(|cleanup| {
-                        if let CleanupKind::Resources(resources) = cleanup.kind { Some(resources) } else { None }
-                    })?;
-                    self.reg_op(Op::ResourceAdd, resources);
-                }
+                self.add_resource(v.kind)?;
                 if v.kind != VariableDeclarationKind::Var {
                     self.name(Op::InitLexical, id.name.as_str());
-                    self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using) { 1 } else { 2 });
+                    self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 });
+                } else if let Some(scope) = reference {
+                    self.name(Op::Write, id.name.as_str()); self.word(scope); self.clear(scope);
                 } else { self.write_var(id)?; }
             } else if v.kind != VariableDeclarationKind::Var {
                 self.op(Op::Undefined);
                 self.name(Op::InitLexical, id.name.as_str());
-                self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using) { 1 } else { 2 });
+                self.body.code.push(if matches!(v.kind, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing) { 1 } else { 2 });
             }
         }
         Some(())
@@ -1194,6 +1265,12 @@ impl<'a> Emitter<'a, '_> {
     fn chain_value(&mut self, expression: &'a Expression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
         let mark = self.next;
         match expression {
+            Expression::Identifier(id) if self.with_bindings && receiver.is_some() => {
+                let scope = self.temp()?;
+                self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
+                self.reg_op(Op::WithReferenceThis, scope); self.reg_op(Op::Store, receiver?);
+                self.name(Op::ReadReference, id.name.as_str()); self.word(scope); self.clear(scope);
+            }
             Expression::StaticMemberExpression(m) => self.static_member(m, receiver, shorts)?,
             Expression::ComputedMemberExpression(m) => self.computed_member(m, receiver, shorts)?,
             Expression::PrivateFieldExpression(m) => self.private_member(m, receiver, shorts)?,
@@ -1257,6 +1334,11 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn delete_static(&mut self, m: &'a StaticMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
+            self.op(Op::DeleteSuper);
+            return Some(());
+        }
         self.chain_value(&m.object, None, shorts)?;
         if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
         let receiver = self.temp()?;
@@ -1267,6 +1349,14 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn delete_computed(&mut self, m: &'a ComputedMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            // Read derived this before the key expression; never coerce the
+            // key or access the superclass while deleting a SuperReference.
+            if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
+            self.expr(&m.expression)?;
+            self.op(Op::DeleteSuper);
+            return Some(());
+        }
         self.chain_value(&m.object, None, shorts)?;
         if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
         let receiver = self.temp()?;
@@ -1317,9 +1407,25 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(array)
     }
+    // Wide literal calls keep one vector root, rather than one register per
+    // argument. It survives suspension and nested calls like any other value.
+    fn call_arguments(&mut self, arguments: &'a [Argument<'a>]) -> Option<u16> {
+        if arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            return self.spread_arguments(arguments);
+        }
+        self.op(Op::ArgumentVector);
+        self.body.code.extend(u32::try_from(arguments.len()).ok()?.to_le_bytes());
+        let vector = self.temp()?;
+        self.reg_op(Op::Store, vector);
+        for (index, argument) in arguments.iter().enumerate() {
+            self.expr(argument.as_expression()?)?;
+            self.reg_op(Op::ArgumentSet, vector);
+            self.body.code.extend((index as u32).to_le_bytes());
+        }
+        Some(vector)
+    }
     fn call(&mut self, c: &'a CallExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
         if matches!(c.callee, Expression::Super(_)) { return self.super_call(c); }
-        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
         let mut name = &c.callee;
         while let Expression::ParenthesizedExpression(p) = name { name = &p.expression; }
         if self.field_captures.legacy_timers && !c.optional
@@ -1345,18 +1451,15 @@ impl<'a> Emitter<'a, '_> {
             return Some(());
         }
         let direct = !c.optional && matches!(name, Expression::Identifier(id) if id.name == "eval");
-        if direct && (self.body.arrow || self.body.non_simple || self.body.constructor != 0
-            || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_)))) {
-            return self.unsupported("direct eval context");
-        }
         let callee = self.temp()?;
         let receiver = self.temp()?;
         self.chain_value(&c.callee, Some(receiver), shorts)?;
         if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
         self.reg_op(Op::Store, callee);
-        if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
-            let arguments = self.spread_arguments(&c.arguments)?;
-            self.op(Op::CallSpread); self.word(callee); self.word(receiver); self.word(arguments); self.body.code.push(0);
+        if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            let arguments = self.call_arguments(&c.arguments)?;
+            self.op(if direct { Op::DirectEvalSpread } else { Op::CallSpread }); self.word(callee); self.word(receiver); self.word(arguments);
+            if direct { self.eval_context(); } else { self.body.code.push(0); }
             self.clear(arguments);
             return Some(());
         }
@@ -1373,16 +1476,23 @@ impl<'a> Emitter<'a, '_> {
         self.word(receiver);
         self.word(first);
         self.body.code.push(c.arguments.len() as u8);
-        if direct { self.body.has_direct_eval = true; self.body.code.push(u8::from(self.strict) | 2 | 32); }
+        if direct { self.eval_context(); }
         Some(())
+    }
+    fn eval_context(&mut self) {
+        let flags = self.eval_flags | if self.in_parameters { 4 | 512 } else { 0 };
+        self.body.code.extend(flags.to_le_bytes());
+        // Empty private-fixup names identify an entire eval name list. Reuse
+        // this sparse context vector instead of adding storage to every Body.
+        self.body.private_fixups.push((self.body.code.len(), String::new()));
+        self.body.code.extend([0; 8]);
     }
     fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
         if self.body.constructor != 2 && !self.body.arrow { return self.unsupported("super call context"); }
-        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
         let callee = self.temp()?;
         self.op(Op::SuperConstructor); self.reg_op(Op::Store, callee);
-        if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
-            let arguments = self.spread_arguments(&c.arguments)?;
+        if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            let arguments = self.call_arguments(&c.arguments)?;
             self.op(Op::SuperCallSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
             self.clear(arguments);
         } else {
@@ -1471,6 +1581,13 @@ impl<'a> Emitter<'a, '_> {
                         }
                     }
                 }
+            }
+            Expression::BigIntLiteral(n) => {
+                // Oxc normalizes radix and separators to decimal digits. Reuse
+                // static-data placement, without creating a guest String.
+                let at = self.body.code.len();
+                self.string(n.value.encode_utf16().collect());
+                self.body.code[at] = Op::BigInt as u8;
             }
             Expression::NumericLiteral(n) => {
                 self.op(Op::Number);
@@ -1736,12 +1853,12 @@ impl<'a> Emitter<'a, '_> {
             Expression::ChainExpression(c) => self.chain(c, None)?,
             Expression::ComputedMemberExpression(_) | Expression::StaticMemberExpression(_)
             | Expression::CallExpression(_) => self.chain_value(expr, None, &mut Vec::new())?,
-            Expression::NewExpression(c) if c.arguments.len() <= 255 => {
+            Expression::NewExpression(c) => {
                 let callee = self.temp()?;
                 self.expr(&c.callee)?;
                 self.reg_op(Op::Store, callee);
-                if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
-                    let arguments = self.spread_arguments(&c.arguments)?;
+                if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+                    let arguments = self.call_arguments(&c.arguments)?;
                     self.op(Op::ConstructSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
                     self.clear(arguments);
                     self.next = mark;
@@ -1932,7 +2049,7 @@ impl<'a> Emitter<'a, '_> {
         if let Some(slot) = self.completion_register {
             if matches!(statement, Statement::IfStatement(_) | Statement::WhileStatement(_) | Statement::DoWhileStatement(_)
                 | Statement::ForStatement(_) | Statement::ForInStatement(_) | Statement::ForOfStatement(_)
-                | Statement::SwitchStatement(_) | Statement::TryStatement(_)) {
+                | Statement::SwitchStatement(_) | Statement::TryStatement(_) | Statement::WithStatement(_)) {
                 self.op(Op::Undefined); self.reg_op(Op::Store, slot);
             }
         }
@@ -1952,7 +2069,8 @@ impl<'a> Emitter<'a, '_> {
                     self.end_branch(0);
                 }
             }
-            Statement::EmptyStatement(_) => {}
+            Statement::WithStatement(s) => self.with_statement(s)?,
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::ExpressionStatement(s) => {
                 self.expr(&s.expression)?;
                 if let Some(slot) = self.completion_register { self.reg_op(Op::Store, slot); }
@@ -2121,6 +2239,28 @@ impl<'a> Emitter<'a, '_> {
                 self.island(c.span.start)?;
             }
             Statement::FunctionDeclaration(f) if self.declarations.contains(&f.span.end) => {},
+            Statement::FunctionDeclaration(f) => {
+                if self.declarations.contains(&(f.span.end | 0x8000_0000)) {
+                    if self.annex_binding(f).is_some() {
+                        self.name(Op::Read, f.id.as_ref()?.name.as_str());
+                        self.name(Op::AnnexB, f.id.as_ref()?.name.as_str());
+                    }
+                } else {
+                    // Annex B if-clause declarations have an implicit block,
+                    // including when a lexical/parameter name suppresses the
+                    // outer var copy. Recursion captures this private cell.
+                    let copy = self.annex_binding(f).is_some();
+                    let name = f.id.as_ref()?.name.as_str();
+                    let key = self.name_index(name);
+                    let entered = self.enter_layout(LexicalLayout {
+                        bindings: vec![LexicalBinding { key, flags: 2, release: false }], captured: true,
+                    })?;
+                    self.closure(f.span);
+                    self.name(Op::InitLexical, name); self.body.code.push(2);
+                    if copy { self.name(Op::Read, name); self.name(Op::AnnexB, name); }
+                    self.leave_block(entered)?;
+                }
+            },
             _ => return self.unsupported(statement_reason(statement)),
         }
         Some(())
@@ -2303,7 +2443,10 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         }
     }
     use oxc_ast_visit::Visit as _;
-    let mut dynamic = DynamicBindings(false);
+    let scope_fact = scope_id.and_then(|id| fields.scopes.get(id.index()));
+    let inherited_with = scope_fact.is_some_and(|scope| scope.in_with);
+    let with_bindings = inherited_with || scope_fact.is_some_and(|scope| fields.functions[scope.function as usize].with);
+    let mut dynamic = DynamicBindings(with_bindings);
     // The catalog already propagates eval/with through ancestor scopes. A
     // non-dynamic scope proves this complete subtree has no direct eval.
     // `with`, synthetic inputs, and expression-only eval retain the exact scan.
@@ -2424,6 +2567,33 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // contextual expression islands retain the complete native fallback.
 
     if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || island_plan.patterns || constructor != 0) { return None; }
+    let duplicate_parameters = if non_simple { false }
+    else if params.items.len() <= 32 {
+        params.items.iter().enumerate().any(|(index, p)| {
+            let BindingPattern::BindingIdentifier(id) = &p.pattern else { return false; };
+            params.items[..index].iter().any(|p| matches!(&p.pattern,
+                BindingPattern::BindingIdentifier(previous) if previous.symbol_id.get() == id.symbol_id.get()))
+        })
+    } else {
+        let mut seen = FastSet::with_capacity(params.items.len());
+        params.items.iter().any(|p| match &p.pattern {
+            BindingPattern::BindingIdentifier(id) => !seen.insert(id.symbol_id.get()),
+            _ => false,
+        })
+    };
+    let exact_initializer = fields.field_initializers.contains_key(&(span.start, span.end));
+    let mut eval_owner = scope_id.filter(|_| dynamic.0 && arrow).and_then(|id| fields.scopes.get(id.index()))
+        .and_then(|scope| fields.functions.get(scope.function as usize));
+    while eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::Arrow) {
+        eval_owner = eval_owner.and_then(|f| f.parent).and_then(|id| fields.functions.get(id as usize));
+    }
+    let initializer = exact_initializer || arrow && dynamic.0 && fields.field_initializers.keys().any(|&(start, end)| {
+        start <= span.start && span.end <= end
+            && eval_owner.is_none_or(|owner| owner.start.byte < start || owner.end.byte > end)
+    });
+    let eval_function = !script && (initializer || eval_owner.map_or(!arrow, |f| f.kind != crate::function_catalog::Kind::Script))
+        || fields.enclosing.new_target;
+    let eval_derived = constructor == 2 || arrow && eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::DerivedConstructor);
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
@@ -2432,7 +2602,10 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             regexps: Vec::new(),
             templates: Vec::new(),
             class_sources: Vec::new(),
-            no_tierup: false,
+            // Detached native bodies currently lack the enclosing object-
+            // environment and field-eval early-error witnesses. Keep those
+            // closures interpreted until native promotion carries the context.
+            no_tierup: inherited_with || initializer && arrow && dynamic.0,
             has_direct_eval: false,
             code: {
                 let mut code = Vec::with_capacity(36 + if plan { 0 } else { (span.size() as usize).min(4096) });
@@ -2452,10 +2625,11 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             scope_keys: Vec::new(),
             binding_flags: Vec::new(),
             release: Vec::new(),
-            release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured,
+            release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured
+                && !scope_id.is_some_and(|id| scopes.get_bindings(id).contains_key("arguments")),
             dynamic_bindings: dynamic.0,
             own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
-            arguments: !arrow && (arguments.observed || dynamic.0),
+            arguments: !initializer && !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
             suspension,
@@ -2485,6 +2659,14 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         last_call: None,
         dynamic_bindings: dynamic.0,
         completion_register: None,
+        eval_flags: u16::from(scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()))
+            | if eval_function { 2 | 32 } else { 0 }
+            | if eval_derived { 8 } else { 0 }
+            | if initializer { 16 | 32 } else { 0 }
+            | if with_bindings { 256 } else { 0 },
+        in_parameters: non_simple,
+        with_bindings,
+        function_scope_id: scope_id,
         private_name,
     };
     if script {
@@ -2492,20 +2674,34 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         emitter.completion_register = Some(slot);
         emitter.op(Op::Undefined); emitter.reg_op(Op::Store, slot);
     }
-    for param in &params.items {
+    for (index, param) in params.items.iter().enumerate() {
         for id in pattern_names(&param.pattern) {
-            if emitter.bindings.contains_key(&id.symbol_id.get()?) { *reason = "duplicate parameter"; return None; }
+            if id.name == "arguments" { emitter.body.arguments = false; }
+            let existing = emitter.bindings.contains_key(&id.symbol_id.get()?);
             if emitter.binding(id).is_none() { *reason = "special parameter binding"; return None; }
-            if non_simple { *emitter.body.binding_flags.last_mut()? = 8; }
+            if emitter.body.own_scope {
+                let slot = if existing { emitter.scope_bindings.iter().position(|&symbol| symbol == id.symbol_id.get().unwrap())? } else { emitter.scope_bindings.len() - 1 };
+                // The last occurrence initializes a duplicate binding and is
+                // the only parameter position mapped by sloppy arguments.
+                emitter.body.binding_flags[slot] = 8 | u32::try_from(index).ok()?.checked_mul(512)?;
+            } else if duplicate_parameters {
+                // Scope-free duplicates still use registers. Initialize each
+                // position explicitly so missing final arguments overwrite
+                // earlier values without allocating an environment.
+                emitter.op(Op::Argument); emitter.body.code.extend((index as u32).to_le_bytes());
+                emitter.reg_op(Op::Store, emitter.bindings[&id.symbol_id.get()?]);
+            }
         }
         if !non_simple { emitter.body.parameters += 1; }
     }
     if let Some(rest) = &params.rest {
         for id in pattern_names(&rest.rest.argument) {
+            if id.name == "arguments" { emitter.body.arguments = false; }
             emitter.binding(id)?;
             *emitter.body.binding_flags.last_mut()? = 8;
         }
     }
+    if duplicate_parameters && !emitter.body.own_scope { emitter.body.parameters = 0; }
     let parameter_bindings = emitter.body.scope_keys.len();
     // Emit parameter initialization before hoisting body identifiers. Reads
     // resolved by oxc to an outer binding must not see a body var environment.
@@ -2523,12 +2719,14 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             if emitter.target(Target::Binding(&rest.rest.argument, 8)).is_none() { *reason = emitter.failure.unwrap_or("rest parameter"); return None; }
         }
     }
+    emitter.in_parameters = false;
     let parameter_reads: FastSet<_> = emitter.body.fixups.iter().filter_map(|&(at, key)| {
         (at > parameter_start).then_some(key)
     }).collect();
     if let Some(statements) = statements {
         for statement in statements {
             if let Statement::FunctionDeclaration(f) = statement {
+                if !non_simple && f.id.as_ref()?.name == "arguments" { emitter.body.arguments = false; }
                 emitter.binding(f.id.as_ref()?)?;
                 emitter.declarations.insert(f.span.end);
             }
@@ -2547,7 +2745,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         // expressions own their declarations; eval is handled dynamically.
         fn visit_expression(&mut self, _: &Expression<'a>) {}
         fn visit_class(&mut self, _: &Class<'a>) {}
-        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+            if function.r#type == FunctionType::FunctionDeclaration {
+                if let Some(symbol) = self.emitter.annex_binding(function) {
+                    self.failed |= self.emitter.bind_name(function.id.as_ref().unwrap().name.as_str(), symbol).is_none();
+                }
+            }
+        }
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
         fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
             if v.kind != VariableDeclarationKind::Var { return; }
@@ -2583,10 +2787,11 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 *emitter.body.binding_flags.last_mut()? = 2;
             }
             if let Statement::VariableDeclaration(v) = statement {
-                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using => 1, VariableDeclarationKind::Var => continue, _ => return None };
+                let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
                 for d in &v.declarations {
                     for id in pattern_names(&d.id) {
                         let previous = emitter.body.scope_keys.len();
+                        if id.name == "arguments" { emitter.body.arguments = false; }
                         emitter.binding(id)?;
                         if emitter.body.scope_keys.len() == previous { return None; }
                         *emitter.body.binding_flags.last_mut()? = flags;
@@ -2594,7 +2799,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 }
             }
         }
-        if non_simple && (emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
+        if non_simple && (dynamic.0 || emitter.body.scope_keys[parameter_bindings..].iter().any(|key| parameter_reads.contains(key))
             || (parameter_closures && (emitter.body.scope_keys.len() > parameter_bindings || !emitter.declaration_ordinals.is_empty()
                 || statements.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_)))))) {
             // Parameter-created closures capture this environment before body
@@ -2702,12 +2907,12 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     } else {
         emitter.body.deferred = Some(span.size() as usize);
     }
-    for flag in emitter.body.binding_flags.iter_mut().take(emitter.body.parameters as usize) { *flag = 8; }
+    
     if emitter.body.own_scope && (island_plan.closures || emitter.body.arguments) {
         emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
             // Mapped arguments can escape even without an explicit closure.
             // Their parameter aliases keep the same cells after this return.
-            if emitter.body.arguments && slot < emitter.body.parameters as usize { return false; }
+            if emitter.body.arguments && slot < parameter_bindings { return false; }
             if scope_id.is_none() { return false; }
             !dynamic.0 && !fields.captured(symbol, scopes)
         }).collect();
@@ -2751,10 +2956,10 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
             let mut bindings = BTreeMap::new();
             for (slot, &index) in body.scope_keys.iter().enumerate() {
                 let id = translator.name_key(&body.names[index as usize]);
-                let flags = body.binding_flags[slot] as i32;
+                let flags = (body.binding_flags[slot] & 511) as i32;
                 bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: !body.dynamic_bindings });
             }
-            if body.arguments {
+            if body.arguments && !body.scope_keys.iter().any(|&key| body.names[key as usize] == "arguments") {
                 let id = translator.name_key("arguments");
                 bindings.insert(id, OuterBinding::Slot { depth: 0, slot: body.scope_keys.len(), binding: Binding { id, flags: 4, tdz: false }, fixed: !body.dynamic_bindings });
             }
@@ -2911,7 +3116,27 @@ fn place_inner<B: PlacementBody, S: std::hash::BuildHasher, P: PlacementStub>(tr
                 } as u8;
             }
         }
+        let mut eval_names = None;
         for (at, name) in &body.private_fixups {
+            if name.is_empty() {
+                let (index, length) = *eval_names.get_or_insert_with(|| {
+                    let mut names = String::new();
+                    if let Some(context) = stub.context() {
+                        for name in context.private_names.iter().flatten() {
+                            if !names.is_empty() { names.push('\n'); }
+                            names.push_str(name);
+                        }
+                    }
+                    let units: Vec<_> = names.encode_utf16().collect();
+                    let result = (body.strings.len(), units.len() as u32);
+                    body.strings.push(units);
+                    result
+                });
+                if length != 0 { body.code[*at-2] |= 128; }
+                body.code[*at+4..*at+8].copy_from_slice(&length.to_le_bytes());
+                body.string_fixups.push((*at, index));
+                continue;
+            }
             let (depth, slot) = stub.context().and_then(|c| c.private(name)).context("missing private layout")?;
             body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
             body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
@@ -3182,16 +3407,18 @@ mod tests {
     }
 
     #[test]
-    fn interpreted_factory_can_keep_its_child_native() {
+    fn interpreted_factory_and_bigint_generator_stay_interpreted() {
         let source = include_str!("../tests/js/tier0-factory-native-child.js");
         for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
             let policy = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
             let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)).unwrap();
-            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 2, "factory and first-call-native child both have descriptors");
+            assert_eq!(artifact.lazy_program.as_ref().unwrap().functions(), 2, "factory and interpreted child both have descriptors");
             let (mut store, instance, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
             assert_eq!(String::from_utf8_lossy(&store.data().stdout), include_str!("../tests/js/tier0-factory-native-child.stdout"));
-            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(5));
+            assert_eq!(instance.get_global(&mut store, "global/fs_tier0_entries").unwrap().get(&mut store).i32(), Some(9));
+            assert_eq!(store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts, 0,
+                "BigInt generator bodies no longer need first-call native compilation");
         }
     }
 
@@ -3267,13 +3494,9 @@ mod tests {
                     if threshold != 0 {
                         assert!(program.functions() > 0, "non-vacuous selection");
                         if source.contains("tier0 class context ok") {
-                            // The data entry defers this contextual script as one
-                            // preparation recipe, rather than native constructor stubs.
-                            assert_eq!(program.functions(), 1);
-                            let root = program.function(0).unwrap();
-                            assert_eq!((root.candidate.start, root.candidate.end), (0, source.len() as u32));
-                            assert!(!root.candidate.initializers);
-                            assert_eq!(program.contexts.get(&0).unwrap().preparation, Some(0));
+                            assert!(program.functions() > 1, "class members have interpreted descriptors");
+                            assert!((0..program.functions()).all(|id| program.contexts.get(&(id as u32)).is_none_or(|context| context.preparation.is_none())),
+                                "class context needs no deferred native preparation");
                         }
                         if source.contains("tier0 class body context ok") {
                             for snippet in ["operations(o)", "#method(v)", "outer()", "constructor(n) {\n    var self", "() => super(...[n])"] {
@@ -3338,13 +3561,11 @@ mod tests {
                     if threshold == 2 {
                         assert!(attempts > 0, "actual tier-1 compilation: {attempts}");
                     } else {
-                        let preparation = u64::from(threshold != 0 && source.contains("tier0 class context ok"));
-                        let native_body = u64::from(threshold != 0 && source.contains("tier0 fallback ok"));
-                        assert_eq!(attempts as u64, preparation + native_body, "exact first-use native work");
+                        assert_eq!(attempts, 0, "zero first-use native work");
                         let totals = &store.data().embedded.lazy_totals;
                         assert_eq!(totals.heat_promotions, 0, "no below-threshold promotion");
-                        assert_eq!(totals.first_use_body_compilations, native_body, "only the existing native-only duplicate-parameter body");
-                        assert_eq!(totals.first_use_compilations, preparation + native_body);
+                        assert_eq!(totals.first_use_body_compilations, 0, "all cold bodies interpret");
+                        assert_eq!(totals.first_use_compilations, 0);
                         let profiles = store.data_mut().embedded.take_lazy_profiles();
                         let directory = read(&mut store, "global/fs_tier0_directory") as usize;
                         let memory = instance.get_memory(&mut store, "memory").unwrap();
@@ -3409,6 +3630,32 @@ mod tests {
                     assert_eq!(entries == 0, threshold == 0);
                     let attempts = store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts;
                     assert_eq!(attempts == 0, threshold != 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn contextual_data_entries_do_not_compile_on_first_use() {
+        for (fixture, expected) in [
+            (include_str!("../tests/js/tier0-eval-contexts.js"), include_str!("../tests/js/tier0-eval-contexts.stdout")),
+            (include_str!("../tests/js/tier0-initializer-contexts.js"), include_str!("../tests/js/tier0-initializer-contexts.stdout")),
+        ] {
+            let body = fixture.split_once("// tier0-context-source\n").unwrap().1
+                .split_once("// tier0-context-end").unwrap().0;
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let source = format!("// direct contexts {nonce}\nvar __tier0InitializerChecks = true;\n{body}");
+            for options in [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED] {
+                for threshold in [u32::MAX, 2] {
+                    let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                    let artifact = units::on_compiler_thread(|| units::runtime(Variant::Script, options)?
+                        .compile_lazy_program(&[&source, "__fsDrain();"], &policy)).unwrap();
+                    let (store, _, result) = testing::start(options, &artifact.wasm, true);
+                    assert_eq!(result.unwrap(), 0);
+                    assert_eq!(String::from_utf8_lossy(&store.data().stdout), expected);
+                    let attempts = store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts;
+                    if threshold == u32::MAX { assert_eq!(attempts, 0, "contextual data entry never compiles cold"); }
+                    else { assert!(attempts > 0, "other contextual functions still promote"); }
                 }
             }
         }
