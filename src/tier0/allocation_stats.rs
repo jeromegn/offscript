@@ -29,8 +29,9 @@ impl Bodies {
         self.operands.add(&b.jumps);
         self.operands.add(&b.context_ops);
         self.operands.add(&b.private_fixups);
-        self.names.add(&b.names);
-        for name in b.names.iter().filter(|name| name.is_heap_allocated()) {
+        self.names.add(&b.names.words);
+        self.names.add(&b.names.heap);
+        for name in b.names.heap.iter().filter(|name| name.is_heap_allocated()) {
             self.names.length += name.len(); self.names.capacity += name.capacity();
         }
         for (_, name) in &b.private_fixups {

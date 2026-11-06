@@ -1,6 +1,7 @@
 //! Opt-in bytecode execution. Oxc prepares supported script roots and function
 //! bodies as data; unrepresented contexts retain the native compiler fallback.
 mod allocation_stats;
+mod body_names;
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
 use std::collections::HashMap;
@@ -256,7 +257,7 @@ pub(crate) struct Body {
     layout_fixups: Vec<u32>,
     patterns: Vec<(usize, u32)>,
     islands: Vec<(usize, u8, u32, Vec<usize>, (u32, u32))>,
-    names: Vec<compact_str::CompactString>,
+    names: body_names::Names,
     fixups: Vec<u32>,
     scope_keys: Vec<u32>,
     binding_flags: Vec<u32>,
@@ -308,7 +309,8 @@ impl Body {
         trim(&mut self.patterns);
         trim(&mut self.islands);
         for island in &mut self.islands { trim(&mut island.3); }
-        trim(&mut self.names);
+        trim(&mut self.names.words);
+        trim(&mut self.names.heap);
         trim(&mut self.fixups);
         trim(&mut self.scope_keys);
         trim(&mut self.binding_flags);
@@ -448,7 +450,7 @@ impl<'a> Emitter<'a, '_> {
     fn name_index(&mut self, name: &'a str) -> u32 {
         *self.name_indices.entry(name).or_insert_with(|| {
             let index = self.body.names.len() as u32;
-            self.body.names.push(name.into());
+            self.body.names.push(name);
             index
         })
     }
@@ -656,7 +658,7 @@ impl<'a> Emitter<'a, '_> {
         let name = function.id.as_ref()?.name.as_str();
         if name == "arguments" && self.body.arguments { return None; }
         if self.body.scope_keys.iter().enumerate().any(|(slot, &key)| {
-            self.body.binding_flags[slot] & 8 != 0 && self.body.names[key as usize] == name
+            self.body.binding_flags[slot] & 8 != 0 && &self.body.names[key as usize] == name
         }) { return None; }
         if let Some(&key) = self.name_indices.get(name) {
             let own_block = usize::from(self.declarations.contains(&(function.span.end | 0x8000_0000)));
@@ -2668,7 +2670,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             layout_fixups: Vec::new(),
             patterns: Vec::new(),
             islands: Vec::new(),
-            names: Vec::new(),
+            names: body_names::Names::default(),
             fixups: Vec::new(),
             scope_keys: Vec::new(),
             binding_flags: Vec::new(),
@@ -2959,7 +2961,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     }
     
     if emitter.body.arguments {
-        let explicit = emitter.body.scope_keys.iter().position(|&key| emitter.body.names[key as usize] == "arguments");
+        let explicit = emitter.body.scope_keys.iter().position(|&key| &emitter.body.names[key as usize] == "arguments");
         // A body lexical left in this environment suppresses the implicit
         // binding, including with rest parameters and no parameter read.
         if explicit.is_some_and(|slot| emitter.body.binding_flags[slot] & 3 != 0) {
@@ -3022,7 +3024,7 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
                 let flags = (body.binding_flags[slot] & 511) as i32;
                 bindings.insert(id, OuterBinding::Slot { depth: 0, slot, binding: Binding { id, flags, tdz: flags & 3 != 0 || (body.non_simple && flags & 8 != 0) }, fixed: !body.dynamic_bindings });
             }
-            if body.arguments && !body.scope_keys.iter().any(|&key| body.names[key as usize] == "arguments") {
+            if body.arguments && !body.scope_keys.iter().any(|&key| &body.names[key as usize] == "arguments") {
                 let id = translator.name_key("arguments");
                 bindings.insert(id, OuterBinding::Slot { depth: 0, slot: body.scope_keys.len(), binding: Binding { id, flags: 4, tdz: false }, fixed: !body.dynamic_bindings });
             }

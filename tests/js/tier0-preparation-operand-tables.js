@@ -600,6 +600,8 @@ function operandTables(flag) {
   var preparation_operand_binding_597 = "preparation-literal-597";
   var preparation_operand_binding_598 = "preparation-literal-598";
   var preparation_operand_binding_599 = "preparation-literal-599";
+  var object = { value: 3 };
+  if (object.value !== 3) throw new Error("property operand");
   var result;
   if (flag) {
     let first = preparation_operand_binding_000;
@@ -622,4 +624,8 @@ function operandTables(flag) {
 }
 if (operandTables(true) !== "preparation-literal-000:preparation-literal-300:preparation-literal-599:1!") throw new Error("wide operand tables");
 if (operandTables(false) !== "preparation-literal-599!") throw new Error("wide operand branch");
+var nameEdges = { seven77: 7, eight888: 8, "": 9, "nul\0key": 10, "💡": 11 };
+if (nameEdges.seven77 + nameEdges.eight888 + nameEdges[""] + nameEdges["nul\0key"] + nameEdges["💡"] !== 45) {
+  throw new Error("compact name boundaries");
+}
 print("operand tables ok");

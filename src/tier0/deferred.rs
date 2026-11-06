@@ -656,8 +656,7 @@ fn retained(body: &Body) -> usize {
             .map(|l| l.bindings.capacity() * size_of::<LexicalBinding>())
             .sum::<usize>()
         + body.layout_fixups.capacity() * size_of::<u32>()
-        + body.names.capacity() * size_of::<compact_str::CompactString>()
-        + body.names.iter().filter(|name| name.is_heap_allocated()).map(|name| name.capacity()).sum::<usize>()
+        + body.names.retained_bytes()
         + body.fixups.capacity() * size_of::<u32>()
         + (body.scope_keys.capacity() + body.binding_flags.capacity()) * size_of::<u32>()
         + body.release.capacity()
@@ -723,8 +722,7 @@ mod tests {
             let layout = |body: &Body| {
                 body.scope_keys
                     .iter()
-                    .map(|&key| &body.names[key as usize])
-                    .cloned()
+                    .map(|&key| body.names[key as usize].to_owned())
                     .collect::<Vec<_>>()
             };
             assert_eq!(layout(&plan), layout(&body));

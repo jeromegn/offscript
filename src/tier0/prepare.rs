@@ -213,7 +213,7 @@ impl Summary {
         let retained = facts.fragments.iter().map(|fragment| (fragment.end - fragment.start) as usize).sum::<usize>();
         if body.preparation_cost() < interior.len().saturating_sub(retained) / 8 { return None; }
         let mut canonical: BTreeSet<String> = facts.canonical.iter().map(|name| (*name).to_owned()).collect();
-        canonical.extend(body.names.iter().map(|name| name.as_str().to_owned()));
+        canonical.extend(body.names.iter().map(str::to_owned));
         let mut locals: BTreeSet<String> = facts.locals.into_iter().map(str::to_owned).collect();
         // Declarations inside retained native ranges still bind the owner (or
         // a lexical child). Own declarations must shadow external free names
