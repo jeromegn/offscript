@@ -108,6 +108,7 @@ struct Build<'s, 'a> {
     // Captures are assembled once, then flattened without per-function maps.
     buffers: crate::preparation_memory::Catalog,
     static_names: Option<PreparationNames<'a>>,
+    collect_declarations: bool,
     preparsed_scopes: &'a [oxc_ast::preparse::ScopeSummary<'a>],
 }
 impl<'s, 'a: 's> Build<'s, 'a> {
@@ -261,7 +262,7 @@ impl<'s, 'a: 's> Visit<'a> for Build<'s, 'a> {
     fn enter_node(&mut self, node: AstKind<'a>) {
         match node {
             AstKind::Function(f) => {
-                if self.catalog.direct && f.r#type == FunctionType::FunctionDeclaration {
+                if self.collect_declarations && f.r#type == FunctionType::FunctionDeclaration {
                     if let Some(names) = &mut self.static_names { names.declarations.insert(f.span.end); }
                 }
                 let mut kind = match (f.r#async, f.generator) {
@@ -706,6 +707,7 @@ impl FunctionCatalog {
             synthetic_scopes: Vec::new(),
             buffers: crate::preparation_memory::Catalog::new(),
             static_names,
+            collect_declarations: direct,
             preparsed_scopes,
         };
         // One cross-closure capture record at most per semantic reference.

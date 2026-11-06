@@ -46,6 +46,14 @@ Test262 paths for lane-check:
 
 ## Stage 4: layout and eager native units
 
+Correction to `2b4444d3`: declaration-site collection now uses an explicit
+builder flag. Checking `catalog.direct` during construction was premature and
+misclassified deferred declarations as expressions. Recursive declarations then
+fell back to native compilation, breaking interpreter-only and background paths.
+`oxc-deferred-declarations.js` covers recursive declarations. The full library
+suite passes after correction: 391 passed, 20 ignored, including both tier
+boundary tests and background tests (`target/oxc-preludes/lib-declarations-fixed.log`).
+
 Reviewed and finished the retained edits in layout, module and unit compilation.
 
 - Layout fingerprints borrow oxc function-body UTF-8 spans. Removed Boa's
