@@ -1179,8 +1179,12 @@ mod tests {
         for threshold in [u32::MAX, 2] {
             let options = crate::JavascriptOptions::default();
             let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            // A warm persistent native cache would serve the tier-up without a
+            // translation attempt; a nonce keeps this proof's bodies cold.
+            let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let source = format!("// direct lazy {nonce} {threshold}\n{source}");
             let artifact = units::on_compiler_thread(|| {
-                units::runtime(Variant::Script, options)?.compile_lazy_program(&[source, "__fsDrain();"], &policy)
+                units::runtime(Variant::Script, options)?.compile_lazy_program(&[&source, "__fsDrain();"], &policy)
             }).unwrap();
             let (store, _, result) = testing::start(options, &artifact.wasm, true);
             assert_eq!(result.unwrap(), 0);
