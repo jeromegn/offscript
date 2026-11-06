@@ -397,6 +397,7 @@ mod parser_parse {
     ) -> Option<(Span, Result<FunctionBodySummary, oxc_allocator::ArenaBox<'main, oxc_ast::ast::FunctionBody<'main>>>, bool)> {
         use oxc_allocator::{ArenaVec, CloneIn};
         use oxc_ast::ast::*;
+        let profile = options.measure_function_bodies;
         options.preparse_function_body = None;
         options.preparse_literal_functions = false;
         options.measure_function_bodies = false;
@@ -408,16 +409,21 @@ mod parser_parse {
         if options.preparse_syntax_only {
             let checkpoint = parser.checkpoint();
             let errors = parser.errors_count();
-            if let Some(summary) = parser.syntax_only_summary(start, params, id, kind, arrow)
+            let rejection = std::cell::Cell::new("token");
+            if let Some(summary) = parser.syntax_only_summary(start, params, id, kind, arrow, &rejection)
                 && parser.errors_count() == errors && parser.fatal_error.is_none()
             {
                 return Some((summary.span, Ok(summary), true));
+            }
+            if profile {
+                eprintln!("preparse syntax fallback start={start} offset={} token={:?} reason={}", parser.cur_start(), parser.cur_kind(), rejection.get());
             }
             parser.rewind(checkpoint);
         }
         let id = id.map(|id| id.clone_in(allocator));
         let params = oxc_allocator::ArenaBox::new_in(params.clone_in(allocator), &parser);
         let body = parser.parse_function_body();
+        parser.check_unfinished_errors();
         if parser.fatal_error.is_some() || parser.errors_count() != 0 { return None; }
         let span = body.span;
         let function_span = Span::new(start, span.end);

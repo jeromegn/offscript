@@ -67,11 +67,46 @@ script-local and capped at 2 MiB; existing 64 MiB compiler warm-pool and release
 controls are unchanged. Rejected parents can repeat token work and scratch
 parents build ASTs for descendants. Those costs remain to be profiled.
 
-## Next step
+## Fallback closure (step 2)
 
-Count syntax-handler fallback locations, extend the largest safe grammar groups,
-remeasure, and retain the off switch. Default-on requires the stated thresholds;
-coverage alone does not justify enabling it.
+Stats at the baseline found 2,877 failed syntax attempts on base.js and 4,547
+on TypeScript. First failing-token counts (attempts, not distinct features):
+
+| Group | base.js | TypeScript |
+| --- | ---: | ---: |
+| Object literal / `{` | 696 | 886 |
+| Nested/loop `let` + `const` | 541 | 2,181 |
+| `new` | 536 | 214 |
+| `switch` | 95 | 611 |
+| Optional chain | 306 | 0 |
+| Template head | 132 | 156 |
+| `try` | 141 | 37 |
+
+Added data object literals (including computed keys/spread), constructor calls,
+classic lexical loops, simple for-in/of, leaf lexical blocks, and switch clauses.
+Right-angle punctuation uses the full parser's re-lexer for >=, >> and >>>.
+Lexical elision requires unique names, all references inside the declared region,
+and no child functions in the containing body. Shadowing, cross-region uses,
+child capture layouts, methods, patterns and contextual syntax retain fallback.
+
+Full eager-vs-summary catalog oracles match all capture/storage/context flags and
+static-name ordering: base.js now **4,891/5,659 (86%) AST-free**, versus
+3,016/5,221; TypeScript **11,051/11,589 (95%)**, versus 7,993/10,039.
+Four syntax tests pass, including an AST/semantics panic callback over 15
+functions and a 7,200-case expression matrix. The new JS regression passes both
+whole-module optimization configurations. With encode checking, linked and
+independent `tier0-preparse` selections pass at inf and 2 (10 cases each).
+
+Restored the scratch driver's unfinished cover-grammar validation (`{x = 1}`
+must fail); block/Annex B function statements explicitly fall back rather than
+entering the function-expression production. Cache identity is `syntax-handler-v77`.
+Stats now log fallback token/offset and guarded lexical rejection reasons.
+The reason cell is stack-local; block maps allocate only for nested lexicals;
+reference extents coalesce in the existing per-name map. No persistent roots or
+new cache were introduced. Region closure scans only the current body's bounded
+lexical map; failed late guards still repeat full body token/metadata work.
+
+Performance remeasurement and the final default decision follow in step 3.
 
 Integrator Test262 selections: `language/statements/function`,
 `language/expressions/arrow-function`, `language/statements/class`,

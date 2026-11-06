@@ -2,6 +2,8 @@
 //! are the only intermediates; no expression, statement or semantic nodes are
 //! built. Every unsupported production rewinds into the full grammar. In
 //! particular, strict-sensitive spellings are never accepted speculatively.
+use std::cell::Cell;
+
 use oxc_ast::ast::{BindingIdentifier, BindingPattern, FormalParameters};
 use oxc_span::Span;
 use oxc_syntax::symbol::SymbolFlags;
@@ -31,7 +33,13 @@ struct Syntax<'p, 'a, C: ParserConfig> {
     parser: &'p mut ParserImpl<'a, C>,
     end: u32,
     bindings: FxHashMap<&'a str, Binding>,
-    references: FxHashMap<&'a str, (Span, bool, bool)>,
+    references: FxHashMap<&'a str, (Span, bool, bool, u32)>,
+    // Nested lexical layouts are elided only for leaves, with unique names and
+    // all uses inside their declaration region. Ambiguous layouts fall back.
+    block_bindings: FxHashMap<&'a str, Span>,
+    block_start: u32,
+    switches: usize,
+    rejection: &'p Cell<&'static str>,
     names: FxHashMap<&'a str, Span>,
     children: Vec<SummaryChild>,
     private_name: Option<&'p str>,
@@ -58,6 +66,7 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         id: Option<&BindingIdentifier<'_>>,
         kind: FunctionKind,
         arrow: bool,
+        rejection: &Cell<&'static str>,
     ) -> Option<FunctionBodySummary> {
         if !self.at(Kind::LCurly) {
             return None;
@@ -68,6 +77,10 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             end: start.saturating_add(32 * 1024),
             bindings: FxHashMap::default(),
             references: FxHashMap::default(),
+            block_bindings: FxHashMap::default(),
+            block_start: 0,
+            switches: 0,
+            rejection,
             names: FxHashMap::default(),
             children: Vec::new(),
             base_depth: 0,
@@ -121,21 +134,37 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 self.asi()?;
                 self.shareable = false;
             } else {
-                self.statement(0, 0)?;
+                self.statement(0, 0, true)?;
             }
             prologue = false;
         }
         self.bump()?;
         let span = Span::new(body_start, self.parser.prev_token_end);
-        Some(self.finish(span))
+        self.finish(span)
     }
 
-    fn finish(self, span: Span) -> FunctionBodySummary {
+    fn finish(self, span: Span) -> Option<FunctionBodySummary> {
+        if !self.block_bindings.is_empty() {
+            if !self.children.is_empty() {
+                self.rejection.set("lexical-child-layout");
+                return None;
+            }
+            for (name, (first, _, _, last)) in &self.references {
+                if let Some(region) = self.block_bindings.get(name)
+                    && (first.start < region.start || *last > region.end)
+                {
+                    self.rejection.set("lexical-reference-layout");
+                    return None;
+                }
+            }
+        }
         let mut references: Vec<_> = self
             .references
             .into_iter()
-            .filter(|(name, _)| !self.bindings.contains_key(name))
-            .map(|(_, (span, read, write))| SummaryReference {
+            .filter(|(name, _)| {
+                !self.bindings.contains_key(name) && !self.block_bindings.contains_key(name)
+            })
+            .map(|(_, (span, read, write, _))| SummaryReference {
                 span,
                 name: None,
                 read,
@@ -158,7 +187,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         }
         // Leaves cannot have captured locals; parents keep root declarations
         // for child resolution. First-call parsing reconstructs executable code.
-        FunctionBodySummary {
+        Some(FunctionBodySummary {
             span,
             declarations,
             references,
@@ -173,7 +202,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             nodes: self.nodes,
             shareable: self.shareable,
             children: self.children,
-        }
+        })
     }
 
     fn bump(&mut self) -> Option<()> {
@@ -243,11 +272,12 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         }
         self.references
             .entry(name)
-            .and_modify(|(_, r, w)| {
+            .and_modify(|(_, r, w, last)| {
+                *last = span.end;
                 *r |= read;
                 *w |= write;
             })
-            .or_insert((span, read, write));
+            .or_insert((span, read, write, span.end));
         Some(())
     }
 
@@ -275,6 +305,21 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         let name = self.text(span);
         if matches!(name, "eval" | "arguments") {
             return None;
+        }
+        if self.block_bindings.contains_key(name) {
+            self.rejection.set("lexical-shadow-layout");
+            return None;
+        }
+        if lexical && self.block_start != 0 {
+            // Disjoint shadowing and capture layouts use the full checker.
+            if self.bindings.contains_key(name) {
+                self.rejection.set("lexical-shadow-layout");
+                return None;
+            }
+            self.block_bindings
+                .insert(name, Span::new(self.block_start, 0));
+            self.names.insert(name, span);
+            return Some(());
         }
         if let Some(previous) = self.bindings.get_mut(name) {
             if lexical || matches!(previous, Binding::Lexical(..)) {
@@ -347,6 +392,10 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             end: self.end,
             bindings,
             references: FxHashMap::default(),
+            block_bindings: FxHashMap::default(),
+            block_start: 0,
+            switches: 0,
+            rejection: self.rejection,
             names: FxHashMap::default(),
             children: Vec::new(),
             private_name: if declaration {
@@ -426,6 +475,10 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             end: self.end,
             bindings: header.bindings,
             references: FxHashMap::default(),
+            block_bindings: FxHashMap::default(),
+            block_start: 0,
+            switches: 0,
+            rejection: self.rejection,
             names: FxHashMap::default(),
             children: Vec::new(),
             private_name: None,
@@ -442,7 +495,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         } else {
             child.value(2, 0)?;
             let span = Span::new(body_start, child.parser.prev_token_end);
-            child.finish(span)
+            child.finish(span)?
         };
         self.children.push(SummaryChild {
             span: Span::new(header.start, body.span.end),
@@ -456,11 +509,15 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         Some(())
     }
 
-    fn variables(&mut self, depth: usize) -> Option<()> {
+    fn variables(&mut self, depth: usize, in_for: bool) -> Option<(usize, bool, bool)> {
         let kind = self.parser.cur_kind();
         self.bump()?;
+        let mut count = 0;
+        let mut all_initialized = true;
+        let mut any_initialized = false;
         loop {
             let span = self.identifier()?;
+            count += 1;
             let flags = match kind {
                 Kind::Var => SymbolFlags::FunctionScopedVariable,
                 Kind::Const => SymbolFlags::BlockScopedVariable | SymbolFlags::ConstVariable,
@@ -468,19 +525,31 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             };
             self.bind(span, flags, kind != Kind::Var)?;
             let initializer = self.eat(Kind::Eq)?;
+            all_initialized &= initializer;
+            any_initialized |= initializer;
             if initializer {
                 self.value(2, depth + 1)?;
-            } else if kind == Kind::Const {
+            } else if kind == Kind::Const && !in_for {
                 return None;
             }
             if !self.eat(Kind::Comma)? {
                 break;
             }
         }
-        Some(())
+        Some((count, all_initialized, any_initialized))
     }
 
-    fn statement(&mut self, depth: usize, loops: usize) -> Option<()> {
+    fn close_block(&mut self, start: u32, previous: u32) {
+        let end = self.parser.prev_token_end;
+        for region in self.block_bindings.values_mut() {
+            if region.start == start && region.end == 0 {
+                region.end = end;
+            }
+        }
+        self.block_start = previous;
+    }
+
+    fn statement(&mut self, depth: usize, loops: usize, list_item: bool) -> Option<()> {
         if self.base_depth + depth > 64 {
             return None;
         }
@@ -509,20 +578,27 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             Kind::Var | Kind::Let | Kind::Const => {
                 self.shareable = false;
                 let kind = self.parser.cur_kind();
-                if depth != 0 && kind != Kind::Var {
+                if !list_item && kind != Kind::Var {
                     return None;
                 }
-                self.variables(depth)?;
+                self.variables(depth, false)?;
                 self.asi()
             }
             Kind::Function if depth == 0 => self.function(true, depth + 1),
+            // A block/Annex B declaration must not enter the expression grammar.
+            Kind::Function => None,
             Kind::LCurly => {
                 self.shareable = false;
+                let start = self.parser.cur_start();
+                let previous = self.block_start;
+                self.block_start = start;
                 self.bump()?;
                 while !self.parser.at(Kind::RCurly) {
-                    self.statement(depth + 1, loops)?;
+                    self.statement(depth + 1, loops, true)?;
                 }
-                self.bump()
+                self.bump()?;
+                self.close_block(start, previous);
+                Some(())
             }
             Kind::If => {
                 self.shareable = false;
@@ -530,9 +606,9 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 self.expect(Kind::LParen)?;
                 self.value(1, depth + 1)?;
                 self.expect(Kind::RParen)?;
-                self.statement(depth + 1, loops)?;
+                self.statement(depth + 1, loops, false)?;
                 if self.eat(Kind::Else)? {
-                    self.statement(depth + 1, loops)?;
+                    self.statement(depth + 1, loops, false)?;
                 }
                 Some(())
             }
@@ -541,7 +617,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 let do_loop = self.parser.at(Kind::Do);
                 self.bump()?;
                 if do_loop {
-                    self.statement(depth + 1, loops + 1)?;
+                    self.statement(depth + 1, loops + 1, false)?;
                     self.expect(Kind::While)?;
                 }
                 self.expect(Kind::LParen)?;
@@ -550,38 +626,114 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 if do_loop {
                     self.eat(Kind::Semicolon)?;
                 } else {
-                    self.statement(depth + 1, loops + 1)?;
+                    self.statement(depth + 1, loops + 1, false)?;
                 }
                 Some(())
             }
             Kind::For => {
                 self.shareable = false;
+                let start = self.parser.cur_start();
+                let previous = self.block_start;
                 self.bump()?;
                 self.expect(Kind::LParen)?;
+                let declaration = self.parser.cur_kind();
+                let lexical = matches!(declaration, Kind::Let | Kind::Const);
+                if lexical {
+                    self.block_start = start;
+                }
                 self.no_in = true;
+                let mut variables = None;
+                let mut target = None;
                 if !self.parser.at(Kind::Semicolon) {
-                    if self.parser.at(Kind::Var) {
-                        self.variables(depth + 1)?;
+                    if matches!(declaration, Kind::Var | Kind::Let | Kind::Const) {
+                        variables = Some(self.variables(depth + 1, true)?);
                     } else {
-                        self.value(1, depth + 1)?;
+                        target = Some(self.expression(1, depth + 1)?);
                     }
                 }
                 self.no_in = false;
-                // For-in/of and lexical/resource loop environments retain the
-                // full grammar and its layout. Only classic var/expression
-                // loops can reach these three separators.
-                self.expect(Kind::Semicolon)?;
-                if !self.parser.at(Kind::Semicolon) {
-                    self.value(1, depth + 1)?;
+                if matches!(self.parser.cur_kind(), Kind::In | Kind::Of) {
+                    let of = self.parser.at(Kind::Of);
+                    if let Some((count, _, initialized)) = variables {
+                        if count != 1 || initialized {
+                            return None;
+                        }
+                    } else {
+                        let target = target?;
+                        if of && matches!(target, Expr::Name(span) if self.text(span) == "async") {
+                            return None;
+                        }
+                        self.write(target, false)?;
+                    }
+                    self.bump()?;
+                    self.value(if of { 2 } else { 1 }, depth + 1)?;
+                    self.expect(Kind::RParen)?;
+                } else {
+                    if declaration == Kind::Const && variables.is_some_and(|(_, all, _)| !all) {
+                        return None;
+                    }
+                    if let Some(target) = target {
+                        self.read(target)?;
+                    }
+                    self.expect(Kind::Semicolon)?;
+                    if !self.parser.at(Kind::Semicolon) {
+                        self.value(1, depth + 1)?;
+                    }
+                    self.expect(Kind::Semicolon)?;
+                    if !self.parser.at(Kind::RParen) {
+                        self.value(1, depth + 1)?;
+                    }
+                    self.expect(Kind::RParen)?;
                 }
-                self.expect(Kind::Semicolon)?;
-                if !self.parser.at(Kind::RParen) {
-                    self.value(1, depth + 1)?;
+                self.statement(depth + 1, loops + 1, false)?;
+                if lexical {
+                    self.close_block(start, previous);
                 }
-                self.expect(Kind::RParen)?;
-                self.statement(depth + 1, loops + 1)
+                Some(())
             }
-            Kind::Break | Kind::Continue if loops != 0 => {
+            Kind::Switch => {
+                self.shareable = false;
+                self.bump()?;
+                self.expect(Kind::LParen)?;
+                self.value(1, depth + 1)?;
+                self.expect(Kind::RParen)?;
+                let start = self.parser.cur_start();
+                let previous = self.block_start;
+                self.block_start = start;
+                self.expect(Kind::LCurly)?;
+                self.switches += 1;
+                let mut clause = false;
+                let mut default = false;
+                while !self.parser.at(Kind::RCurly) {
+                    if self.eat(Kind::Case)? {
+                        self.value(1, depth + 1)?;
+                        self.expect(Kind::Colon)?;
+                        clause = true;
+                    } else if self.eat(Kind::Default)? {
+                        if default {
+                            return None;
+                        }
+                        default = true;
+                        clause = true;
+                        self.expect(Kind::Colon)?;
+                    } else {
+                        if !clause {
+                            return None;
+                        }
+                        self.statement(depth + 1, loops, true)?;
+                    }
+                }
+                self.bump()?;
+                self.switches -= 1;
+                self.close_block(start, previous);
+                Some(())
+            }
+            Kind::Break if loops != 0 || self.switches != 0 => {
+                self.shareable = false;
+                self.bump()?;
+                self.asi()
+            }
+            Kind::Continue if loops != 0 => {
                 self.shareable = false;
                 self.bump()?;
                 // Labels require the full grammar's target stack.
@@ -603,7 +755,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         }
         let mut left = self.primary(depth + 1, min <= 2)?;
         loop {
-            let kind = self.parser.cur_kind();
+            let kind = self.parser.re_lex_right_angle();
             if self.no_in && kind == Kind::In {
                 break;
             }
@@ -669,7 +821,102 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         Some(left)
     }
 
+    fn arguments(&mut self, depth: usize) -> Option<()> {
+        self.expect(Kind::LParen)?;
+        while !self.parser.at(Kind::RParen) {
+            self.eat(Kind::Dot3)?;
+            self.value(2, depth + 1)?;
+            if !self.eat(Kind::Comma)? {
+                break;
+            }
+        }
+        self.expect(Kind::RParen)
+    }
+
+    fn object(&mut self, depth: usize) -> Option<()> {
+        self.expect(Kind::LCurly)?;
+        let mut prototype = false;
+        while !self.parser.at(Kind::RCurly) {
+            if self.eat(Kind::Dot3)? {
+                self.value(2, depth + 1)?;
+            } else if self.eat(Kind::LBrack)? {
+                let key = self.expression(1, depth + 1)?;
+                if let Expr::String(span) = key {
+                    self.names
+                        .insert(self.string(span), Span::new(span.start + 1, span.end - 1));
+                }
+                self.read(key)?;
+                self.expect(Kind::RBrack)?;
+                self.expect(Kind::Colon)?;
+                self.value(2, depth + 1)?;
+            } else {
+                let token = self.parser.cur_token();
+                let span = token.span();
+                let name = if token.kind() == Kind::Str {
+                    if self.text(span).contains('\\') {
+                        return None;
+                    }
+                    self.bump()?;
+                    let name = self.string(span);
+                    self.names
+                        .insert(name, Span::new(span.start + 1, span.end - 1));
+                    Some(name)
+                } else if token.kind().is_identifier_name() && !token.escaped() {
+                    if self.parser.lexer.peek_token().kind() != Kind::Colon {
+                        let span = self.identifier()?;
+                        self.names.insert(self.text(span), span);
+                        self.reference(span, true, false)?;
+                        if !self.eat(Kind::Comma)? {
+                            break;
+                        }
+                        continue;
+                    }
+                    self.bump()?;
+                    let name = self.text(span);
+                    self.names.insert(name, span);
+                    Some(name)
+                } else if matches!(
+                    token.kind(),
+                    Kind::Decimal
+                        | Kind::Float
+                        | Kind::Binary
+                        | Kind::Octal
+                        | Kind::Hex
+                        | Kind::PositiveExponential
+                        | Kind::NegativeExponential
+                ) {
+                    let raw = self.text(span).as_bytes();
+                    if raw.len() > 1 && raw[0] == b'0' && raw[1].is_ascii_digit() {
+                        return None;
+                    }
+                    self.bump()?;
+                    None
+                } else {
+                    return None;
+                };
+                // Methods/accessors retain their creation/home-object context
+                // in the complete parser. Only data properties reach the colon.
+                self.expect(Kind::Colon)?;
+                if name == Some("__proto__") {
+                    if prototype {
+                        return None;
+                    }
+                    prototype = true;
+                }
+                self.value(2, depth + 1)?;
+            }
+            if !self.eat(Kind::Comma)? {
+                break;
+            }
+        }
+        self.expect(Kind::RCurly)
+    }
+
     fn primary(&mut self, depth: usize, allow_arrow: bool) -> Option<Expr> {
+        self.primary_with_calls(depth, allow_arrow, true)
+    }
+
+    fn primary_with_calls(&mut self, depth: usize, allow_arrow: bool, calls: bool) -> Option<Expr> {
         if self.base_depth + depth > 64 {
             return None;
         }
@@ -693,7 +940,39 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             self.parser.rewind(checkpoint);
             self.nodes = nodes;
         }
+        if !calls
+            && matches!(
+                kind,
+                Kind::Plus
+                    | Kind::Minus
+                    | Kind::Bang
+                    | Kind::Tilde
+                    | Kind::Typeof
+                    | Kind::Void
+                    | Kind::Plus2
+                    | Kind::Minus2
+            )
+        {
+            return None;
+        }
         let mut expression = match kind {
+            Kind::New => {
+                self.bump()?;
+                // new.target needs the enclosing lexical function context.
+                if self.parser.at(Kind::Dot) {
+                    return None;
+                }
+                let constructor = self.primary_with_calls(depth + 1, false, false)?;
+                self.read(constructor)?;
+                if self.parser.at(Kind::LParen) {
+                    self.arguments(depth + 1)?;
+                }
+                Expr::Value
+            }
+            Kind::LCurly => {
+                self.object(depth + 1)?;
+                Expr::Value
+            }
             Kind::Plus | Kind::Minus | Kind::Bang | Kind::Tilde | Kind::Typeof | Kind::Void => {
                 self.bump()?;
                 let value = self.primary(depth + 1, false)?;
@@ -788,20 +1067,14 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                     self.expect(Kind::RBrack)?;
                     expression = Expr::Member;
                 }
-                Kind::LParen => {
+                Kind::LParen if calls => {
                     self.read(expression)?;
-                    self.bump()?;
-                    while !self.parser.at(Kind::RParen) {
-                        self.eat(Kind::Dot3)?;
-                        self.value(2, depth + 1)?;
-                        if !self.eat(Kind::Comma)? {
-                            break;
-                        }
-                    }
-                    self.expect(Kind::RParen)?;
+                    self.arguments(depth + 1)?;
                     expression = Expr::Value;
                 }
-                Kind::Plus2 | Kind::Minus2 if !self.parser.cur_token().is_on_new_line() => {
+                Kind::Plus2 | Kind::Minus2
+                    if calls && !self.parser.cur_token().is_on_new_line() =>
+                {
                     self.write(expression, true)?;
                     self.bump()?;
                     return Some(Expr::Value);

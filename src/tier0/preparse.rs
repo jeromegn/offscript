@@ -13,6 +13,35 @@ mod scratch_tests {
     #[test]
     fn syntax_only_bodies_never_build_scratch_ast_or_semantics() {
         let source = r#"
+            function objects(input) {
+                return {input, ...extra, key: external, ['computed']: table.value,
+                    [input]: other, 42: input, 'quoted': input, __proto__: null};
+            }
+            function constructors(C, a) {
+                return [new C, new C(a), new C.member(a).value,
+                    new (a ? C : D)(...values), new new C()()];
+            }
+            function lexicalBlocks(a) {
+                if (a) { const x = source; let y = x; a += y; }
+                else { let z = other; a += z; }
+                return a + outside;
+            }
+            function lexicalLoops(array) {
+                var total = 0;
+                for (const value of array) { total += value; }
+                for (let i = 0; i < array.length; i++) total += array[i];
+                for (const key in table) total += table[key];
+                return total;
+            }
+            function switches(a) {
+                switch (a) {
+                    case 0: const x = outside; a += x; break;
+                    case 1: a++; break;
+                    default: a += other;
+                }
+                return a;
+            }
+            function relational(a) { return a >= minimum && (a >> shift) !== 0 && a >>> shift; }
             function ordinary(a) {
                 'custom directive'; 'use strict';
                 var local = a + outside * 2;
@@ -45,8 +74,8 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert_eq!(parsed.preparsed_functions.len(), 9);
-        assert_eq!(parsed.preparsed_syntax_only, 9);
+        assert_eq!(parsed.preparsed_functions.len(), 15);
+        assert_eq!(parsed.preparsed_syntax_only, 15);
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -60,6 +89,24 @@ mod scratch_tests {
     #[test]
     fn syntax_only_bodies_preserve_early_errors_and_rewind() {
         for source in [
+            "function f() { return {__proto__: null, '__proto__': other}; }",
+            "function f() { return {x = 1}; }",
+            "function f() { return new +C; }",
+            "function f() { return new C++; }",
+            "function f() { return new C(,...args); }",
+            "function f() { return call(,...args); }",
+            "function f() { for (async of list) {} }",
+            "function f() { for (const x;;) {} }",
+            "function f() { for (let x = 1 of list) {} }",
+            "function f() { for (var x, y in list) {} }",
+            "function f() { for (a + b of list) {} }",
+            "function f() { if (a) { const x = 1; const x = 2; } }",
+            "function f() { for (let x of list) { var x; } }",
+            "function f() { while (a) let x; }",
+            "function f() { switch (x) { case 1: continue; } }",
+            "function f() { switch (x) { default: ; default: ; } }",
+            "function f() { switch (x) { let x; } }",
+            "function f() { switch (x) { case 1: let y; case 2: let y; } }",
             "function f(a) { let a; }",
             "function f() { let x; var x; }",
             "function f() { var x; const x = 1; }",
@@ -106,6 +153,22 @@ mod scratch_tests {
             assert!(!inspect(source, true).3, "omitted early error: {source}");
         }
         for body in [
+            "if (input) { let x = input; use(x); } return x;",
+            "use(x); if (input) { let x = input; use(x); } return 1;",
+            "if (input) { let x = input; } else { let x = other; } return input;",
+            "if (input) { let x = input; return () => x; } return input;",
+            "let x = input; if (input) { let x = other; use(x); } return x;",
+            "for (let x of list) use(x); return x;",
+            "for (let x of list) { const y = x; use(y); } return input;",
+            "for (var x in table) use(x); return x;",
+            "for (input of list) use(input); return input;",
+            "return {__proto__: null, ['__proto__']: input, input};",
+            "return new (input => input)(other).field;",
+            "switch (x) { case 1: let x; use(x); } return input;",
+            "while (input) { switch (input) { case 1: continue; default: break; } break; } return input;",
+            "{ function block() { return input; } } return block;",
+            "if (input) function block() { return input; } return block;",
+            "switch (input) { case 1: function block() { return input; } } return block;",
             "return /x/.test(input);", "return object?.field ?? 1;",
             "return { value: input };", "return `hello ${input}`;",
             "return new Date();", "return new.target;",
@@ -135,6 +198,8 @@ mod scratch_tests {
         let expressions = [
             "x", "x.y", "x[y]", "(x)", "x+y", "x,y", "x?y:z", "x=y", "[x,y]",
             "()=>x", "x=>x", "()=>{}", "(x)=>x", "(x,y)=>x+y", "++x", "x++", "-x", "(x=>x)",
+            "new x", "new x(y)", "new x.y(z)", "new new x()()", "new +x", "new x++",
+            "{x}", "{x:y}", "{[x]:y}", "x>>>y", "x>=y", "x>>=y",
         ];
         for left in expressions {
             for right in expressions {
@@ -157,6 +222,7 @@ mod scratch_tests {
         let mut sources = vec![
             include_str!("../../tests/js/tier0-preparse-subtrees.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-syntax-leaf.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-data-loops.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
