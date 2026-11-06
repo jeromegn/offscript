@@ -1544,6 +1544,7 @@ pub struct WasmTranslator {
     // Capture positions are wrapper-local declaration byte offsets.
     oxc_plans: Vec<oxc::Plan>,
     oxc_classes: Vec<oxc::ClassSite>,
+    oxc_templates: Vec<(u32, u32)>,
     oxc_captured: HashSet<u32>,
     /// The name `undefined` while translating a script in which every
     /// reference to it reads the global object's immutable property
@@ -1740,6 +1741,7 @@ impl WasmTranslator {
             lexical_functions: Vec::new(),
             oxc_plans: Vec::new(),
             oxc_classes: Vec::new(),
+            oxc_templates: Vec::new(),
             oxc_captured: HashSet::new(),
             pending_body_scope: None,
             optimize_scalar_arguments: false,
@@ -7292,7 +7294,13 @@ impl WasmTranslator {
         })
     }
 
-    pub(crate) fn emit_template_object(&mut self, identifier: u64, position: Option<boa_ast::Position>, count: usize, mut element: impl FnMut(&mut Self, usize) -> (InstructionsList, InstructionsList)) -> (String, InstructionsList) {
+    pub(crate) fn emit_template_object(&mut self, identifier: u64, position: Option<boa_ast::Position>, count: usize, element: impl FnMut(&mut Self, usize) -> (InstructionsList, InstructionsList)) -> (String, InstructionsList) {
+        let offset = position.filter(|_| self.tier0_template_context.is_some_and(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()))
+            .map(|position| self.function_sources.as_mut().expect("tiered source").template_offset(position));
+        self.emit_template_object_at(identifier, offset, count, element)
+    }
+
+    pub(crate) fn emit_template_object_at(&mut self, identifier: u64, offset: Option<u32>, count: usize, mut element: impl FnMut(&mut Self, usize) -> (InstructionsList, InstructionsList)) -> (String, InstructionsList) {
         let key = (self.tagged_template_source, identifier);
         let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
             existing.clone()
@@ -7335,8 +7343,7 @@ impl WasmTranslator {
         // An initial shared site always follows an emitted stub, so its namespace
         // is reserved (empty lazy programs cannot accidentally share base zero).
         if let Some((script, base)) = self.tier0_template_context.filter(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()) {
-            if let Some(position) = position {
-                let offset = self.function_sources.as_mut().expect("tiered source").template_offset(position);
+            if let Some(offset) = offset {
                 let key = (u64::from(script) << 32) | u64::from(offset);
                 let namespace = if let Some(base) = base { W::i32_const(base as i32) } else {
                     self.module.globals.entry("$fs_tier0_template_namespace".into()).or_insert_with(|| Global {

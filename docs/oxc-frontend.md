@@ -1,96 +1,86 @@
-# Oxc native frontend on direct preparation
+# Oxc native loop-exit performance repair
 
-Branch: `agent/oxc-frontend`. Session base: `7cfe6b2d`; merged main `d87b2531`.
+Branch `agent/oxc-frontend`; session base `928463b7` (session 16).
+This session fixes the session 15 Zoo failure and rechecks session 16.
+No Boa fallback, runtime helper, unit format or cache identity changed.
 
-## Integration
+## Cause and fix
 
-- Retained main's oxc-only direct preparation and lazy bytecode emission.
-  `src/tier0/direct.rs` is unchanged from main. Initial/page units and later
-  independent scripts enter the direct path before legacy selection/lowering.
-- Oxc native body lowering runs only from `compile_lazy_unit`, on promotion or
-  first use of native-only bodies. Legacy island lowering remains on the old
-  preparation/native fallback path; direct preparation never enters it.
-- Resolved resource-owner eligibility using main's `Using | AwaitUsing` guard,
-  including for-head declarations. Native fallback scope materialization uses
-  the translator's interner.
-- Combined lazy cache identity:
-  `tier0-direct-lazy-emission-resource-owner-oxc-lowering-v67`.
+The newly accepted `break` statements let oxc lower SplayTree's hot `splay_`
+function. `oxc_scope_target` saved/restored `$scope` for every escaping branch,
+even when the body could not change it. Its nullable snapshot and restoring
+cast made binding analysis opaque. The entire function lost local/scalar
+binding optimization: 68 name-keyed operations remained, including 41 reads,
+and a function Scope allocation. Boa's equivalent body had zero reads and zero
+Scope allocations.
 
-## Repairs exposed by the merged corpus
+The oxc lowering now checks scope mutations in the emitted body before creating
+a snapshot. Scope-preserving exits keep ordinary binding optimization, and
+iterations still emit their continue target. Bodies that may change scope,
+including raw instructions, retain the general restoration/cleanup path.
+Nested instructions are borrowed during this compiler-only scan; no payloads,
+containers or ASTs are copied. The scan runs only for escaping branches and
+stops at the first possible mutation.
 
-- `large-local-slots.js` exhausted the 8 GiB test scope in both linked and
-  independent execution. Oxc native call lowering snapshots every argument in
-  a local, then reloads them all into `array.new_fixed`; the fixture has about
-  14,000 arguments. Its native eligibility now caps calls/constructors at 64
-  arguments and uses the existing streaming general fallback above that cap.
-  The focused regression passes in both optimization modes. This is a bounded
-  guard, not a claim that oxc wide-call lowering itself has been optimized.
-- Main excludes `static` and its trivia from catalog method source ranges.
-  Class lowering previously looked up raw AST starts and panicked when the
-  containing factory promoted. Static methods now locate the canonical start
-  in the existing sorted plan vector, without source rescanning or another
-  index. Ordinary method lookup is unchanged.
-- Added `tests/js/oxc-native-static-method-spans.js`: promoted factories with
-  block/line comments, getters, async/generator methods, lone-surrogate names,
-  and source reflection. The focused linked class selection passes 10 cases /
-  110 native compilations; ordinary modules pass both compiler variants.
+Fixed oxc `splay_` has zero name-keyed reads, zero Scope allocations and no loop
+snapshot, matching Boa's fast path. The actual printed function bodies occupy
+18,972 bytes before and 15,363 after (Boa: 16,237); these are **WAT text** sizes,
+not binary Wasm or Cranelift code sizes. No aggregate RSS claim is made.
+The removed Scope/entry storage and snapshot root reduce live runtime state;
+scoped loops retain their previous costs. No new cache, queue, host crossing
+or persistent representation was introduced.
 
-## Validation
+## Measurements
 
-Final-source results (`target/direct-merge/`):
+`bench/tier0/steady.py`, restricted to the four requested Zoo workloads by a
+scratch import wrapper; shipping release probe, CPU 10, three repetitions,
+three warmups, one compiler/Rayon thread. Compilation and tier-up occur outside
+the counted window; every sample checks zero steady-window compilations.
+All percentages below compare linked threshold 2 against linked eager execution.
+Two warmups give a different splay result; these runs match the integrator's
+three-warmup setting.
 
-- Encode-checked linked corpus: 828 cases each at inf and 2, zero failures.
-- Encode-checked independent corpus: 828 cases each at inf and 2, zero
-  regressions or inherited failures. Inf checks no promotion of bytecode-backed
-  functions; main permits native-only bodies and borrowed native helpers.
-- Full `scripts/agent-cargo.sh test --lib`: 350 passed, 20 ignored, zero failures.
-- New static-method regression: ordinary modules pass both compiler variants.
-- `FERROSCRIPT_OXC_NATIVE_STATS=1`, full tests/js linked corpus at threshold 2:
-  4,030 native body compilation requests; 3,618 oxc and 412 Boa fallback.
-  Separately: 91 islands, all oxc; two eager-child Boa fallbacks. These counters
-  do not imply that every native body or all preparation paths avoid Boa.
-- Final-source release probes built with `scripts/agent-cargo.sh rustc --release`
-  (the agent wrapper fixes the profile for `build`, so `build --release` is
-  rejected). Measurements ran after our builds/tests, CPU 10, one compiler
-  thread, median of three instruction samples; wall times are not used.
-- Zoo (`bench/tier0/steady.py`, selected raytrace/richards/deltablue, three
-  warmups, setup subtracted, linked threshold 2 versus linked eager):
-  raytrace **-1.565%**, richards **-0.061%**, deltablue **+0.308%**. All pass +5%.
-- Preparation (`bench/tier0/prepare-measure.py --phases=total --details=none`):
-
-| Source | CLI instructions | Bowser instructions | Supplied main baseline | Bowser delta |
+| Workload | Session 15 before | Session 15 fixed | Session 16 before | Session 16 fixed |
 | --- | ---: | ---: | ---: | ---: |
-| base.js | 1.136428G | 1.136411G | 1.135G | +0.124% |
-| typescript.js | 1.809792G | 1.809862G | 1.808G | +0.103% |
+| splay | +50.803% | +1.206% | +50.801% | +1.205% |
+| raytrace | -1.565% | -1.565% | -1.565% | -1.565% |
+| richards | -0.064% | -0.064% | -0.064% | -0.064% |
+| deltablue | +0.309% | +0.309% | +0.309% | +0.309% |
 
-Both configurations pass the 2% budget. Both reference/candidate arguments used
-our final release probe; the comparison above uses the supplied main baselines,
-not a newly built main probe. Independent fresh processes/caches were sampled.
-Raw receipts: `target/direct-merge/zoo.json`, `target/direct-merge/prep/results.json`.
-The old 6.77G base.js preparation path has not returned.
+Session 16 splay falls from 2,582,612,326 to 1,733,239,826 counted instructions
+(32.89% fewer). Its eager reference is 1,712,598,617 instructions.
 
-`git diff --check` and `scripts/agents.py check --path .` pass. Test262 was not
-rerun in this session; the integrator should run the directories below in both
-requested tiering modes and with its optimized rerun.
+Session 15's reference probe was copied from the read-only check worktree at
+`2f398840`. Its fixed probe was rebuilt from that revision's three changed
+compiler files plus this fix, with session 16 sources restored afterwards.
+Session 16 was measured before and after the fix at `928463b7`.
+Receipts, matched binaries and generated WAT: `target/splay-fix/`;
+JSON files: `session15-before.json`, `session15-final.json`,
+`session16-before-warm3.json`, `session16-final.json`.
 
-## Cost and remaining work
+## Correctness and handoff
 
-No extra owner parsing, Boa compatibility trees, persistent cache, retained AST
-or new runtime allocation was added to direct preparation. Native plan lookup
-uses logarithmic search and no new allocation. The wide-call guard preserves
-main's general fallback behavior rather than retaining a huge live argument
-set in the new lowerer. Resident memory and generated code size were not
-measured; the observed failure was the 8 GiB scope kill, not a sampled peak.
+- Expanded `oxc-native-loop-control.js` with scope-preserving continue, nested
+  break, labelled break and parameter/var checks; ordinary whole-module
+  execution passes default and unoptimized configurations (2/2).
+- Encode-checked linked and independent threshold-2 selections each pass 10/10
+  variants, both compiler configurations: loop control, scope restoration,
+  switch, script ABI and class binding cases.
+- Test262 `language/statements/while` and `language/statements/break`:
+  112/112 at threshold 2, repeated with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`:
+  112/112. The CLI was rebuilt before both runs.
+- An initial test-wrapper invocation misplaced its filter before `--`, launching
+  unrelated ignored diagnostics. It was stopped and excluded; the reported
+  clean runs each executed exactly the requested corpus test.
 
-The existing oxc body/class lowering still has conservative fallbacks for
-unsupported private/class shapes, destructuring catches and other native
-syntax. Legacy island parsing is intentionally retained without expanding its
-reach. Next: stream wide oxc calls into JSArgs, including constructor and
-suspension semantics, before removing the guard; continue native body migration
-without changing direct preparation.
+Diff checks and `scripts/agents.py check --path .` pass.
 
-Integrator Test262 directories: `language/expressions/class`,
-`language/statements/class`, `language/expressions/call`,
-`language/expressions/new`, `language/statements/try`,
-`language/expressions/super`, `language/expressions/arrow-function`,
-`language/expressions/new.target`.
+Integrator Test262 directories: `language/statements/while`,
+`language/statements/break`, `language/statements/continue`. Run the standard
+lane check after this commit.
+
+Remaining risk: bodies that actually change scope still use conservative
+snapshots and may retain name-keyed bindings. This repair deliberately leaves
+that general path intact. Broader Scope snapshot analysis is a separate change.
+Fields and instance private branding remain the next frontend work; they were
+not started in this regression-repair session.

@@ -23,12 +23,21 @@ pub(crate) struct Method {
     key: Vec<u16>,
     is_static: bool,
     kind: u8,
+    private: Option<i32>,
 }
 pub(crate) struct Class {
     heritage: Option<Heritage>,
     name: Option<Box<str>>,
     constructor: bool,
     methods: Vec<Method>,
+    private: Vec<(usize, i32)>,
+}
+impl Class {
+    pub(crate) fn private_layout(&self, translator: &mut WasmTranslator) -> Vec<(boa_interner::Sym, i32, i32, i32)> {
+        self.private.iter().enumerate().map(|(slot, &(method, kind))| {
+            (translator.interner.get_or_intern(self.methods[method].key.as_slice()), slot as i32, kind, slot as i32)
+        }).collect()
+    }
 }
 pub(crate) type Classes = HashMap<(u32, u32), Class>;
 pub(crate) type Functions<'a> = HashMap<(u32, u32), &'a o::Function<'a>>;
@@ -59,9 +68,22 @@ fn shape(class: &o::Class<'_>) -> bool {
 }
 
 pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
-    if !shape(class) {
-        return None;
-    }
+    if !shape(class) { return None; }
+    build_plan(class)
+}
+fn native_shape(class: &o::Class<'_>) -> bool {
+    class.heritage.as_ref().is_none_or(|h| matches!(h.expression.get_inner_expression(), o::Expression::Identifier(_) | o::Expression::NullLiteral(_)))
+        && class.body.body.iter().all(|element| match element {
+            o::ClassElement::MethodDefinition(m) => !m.computed && (static_key(&m.key)
+                || (m.r#static && matches!(m.key, o::PropertyKey::PrivateIdentifier(_)))),
+            _ => false,
+        })
+}
+pub(crate) fn native_plan(class: &o::Class<'_>) -> Option<Class> {
+    if !native_shape(class) { return None; }
+    build_plan(class)
+}
+fn build_plan(class: &o::Class<'_>) -> Option<Class> {
     let heritage = match class
         .heritage
         .as_ref()
@@ -73,6 +95,8 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
         _ => return None,
     };
     let mut methods = Vec::new();
+    let mut private = Vec::new();
+    let mut private_slots = None;
     let mut constructor = false;
     for element in &class.body.body {
         let o::ClassElement::MethodDefinition(m) = element else {
@@ -85,7 +109,16 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
             constructor = true;
             continue;
         }
-        let name = m.key.static_name()?;
+        let private_name = match &m.key { o::PropertyKey::PrivateIdentifier(id) => Some(id.name.as_str()), _ => None };
+        let private_slot = private_name.map(|name| {
+            *private_slots.get_or_insert_with(HashMap::new).entry(name).or_insert_with(|| {
+                let slot = private.len() as i32;
+                private.push((methods.len(), if matches!(m.kind, o::MethodDefinitionKind::Get | o::MethodDefinitionKind::Set) { crate::PRIVATE_STATIC_ACCESSOR } else { crate::PRIVATE_STATIC_METHOD }));
+                slot
+            })
+        });
+        let key = if let Some(name) = private_name { name.encode_utf16().collect() }
+            else { m.key.static_name()?.as_js_str().encode_utf16().collect() };
         let kind = match m.kind {
             o::MethodDefinitionKind::Get => 1,
             o::MethodDefinitionKind::Set => 2,
@@ -95,7 +128,8 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
             _ => 0,
         };
         methods.push(Method {
-            key: name.as_js_str().encode_utf16().collect(),
+            key,
+            private: private_slot,
             is_static: m.r#static,
             kind,
         });
@@ -105,6 +139,7 @@ pub(crate) fn plan(class: &o::Class<'_>) -> Option<Class> {
         name: class.id.as_ref().map(|id| Box::from(id.name.as_str())),
         constructor,
         methods,
+        private,
     })
 }
 
@@ -1113,6 +1148,14 @@ impl WasmTranslator {
             W::call("$fs_set_function_home_object"),
             W::Drop,
         ]);
+        if !plan.private.is_empty() {
+            code.extend([W::local_get("$scope"), W::i32_const(plan.private.len() as i32), W::i32_const(0),
+                W::i32_const(plan.private.len() as i32), W::call("$fs_install_private_environment")]);
+            for (slot, &(_, kind)) in plan.private.iter().enumerate() {
+                code.extend(self.private_environment_instructions(0));
+                code.extend([W::i32_const(slot as i32), W::i32_const(kind), W::i32_const(slot as i32), W::call("$fs_configure_private_descriptor")]);
+            }
+        }
         // NamedEvaluation precedes later observable use. The caller initializes
         // the inner name binding after method creation; no static initializers
         // occur on this path.
@@ -1140,6 +1183,16 @@ impl WasmTranslator {
         for (index, method) in plan.methods.iter().enumerate() {
             let key = self.interner.get_or_intern(method.key.as_slice());
             let key = self.add_symbol(key);
+            if let Some(slot) = method.private {
+                code.push(W::local_get(&constructor));
+                code.extend(self.private_environment_instructions(0));
+                code.push(W::i32_const(slot));
+                code.extend(method_code(self, index));
+                if method.kind != 3 && method.kind != 5 { code.push(W::call("$fs_nonconstructible_without_prototype")); }
+                code.extend([W::i32_const(if method.kind == 1 { 1 } else if method.kind == 2 { 2 } else { 0 }),
+                    self.module.data_address(key), W::call("$fs_define_private_callable")]);
+                continue;
+            }
             code.extend([
                 W::local_get(if method.is_static {
                     &constructor
@@ -1173,7 +1226,7 @@ impl WasmTranslator {
 }
 
 pub(crate) fn supports(class: &o::Class<'_>) -> bool {
-    class.id.is_none() && shape(class)
+    native_shape(class)
         && class.body.body.iter().all(|element| {
             let o::ClassElement::MethodDefinition(method) = element else {
                 return false;

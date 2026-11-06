@@ -31,6 +31,8 @@ var object = {
   // before RHS for read/modify/write, and after RHS for simple assignment.
   order(key, rhs) { return super[key] = rhs(); },
   compoundOrder(key, rhs) { return super[key] += rhs(); },
+  expressionOrder(v) { return super[(Object.setPrototypeOf(object, alternate), 'value')] = v; },
+  expressionRead() { return super[(Object.setPrototypeOf(object, alternate), 'value')]; },
   factory() { return function() { return object.read(); }; }
 };
 function rhs() { events.push('rhs'); Object.setPrototypeOf(object, alternate); return 3; }
@@ -51,6 +53,11 @@ for (var i = 0; i < 4; ++i) {
   events = []; check(object.compoundOrder(key, rhs), 8); check(object.n, 10);
   check(events.join(','), 'key,rhs');
   Object.setPrototypeOf(object, parent); check(object.factory()(), 11);
+  object.n = 4;
+  check(object.expressionRead(), 99);
+  Object.setPrototypeOf(object, parent);
+  check(object.expressionOrder(12), 12); check(object.value, 12); check(object.n, 4);
+  delete object.value;
 }
 function define(value) {
   class Base {
