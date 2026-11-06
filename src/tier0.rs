@@ -470,13 +470,15 @@ impl<'a> Emitter<'a, '_> {
         self.body.private_fixups.push((self.body.code.len(), name.into()));
         self.body.code.extend([0; 8]);
     }
-    fn function_name(&mut self, name: &str) {
+    fn function_name(&mut self, name: &'a str) {
         self.op(Op::FunctionName);
-        let units: Vec<_> = name.encode_utf16().collect();
-        self.body.string_fixups.push((self.body.code.len(), self.body.strings.len()));
+        // The same spelling also names its binding/property. Reuse that key
+        // operand instead of allocating a second UTF-16 literal representation.
+        let index = self.name_index(name);
+        self.body.fixups.push((self.body.code.len(), index));
         self.body.code.extend(0u32.to_le_bytes());
-        self.body.code.extend((units.len() as u32).to_le_bytes());
-        self.body.strings.push(units);
+        let length = if name.is_ascii() { name.len() } else { name.encode_utf16().count() };
+        self.body.code.extend((length as u32).to_le_bytes());
     }
     fn anonymous(expr: &Expression<'_>) -> bool {
         match expr {
@@ -486,7 +488,7 @@ impl<'a> Emitter<'a, '_> {
             _ => false,
         }
     }
-    fn named_expr(&mut self, expr: &'a Expression<'a>, name: &str) -> Option<()> {
+    fn named_expr(&mut self, expr: &'a Expression<'a>, name: &'a str) -> Option<()> {
         // Naming a class must precede its static initialization. Other naming
         // contexts use complete native declaration/object/assignment islands.
         if self.field_captures.direct {
@@ -2618,7 +2620,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                     if !fields.direct && (f.generator || f.r#async) { emitter.island(f.span.start)?; }
                     else {
                         emitter.closure(f.span);
-                        emitter.function_name(name);
+                        // Direct creation records/recipes already set the
+                        // declaration's name before publishing the closure.
+                        if !fields.direct { emitter.function_name(name); }
                         emitter.name(Op::WriteVar, name);
                     }
                 }
