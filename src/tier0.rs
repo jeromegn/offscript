@@ -278,6 +278,45 @@ pub(crate) struct Body {
 }
 
 impl Body {
+    /// Emission is complete: keep only payload and the known placement tail.
+    /// Trim meaningful slack before accumulating the next function's buffers.
+    fn compact(&mut self) {
+        fn trim<T>(data: &mut Vec<T>) {
+            if (data.capacity() - data.len()) * std::mem::size_of::<T>() >= 64 {
+                data.shrink_to_fit();
+            }
+        }
+        let final_code = self.placed_code_len();
+        if self.code.capacity().saturating_sub(final_code) >= 64 {
+            self.code.shrink_to(final_code);
+        }
+        trim(&mut self.context_ops);
+        trim(&mut self.private_fixups);
+        trim(&mut self.creations);
+        for creation in &mut self.creations { trim(&mut creation.environments); }
+        trim(&mut self.layouts);
+        for layout in &mut self.layouts { trim(&mut layout.bindings); }
+        trim(&mut self.layout_fixups);
+        trim(&mut self.patterns);
+        trim(&mut self.islands);
+        for island in &mut self.islands { trim(&mut island.3); }
+        trim(&mut self.names);
+        trim(&mut self.fixups);
+        trim(&mut self.scope_keys);
+        trim(&mut self.binding_flags);
+        trim(&mut self.release);
+        trim(&mut self.strings);
+        for text in &mut self.strings { trim(text); }
+        trim(&mut self.string_fixups);
+        trim(&mut self.jumps);
+        trim(&mut self.regexps);
+        trim(&mut self.templates);
+        trim(&mut self.class_sources);
+    }
+    fn placed_code_len(&self) -> usize {
+        self.code.len() + self.scope_keys.len() * 8
+            + self.layouts.iter().map(|layout| 4 + layout.bindings.len() * 8).sum::<usize>()
+    }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
     pub(crate) fn island_requests(&self) -> Vec<(u8, u32)> {
@@ -2934,6 +2973,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         emitter.body.registers = emitter.body.registers.checked_add(1)?;
         if emitter.body.registers > 512 { *reason = "register limit"; return None; }
     }
+    emitter.body.compact();
     Some(emitter.body)
 }
 
@@ -3140,6 +3180,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         if native && body.is_none() { continue; }
         let body = body.context("tier0 stub without bytecode")?;
         let mut body = body.into_body();
+        let final_code_len = body.placed_code_len();
         let lexical = stub.context().is_some_and(|c| c.lexical_cell);
         if lexical {
             for &at in &body.context_ops {
@@ -3257,6 +3298,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             }
             patches.push(((at + operand) as u32, helper.clone()));
         }
+        // All trailing layouts are known. Avoid geometric growth while
+        // the symbolic body and final packed payload overlap.
+        body.code.reserve_exact(final_code_len - body.code.len());
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
         if relocatable { module.unit_data_relocations.push((at + 24, 0)); }
