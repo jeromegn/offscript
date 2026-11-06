@@ -1527,6 +1527,13 @@ impl WatModule {
     /// Keys of this unit's definitions, in insertion order.
     pub fn function_keys(&self) -> Vec<FunctionKey> { self.function_keys.clone() }
 
+    /// Place selected definitions together without changing keys, names or
+    /// their relative order. References remain symbolic until encoding.
+    pub fn prioritize_functions(&mut self, mut selected: impl FnMut(&WatFunction) -> bool) {
+        let functions = &self.functions;
+        self.function_keys.sort_by_key(|key| !selected(&functions[untag_unit(*key)]));
+    }
+
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
         let name = function.name.clone();
         let key = self.functions.insert(Rc::new(function));

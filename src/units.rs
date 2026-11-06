@@ -18,6 +18,7 @@ use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruct
 
 pub(crate) mod script_record;
 mod entry_recipe;
+mod runtime_layout;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
 const VERSION: u32 = 12;
@@ -653,6 +654,7 @@ impl Runtime {
             crate::backend::Partition::Runtime(&mut state),
             |module| {
                 manifest = Some(describe(module, variant, options)?);
+                runtime_layout::pack(module);
                 Ok(())
             },
         )?;
@@ -1794,7 +1796,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-packed-retained-oxc-native-prep-pool-independent-cli-v74\0");
+        digest.update(b" tier0-packed-retained-oxc-native-prep-pool-independent-cli-v75\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
