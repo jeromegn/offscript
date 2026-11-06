@@ -224,6 +224,7 @@ enum Op {
     AnnexB,
     ArgumentVector,
     ArgumentSet,
+    DeleteSuper,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1333,6 +1334,11 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn delete_static(&mut self, m: &'a StaticMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
+            self.op(Op::DeleteSuper);
+            return Some(());
+        }
         self.chain_value(&m.object, None, shorts)?;
         if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
         let receiver = self.temp()?;
@@ -1343,6 +1349,14 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn delete_computed(&mut self, m: &'a ComputedMemberExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            // Read derived this before the key expression; never coerce the
+            // key or access the superclass while deleting a SuperReference.
+            if self.body.constructor == 2 || self.body.arrow { self.op(Op::This); }
+            self.expr(&m.expression)?;
+            self.op(Op::DeleteSuper);
+            return Some(());
+        }
         self.chain_value(&m.object, None, shorts)?;
         if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
         let receiver = self.temp()?;

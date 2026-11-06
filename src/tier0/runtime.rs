@@ -733,6 +733,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $function_scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
     handlers.push("ref.null any local.get $pc i32.load offset=1 array.new $JSArgs local.set $acc".into());
     handlers.push(format!("{} ref.cast (ref $JSArgs) local.get $pc i32.load offset=3 local.get $acc array.set $JSArgs", get(1)));
+    handlers.push("call $fs_delete_super_reference local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -746,7 +747,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         5, 5, 5, 5, 18, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
         1, 3, 4, 5, 9, 17,
         1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
-        5, 7,
+        5, 7, 1,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
