@@ -222,6 +222,8 @@ enum Op {
     WithWriteVar,
     WithReferenceThis,
     AnnexB,
+    ArgumentVector,
+    ArgumentSet,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
@@ -1391,9 +1393,25 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(array)
     }
+    // Wide literal calls keep one vector root, rather than one register per
+    // argument. It survives suspension and nested calls like any other value.
+    fn call_arguments(&mut self, arguments: &'a [Argument<'a>]) -> Option<u16> {
+        if arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            return self.spread_arguments(arguments);
+        }
+        self.op(Op::ArgumentVector);
+        self.body.code.extend(u32::try_from(arguments.len()).ok()?.to_le_bytes());
+        let vector = self.temp()?;
+        self.reg_op(Op::Store, vector);
+        for (index, argument) in arguments.iter().enumerate() {
+            self.expr(argument.as_expression()?)?;
+            self.reg_op(Op::ArgumentSet, vector);
+            self.body.code.extend((index as u32).to_le_bytes());
+        }
+        Some(vector)
+    }
     fn call(&mut self, c: &'a CallExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
         if matches!(c.callee, Expression::Super(_)) { return self.super_call(c); }
-        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
         let mut name = &c.callee;
         while let Expression::ParenthesizedExpression(p) = name { name = &p.expression; }
         if self.field_captures.legacy_timers && !c.optional
@@ -1424,8 +1442,8 @@ impl<'a> Emitter<'a, '_> {
         self.chain_value(&c.callee, Some(receiver), shorts)?;
         if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
         self.reg_op(Op::Store, callee);
-        if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
-            let arguments = self.spread_arguments(&c.arguments)?;
+        if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            let arguments = self.call_arguments(&c.arguments)?;
             self.op(if direct { Op::DirectEvalSpread } else { Op::CallSpread }); self.word(callee); self.word(receiver); self.word(arguments);
             if direct { self.eval_context(); } else { self.body.code.push(0); }
             self.clear(arguments);
@@ -1457,11 +1475,10 @@ impl<'a> Emitter<'a, '_> {
     }
     fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
         if self.body.constructor != 2 && !self.body.arrow { return self.unsupported("super call context"); }
-        if c.arguments.len() > 255 { return self.unsupported("call arity"); }
         let callee = self.temp()?;
         self.op(Op::SuperConstructor); self.reg_op(Op::Store, callee);
-        if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
-            let arguments = self.spread_arguments(&c.arguments)?;
+        if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+            let arguments = self.call_arguments(&c.arguments)?;
             self.op(Op::SuperCallSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
             self.clear(arguments);
         } else {
@@ -1822,12 +1839,12 @@ impl<'a> Emitter<'a, '_> {
             Expression::ChainExpression(c) => self.chain(c, None)?,
             Expression::ComputedMemberExpression(_) | Expression::StaticMemberExpression(_)
             | Expression::CallExpression(_) => self.chain_value(expr, None, &mut Vec::new())?,
-            Expression::NewExpression(c) if c.arguments.len() <= 255 => {
+            Expression::NewExpression(c) => {
                 let callee = self.temp()?;
                 self.expr(&c.callee)?;
                 self.reg_op(Op::Store, callee);
-                if c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
-                    let arguments = self.spread_arguments(&c.arguments)?;
+                if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+                    let arguments = self.call_arguments(&c.arguments)?;
                     self.op(Op::ConstructSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
                     self.clear(arguments);
                     self.next = mark;

@@ -278,6 +278,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            end
          end",
     );
+    // Spread calls own an Array; wide literal calls already own the exact
+    // JSArgs vector. Pass the latter through without copying or wrappers.
+    crate::ecmascript::raw(module, "fs_tier0_call_arguments",
+        &[("$value", T::Anyref)], Some(T::r#ref("$JSArgs")), &[],
+        "local.get $value ref.test (ref $JSArgs)
+         if (result (ref $JSArgs)) local.get $value ref.cast (ref $JSArgs)
+         else local.get $value ref.cast (ref $Array) call $fs_spread_array_to_arguments end");
     let rd = |offset| format!("local.get $pc i32.load16_u offset={offset} local.get $base i32.add");
     let get = |offset| format!("{} table.get $fs_tier0_registers", rd(offset));
     let mut handlers = vec![
@@ -541,8 +548,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_append_hole", get(1)));
     handlers.push(format!("{} ref.cast (ref $Array) local.get $acc call $fs_spread_into_array", get(1)));
     handlers.push(format!("{} ref.cast (ref $Object) local.get $acc call $fs_copy_literal_spread", get(1)));
-    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc ref.null $JSArgs local.set $args", get(5), get(1), get(3)));
-    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(5), get(1)));
+    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc ref.null $JSArgs local.set $args", get(5), get(1), get(3)));
+    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(5), get(1)));
     handlers.push(format!("{} ref.null any table.set $fs_tier0_registers", rd(1)));
     handlers.push(format!("local.get $acc ref.is_null i32.eqz if {branch} end"));
     handlers.push("local.get $acc call $fs_object_pattern_require".into());
@@ -626,7 +633,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $this local.get $meta call $fs_tier0_initialize_fields
         local.get $this local.set $acc", get(1));
     handlers.push(format!("{copy_args} {super_call}"));
-    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {super_call}", get(5)));
+    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {super_call}", get(5)));
     crate::ecmascript::raw(module, "fs_tier0_initialize_fields",
         &[("$this", T::Anyref), ("$meta", T::Anyref)], None,
         &[("$constructor", T::r#ref("$Function")), ("$code", T::I32)],
@@ -664,7 +671,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         .replace("local.get $meta local.get $super_constructor", "local.get $cell ref.as_non_null i32.const 5 array.get $JSArgs local.get $super_constructor")
         .replace("local.get $this local.get $meta call $fs_tier0_initialize_fields", "local.get $this local.get $cell ref.as_non_null i32.const 5 array.get $JSArgs call $fs_tier0_initialize_fields");
     handlers.push(format!("{copy_args} {lexical_super}"));
-    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {lexical_super}", get(5)));
+    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {lexical_super}", get(5)));
     handlers.push(format!("{} local.get $scope local.get $pc i32.load offset=3 call $fs_private_environment_at local.get $pc i32.load offset=7 call $fs_get_private_field local.set $acc", get(1)));
     handlers.push(format!("{} local.get $scope local.get $pc i32.load offset=3 call $fs_private_environment_at local.get $pc i32.load offset=7 local.get $acc call $fs_set_private_field local.set $acc", get(1)));
     handlers.push("local.get $acc local.get $scope local.get $pc i32.load offset=1 call $fs_private_environment_at local.get $pc i32.load offset=5 call $fs_private_field_in ref.i31 local.set $acc".into());
@@ -721,9 +728,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end end
          local.get $array i32.const 10 i32.const 0 call $bigint_from_digits");
     handlers.push("local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $fs_tier0_bigint_literal local.set $acc".into());
-    handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments local.set $args {}", get(5), direct_eval.replace("offset=10", "offset=9").replace("offset=14", "offset=13").replace("offset=8 call $fs_direct_eval", "offset=7 call $fs_direct_eval")));
+    handlers.push(format!("{} call $fs_tier0_call_arguments local.set $args {}", get(5), direct_eval.replace("offset=10", "offset=9").replace("offset=14", "offset=13").replace("offset=8 call $fs_direct_eval", "offset=7 call $fs_direct_eval")));
     handlers.extend(super::object_env::handlers(module, save_scope, get));
     handlers.push("local.get $function_scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
+    handlers.push("ref.null any local.get $pc i32.load offset=1 array.new $JSArgs local.set $acc".into());
+    handlers.push(format!("{} ref.cast (ref $JSArgs) local.get $pc i32.load offset=3 local.get $acc array.set $JSArgs", get(1)));
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -737,6 +746,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         5, 5, 5, 5, 18, 5, 3, 4, 5, 1, 1, 5, 5, 5, 1, 5,
         1, 3, 4, 5, 9, 17,
         1, 5, 5, 5, 5, 7, 7, 5, 3, 5,
+        5, 7,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
