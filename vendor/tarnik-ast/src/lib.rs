@@ -1621,6 +1621,14 @@ impl WatModule {
         self.get_function_key_any(name).map(|key| &*self.functions[key])
     }
 
+    /// An immutable ABI name, without the compatibility scan for functions
+    /// renamed in place. Use the general lookup when a pass can rename it.
+    pub fn get_function_exact(&self, name: &str) -> Option<&WatFunction> {
+        let name = name.strip_prefix('$').unwrap_or(name);
+        let key = self.function_names.get(crate::NameText::new(name))?;
+        self.functions.get(*key).filter(|function| function.name == name).map(|function| &**function)
+    }
+
     /// Any function by name, including frozen ones.
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
         let key = self.get_function_key_any(name)?;
