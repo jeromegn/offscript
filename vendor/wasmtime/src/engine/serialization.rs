@@ -206,11 +206,11 @@ pub struct Metadata<'a> {
 impl Metadata<'_> {
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     pub fn new(engine: &Engine) -> Result<Metadata<'static>> {
-        let compiler = engine.try_compiler()?;
+        let compiler = engine.compiler_metadata().ok_or_else(|| format_err!("Engine was not configured with a compiler"))?;
         Ok(Metadata {
             target: compiler.triple().to_string().into(),
-            shared_flags: compiler.flags().into(),
-            isa_flags: compiler.isa_flags().into(),
+            shared_flags: compiler.flags().to_vec().into(),
+            isa_flags: compiler.isa_flags().to_vec().into(),
             tunables: engine.tunables().clone(),
             features: engine.features().bits(),
         })
