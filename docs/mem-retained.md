@@ -1,110 +1,102 @@
-# CLI retained allocation floor
+# Retained manifest and native metadata
 
-Base: `1fd0bddf`, branch `agent/mem-retained`. This session bounds the standalone
-`ferroscript` CLI's native thread caches. Other executables keep their existing
-allocator configuration; the library still selects no global allocator.
-Evidence is under `target/mem-retained/session9/` (uncommitted).
+Base: `c7db7777`, branch `agent/mem-retained`. Evidence and measurement scripts
+are in `target/mem-retained/session10/` (uncommitted). This replaces the previous
+session's handoff; its CLI allocator policy remains in effect.
 
-## Change and cost
+## Metadata change and cost
 
-The CLI caches allocations through **4 KiB**, rather than jemalloc's default
-32 KiB. Freed medium buffers return to their arena instead of remaining in a
-thread cache. Small allocations keep their existing fast path. The one-second
-dirty-page decay and 4 MiB oversize-arena threshold remain. Muzzy pages use
-jemalloc's default immediate decay instead of waiting an additional second.
-The compiler's live 64 MiB warm pool, explicit release API and idle expiry are
-unchanged. `_RJEM_MALLOC_CONF` can still override the executable defaults.
+Unix runtime loads borrow entity declarations and hex name bytes from the
+verified, immutable cache mapping. Each slice owns an Arc and byte range, so
+clones, cross-thread reads, cache replacement and eviction preserve its bytes.
+Postcard validates UTF-8 once; lookup does no decoding, copying or allocation.
+After decoding the structural fields, Linux discards the mapping's resident
+pages; later reads fault in the strings they actually use. The owned decoder
+remains the fallback off Unix and when mmap fails. The public manifest's
+`name_bytes` is now an immutable text wrapper that dereferences to `str`;
+construction from a String uses `.into()`.
 
-`src/cli/allocator.rs` contains the CLI-specific configuration. The shared
-executable allocator file is unchanged. No per-allocation wrapper, lookup,
-conversion, request bookkeeping or retained root was added. The backend,
-allocation alignment and JavaScript behavior are unchanged. Medium allocations
-that previously hit a thread cache now use their arena; instruction cost and
-later reuse faults are the tradeoff to check on allocation-heavy workloads.
+Wasmtime deserialization stores string-to-Atom lookup as sorted four-byte
+Atoms instead of an eager hash table. Core module exports retain declaration
+order in packed entries with a sorted u32 lookup index. Mutable compilation
+pools/maps keep hash lookup. Insertion into a deserialized collection builds
+its hash map once, fallibly, before replacing the compact index. Existing
+string insertion needs no materialization. Duplicate decoding retains the
+previous first-string / last-export-value behavior. Clones preserve Atom IDs
+and independent ownership. Both serialized formats are unchanged, including
+old native-cache compatibility; no runtime or unit version changed.
 
-The release executable remains **87,823,784 bytes**. Its host text and rodata
-section sizes are unchanged. No runtime/unit/cache format changed.
-
-## Attribution
-
-A temporary allocation tracer recorded live Rust allocations at load marks,
-using preallocated bookkeeping and native backtraces. It recorded allocations
-of at least 256 bytes, not direct C allocations, small Rust allocations,
-allocator slack, freed thread-cache entries or mmap regions. Its intrusive
-memory/timing results were excluded from the performance measurements. The
-tracer and its hooks were removed.
-
-At `print(0)`'s final execution mark, those live requests total **2,642,412
-bytes** in 499 allocations. Major owners are:
-
-| Owner | Live requested bytes, allocations >=256 bytes |
-| --- | ---: |
-| Manifest entity strings/indexes | 749,634 |
-| Other manifest fields | 465,970 |
-| Manifest function tables | 102,744 |
-| Wasmtime string-pool hash indexes | 210,064 |
-| Wasmtime export index storage | 246,112 |
-| Wasmtime instance allocations | 153,160 |
-
-This is a lower bound on live Rust data, not a complete explanation of the
-approximately 5.1 MiB allocator floor. The cache-limit experiment reduces
-faults without removing these owned values. `StringPool` eagerly rebuilds its
-string-to-Atom hash index during native metadata deserialization. A compact
-immutable index could save some of the 210 KiB, but must preserve fast export
-lookups, insertion and cloning. The owned manifest is the larger remaining
-candidate; splitting cold native metadata needs an API/compatibility design.
-
-The tiny run does not invoke the embedded engine loader. RegExp, Intl,
-Temporal and normalization already load on first use; their instantiation is
-not an outstanding eager-startup fix. Wasmtime runtime/type metadata remains.
+Costs: immutable lookups become binary searches; decoding sorts small indexes.
+Strings in Wasmtime still have individual owned boxes. Manifest structural
+vectors, tables and native-only fields remain owned. The mapping retains its
+full virtual range, but unused pages are reclaimable. This adds no unbounded
+cache: indexes belong to their existing manifest/module and die with it.
 
 ## Measurements
 
-Release CLIs, one compiler/Rayon thread, CPU 10, cached fixed runtime/engine
-artifacts, source-cold private cache per run. Both binaries were copied with
-the same buffered-write procedure and seeded independently. Direct child
-`wait4` medians of five alternating paired runs:
+Release CLIs, CPU 10, one compiler/Rayon thread, fixed cached runtime and engine
+artifacts, private source-cold cache per run. Runtime artifacts were copied and
+rekeyed only because their Wasm and serialized formats are identical. Page is
+the dom-shim + base source used by `bench/tier0/e2e.py`, with its exact expected
+output. Five alternating pairs, direct-child wait4 medians:
 
-| Workload | Peak RSS KiB before -> after | Minor faults before -> after |
+| Workload | Peak RSS KiB before -> metadata | Minor faults before -> metadata |
 | --- | ---: | ---: |
-| print(0) | 21,104 -> **21,096** | 1,892 -> **1,866** |
-| dom-shim.js | 22,640 -> **22,324** | 2,064 -> **1,969** |
-| dom + base page | 131,920 -> **131,280** | 28,464 -> **28,353** |
+| print(0) | 20,900 -> 20,892 | 1,865 -> 1,571 |
+| dom-shim.js | 21,968 -> 21,856 | 1,967 -> 1,656 |
+| dom + base page | 130,580 -> 130,920 | 28,330 -> 28,129 |
 
-The print RSS result is unchanged within noise. Dom RSS falls 1.4% and faults
-4.6%; page RSS falls 0.5%. A separate seven-pair page repeat confirms:
+Page perf medians: instructions 1,220,385,187 -> 1,220,857,570 (**+0.04%**),
+user cycles 935,311,120 -> 944,071,043 (+0.94%). This is evidence of lower faults
+and live anonymous memory, not a reliable total peak-RSS win. Host activity
+and the allocator's one-second decay make page RSS and cycles variable.
+The integrator owns quiet main-relative gates; none were run here.
 
-| Page perf counter | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| Instructions | 1,218,669,415 | 1,220,336,356 | +0.14% |
-| User cycles | 1,005,889,963 | 1,003,206,327 | -0.27% |
-| Page faults | 27,515 | 27,440 | -0.27% |
+## Attribution
 
-The first five-pair cycle median rose 4.5%; the seven-pair repeat above is
-within budget. Host contention makes cycles noisy, so this is not evidence of
-a precise speedup. The integrator still owns the quiet main-relative gates.
+Live smaps after `print(0)` in a stopped interpreted `while(true)` script,
+without timing/preload instrumentation. Both binaries use the same source.
+Copied cache files were fsynced before sampling so file dirtiness is not
+mistaken for private COW data. Values are **Rss / Private_Dirty KiB**:
 
-Disabling thread caches entirely was rejected: page instructions rose about
-13%. Reducing arena count gave no convincing additional benefit. Mapping the
-manifest's 1,189,414-byte serialized input was also rejected: fewer copies did
-not produce a reliable total-RSS win. Longer config literals and a separate
-read-only option section increased touched host pages in trials; neither
-experiment is retained. Resident text/rodata changes alone do not prove which
-functions or tables executed (Linux fault-around maps neighbors).
+| Group | Base | Metadata |
+| --- | ---: | ---: |
+| Host executable text, after startup clustering | 6,712 / 0 | 7,328 / 0 |
+| Host rodata and ELF tables | 3,348 / 0 | 3,396 / 0 |
+| Host data, RELRO and GOT | 1,268 / 1,264 | 1,264 / 1,264 |
+| Malloc and writable anonymous mappings | 4,484 / 4,484 | 3,176 / 3,176 |
+| Runtime native text | 1,932 / 0 | 1,932 / 0 |
+| Runtime native metadata/data | 1,216 / 76 | 1,216 / 76 |
+| Mapped manifest | 0 / 0 | 372 / 0 |
+| Engine/entry artifacts | 48 / 0 | 48 / 0 |
+| Shared libraries | 2,292 / 52 | 2,276 / 52 |
+| Stacks and other mappings | 44 / 28 | 44 / 28 |
+
+Anonymous memory falls 1,308 KiB. The manifest's retained mapping is 372 KiB
+of a 1,164 KiB file. Host code residency rises with the changed deserializers;
+resident pages include fault-around neighbors, not only executed instructions.
+The tiny script still instantiates no embedded RegExp/Intl/Temporal engine.
+The 48 KiB entry artifact is not evidence of an eager embedded-engine load.
+
+A separate pagemap/ELF-section sample attributes **1,668 KiB** of baseline
+residency to `.rela.dyn`, the loader's relocation input. This is the next
+movable item. RELR compression would raise the glibc requirement from 2.34 to
+2.36, so it is not a compatible default.
 
 ## Validation and handoff
 
-The configured release CLI passes exact-output checks for
-`tier0-deferred-name-integrity`, `tier0-linked-units`, `intl-number-format` and
-`temporal-zoned` at threshold 2, plus name-integrity through whole-module
-compilation. The page returns its expected output on every measured run.
-The effective options were checked (`tcache_max=4096`, `dirty_decay_ms=1000`,
-`muzzy_decay_ms=0`), and the tiny run loads no embedded engine. Diff whitespace
-and `scripts/agents.py check --path .` pass. No Test262/checkpoint gate was run.
-Suggested integrator selections:
-`language/expressions/call`, `intl402/NumberFormat`.
+Three focused Rust tests pass (`--lib -- compact_metadata_`): pool roundtrip,
+lookup/mutation/clone/deduplication; export ordering/replacement/deduplication;
+and manifest cloning across threads, file replacement and eviction. Release
+CLI exact-output checks pass for `tier0-deferred-name-integrity`,
+`tier0-linked-units`, `intl-number-format`, `temporal-zoned` at threshold 2,
+and deferred-name integrity with whole-module compilation. Every measured
+page produces the expected result. No Test262 selection was run locally.
+Integrator selections: `language/expressions/call`, `language/expressions/new`,
+`intl402/NumberFormat`.
 
-Remaining checks are the integrator's quiet cycles/fault/RSS gates and Zoo,
-particularly for workloads with frequent medium native allocations or reuse
-after the one-second dirty decay. Live compiler scratch is still retained by
-its existing bounded owner, independently of freed allocator caches.
+Remaining costs: native manifest fields, Wasmtime strings/type/instance data,
+allocator slack, and host text/rodata. The next experiment discards the ELF
+loader's already-consumed relocation input without changing mapped bytes or
+raising the loader requirement. Shared library/public Wasmtime APIs and the
+library's allocator selection are unchanged.

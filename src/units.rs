@@ -20,6 +20,10 @@ pub(crate) mod script_record;
 mod entry_recipe;
 mod runtime_layout;
 mod runtime_names;
+mod manifest_storage;
+#[cfg(test)]
+mod metadata_tests;
+pub use manifest_storage::Text as ManifestText;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
 const VERSION: u32 = 12;
@@ -72,7 +76,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
 
 /// What a script unit needs to know about the compiled runtime.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Manifest {
+pub struct Manifest<E = Entities, S = ManifestText> {
     pub version: u32,
     /// Portable script exception boundary; native views remain lazy.
     pub entry: Option<entry_recipe::EntryRecipe>,
@@ -99,14 +103,14 @@ pub struct Manifest {
     /// Code tables: element signature and entries, which units extend.
     pub tables: BTreeMap<String, Table>,
     /// Name (with `$`) to import declaration and definition hash.
-    pub functions: Entities,
-    pub globals: Entities,
+    pub functions: E,
+    pub globals: E,
     /// Tag name to its type name.
     pub tags: BTreeMap<String, String>,
     /// The name table: each name's offset and UTF-16 length in bytes, and
     /// all names' bytes as hex, in order.
     pub names: Vec<(u32, u32)>,
-    pub name_bytes: String,
+    pub name_bytes: S,
     pub data_end: u32,
     pub memory_pages: u32,
     /// Runtime functions that can observe the call protocol's state, whose
@@ -139,7 +143,7 @@ pub struct Entity {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Entities {
     /// Each entity's name, then its import declaration, in name order.
-    text: String,
+    text: ManifestText,
     /// Each entity's end of name and end of import in `text`, hash and
     /// constant.
     index: Vec<(u32, u32, u64, Option<i32>)>,
@@ -164,7 +168,7 @@ impl Entities {
             text.push_str(&entity.import);
             index.push((name_end, u32::try_from(text.len())?, entity.hash, entity.constant));
         }
-        Ok(Self { text, index })
+        Ok(Self { text: text.into(), index })
     }
 
     fn entry(&self, at: usize) -> EntityRef<'_> {
@@ -198,6 +202,35 @@ impl Entities {
 
     pub fn len(&self) -> usize {
         self.index.len()
+    }
+}
+
+impl<E, S> Manifest<E, S> {
+    fn map_storage<E2, S2>(self, mut entity: impl FnMut(E) -> E2, text: impl FnOnce(S) -> S2) -> Manifest<E2, S2> {
+        Manifest {
+            version: self.version,
+            entry: self.entry,
+            variant: self.variant,
+            options: self.options,
+            fingerprint: self.fingerprint,
+            counters: self.counters,
+            template_source: self.template_source,
+            template_sites: self.template_sites,
+            new_sites: self.new_sites,
+            id: self.id,
+            wasm_check: self.wasm_check,
+            types: self.types,
+            tables: self.tables,
+            functions: entity(self.functions),
+            globals: entity(self.globals),
+            tags: self.tags,
+            names: self.names,
+            name_bytes: text(self.name_bytes),
+            data_end: self.data_end,
+            memory_pages: self.memory_pages,
+            call_observers: self.call_observers,
+            non_collecting: self.non_collecting,
+        }
     }
 }
 
@@ -697,7 +730,7 @@ impl Runtime {
             .iter()
             .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, u32::try_from(bytes.len())?)))
             .collect::<Result<_>>()?;
-        manifest.name_bytes = state.names.iter().map(|(_, bytes)| hex(bytes)).collect();
+        manifest.name_bytes = state.names.iter().map(|(_, bytes)| hex(bytes)).collect::<String>().into();
         manifest.counters = state.counters.into_iter().collect();
         manifest.template_source = state.template_source;
         manifest.template_sites = state.template_sites;
@@ -948,7 +981,7 @@ fn describe(
             .map(|(name, ty)| (name.to_string(), ty.to_string()))
             .collect(),
         names: Vec::new(),
-        name_bytes: String::new(),
+        name_bytes: String::new().into(),
         data_end: u32::try_from(data_end)?,
         memory_pages: u32::try_from(module.memories[tarnik_ast::NameText::new("$memory")].0)?,
     })
@@ -5330,8 +5363,8 @@ fn load(variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool) ->
     let name = stored_name(variant, options)?;
     use crate::timings::time;
     // Binary (postcard): its JSON took 3-4 ms of every process's first unit.
-    let manifest: Manifest = time("runtime manifest", || {
-        postcard::from_bytes(&store.read(&format!("{name}.manifest"), STORED_LIMIT)?).ok()
+    let manifest = time("runtime manifest", || {
+        manifest_storage::load(&store, &format!("{name}.manifest"))
     })?;
     #[cfg(unix)]
     let image = RuntimeImage::File(store.bytes(&format!("{name}.wasm"), STORED_LIMIT)?);

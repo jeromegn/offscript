@@ -58,6 +58,9 @@ impl FileStore {
         Self::in_root(&root)
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(root: &std::path::Path) -> Result<Self> { Self::in_root(root) }
+
     fn in_root(root: &std::path::Path) -> Result<Self> {
         ensure!(root.is_absolute(), "cache directory must be absolute");
         std::fs::create_dir_all(root).context("create cache directory")?;
@@ -245,9 +248,23 @@ impl StoredBytes {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct MappedFile {
     ptr: *mut std::ffi::c_void,
     len: usize,
+}
+// The mapping is immutable, owns its address range, and published cache files
+// are replaced by rename rather than modified. Last-owner drop unmaps it.
+unsafe impl Send for MappedFile {}
+unsafe impl Sync for MappedFile {}
+
+impl MappedFile {
+    /// Forget pages touched only by decoding. Immutable file bytes remain
+    /// available on demand; no retained slice or other mapping is invalidated.
+    pub(crate) fn discard_resident(&self) {
+        #[cfg(target_os = "linux")]
+        let _ = unsafe { rustix::mm::madvise(self.ptr, self.len, rustix::mm::Advice::LinuxDontNeed) };
+    }
 }
 impl AsRef<[u8]> for MappedFile {
     fn as_ref(&self) -> &[u8] {

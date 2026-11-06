@@ -187,7 +187,7 @@ pub struct Module {
     pub initializers: TryVec<Initializer>,
 
     /// Exported entities.
-    pub exports: TryIndexMap<Atom, EntityIndex>,
+    pub exports: crate::ModuleExports,
 
     /// Whether or not this module has a start function,
     pub startup: ModuleStartup,
