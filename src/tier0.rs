@@ -2493,11 +2493,13 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     let mut arguments = Arguments { scopes, root: scope_id, arrows: 0, observed: false, captured: false };
     // Arrows (including script roots) never own arguments. Every consumer
     // of these facts is guarded by !arrow, so their scan would be unused.
-    if !arrow {
+    let parameter_arguments = if !arrow {
+        arguments.visit_formal_parameters(params);
+        let parameter_arguments = arguments.observed;
         if let Some(statements) = statements { for statement in statements { arguments.visit_statement(statement); }; }
         if let Some(expression) = expression { arguments.visit_expression(expression); }
-        arguments.visit_formal_parameters(params);
-    }
+        parameter_arguments
+    } else { false };
     // Collect layout/creation facts during the existing island walk. Facts
     // stop at maximal islands; their execution-context keys still get sites.
     let mut island_plan = islands::Plan::new();
@@ -2727,7 +2729,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     if let Some(statements) = statements {
         for statement in statements {
             if let Statement::FunctionDeclaration(f) = statement {
-                if !non_simple && f.id.as_ref()?.name == "arguments" { emitter.body.arguments = false; }
+                if f.id.as_ref()?.name == "arguments" { emitter.body.arguments &= parameter_arguments; }
                 emitter.binding(f.id.as_ref()?)?;
                 emitter.declarations.insert(f.span.end);
             }
@@ -2792,7 +2794,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 for d in &v.declarations {
                     for id in pattern_names(&d.id) {
                         let previous = emitter.body.scope_keys.len();
-                        if id.name == "arguments" { emitter.body.arguments = false; }
+                        // Non-simple parameters run before body lexicals and
+                        // may still read the function's implicit arguments.
+                        if id.name == "arguments" { emitter.body.arguments &= parameter_arguments; }
                         emitter.binding(id)?;
                         if emitter.body.scope_keys.len() == previous { return None; }
                         *emitter.body.binding_flags.last_mut()? = flags;
