@@ -2625,8 +2625,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             scope_keys: Vec::new(),
             binding_flags: Vec::new(),
             release: Vec::new(),
-            release_arguments: !dynamic.0 && !arrow && arguments.observed && !arguments.captured
-                && !scope_id.is_some_and(|id| scopes.get_bindings(id).contains_key("arguments")),
+            release_arguments: false,
             dynamic_bindings: dynamic.0,
             own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.get_bindings(id).len() > 512),
             arguments: !initializer && !arrow && (arguments.observed || dynamic.0),
@@ -2791,7 +2790,9 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
                 for d in &v.declarations {
                     for id in pattern_names(&d.id) {
                         let previous = emitter.body.scope_keys.len();
-                        if id.name == "arguments" { emitter.body.arguments = false; }
+                        // Parameter expressions still own an implicit arguments binding;
+                        // the overlapping body lexical gets its child environment below.
+                        if id.name == "arguments" && !non_simple { emitter.body.arguments = false; }
                         emitter.binding(id)?;
                         if emitter.body.scope_keys.len() == previous { return None; }
                         *emitter.body.binding_flags.last_mut()? = flags;
@@ -2908,6 +2909,17 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         emitter.body.deferred = Some(span.size() as usize);
     }
     
+    if emitter.body.arguments {
+        let explicit = emitter.body.scope_keys.iter().position(|&key| emitter.body.names[key as usize] == "arguments");
+        // A body lexical left in this environment suppresses the implicit
+        // binding, including with rest parameters and no parameter read.
+        if explicit.is_some_and(|slot| emitter.body.binding_flags[slot] & 3 != 0) {
+            emitter.body.arguments = false;
+        }
+        // Only an appended implicit binding occupies the cleanup slot after
+        // the explicit keys. Body lexicals may have moved to a child scope.
+        emitter.body.release_arguments = emitter.body.arguments && !dynamic.0 && !arguments.captured && explicit.is_none();
+    }
     if emitter.body.own_scope && (island_plan.closures || emitter.body.arguments) {
         emitter.body.release = emitter.scope_bindings.iter().enumerate().map(|(slot, &symbol)| {
             // Mapped arguments can escape even without an explicit closure.
