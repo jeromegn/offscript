@@ -8439,69 +8439,11 @@ impl WasmTranslator {
             self.new_scratch_depth -= 1;
             return result;
         }
-        // An ordinary construction takes the prototype and the metadata from
-        // the site's cache (`fs_new_instance`); a derived or Proxy
-        // constructor creates its receiver itself.
-        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
-        self.new_sites += 1;
-        self.module.globals.insert(site.clone().into(), Global {
-            name: site.clone().into(),
-            ty: WasmType::ref_null("$NewSite"),
-            init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
-            mutable: true,
-        });
-        let site_local = scratch(self,"$new_site", WasmType::ref_null("$NewSite"));
+        let site_local = scratch(self, "$new_site", WasmType::ref_null("$NewSite"));
+        let prototype_instructions = self.cached_new_setup(
+            &constructor, &new_instance, &metadata, &defer_receiver, &site_local,
+        );
         let instance_ref_cast = vec![W::ref_cast(WasmType::r#ref("$Object"))];
-        // The hit for a constructor whose prototype never changes (a class's)
-        // is inline: compare the constructor, allocate, set the prototype.
-        let prototype_instructions = vec![
-            W::call("$fs_require_constructor"),
-            W::local_tee(&constructor),
-            W::ref_cast(WasmType::r#ref("$Function")),
-            W::call("$fs_should_defer_receiver_allocation"),
-            W::local_set(&defer_receiver),
-            W::local_get(&defer_receiver),
-            W::I32Eqz,
-            W::r#if(
-                vec![
-                    W::global_get(&site),
-                    W::ref_test(WasmType::r#ref("$NewSite")),
-                    W::I32Eqz,
-                    W::r#if(vec![W::call("$fs_new_site"), W::global_set(&site)], None),
-                    W::global_get(&site),
-                    W::local_tee(&site_local),
-                    W::struct_get("$NewSite", "$fast"),
-                    W::local_get(&constructor),
-                    W::RefEq,
-                    W::r#if(
-                        vec![
-                            W::call("$create_object"),
-                            W::local_tee(&new_instance),
-                            W::local_get(&site_local),
-                            W::struct_get("$NewSite", "$prototype"),
-                            W::struct_set("$Object", "$own_prototype"),
-                        ],
-                        Some(vec![
-                            W::local_get(&site_local),
-                            W::local_get(&constructor),
-                            W::call("$fs_new_instance"),
-                            W::local_set(&new_instance),
-                        ]),
-                    ),
-                    W::local_get(&site_local),
-                    W::struct_get("$NewSite", "$metadata"),
-                    W::local_set(&metadata),
-                ],
-                Some(vec![
-                    W::ref_null(WasmType::ref_null("$Object")),
-                    W::local_set(&new_instance),
-                    W::local_get(&constructor),
-                    W::ref_cast(WasmType::r#ref("$Function")),
-                    W::call("$fs_create_constructor_metadata"),
-                    W::local_set(&metadata),
-                ]),
-            ),
-        ];
         let returned = scratch(self, "$new_constructor_result", WasmType::Anyref);
         let mut result = vec![
             ..self.translate_call(
@@ -8533,6 +8475,80 @@ impl WasmTranslator {
 
         self.new_scratch_depth -= 1;
         result
+    }
+
+    /// Shared native constructor cache. Run after argument evaluation, which
+    /// may mutate the constructor's prototype. Derived/Proxy allocation and
+    /// mutable-prototype invalidation keep the runtime's general fallback.
+    fn cached_new_setup(
+        &mut self,
+        constructor: &str,
+        new_instance: &str,
+        metadata: &str,
+        defer_receiver: &str,
+        site_local: &str,
+    ) -> InstructionsList {
+        // An ordinary construction takes the prototype and the metadata from
+        // the site's cache (`fs_new_instance`); a derived or Proxy
+        // constructor creates its receiver itself.
+        let site = format!("$fs_new_site_{}_{}", self.tagged_template_namespace, self.new_sites);
+        self.new_sites += 1;
+        self.module.globals.insert(site.clone().into(), Global {
+            name: site.clone().into(),
+            ty: WasmType::ref_null("$NewSite"),
+            init: vec![W::ref_null(WasmType::ref_null("$NewSite"))],
+            mutable: true,
+        });
+        // The hit for a constructor whose prototype never changes (a class's)
+        // is inline: compare the constructor, allocate, set the prototype.
+        vec![
+            W::call("$fs_require_constructor"),
+            W::local_tee(constructor),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::call("$fs_should_defer_receiver_allocation"),
+            W::local_set(defer_receiver),
+            W::local_get(defer_receiver),
+            W::I32Eqz,
+            W::r#if(
+                vec![
+                    W::global_get(&site),
+                    W::ref_test(WasmType::r#ref("$NewSite")),
+                    W::I32Eqz,
+                    W::r#if(vec![W::call("$fs_new_site"), W::global_set(&site)], None),
+                    W::global_get(&site),
+                    W::local_tee(site_local),
+                    W::struct_get("$NewSite", "$fast"),
+                    W::local_get(constructor),
+                    W::RefEq,
+                    W::r#if(
+                        vec![
+                            W::call("$create_object"),
+                            W::local_tee(new_instance),
+                            W::local_get(site_local),
+                            W::struct_get("$NewSite", "$prototype"),
+                            W::struct_set("$Object", "$own_prototype"),
+                        ],
+                        Some(vec![
+                            W::local_get(site_local),
+                            W::local_get(constructor),
+                            W::call("$fs_new_instance"),
+                            W::local_set(new_instance),
+                        ]),
+                    ),
+                    W::local_get(site_local),
+                    W::struct_get("$NewSite", "$metadata"),
+                    W::local_set(metadata),
+                ],
+                Some(vec![
+                    W::ref_null(WasmType::ref_null("$Object")),
+                    W::local_set(new_instance),
+                    W::local_get(constructor),
+                    W::ref_cast(WasmType::r#ref("$Function")),
+                    W::call("$fs_create_constructor_metadata"),
+                    W::local_set(metadata),
+                ]),
+            ),
+        ]
     }
 
     /// `new` without a site cache: the prototype looked up and the metadata

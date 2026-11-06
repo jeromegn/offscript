@@ -2191,52 +2191,70 @@ impl WasmTranslator {
         }
         c
     }
+    fn oxc_new(&mut self, e: &NewExpression<'_>) -> InstructionsList {
+        // Each nested expression owns its locals; coroutine snapshots must keep
+        // the callee/earlier arguments across a yield in a later argument.
+        let callee = self.current_function().add_local("$new_callee", WasmType::Anyref);
+        let mut code = self.oxc_expression(&e.callee);
+        code.push(W::local_set(&callee));
+        let mut args = Vec::with_capacity(e.arguments.len());
+        for argument in &e.arguments {
+            let local = self.current_function().add_local("$new_arg", WasmType::Anyref);
+            code.extend(self.oxc_expression(argument.as_expression().unwrap()));
+            code.push(W::local_set(&local));
+            args.push(local);
+        }
+        let constructor = self.current_function().add_local("$constructor", WasmType::ref_null("$Function"));
+        let instance = self.current_function().add_local("$new_instance", WasmType::ref_null("$Object"));
+        let metadata = self.current_function().add_local("$metadata", WasmType::ref_null("$FunctionMetadata"));
+        let deferred = self.current_function().add_local("$defer_receiver", WasmType::I32);
+        let site = self.current_function().add_local("$new_site", WasmType::ref_null("$NewSite"));
+        code.push(W::local_get(&callee));
+        code.extend(self.cached_new_setup(&constructor, &instance, &metadata, &deferred, &site));
+        code.extend([W::local_get(&constructor), W::local_get(&instance)]);
+        if self.optimize_scalar_arguments && args.len() <= 6 {
+            let width = if args.len() <= 4 { 4 } else { 6 };
+            for i in 0..width {
+                code.push(args.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any));
+            }
+            code.extend([
+                W::i32_const(args.len() as i32), W::local_get(&metadata),
+                W::call(if width == 4 { "$fs_call_scalar" } else { "$fs_call_wide" }),
+            ]);
+        } else {
+            code.extend(args.iter().map(W::local_get));
+            code.extend([
+                W::ArrayNewFixed("$JSArgs".into(), args.len() as u16),
+                W::local_get(&metadata), W::call("$call_function"),
+            ]);
+        }
+        let returned = self.current_function().add_local("$new_result", WasmType::Anyref);
+        code.extend([
+            W::local_set(&returned), W::local_get(&deferred), W::I32Eqz,
+            W::r#if(vec![
+                W::local_get(&returned), W::local_get(&instance),
+                W::ref_cast(WasmType::r#ref("$Object")), W::call("$constructor_result"),
+                W::local_set(&returned),
+            ], None),
+            W::local_get(&returned),
+        ]);
+        // Do not retain completed constructors, receivers or arguments in a
+        // suspended frame. The site itself intentionally lives with the unit.
+        if self.oxc_suspends() {
+            for local in args.iter().chain([&callee, &returned]) {
+                code.extend([W::ref_null_any(), W::local_set(local)]);
+            }
+            for (local, ty) in [(&constructor, "$Function"), (&instance, "$Object"),
+                                (&metadata, "$FunctionMetadata"), (&site, "$NewSite")] {
+                code.extend([W::ref_null(WasmType::ref_null(ty)), W::local_set(local)]);
+            }
+        }
+        code
+    }
     fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
         match e {
             Expression::RegExpLiteral(e) => self.emit_regexp_literal(&regexp(e)),
-            Expression::NewExpression(e) => {
-                let constructor = self
-                    .current_function()
-                    .add_local("$constructor_value", WasmType::Anyref);
-                let mut code = self.oxc_expression(&e.callee);
-                code.push(W::local_set(&constructor));
-                let array = self
-                    .current_function()
-                    .add_local("$constructor_args", WasmType::ref_null("$JSArgs"));
-                let value = self
-                    .current_function()
-                    .add_local("$constructor_arg", WasmType::Anyref);
-                code.extend([
-                    W::ref_null_any(),
-                    W::i32_const(e.arguments.len() as i32),
-                    W::array_new("$JSArgs"),
-                    W::local_set(&array),
-                ]);
-                for (index, argument) in e.arguments.iter().enumerate() {
-                    code.extend(self.oxc_expression(argument.as_expression().unwrap()));
-                    code.extend([
-                        W::local_set(&value),
-                        W::local_get(&array),
-                        W::ref_cast(WasmType::r#ref("$JSArgs")),
-                        W::i32_const(index as i32),
-                        W::local_get(&value),
-                        W::array_set("$JSArgs"),
-                        W::ref_null_any(),
-                        W::local_set(&value),
-                    ]);
-                }
-                code.extend([
-                    W::local_get(&constructor),
-                    W::local_get(&array),
-                    W::ref_cast(WasmType::r#ref("$JSArgs")),
-                    W::ref_null_any(),
-                    W::local_set(&constructor),
-                    W::ref_null(WasmType::ref_null("$JSArgs")),
-                    W::local_set(&array),
-                    W::call("$fs_tier0_construct"),
-                ]);
-                code
-            }
+            Expression::NewExpression(e) => self.oxc_new(e),
             Expression::ArrayExpression(a) => self.oxc_array(a),
             Expression::ObjectExpression(o) => self.oxc_object(o),
             Expression::TemplateLiteral(t) => self.oxc_template(t),
