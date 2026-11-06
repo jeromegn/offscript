@@ -23,6 +23,9 @@ mod scratch_tests {
                     delete input?.field, delete input.field,
                     (input?.field).other, new C()?.field];
             }
+            const methods = { read(input) { return input?.field + outside; },
+                get value() { return external; }, set value(input) { external = input; } };
+            class Plain { read(input) { return input + outside + this.offset; } }
             function templates(input) {
                 return [`plain`, `value=${input}`, `${input?.value}:${outside}`, `nested=${`v=${input}`}`];
             }
@@ -87,8 +90,8 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert_eq!(parsed.preparsed_functions.len(), 19);
-        assert_eq!(parsed.preparsed_syntax_only, 19);
+        assert_eq!(parsed.preparsed_functions.len(), 23);
+        assert_eq!(parsed.preparsed_syntax_only, 23);
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -249,6 +252,7 @@ mod scratch_tests {
             include_str!("../../tests/js/tier0-preparse-lexical-scopes.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-optional-chains.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-templates.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-methods.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
@@ -416,6 +420,12 @@ pub(super) fn contextual_summary<'a>(program: &'a Program<'a>, summaries: &[(Spa
             let at = self.summaries.partition_point(|(span, ..)| span.start < body.start);
             self.contextual |= self.summaries.get(at).is_some_and(|(span, ..)| span.end <= body.end);
             walk::walk_with_statement(self, statement);
+        }
+        fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+            if method.computed && method.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {
+                self.contextual |= self.summaries.binary_search_by_key(&method.value.span.start, |(span, ..)| span.start).is_ok();
+            }
+            walk::walk_method_definition(self, method);
         }
         fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
             if property.computed && property.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {

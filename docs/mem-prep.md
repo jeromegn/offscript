@@ -5,46 +5,35 @@ Branch `agent/mem-prep`, starting at `34d3d5b3`. Reference probe is the supplied
 
 ## Allocation attribution
 
-`FERROSCRIPT_PREPARSE_STATS=1` now also reports full arena capacity, source bytes,
-eager Body buffer capacities and the largest remaining deferred-body AST ranges.
-An isolated diagnostic build used a System GlobalAlloc wrapper to count requested
-live bytes, peak bytes and allocation traffic at phase completions. This wrapper
-is scratch-only (`target/mem-prep-session3/allocation-probe.rs`); measured release
-binaries do not include it. Counts exclude malloc overhead and mapped code and
-are not RSS. Timings and diagnostic walks were disabled for measurements.
+`FERROSCRIPT_PREPARSE_STATS=1` now reports arena capacity, borrowed source bytes,
+eager Body capacities and the largest remaining deferred-body AST ranges.
+Scratch-only System GlobalAlloc instrumentation counted requested live/peak bytes
+and traffic at phase completions; performance binaries do not include it.
+Allocation capacity excludes malloc overhead/mapped code and is not RSS. All
+scratch receipts/binaries live under `target/mem-prep-session3/`.
 
-Base after the optional-chain step, cached runtime, fresh compiler worker:
+Base at the optional-step emission peak: 109.84 MB requested heap / ~99 MiB RSS.
+Parse -> scopes -> catalog -> emission live requested bytes were
+80.02 -> 90.94 -> 97.32 -> 109.84 MB; preparation returns with 39.66 MB and setup
+with 37.47 MB. AST and semantics already die before setup; earlier setup release
+cannot lower the preceding emission peak. Allocation attribution:
 
-| Phase end | Live requested heap MB | RSS MiB |
+| Structure | Optional step MB | Method step MB |
 | --- | ---: | ---: |
-| parse | 80.02 | 74 |
-| semantic | 90.94 | 82 (84 peak) |
-| catalog | 97.32 | 88 |
-| reachable emission | 109.84 | 99 peak |
-| preparation returns | 39.66 | 70 |
-| direct setup | 37.47 | 81 |
-| frontend returns | 32.90 | |
+| AST used / capacity | 33.19 / 67.09 | 25.38 / 33.54 |
+| AST within deferred body unions | 14.21 | 6.50 |
+| semantic capacity | 10.43 | 9.34 |
+| catalog capacity | 3.51 | 3.43 |
+| scope packets | 1.44 | 2.42 |
+| eager Bodies + root | 10.74 | 10.32 |
+| compact creation plans | 0.164 | 0.174 |
 
-At the emission peak: AST arena 33.19 MB used / 67.09 MB capacity; semantic
-capacity 10.43 MB (5.76 MB live payload); catalog 3.51 MB; reusable catalog
-scratch 3.04 MB; scope packets 1.44 MB; 1,978 eager Bodies and root 10.74 MB;
-compact creation plans 0.164 MB. These have distinct owners. The probe holds two
-2.659 MB source Strings (file input and snapshot); parsing borrows the snapshot.
-A registry source copy is created after emission, not at this peak. Unit data
-and Wasm are likewise built after preparation releases syntax.
-
-The AST/semantic lifetimes already end before setup. The >24 MiB AST arena is
-released completely, while bounded semantic/catalog buffers return to the
-existing 64 MiB, two-second-idle pool. Releasing syntax at setup cannot reduce
-the earlier emission peak. Unused arena capacity is virtual allocation capacity;
-it must not be added to resident use as though every byte were touched.
-
-Before this step, deferred functions still contained 14.88 MB of AST allocations
-(out of 33.96 MB total). After: 14.21 MB (out of 33.19 MB). Body-range counters
-count disjoint unions rather than nested functions twice. The largest remaining
-deferred body allocates 147,328 B at source offsets 1,739,557..1,752,100. Retained
-AST, eagerly emitted bytecode, then semantic tables are the largest live items;
-the catalog is smaller. Raw diagnostic receipts are under `target/mem-prep-session3/`.
+Starting-head AST use was 33.96 MB, including 14.88 MB in deferred bodies.
+Reusable catalog scratch was ~3.04 MB. The probe owns two 2.659 MB source Strings
+(input and snapshot); parsing borrows the latter. Registry source, unit data and
+Wasm copies arise later. Unused arena capacity must not be counted as resident
+pages. Before methods, the largest deferred AST was a 147,328 B class method;
+it is now AST-free. Remaining leaders include patterns, nullish syntax and try.
 
 ## First step: optional chains and delete
 
@@ -106,11 +95,47 @@ Wall minima/medians: main 437/490 ms; optional 431/475; templates 273/276.
 These wall and cycle differences are noisy; no firm speed claim.
 Raw receipts: `templates/`, `page-{main,optional,templates}/` under the scratch root.
 
+## Third step: ordinary methods and retention
+
+Non-async, non-generator, simple-header ordinary class/object methods and
+accessors can now use the same preparser. Constructors stay intact. Computed
+owner bodies also stay intact; their nested functions remain eligible. Unique
+parameters, class strictness, private/super context and unsupported syntax retain
+the normal header/full-parser validation. Both full-source catalog oracles pass:
+base has 10,956 AST-free bodies (starting head 5,071); TypeScript 13,548 (12,163).
+
+A measured threshold transition mattered: TypeScript AST shrank 25.35 -> 23.99 MB,
+falling below the old 24 MiB reuse cutoff. Reset retained a partly touched 16 MiB
+chunk through setup, adding ~5 MB peak RSS despite less AST. Lowering the AST
+reuse cutoff to 16 MiB restores the cold peak while keeping semantic/catalog
+reuse, the overall 64 MiB cap, two-second idle release and explicit host release.
+The existing oversized-arena test now checks a 20 MiB working set.
+
+The shared main links advanced to `a71575b5` during the untrimmed-method run;
+`methods/` is against that head, not de21a758. Later comparisons use frozen
+versioned de21a758 probes. First five-run trimmed results (cycles noisy; own
+class/object checks run on CPUs excluding measurement CPU 11 and sibling 27):
+
+| Script/mode | I M | C least/median M | Process faults | RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| base/main | 891.68 | 1334.03/1468.55 | 28,479 | 112,020 |
+| base/trimmed | 889.27 | 1206.76/1217.77 | 22,223 | 93,308 |
+| TypeScript/main | 1393.39 | 1490.70/1727.65 | 43,767 | 150,656 |
+| TypeScript/trimmed | 1363.17 | 1258.40/1561.48 | 33,159 | 120,664 |
+| dom-shim/main | 2.66 | 2.16/2.89 | 2,762 | 34,860 |
+| dom-shim/trimmed | 2.92 | 2.48/2.70 | 2,787 | 35,480 |
+
+Versus de21a758: base faults/RSS -22.0%/-16.7%; TypeScript -24.2%/-19.9%.
+Page and repeated-worker measurements are in progress; repeat final measurements
+without this lane's tests before handoff. Small-script +0.26 M instructions remain.
+
 ## Correctness and continuation
 
-- Four focused syntax-only unit tests pass, including expanded precedence and
+- Eight pool lifecycle tests pass. Four focused syntax-only unit tests pass, including expanded precedence and
   early-error oracles and a no-scratch-AST optional-chain example.
-- Filtered linked tier 0 corpus at threshold 2: 20 cases, zero failures.
+- Filtered linked corpus at 2 and independent corpus at inf: 24 cases each,
+  zero failures; independent check asserts no native compilation below threshold.
+- Whole-module preparser regressions: 20 variants pass (default/unoptimized).
 - Template regression passes as an ordinary whole module.
 - Template Test262: 114/114 pass, unoptimized and optimized
   (`20261106T212941.492569672Z`, `20261106T212955.507219231Z`).
@@ -119,8 +144,8 @@ Raw receipts: `templates/`, `page-{main,optional,templates}/` under the scratch 
 - Added `tests/js/tier0-preparse-optional-chains.js` for short circuiting, receiver
   preservation, computed calls, captures, deletion and guarded syntax negatives.
 
-Next: guard ordinary method preparsing, the largest remaining deferred AST
-category, then finish independent/whole-module checks and a measurement repeat.
+Class/object Test262 is still running against a frozen method binary. Next:
+finish that check, repeated-worker validation and final measurements.
 Integrator selection should retain the prior directories:
 `language/statements/function`, `language/expressions/arrow-function`,
 `language/statements/class`, `language/eval-code`, `language/statements/let`,

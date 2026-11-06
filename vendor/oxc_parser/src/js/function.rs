@@ -326,6 +326,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         func_kind: FunctionKind,
         param_kind: FormalParameterKind,
         modifiers: &Modifiers,
+        preparse_body: bool,
     ) -> ArenaBox<'a, Function<'a>> {
         self.scratch_nested |= self.scratch_root.is_some();
         if self.scratch_root.is_some() && (r#async || generator.is_some()
@@ -349,8 +350,8 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         }
         let return_type = if self.is_ts { self.parse_ts_return_type_annotation() } else { None };
         let body = if self.at(Kind::LCurly) || func_kind == FunctionKind::Expression {
-            let general = self.options.preparse_function_body.is_some() && self.options.enable_ident_hashes && !self.is_ts && !r#async && generator.is_none()
-                && matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression)
+            let general = preparse_body && self.options.preparse_function_body.is_some() && self.options.enable_ident_hashes && !self.is_ts && !r#async && generator.is_none()
+                && matches!(func_kind, FunctionKind::Declaration | FunctionKind::Expression | FunctionKind::ClassMethod | FunctionKind::ObjectMethod)
                 && params.rest.is_none() && params.items.len() <= 32
                 && params.items.iter().all(|p| p.initializer.is_none() && matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
             let eligible = self.options.preparse_literal_functions && !self.is_ts && !r#async && generator.is_none()
@@ -494,6 +495,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             func_kind,
             FormalParameterKind::FormalParameter,
             &Modifiers::empty(),
+            true,
         )
     }
 
@@ -517,6 +519,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             func_kind,
             FormalParameterKind::FormalParameter,
             modifiers,
+            true,
         )
     }
 
@@ -543,6 +546,7 @@ impl<'a, C: Config> ParserImpl<'a, C> {
         r#async: bool,
         generator: Option<u32>,
         func_kind: FunctionKind,
+        computed: bool,
     ) -> ArenaBox<'a, Function<'a>> {
         let start = self.cur_start();
         self.parse_function(
@@ -553,6 +557,9 @@ impl<'a, C: Config> ParserImpl<'a, C> {
             func_kind,
             FormalParameterKind::UniqueFormalParameters,
             &Modifiers::empty(),
+            // Creation keys can depend on an enclosing lexical context. Keep
+            // their owner body intact; its nested functions remain eligible.
+            !computed,
         )
     }
 
