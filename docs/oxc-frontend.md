@@ -44,14 +44,51 @@ Test262 paths for lane-check:
 - `language/statements/try`
 - `annexB/language`
 
-## Interrupted stage 4 edits
+## Stage 4: layout and eager native units
 
-Uncommitted layout/native-unit changes from the previous session are retained
-for review. They migrate layout fingerprint spans to oxc, reuse checked syntax
-for eager units and module layout compilation, and add a Unicode/source-layout
-regression. They are not part of the catch fix commit.
+Reviewed and finished the retained edits in layout, module and unit compilation.
 
-After finishing that step, continue in order: preludes; hints and analysis;
-non-tiered eval/Function; removal of vendor Boa crates. Stop starting new steps
-at 18:40 EST. Remaining global block-scoping and completion failures need
-baseline comparison by the integrator; this catch fix does not address them.
+- Layout fingerprints borrow oxc function-body UTF-8 spans. Removed Boa's
+  line/scalar conversion tables. Fingerprinting checks the source budget before
+  walking syntax and stops requesting sources when function/reference limits
+  are full. Span collection uses one vector rather than converting two vectors.
+- Eager initial/page units prepare all checked oxc scripts before mutating the
+  translator, preserving the all-or-fallback boundary. The arena/catalogs are
+  compile-local. Layout fingerprinting borrows that same syntax.
+- Dynamic eager classic-script units now take the same direct path, including
+  tracked/independent snapshots. The catalog collects canonical names only when
+  tracking requires them, in its existing walk. Native name collection omits
+  the unused direct-tier declaration-end set. Canonical names remain UTF-16
+  sorted and support lone surrogates. Semantic syntax errors keep their dynamic
+  SyntaxError classification.
+- Native module units now accept recorded layouts. Fingerprints are collected
+  before constructing the wrapper and passed to placement; no Boa AST is needed.
+- The new `oxc-layout-sources` fixture covers Unicode source offsets, nested
+  functions/arrows, strictness, private fields, generators and async functions.
+  Its unit test compiles three source revisions at both optimization settings.
+
+No unit format or runtime ABI changes. Expected preparation savings: eliminate
+Boa syntax and the second oxc/catalog pass from eager units and dynamic classic
+scripts, and eliminate Unicode offset tables from layout fingerprints. Owned
+canonical-name buffers exist only for tracked scripts and are consumed before
+lowering. Unsupported syntax retains the existing compatibility fallback.
+No checkpoint measurements were run; time/instructions/RSS/output effects are
+unmeasured. Remaining costs include the initial catalog, optional canonical-name
+sorting, native IR and passes, plus the compatibility frontend on ordinary lazy
+selection/fallback paths. This step does not claim removal of those lazy paths.
+
+Validation: `target/oxc-layout/` (uncommitted).
+
+- Full library suite after adding the dynamic path: 391 passed, 20 ignored.
+- After omitting the unused native declaration-end set: focused layout tests,
+  7 passed, 4 ignored (both optimization settings inside the relevant tests).
+- Module-code + dynamic-import Test262: 1762/1762 at each optimization setting.
+- Earlier final-source JS fixtures: 4/4 pass, both optimization settings.
+- `git diff --check` and the step-relative agents check pass.
+
+Additional Test262 paths for lane-check: `language/module-code` and
+`language/expressions/dynamic-import`.
+
+Next: preludes, then hints/analysis, non-tiered eval/Function, and vendor Boa
+removal. Ordinary lazy selection and compatibility fallback references still
+need migration before deletion. Start no new step after 18:40 EST.

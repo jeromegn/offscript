@@ -1046,6 +1046,11 @@ fn compile_unit_inner(
         manifest.version == VERSION && manifest.fingerprint == runtime.fingerprint,
         "stale runtime manifest"
     );
+    if lazy.is_none() && crate::oxc_native::eager_enabled() {
+        if let Some(artifact) = compile_oxc_unit(runtime, sources, hook, page)? {
+            return Ok(artifact);
+        }
+    }
     let mut tier0_catalogs = if lazy.is_some_and(|options| options.tier_threshold.is_some_and(|threshold| threshold != 0)) {
         crate::timings::time("tier0 whole-script parse/scopes/emission", || sources.iter().map(|source| if shell { crate::tier0::Catalog::prepare(source) } else { crate::tier0::Catalog::parse(source) }).collect())
     } else { Vec::new() };
@@ -1096,7 +1101,7 @@ fn compile_unit_inner(
     // that version placed.
     if crate::layout::active() && lazy.is_none() {
         let table_base = manifest.tables.get("$fs_js_code_table").map_or(0, |table| table.functions.len());
-        if let Some(hints) = crate::layout::begin_unit(&manifest.id, option_bits(runtime.options), table_base, manifest.data_end as usize, &scripts, sources) {
+        if let Some(hints) = crate::layout::begin_unit(&manifest.id, option_bits(runtime.options), table_base, manifest.data_end as usize, sources) {
             translator.module.data_hints = Some(hints.strings);
             translator.module.raw_hints = Some(hints.raw);
             translator.module.data_offset = translator.module.data_offset.max(hints.start);
@@ -1160,6 +1165,50 @@ fn compile_unit_inner(
     translator.lazy_candidates = HashMap::new();
     crate::timings::time("drop parsed scripts", || drop(scripts));
     finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None)
+}
+
+/// Eager units need no compatibility AST. Retain checked oxc syntax only until
+/// lowering completes; layout collection borrows that same syntax first.
+fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&mut WasmTranslator, usize),
+    page: bool) -> Result<Option<crate::Artifact>> {
+    let arena = oxc_allocator::Allocator::default();
+    let mut scripts = Vec::with_capacity(sources.len());
+    for source in sources {
+        let Some(script) = crate::oxc_native::Script::prepare(&arena, source)? else { return Ok(None) };
+        scripts.push(script);
+    }
+    let mut translator = crate::timings::time("fork runtime view", || -> Result<_> {
+        Ok(runtime.baseline()?.fork_unit(Interner::default()))
+    })?;
+    translator.direct_eval = true;
+    translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
+    detach_runtime_bodies(&mut translator.module);
+    if crate::layout::active() {
+        let manifest = &runtime.manifest;
+        let table_base = manifest.tables.get("$fs_js_code_table").map_or(0, |table| table.functions.len());
+        if let Some(hints) = crate::layout::begin_oxc_unit(&manifest.id, option_bits(runtime.options), table_base,
+            manifest.data_end as usize, sources.iter().copied().zip(scripts.iter().map(|s| &s.program))) {
+            translator.module.data_hints = Some(hints.strings);
+            translator.module.raw_hints = Some(hints.raw);
+            translator.module.data_offset = translator.module.data_offset.max(hints.start);
+        }
+    }
+    crate::timings::time("lower", || -> Result<()> {
+        for (index, mut script) in scripts.into_iter().enumerate() {
+            hook(&mut translator, index);
+            translator.lazy_script = index as u32;
+            script.translate(&mut translator, &arena)?;
+            if page {
+                ensure!(translator.function_stack.len() == 1, "unbalanced top level");
+                translator.exit_function();
+                translator.module.rename_function("init", &format!("{}{index}", crate::backend::SCRIPT_PREFIX))?;
+                translator.function_stack.push(WatFunction::new("init"));
+            }
+        }
+        Ok(())
+    })?;
+    drop(arena);
+    finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), None, sources, None).map(Some)
 }
 
 struct DirectProgram {
@@ -3545,6 +3594,18 @@ impl Runtime {
         if shell && request.kind == DynamicKind::Script && lazy.is_some_and(|policy| policy.tier_threshold.is_some_and(|t| t != 0)) {
             return Err(DynamicError::Unsupported("tiered script preparation attempted native frontend".into()));
         }
+        if request.kind == DynamicKind::Script && lazy.is_none() && crate::oxc_native::eager_enabled() {
+            let arena = oxc_allocator::Allocator::default();
+            let native = crate::oxc_native::Script::prepare_tracked(&arena, &request.body, track)
+                .map_err(|error| if error.is::<crate::oxc_native::Syntax>() {
+                    DynamicError::Syntax(error.to_string())
+                } else { unsupported(error) })?;
+            if let Some(script) = native {
+                let text = Text { parsed: &request.body, shown: None };
+                return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
+                    Interner::default(), track, relocatable, None).map_err(unsupported);
+            }
+        }
         if request.kind == DynamicKind::DirectEval {
             use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
             let private_names: Vec<_> = request.parameters.split('\n').filter(|name| !name.is_empty()).collect();
@@ -3595,10 +3656,10 @@ impl Runtime {
             return compile_dynamic_unit(self, request, unit, text, interner, track, relocatable, lazy).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
-            if lazy.is_none() && !crate::layout::active() {
+            if lazy.is_none() {
                 let text = Text { parsed: &request.body, shown: None };
-                let native = crate::oxc_module::with_module(&request.body, &request.parameters, |emit| {
-                    compile_dynamic_unit(self, request, Unit::OxcModule(emit), text, Interner::default(), track, relocatable, None)
+                let native = crate::oxc_module::with_module(&request.body, &request.parameters, |emit, fingerprints| {
+                    compile_dynamic_unit(self, request, Unit::OxcModule(emit, fingerprints), text, Interner::default(), track, relocatable, None)
                 }).map_err(|error| if error.downcast_ref::<crate::oxc_module::Syntax>().is_some() {
                     DynamicError::Syntax(error.to_string())
                 } else { unsupported(error) })?;
@@ -3763,10 +3824,11 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
+    OxcScript(crate::oxc_native::Script<'a>, &'a oxc_allocator::Allocator),
     Script(&'a boa_ast::Script),
     PreparedScript(&'a boa_ast::Script, Vec<crate::tier0::Catalog>, std::collections::HashSet<jawsm::lazy::BodyKey>),
     Module(&'a boa_ast::Module),
-    OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>),
+    OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>),
 }
 
 #[derive(Debug)]
@@ -3849,14 +3911,26 @@ fn compile_dynamic_unit(
     let mut catalogs = None;
     let mut elided = std::collections::HashSet::new();
     let mut native_module = None;
+    let mut native_script = None;
+    let mut native_names = None;
+    let mut fingerprints = None;
     let script = match unit {
+        Unit::OxcScript(mut script, arena) => {
+            if crate::layout::active() {
+                fingerprints = Some(crate::layout::source_fingerprints([(text.parsed, &script.program)]));
+            }
+            native_names = script.static_names.take();
+            native_script = Some((script, arena));
+            None
+        }
         Unit::Script(script) => Some(script),
         Unit::PreparedScript(script, prepared, omitted) => {
             catalogs = Some(prepared);
             elided = omitted;
             Some(script)
         }
-        Unit::OxcModule(emit) => {
+        Unit::OxcModule(emit, renames) => {
+            fingerprints = renames;
             native_module = Some(emit);
             None
         }
@@ -3867,17 +3941,27 @@ fn compile_dynamic_unit(
     };
     let layout = crate::layout::active();
     if layout {
-        let script = script.expect("recorded layouts use the script frontend");
         // Keep eager standalone/initial records outside this numbering domain.
         let policy = option_bits(runtime.options) | (u32::from(lazy.is_some()) << 31);
-        if let Some(hints) = crate::layout::begin_unit(&manifest.id, policy, request.table_length,
-            request.data_start as usize, std::slice::from_ref(script), &[text.parsed]) {
+        let hints = if let Some(fingerprints) = fingerprints {
+            crate::layout::begin_unit_with(&manifest.id, policy, request.table_length,
+                request.data_start as usize, || fingerprints)
+        } else {
+            crate::layout::begin_unit(&manifest.id, policy, request.table_length,
+                request.data_start as usize, &[text.parsed])
+        };
+        if let Some(hints) = hints {
             translator.module.data_hints = Some(hints.strings);
             translator.module.raw_hints = Some(hints.raw);
             translator.module.data_offset = translator.module.data_offset.max(hints.start);
         }
     }
-    if track && request.kind==DynamicKind::Script {
+    if let Some(names) = native_names {
+        time("static name prefix", || names.for_each(|units, _| {
+            let name = translator.interner.get_or_intern(units);
+            translator.add_identifier(&boa_ast::expression::Identifier::new(name));
+        }));
+    } else if track && request.kind==DynamicKind::Script {
         let script = script.expect("classic script syntax");
         time("static name prefix",|| {
             let mut names = crate::lazy::script_static_names(script,&translator.interner);
@@ -3941,6 +4025,7 @@ fn compile_dynamic_unit(
     let (lowered, mut sources) = crate::script_sources::transient(|| {
         time("lower", || {
             if let Some(emit) = native_module { emit(&mut translator) }
+            else if let Some((mut script, arena)) = native_script { script.translate(&mut translator, arena) }
             else if lazy.is_none() && request.kind == DynamicKind::Script && text.shown.is_none()
                 && crate::oxc_native::eager_enabled()
                 && crate::oxc_native::translate_script(&mut translator, text.parsed)? {
@@ -6586,6 +6671,27 @@ print([lib.add(2, 3), lib.maker().map(function (f) { return f(3); }).join(""), l
                 let (one, two) = (indices(&records[0]), indices(&records[1]));
                 let kept = one.iter().filter(|(id, index)| two.get(*id) == Some(*index)).count();
                 assert!(kept >= 3, "{kept} of {} functions kept their indices ({options:?})", one.len());
+            }
+        }
+    }
+
+    #[test]
+    fn layout_unicode_function_sources() {
+        let source = include_str!("../tests/js/oxc-layout-sources.js");
+        let renamed = source.replace("keyBefore", "keyAfter");
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let mut previous = None;
+            for source in [source, renamed.as_str(), source] {
+                let (artifact, record) = on_compiler_thread(|| {
+                    crate::layout::session(previous.clone(), || runtime(Variant::Script, options)?
+                        .compile(&[source, "__fsDrain();"], |_, _| {}))
+                }).unwrap();
+                let (store, _, result) = testing::start(options, &artifact.wasm, false);
+                assert_eq!(result.unwrap(), 0);
+                assert_eq!(String::from_utf8(store.data().stdout.clone()).unwrap(),
+                    include_str!("../tests/js/oxc-layout-sources.stdout"));
+                assert!(!record.renames.functions.is_empty());
+                previous = Some(record);
             }
         }
     }

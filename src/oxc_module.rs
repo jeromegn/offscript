@@ -68,7 +68,7 @@ pub(crate) fn translate(
     source: &str,
     key: &str,
 ) -> Result<bool> {
-    with_module(source, key, |emit| {
+    with_module(source, key, |emit, _| {
         emit(translator)?;
         Ok(())
     })
@@ -87,7 +87,7 @@ impl std::error::Error for Syntax {}
 pub(crate) fn with_module<T>(
     source: &str,
     key: &str,
-    emit: impl FnOnce(&dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>) -> Result<T>,
+    emit: impl FnOnce(&dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
 ) -> Result<Option<T>> {
     if !crate::oxc_native::eager_enabled() {
         return Ok(None);
@@ -114,6 +114,8 @@ pub(crate) fn with_module<T>(
     let import = !parsed.module_record.dynamic_imports.is_empty();
     let mut tla = Await(false);
     tla.visit_program(&parsed.program);
+    let fingerprints = crate::layout::active()
+        .then(|| crate::layout::source_fingerprints([(source, &parsed.program)]));
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
     let mut requests = Vec::<(&str, u8)>::new();
     let mut request_indices = std::collections::HashMap::new();
@@ -334,5 +336,5 @@ pub(crate) fn with_module<T>(
         }
         Ok(())
     };
-    emit(&native).map(Some)
+    emit(&native, fingerprints).map(Some)
 }

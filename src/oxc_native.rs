@@ -17,38 +17,79 @@ pub(crate) fn eager_enabled() -> bool {
 
 pub(crate) fn translate_script(translator: &mut jawsm::WasmTranslator, source: &str) -> Result<bool> {
     let arena = oxc_allocator::Allocator::default();
-    let context = crate::early_errors::Context::default();
-    let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
-        .with_options(crate::early_errors::options(context)).parse();
-    if !parsed.diagnostics.is_empty() || !jawsm::oxc::supports_script(&parsed.program) {
-        anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
-        if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
-        return Ok(false);
-    }
-    let checked = crate::early_errors::semantics(context).build(&parsed.program);
-    anyhow::ensure!(checked.diagnostics.is_empty(), "oxc eager script semantics: {:?}", checked.diagnostics);
-    let catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
-    drop(checked);
-    let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
-    // Data-only scripts have no source descriptors: avoid hashing their bytes.
-    let identity = if source_sites { jawsm::script_identity(source) } else { (0, 0) };
-    let source_info = jawsm::lazy::LazySource { text: source, identity, base_unit: 0, prefix_units: 0 };
-    if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
-    let metadata = metadata(translator, source_info, &catalog, 0, None, Some(&parsed.program));
-    let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
-    let non_global = (!dynamic).then(|| catalog.bindings.iter().filter(|b| b.scope != 0)
-        .map(|b| translator.interner.get_or_intern(catalog.name(b.name))).collect());
-    let undefined_constant = !dynamic && !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined");
-    let builder = oxc_ast::builder::AstBuilder::new(&arena);
-    let body = FunctionBody::new(parsed.program.span,
-        std::mem::replace(&mut parsed.program.directives, oxc_allocator::Vec::new_in(&builder)),
-        std::mem::replace(&mut parsed.program.body, oxc_allocator::Vec::new_in(&builder)), &builder);
-    translator.translate_oxc_script(&body, catalog.functions[0].strict, metadata, non_global, undefined_constant);
-    if source_sites {
-        crate::script_sources::register_identified(identity, source);
-    }
-    if stats() { eprintln!("ferroscript-oxc-native: eager-script=oxc"); }
+    let Some(mut prepared) = Script::prepare(&arena, source)? else { return Ok(false) };
+    prepared.translate(translator, &arena)?;
     Ok(true)
+}
+
+#[derive(Debug)]
+pub(crate) struct Syntax(String);
+impl std::fmt::Display for Syntax {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl std::error::Error for Syntax {}
+
+/// Checked syntax and its engine-owned metadata live only for this compile.
+/// Preparing every script before lowering preserves the all-or-fallback boundary.
+pub(crate) struct Script<'a> {
+    pub program: Program<'a>,
+    catalog: FunctionCatalog,
+    source: &'a str,
+    pub static_names: Option<crate::function_catalog::StaticNames>,
+}
+
+impl<'a> Script<'a> {
+    pub fn prepare(arena: &'a oxc_allocator::Allocator, source: &'a str) -> Result<Option<Self>> {
+        Self::prepare_tracked(arena, source, false)
+    }
+
+    pub fn prepare_tracked(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool) -> Result<Option<Self>> {
+        let context = crate::early_errors::Context::default();
+        let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
+            .with_options(crate::early_errors::options(context)).parse();
+        if !parsed.diagnostics.is_empty() || !jawsm::oxc::supports_script(&parsed.program) {
+            anyhow::ensure!(!assert_no_boa(), "oxc eager script rejected syntax");
+            if stats() { eprintln!("ferroscript-oxc-native: eager-script=boa syntax"); }
+            return Ok(None);
+        }
+        let checked = crate::early_errors::semantics(context)
+            .with_stats(crate::early_errors::capacity_stats(source, arena)).build(&parsed.program);
+        if !checked.diagnostics.is_empty() {
+            return Err(Syntax(format!("oxc eager script semantics: {:?}", checked.diagnostics)).into());
+        }
+        crate::syntax_support::check_oxc(&parsed.program, true)?;
+        let (catalog, static_names) = if track {
+            let (catalog, names) = FunctionCatalog::build_native_with_names(source, &parsed.program, checked.semantic.scoping());
+            let (names, _) = names.into_names(&catalog);
+            (catalog, Some(names))
+        } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names }))
+    }
+
+    pub fn translate(&mut self, translator: &mut jawsm::WasmTranslator, arena: &'a oxc_allocator::Allocator) -> Result<()> {
+        let source = self.source;
+        let catalog = &self.catalog;
+        let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
+        // Data-only scripts have no source descriptors: avoid hashing their bytes.
+        let identity = if source_sites { jawsm::script_identity(source) } else { (0, 0) };
+        let source_info = jawsm::lazy::LazySource { text: source, identity, base_unit: 0, prefix_units: 0 };
+        if !catalog.classes.is_empty() { eager_class_defaults(&mut translator.module); }
+        let metadata = metadata(translator, source_info, catalog, 0, None, Some(&self.program));
+        let dynamic = catalog.scopes.iter().any(|s| s.dynamic);
+        let non_global = (!dynamic).then(|| catalog.bindings.iter().filter(|b| b.scope != 0)
+            .map(|b| translator.interner.get_or_intern(catalog.name(b.name))).collect());
+        let undefined_constant = !dynamic && !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined");
+        let builder = oxc_ast::builder::AstBuilder::new(arena);
+        let body = FunctionBody::new(self.program.span,
+            std::mem::replace(&mut self.program.directives, oxc_allocator::Vec::new_in(&builder)),
+            std::mem::replace(&mut self.program.body, oxc_allocator::Vec::new_in(&builder)), &builder);
+        translator.translate_oxc_script(&body, catalog.functions[0].strict, metadata, non_global, undefined_constant);
+        if source_sites {
+            crate::script_sources::register_identified(identity, source);
+        }
+        if stats() { eprintln!("ferroscript-oxc-native: eager-script=oxc"); }
+        Ok(())
+    }
 }
 
 // Empty constructors need no interpreter, field registry, or per-class native
