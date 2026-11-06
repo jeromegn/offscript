@@ -1709,6 +1709,11 @@ impl WatModule {
         self.packed_data.as_ref().map(|(base, bytes)| (*base, bytes.as_slice()))
     }
 
+    /// Requested bytes held by the packed payload (length, capacity).
+    pub fn packed_data_usage(&self) -> Option<(usize, usize)> {
+        self.packed_data.as_ref().map(|(_, bytes)| (bytes.len(), bytes.capacity()))
+    }
+
     pub fn packed_data_mut(&mut self) -> Option<(usize, &mut [u8])> {
         self.packed_data.as_mut().map(|(base, bytes)| (*base, bytes.as_mut_slice()))
     }
@@ -1716,6 +1721,13 @@ impl WatModule {
     /// Transfer the final bytes and the lookup keys themselves to the unit.
     /// Names remain in address order, including empty names' unique addresses.
     pub fn take_packed_data(&mut self) -> (Vec<u8>, Vec<(usize, Vec<u8>)>) {
+        if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
+            eprintln!("allocation-packed: {:?}; name-map len={} cap={}; name-bytes={}; relocations len={} cap={}; name-uses len={} cap={}",
+                self.packed_data_usage(), self.data_offsets.len(), self.data_offsets.capacity(),
+                self.data_offsets.keys().map(|name| name.capacity()).sum::<usize>(),
+                self.unit_data_relocations.len(), self.unit_data_relocations.capacity(),
+                self.unit_name_uses.len(), self.unit_name_uses.capacity());
+        }
         let (base, mut bytes) = self.packed_data.take().expect("packed data unit");
         bytes.resize(self.data_offset.next_multiple_of(4) - base, 0);
         // The unit may outlive this compiler request. Do not retain geometric

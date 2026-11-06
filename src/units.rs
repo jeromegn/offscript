@@ -3700,11 +3700,11 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let lazy_sites = module.unit_lazy_sites.as_ref().unwrap().iter().map(|&site|
         u32::try_from(site)?.checked_sub(data_start).context("direct lazy site precedes data"))
         .collect::<Result<Vec<_>>>()?;
-    let (data, names) = module.take_packed_data();
+    let (data, names) = time("tier0 pack final data", || module.take_packed_data());
     let names = names.into_iter().map(|(at, bytes)| Ok((u32::try_from(at)?, bytes)))
         .collect::<Result<Vec<_>>>()?;
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;
-    crate::tier0::linked::append(&mut wasm, module, data_start, &names, Some((emitted.directory, emitted.count)))?;
+    time("tier0 encode link records", || crate::tier0::linked::append(&mut wasm, module, data_start, &names, Some((emitted.directory, emitted.count))))?;
     let dependencies = lookups.map(|lookups| {
         let mut offsets: Vec<_> = lookups.borrow().iter().copied().collect(); offsets.sort_unstable();
         offsets.into_iter().filter_map(|offset| {

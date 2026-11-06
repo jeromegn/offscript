@@ -583,6 +583,12 @@ pub(crate) fn emit(
     id_base: u32,
     script_index: u32,
 ) -> Result<Option<Emitted>> {
+    if std::env::var_os("PROBE_ALLOCATIONS").is_some() {
+        let mut stats = super::allocation_stats::Bodies::default();
+        stats.add(&prepared.root);
+        for body in prepared.bodies.values().filter_map(PreparedBody::full) { stats.add(body); }
+        eprintln!("allocation-bodies: {stats:?}; body-map len={} cap={}", prepared.bodies.len(), prepared.bodies.capacity());
+    }
     // A bounded initial reservation covers small units without sizing a
     // lookup cache for every cold name in a large script.
     let mut name_keys = NameKeys(FastMap::with_capacity(prepared.names.len().min(256)), Vec::new());
@@ -1160,7 +1166,7 @@ pub(crate) fn emit(
     root_body.binding_flags.clear();
     root_body.release.clear();
     let (directory, _, native_patches) =
-        super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys)?
+        crate::timings::time("tier0 direct placement", || super::place_direct(translator, &stubs, bodies, threshold, &mut name_keys))?
             .context("direct bytecode directory missing")?;
     ensure!(
         native_patches.is_empty(),

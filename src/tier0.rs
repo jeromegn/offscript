@@ -1,5 +1,6 @@
 //! Opt-in bytecode execution. Oxc prepares supported script roots and function
 //! bodies as data; unrepresented contexts retain the native compiler fallback.
+mod allocation_stats;
 use anyhow::{Context, Result, ensure};
 use oxc_ast::ast::*;
 use std::collections::HashMap;
