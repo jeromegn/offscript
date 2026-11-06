@@ -90,8 +90,6 @@ pub fn rejection(f: &Function<'_, '_>) -> &'static str {
                     Expression::AssignmentExpression(_) => "assignment",
                     Expression::UpdateExpression(_) => "update",
                     Expression::UnaryExpression(_) => "delete",
-                    Expression::CallExpression(c) if c.arguments.len() > 64 => "wide-call",
-                    Expression::NewExpression(c) if c.arguments.len() > 64 => "wide-new",
                     Expression::CallExpression(_) => "call",
                     Expression::ChainExpression(_) => "optional-chain",
                     Expression::TaggedTemplateExpression(_) => "tagged-template",
@@ -388,12 +386,10 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
         Expression::ComputedMemberExpression(e) => {
             !e.optional && member_base(&e.object) && expression(&e.expression)
         }
-        // This lowering snapshots arguments in individual locals. Bound its
-        // live set; the general frontend streams wide calls into JSArgs instead
-        // of feeding a huge array.new_fixed and compiler interference graph.
+        // Wide calls stream directly into one JSArgs; ordinary calls retain
+        // their compact scalar and fixed-array paths.
         Expression::NewExpression(e) => {
             expression(&e.callee)
-                && e.arguments.len() <= 64
                 && e.arguments
                     .iter()
                     .all(|a| a.as_expression().is_some_and(expression))
@@ -402,7 +398,6 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
             !e.optional
                 && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "eval" | "setTimeout" | "__fsLog"))
                 && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
-                && e.arguments.len() <= 64
                 && e.arguments
                     .iter()
                     .all(|a| match a {
@@ -3179,6 +3174,11 @@ impl WasmTranslator {
             .iter()
             .any(|a| matches!(a, Argument::SpreadElement(_)))
         {
+            if call.arguments.len() > 64 {
+                let (mut code, args) = self.oxc_stream_arguments(&call.arguments);
+                code.extend(Self::oxc_take_arguments(&args));
+                return code;
+            }
             let mut code = Vec::new();
             let mut saved = Vec::new();
             for argument in &call.arguments {
@@ -3407,11 +3407,52 @@ impl WasmTranslator {
         c.push(W::local_set(&callee));
         (c, callee, call_this, method_name)
     }
+    // A bounded compiler live set: one buffer and one reusable value local,
+    // rather than an argument local (and interference edge) per expression.
+    fn oxc_stream_arguments(&mut self, arguments: &[Argument<'_>]) -> (InstructionsList, tarnik_ast::Name) {
+        let args = self.current_function().add_local("$stream_arguments", WasmType::ref_null("$JSArgs"));
+        let value = self.current_function().add_local("$stream_argument", WasmType::Anyref);
+        let mut code = vec![W::ref_null_any(), W::i32_const(arguments.len() as i32), W::array_new("$JSArgs"), W::local_set(&args)];
+        for (index, argument) in arguments.iter().enumerate() {
+            // Evaluate before loading the buffer: a yield/await must see an
+            // empty operand stack, with earlier arguments rooted in the frame.
+            code.extend(self.oxc_expression(argument.as_expression().unwrap()));
+            code.extend([W::local_set(&value), W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                W::i32_const(index as i32), W::local_get(&value), W::array_set("$JSArgs"),
+                W::ref_null_any(), W::local_set(&value)]);
+        }
+        (code, args)
+    }
+    fn oxc_take_arguments(args: &tarnik_ast::Name) -> InstructionsList {
+        vec![W::local_get(args), W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(args)]
+    }
     fn oxc_call(&mut self, e: &CallExpression<'_>, tail: Option<&str>) -> InstructionsList {
         if matches!(e.callee, Expression::Super(_)) {
             return self.oxc_super_call(e);
         }
         let (mut c, callee, call_this, method_name) = self.oxc_callee(&e.callee);
+        if e.arguments.len() > 64 {
+            let (arguments, args) = self.oxc_stream_arguments(&e.arguments);
+            c.extend(arguments);
+            let mut call = vec![W::local_get(&callee), call_this.clone()];
+            call.extend(Self::oxc_take_arguments(&args));
+            call.extend([W::ref_null_any(), W::call("$call_function")]);
+            if let Some(target) = tail {
+                let mut same = vec![W::local_get("$parentScope"), call_this];
+                same.extend(Self::oxc_take_arguments(&args));
+                same.extend([W::ref_null_any(), W::ReturnCall(format!("${target}").into())]);
+                call.push(W::r#return());
+                c.extend([W::local_get(&callee), W::call("$fs_is_current_function"), W::r#if(same, Some(call))]);
+            } else {
+                c.extend(call);
+                c.extend([W::ref_null_any(), W::local_set(&callee)]);
+                if let W::LocalGet(receiver) = call_this {
+                    if receiver != "$this" { c.extend([W::ref_null_any(), W::local_set(receiver)]); }
+                }
+            }
+            return c;
+        }
         let mut args = Vec::with_capacity(e.arguments.len());
         for arg in &e.arguments {
             let local = self.current_function().add_local("$arg", WasmType::Anyref);
@@ -3605,8 +3646,14 @@ impl WasmTranslator {
         let callee = self.current_function().add_local("$new_callee", WasmType::Anyref);
         let mut code = self.oxc_expression(&e.callee);
         code.push(W::local_set(&callee));
-        let mut args = Vec::with_capacity(e.arguments.len());
-        for argument in &e.arguments {
+        let streamed = (e.arguments.len() > 64).then(|| {
+            let (arguments, args) = self.oxc_stream_arguments(&e.arguments);
+            code.extend(arguments);
+            args
+        });
+        let mut args = Vec::new();
+        if streamed.is_none() { args.reserve(e.arguments.len()); }
+        for argument in e.arguments.iter().filter(|_| streamed.is_none()) {
             let local = self.current_function().add_local("$new_arg", WasmType::Anyref);
             code.extend(self.oxc_expression(argument.as_expression().unwrap()));
             code.push(W::local_set(&local));
@@ -3620,7 +3667,10 @@ impl WasmTranslator {
         code.push(W::local_get(&callee));
         code.extend(self.cached_new_setup(&constructor, &instance, &metadata, &deferred, &site));
         code.extend([W::local_get(&constructor), W::local_get(&instance)]);
-        if self.optimize_scalar_arguments && args.len() <= 6 {
+        if let Some(args) = streamed {
+            code.extend(Self::oxc_take_arguments(&args));
+            code.extend([W::local_get(&metadata), W::call("$call_function")]);
+        } else if self.optimize_scalar_arguments && args.len() <= 6 {
             let width = if args.len() <= 4 { 4 } else { 6 };
             for i in 0..width {
                 code.push(args.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any));
