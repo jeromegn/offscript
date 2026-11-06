@@ -2901,6 +2901,12 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             module.add_raw_data(code);
         }
     }
+    // Reuse small operand tables across bodies in this placement request.
+    // Large outliers are dropped after their body; at most 16 KiB survives
+    // between bodies, and none survives this call.
+    let mut keys = Vec::new();
+    let mut literals = Vec::new();
+    let mut layouts = Vec::new();
     for (index, stub) in stubs.iter().enumerate() {
         if P::UNIQUE && directory[index * 4..index * 4 + 4] != [0; 4] { continue; }
         if !P::UNIQUE {
@@ -2935,22 +2941,16 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             body.code[*at..*at+4].copy_from_slice(&depth.to_le_bytes());
             body.code[*at+4..*at+8].copy_from_slice(&slot.to_le_bytes());
         }
-        let keys: Vec<_> = body
-            .names
-            .iter()
-            .map(|name| name_key(translator, name))
-            .collect();
-        let literals: Vec<_> = body
-            .strings
-            .iter()
-            .map(|units| {
-                if units.is_empty() {
-                    -1
-                } else {
-                    translator.insert_data(units).0
-                }
-            })
-            .collect();
+        keys.clear();
+        keys.extend(body.names.iter().map(|name| name_key(translator, name)));
+        literals.clear();
+        literals.extend(body.strings.iter().map(|units| {
+            if units.is_empty() {
+                -1
+            } else {
+                translator.insert_data(units).0
+            }
+        }));
         if translator.module.unit_lazy_sites.is_some() {
             translator.module.unit_name_uses.extend(keys.iter().map(|&key| (key as u32, false)));
             translator.module.unit_name_uses.extend(literals.iter().filter(|&&at| at >= 0).map(|&at| (at as u32, true)));
@@ -3032,7 +3032,8 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             body.code.extend((key | release).to_le_bytes());
             body.code.extend(body.binding_flags[slot].to_le_bytes());
         }
-        let mut layouts = Vec::with_capacity(body.layouts.len());
+        layouts.clear();
+        layouts.reserve(body.layouts.len());
         for layout in &body.layouts {
             layouts.push(at + body.code.len());
             body.code.extend((layout.bindings.len() as u32).to_le_bytes());
@@ -3058,6 +3059,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         module.add_raw_data(body.code);
         if !P::UNIQUE { placed.insert(stub.candidate(), at as u32); }
         directory[index * 4..index * 4 + 4].copy_from_slice(&(at as u32).to_le_bytes());
+        if keys.capacity() > 1024 { keys = Vec::new(); }
+        if literals.capacity() > 1024 { literals = Vec::new(); }
+        if layouts.capacity() > 1024 { layouts = Vec::new(); }
     }
     let module = &mut translator.module;
     let at = (module.data_offset + 3) & !3;
