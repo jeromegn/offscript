@@ -237,6 +237,15 @@ impl<'a> SemanticBuilder<'a> {
             .with_check_syntax_error(true)
     }
 
+    /// Reuse cleared compiler tables. The caller owns the capacity policy.
+    #[must_use]
+    pub fn with_reusable_scoping(mut self, scoping: Scoping) -> Self {
+        assert!(scoping.symbols_is_empty() && scoping.scopes_len() == 0);
+        self.current_scope_id = scoping.root_scope_id();
+        self.scoping = scoping;
+        self
+    }
+
     /// Enable/disable additional syntax checks.
     ///
     /// Set this to `true` to enable additional syntax checks. Without these,

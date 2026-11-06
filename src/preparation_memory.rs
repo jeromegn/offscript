@@ -1,0 +1,485 @@
+//! Per-compiler-thread, source-free preparation scratch. No AST leaves a lease.
+use oxc_allocator::Allocator;
+use oxc_semantic::Scoping;
+use std::{
+    cell::RefCell,
+    ops::{Deref, DerefMut},
+    sync::{Arc, Condvar, Mutex, Once, OnceLock, Weak},
+    time::{Duration, Instant},
+};
+
+const LIMIT: usize = 64 << 20;
+const IDLE: Duration = Duration::from_secs(2);
+// Larger ASTs crowd out semantic/catalog buffers and overlap setup's live
+// allocations. Reuse parse arenas only when their full working set fits.
+const RESIDENT_ARENA: usize = 24 << 20;
+
+#[derive(Default)]
+struct Scratch {
+    arena: Option<Allocator>,
+    scopes: Option<Scoping>,
+    catalog: Option<CatalogBuffers>,
+    returned: Option<Instant>,
+}
+impl Scratch {
+    fn bytes(&self) -> usize {
+        self.arena.as_ref().map_or(0, arena_bytes)
+            + self
+                .scopes
+                .as_ref()
+                .map_or(0, Scoping::reusable_capacity_bytes)
+            + self.catalog.as_ref().map_or(0, CatalogBuffers::bytes)
+    }
+    fn trim(&mut self, now: Instant) {
+        // Favor the parse arena and flat tables. An oversized semantic arena
+        // must not evict all reusable reference/capture buffers.
+        if self.bytes() > LIMIT {
+            if let Some(scopes) = &mut self.scopes {
+                scopes.release_reusable_arena();
+            }
+        }
+        if self.bytes() > LIMIT {
+            self.catalog = None;
+        }
+        if self.bytes() > LIMIT {
+            self.scopes = None;
+        }
+        if self.bytes() > LIMIT {
+            self.arena = None;
+        }
+        self.returned = Some(now);
+        crate::timings::size(
+            "pooled parse arena",
+            self.arena.as_ref().map_or(0, arena_bytes),
+        );
+        crate::timings::size(
+            "pooled semantic tables",
+            self.scopes
+                .as_ref()
+                .map_or(0, Scoping::reusable_capacity_bytes),
+        );
+        crate::timings::size(
+            "pooled catalog buffers",
+            self.catalog.as_ref().map_or(0, CatalogBuffers::bytes),
+        );
+        debug_assert!(self.bytes() <= LIMIT);
+    }
+    fn expire(&mut self, now: Instant) {
+        if self
+            .returned
+            .is_some_and(|last| now.saturating_duration_since(last) >= IDLE)
+        {
+            *self = Self::default();
+        }
+    }
+}
+fn arena_bytes(arena: &Allocator) -> usize {
+    // reset() keeps one chunk. Include room for its footer/allocation overhead.
+    if arena.capacity() == 0 {
+        0
+    } else {
+        arena.capacity() + 4096
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    states: Mutex<Vec<Weak<Mutex<Scratch>>>>,
+    wake: Condvar,
+}
+static REGISTRY: OnceLock<Registry> = OnceLock::new();
+static REAPER: Once = Once::new();
+thread_local! {
+    static LOCAL: RefCell<Option<Arc<Mutex<Scratch>>>> = const { RefCell::new(None) };
+}
+fn local() -> Arc<Mutex<Scratch>> {
+    LOCAL.with(|local| {
+        local
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let state = Arc::new(Mutex::new(Scratch::default()));
+                let registry = REGISTRY.get_or_init(Registry::default);
+                registry.states.lock().unwrap().push(Arc::downgrade(&state));
+                REAPER.call_once(|| {
+                    std::thread::Builder::new()
+                        .name("ferro-preparation-idle".into())
+                        .spawn(reap)
+                        .expect("preparation idle worker");
+                });
+                registry.wake.notify_one();
+                state
+            })
+            .clone()
+    })
+}
+fn reap() {
+    let registry = REGISTRY.get().unwrap();
+    let mut states = registry.states.lock().unwrap();
+    loop {
+        let now = Instant::now();
+        let mut next = None;
+        states.retain(|weak| {
+            let Some(state) = weak.upgrade() else {
+                return false;
+            };
+            let mut scratch = state.lock().unwrap();
+            scratch.expire(now);
+            if let Some(last) = scratch.returned {
+                let remaining = IDLE.saturating_sub(now.saturating_duration_since(last));
+                next = Some(next.map_or(remaining, |old: Duration| old.min(remaining)));
+            }
+            true
+        });
+        states = if let Some(timeout) = next {
+            registry.wake.wait_timeout(states, timeout).unwrap().0
+        } else {
+            registry.wake.wait(states).unwrap()
+        };
+    }
+}
+fn returned(state: &Mutex<Scratch>, put: impl FnOnce(&mut Scratch)) {
+    let wake = {
+        let mut scratch = state.lock().unwrap();
+        let unscheduled = scratch.returned.is_none();
+        put(&mut scratch);
+        scratch.trim(Instant::now());
+        unscheduled && scratch.bytes() != 0
+    };
+    // An existing deadline will observe the updated return time when it wakes.
+    // Synchronize only a new idle deadline with Condvar::wait.
+    if wake {
+        let registry = REGISTRY.get().unwrap();
+        let _states = registry.states.lock().unwrap();
+        registry.wake.notify_one();
+    }
+}
+
+/// Release unused preparation buffers on every registered compiler thread.
+/// Active leases remain owned by their compilation and are released normally.
+pub(crate) fn release() {
+    if let Some(registry) = REGISTRY.get() {
+        registry.states.lock().unwrap().retain(|weak| {
+            let Some(state) = weak.upgrade() else {
+                return false;
+            };
+            *state.lock().unwrap() = Scratch::default();
+            true
+        });
+    }
+}
+
+pub(crate) struct Arena {
+    value: Option<Allocator>,
+    state: Arc<Mutex<Scratch>>,
+}
+impl Arena {
+    pub fn new() -> Self {
+        let state = local();
+        // Grow compactly on a cold parse. A large speculative first chunk
+        // prevented the system allocator from reusing later phase buffers.
+        let value = state.lock().unwrap().arena.take().unwrap_or_default();
+        Self {
+            value: Some(value),
+            state,
+        }
+    }
+}
+impl Deref for Arena {
+    type Target = Allocator;
+    fn deref(&self) -> &Allocator {
+        self.value.as_ref().unwrap()
+    }
+}
+impl Drop for Arena {
+    fn drop(&mut self) {
+        let mut arena = self.value.take().unwrap();
+        if arena.used_bytes() > RESIDENT_ARENA {
+            // Release all chunks. Keeping a small hot slice of a much larger
+            // allocation cost more faults elsewhere than it saved in parsing.
+            return;
+        }
+        arena.reset();
+        returned(&self.state, |scratch| {
+            scratch.arena = Some(arena);
+        });
+    }
+}
+
+pub(crate) fn scoping(source_bytes: usize) -> Scoping {
+    let mut scopes = local().lock().unwrap().scopes.take().unwrap_or_default();
+    // Size the semantic arena before it is filled, so the first warm repeat
+    // reuses touched pages rather than an empty replacement allocation.
+    if source_bytes >= 128 << 10 {
+        scopes.reserve_reusable_arena(source_bytes.saturating_mul(2).min(6 << 20));
+    }
+    scopes
+}
+
+pub(crate) struct Scopes(Option<Scoping>);
+impl Scopes {
+    pub fn new(scopes: Scoping) -> Self {
+        Self(Some(scopes))
+    }
+}
+impl Deref for Scopes {
+    type Target = Scoping;
+    fn deref(&self) -> &Scoping {
+        self.0.as_ref().unwrap()
+    }
+}
+impl Drop for Scopes {
+    fn drop(&mut self) {
+        let mut scopes = self.0.take().unwrap();
+        let state = local();
+        let budget = {
+            let scratch = state.lock().unwrap();
+            LIMIT.saturating_sub(scratch.bytes())
+        };
+        scopes.clear_for_reuse(budget);
+        returned(&state, |scratch| {
+            scratch.scopes = Some(scopes);
+        });
+    }
+}
+
+use crate::function_catalog::{Capture, Kind};
+use foldhash::HashMap;
+#[derive(Default)]
+pub(crate) struct CatalogBuffers {
+    pub methods: HashMap<u32, (Kind, u32)>,
+    pub references: Vec<(u32, Capture)>,
+    pub captures: Vec<(u32, Capture)>,
+    pub cursors: Vec<u32>,
+    pub positions: Vec<(u32, u32, bool)>,
+}
+impl CatalogBuffers {
+    fn clear(&mut self) {
+        self.methods.clear();
+        self.references.clear();
+        self.captures.clear();
+        self.cursors.clear();
+        self.positions.clear();
+    }
+    fn bytes(&self) -> usize {
+        // Conservative bucket/control-byte bound for std HashMap's capacity.
+        let map = if self.methods.capacity() == 0 {
+            0
+        } else {
+            self.methods.capacity().next_power_of_two()
+                * (std::mem::size_of::<(u32, (Kind, u32))>() + 1)
+                + 64
+        };
+        map + (self.references.capacity() + self.captures.capacity())
+            * std::mem::size_of::<(u32, Capture)>()
+            + self.cursors.capacity() * std::mem::size_of::<u32>()
+            + self.positions.capacity() * std::mem::size_of::<(u32, u32, bool)>()
+    }
+}
+pub(crate) struct Catalog {
+    value: Option<CatalogBuffers>,
+    state: Arc<Mutex<Scratch>>,
+}
+impl Catalog {
+    pub fn new() -> Self {
+        let state = local();
+        let value = state.lock().unwrap().catalog.take().unwrap_or_default();
+        Self {
+            value: Some(value),
+            state,
+        }
+    }
+}
+impl Deref for Catalog {
+    type Target = CatalogBuffers;
+    fn deref(&self) -> &CatalogBuffers {
+        self.value.as_ref().unwrap()
+    }
+}
+impl DerefMut for Catalog {
+    fn deref_mut(&mut self) -> &mut CatalogBuffers {
+        self.value.as_mut().unwrap()
+    }
+}
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        let mut buffers = self.value.take().unwrap();
+        buffers.clear();
+        returned(&self.state, |scratch| {
+            scratch.catalog = Some(buffers);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    static POOL_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn capacity_is_bounded_after_every_return() {
+        let mut scratch = Scratch::default();
+        scratch.arena = Some(Allocator::with_capacity(40 << 20));
+        let mut scopes = Scoping::default();
+        scopes.reserve(0, 2_000_000, 0);
+        scopes.clear_for_reuse(LIMIT);
+        scratch.scopes = Some(scopes);
+        assert!(scratch.bytes() > LIMIT);
+        scratch.trim(Instant::now());
+        assert!(scratch.bytes() <= LIMIT);
+        assert!(scratch.arena.is_some());
+        assert!(scratch.scopes.is_none());
+        scratch.arena = Some(Allocator::with_capacity(LIMIT + 1));
+        scratch.trim(Instant::now());
+        assert_eq!(scratch.bytes(), 0);
+    }
+
+    #[test]
+    fn idle_expiration_drops_all_capacity() {
+        let now = Instant::now();
+        let mut scratch = Scratch {
+            arena: Some(Allocator::with_capacity(1 << 20)),
+            ..Default::default()
+        };
+        scratch.trim(now);
+        scratch.expire(now + IDLE - Duration::from_nanos(1));
+        assert!(scratch.bytes() > 0);
+        scratch.expire(now + IDLE);
+        assert_eq!(scratch.bytes(), 0);
+    }
+
+    #[test]
+    fn arena_reuses_storage_without_retaining_values() {
+        let _serial = POOL_TESTS.lock().unwrap();
+        std::thread::spawn(|| {
+            let _registered = local();
+            // Isolate this reuse check from concurrent hosts explicitly
+            // releasing registered pools in the full library suite.
+            let state = Arc::new(Mutex::new(Scratch::default()));
+            let address = {
+                let arena = Arena {
+                    value: Some(Allocator::default()),
+                    state: state.clone(),
+                };
+                arena.alloc(42u64) as *mut u64 as usize
+            };
+            let value = state.lock().unwrap().arena.take();
+            let arena = Arena { value, state };
+            assert_eq!(arena.used_bytes(), 0);
+            assert_eq!(arena.alloc(7u64) as *mut u64 as usize, address);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn background_reaper_releases_an_idle_worker() {
+        let _serial = POOL_TESTS.lock().unwrap();
+        let state = std::thread::spawn(|| {
+            drop(Arena::new());
+            let state = local();
+            // Force a real allocation even though this test does not parse.
+            {
+                let arena = Arena::new();
+                arena.alloc(42u64);
+            }
+            // A concurrent host release is also permitted to empty this pool.
+            state
+        })
+        .join()
+        .unwrap();
+        std::thread::sleep(IDLE + Duration::from_secs(1));
+        assert_eq!(state.lock().unwrap().bytes(), 0);
+    }
+
+    #[test]
+    fn oversized_parse_working_sets_are_released() {
+        let _registered = local();
+        let state = Arc::new(Mutex::new(Scratch::default()));
+        {
+            let arena = Arena {
+                value: Some(Allocator::with_capacity(32 << 20)),
+                state: state.clone(),
+            };
+            let layout = std::alloc::Layout::from_size_align(32 << 20, 1).unwrap();
+            arena.alloc_layout(layout);
+        }
+        assert!(state.lock().unwrap().arena.is_none());
+    }
+
+    #[test]
+    fn semantic_binding_headers_retain_their_allocation() {
+        let mut scopes = Scoping::default();
+        scopes.reserve(0, 0, 10_000);
+        let capacity = scopes.reusable_capacity_bytes();
+        scopes.clear_for_reuse(LIMIT);
+        assert_eq!(scopes.reusable_capacity_bytes(), capacity);
+    }
+
+    #[test]
+    fn repeated_semantic_builds_do_not_grow_retained_capacity() {
+        let mut source = String::new();
+        for i in 0..8000 {
+            source.push_str(&format!("let value{i} = {i};\n"));
+        }
+        let mut scopes = Scoping::default();
+        let mut first = 0;
+        for pass in 0..4 {
+            let arena = Allocator::default();
+            let parsed =
+                oxc_parser::Parser::new(&arena, &source, oxc_span::SourceType::script()).parse();
+            let checked = crate::early_errors::semantics(Default::default())
+                .with_reusable_scoping(scopes)
+                .with_stats(crate::early_errors::capacity_stats(&source, &arena))
+                .build(&parsed.program);
+            assert!(checked.diagnostics.is_empty());
+            scopes = checked.semantic.into_scoping();
+            scopes.clear_for_reuse(LIMIT);
+            let capacity = scopes.reusable_capacity_bytes();
+            if pass == 0 {
+                first = capacity;
+            } else {
+                assert!(
+                    capacity <= first + 4096,
+                    "semantic capacity grew: {first} -> {capacity}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_reuse_preserves_early_errors_and_captures() {
+        let _serial = POOL_TESTS.lock().unwrap();
+        std::thread::spawn(|| {
+            for source in [
+                "function outer(x) { return () => x; }",
+                "let x; let x;",
+                "let other = 1; other++;",
+            ] {
+                let arena = Arena::new();
+                let parsed =
+                    oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+                let result = crate::early_errors::semantics(Default::default())
+                    .with_reusable_scoping(scoping(source.len()))
+                    .build(&parsed.program);
+                if source == "let x; let x;" {
+                    assert!(!result.diagnostics.is_empty());
+                } else {
+                    assert!(result.diagnostics.is_empty());
+                }
+                let scopes = Scopes::new(result.semantic.into_scoping());
+                if source.starts_with("function") {
+                    assert_eq!(scopes.symbols_len(), 2);
+                }
+                if source.starts_with("let other") {
+                    assert_eq!(scopes.symbols_len(), 1);
+                    assert_eq!(scopes.symbol_names().collect::<Vec<_>>(), ["other"]);
+                }
+            }
+            let state = local();
+            release();
+            assert_eq!(state.lock().unwrap().bytes(), 0);
+        })
+        .join()
+        .unwrap();
+    }
+}
