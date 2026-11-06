@@ -347,7 +347,7 @@ impl<'a> Emitter<'a, '_> {
     pub(super) fn direct_class(
         &mut self,
         class: &'a Class<'a>,
-        inferred: Option<&str>,
+        inferred: Option<&'a str>,
     ) -> Option<()> {
         let result = self.direct_class_inner(class, inferred, None);
         if result.is_none() && crate::lazy::stats() {
@@ -361,7 +361,7 @@ impl<'a> Emitter<'a, '_> {
     fn direct_class_inner(
         &mut self,
         class: &'a Class<'a>,
-        inferred: Option<&str>,
+        inferred: Option<&'a str>,
         inferred_key: Option<u16>,
     ) -> Option<()> {
         // Unsupported elements retain the complete class evaluation context.

@@ -59,7 +59,7 @@ fn run() -> Result<()> {
     drop(start(&engine, &base, &native(&engine, &seed.wasm, quick)?)?);
     let empty = runtime.compile_lazy_program(&["", "__fsDrain();"], &policy)?;
     let empty_module = native(&engine, &empty.wasm, quick)?;
-    let (mut store, instance) = start(&engine, &base, &empty_module)?;
+    let (mut store, mut instance) = start(&engine, &base, &empty_module)?;
     // Fixed entry code is shared runtime work; leave the compiler worker cold.
     drop(units::prepare_tier0_entry(&engine, &runtime, !quick)?);
     // Optional page/worker prefix. Compile on this same thread before the
@@ -91,21 +91,31 @@ fn run() -> Result<()> {
             c.lock().unwrap().set(false).unwrap(); s.lock().unwrap().push(elapsed);
         }
     })));
-    let total = timings::phase("total");
-    let (unit, frontend) = timings::capture(|| timings::time("frontend", || -> Result<_> {
-        let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0, policy);
-        let key = snapshot.cache_key_material()?;
-        ensure!(!key.is_empty(), "cache key missing");
-        embedding::compile_lazy_script_snapshot(&snapshot)
-    }));
-    let unit = unit?;
-    if std::env::var_os("PROBE_RELEASE_PREPARATION").is_some() {
-        ferroscript::target::release_preparation_memory();
-    }
-    let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
-    let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
-    let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
-    drop(total);
+    let repeats: usize = std::env::var("PROBE_REPEAT").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let mut iteration = 0;
+    let (unit, module, entry, frontend, physical_start) = loop {
+        let source = source.clone();
+        let policy = policy.clone();
+        let total = timings::phase("total");
+        let (unit, frontend) = timings::capture(|| timings::time("frontend", || -> Result<_> {
+            let snapshot = embedding::LazyScriptSnapshot::independent(Variant::Script, Default::default(), source, 0, policy);
+            let key = snapshot.cache_key_material()?;
+            ensure!(!key.is_empty(), "cache key missing");
+            embedding::compile_lazy_script_snapshot(&snapshot)
+        }));
+        let unit = unit?;
+        if std::env::var_os("PROBE_RELEASE_PREPARATION").is_some() {
+            ferroscript::target::release_preparation_memory();
+        }
+        let module = timings::time("native", || native(&engine, &unit.unit.wasm, quick))?;
+        let physical_start = instance.get_memory(&mut store, "memory").context("runtime memory")?.data_size(&store) as u32;
+        let entry = timings::time("link", || embedding::link_lazy_script_unit(&mut store, &unit, &module))?;
+        drop(total);
+        iteration += 1;
+        if iteration >= repeats { break (unit, module, entry, frontend, physical_start); }
+        // Keep each repeated preparation in a fresh realm; startup is unmeasured.
+        (store, instance) = start(&engine, &base, &empty_module)?;
+    };
     if std::env::var_os("PROBE_RUN").is_some() {
         entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).map_err(error)?;
         let revisits: usize = std::env::var("PROBE_REVISITS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);

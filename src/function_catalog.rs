@@ -3,6 +3,7 @@
 //! No source copies, AST pointers, semantic IDs, or interners escape construction.
 pub(crate) mod boa;
 mod oxc;
+pub(crate) use oxc::StaticNames;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Position {
@@ -141,7 +142,7 @@ pub(crate) struct FunctionCatalog {
     pub captures: Vec<Capture>,
     pub classes: Vec<Class>,
     pub private_names: Vec<u32>,
-    pub names: Vec<Box<str>>,
+    pub names: Vec<compact_str::CompactString>,
     // Scope binding lists in declaration order. Oxc symbol IDs are not grouped
     // by scope, so a second binding representation would waste memory.
     pub scope_bindings: Vec<u32>,
@@ -183,8 +184,8 @@ impl FunctionCatalog {
             + self.classes.capacity() * size_of::<Class>()
             + self.private_names.capacity() * size_of::<u32>()
             + self.scope_bindings.capacity() * size_of::<u32>()
-            + self.names.capacity() * size_of::<Box<str>>()
-            + self.names.iter().map(|s| s.len()).sum::<usize>()
+            + self.names.capacity() * size_of::<compact_str::CompactString>()
+            + self.names.iter().filter(|s| s.is_heap_allocated()).map(|s| s.capacity()).sum::<usize>()
             + self.class_symbols.capacity() * (size_of::<(u32, u32)>() + 1)
             + self.field_initializers.capacity() * (size_of::<((u32, u32), u32)>() + 1)
             + self.initializer_names.capacity() * (size_of::<u32>() + 1)

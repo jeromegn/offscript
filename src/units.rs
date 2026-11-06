@@ -1794,7 +1794,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-retained-oxc-native-prep-pool-v71\0");
+        digest.update(b" tier0-packed-retained-oxc-native-prep-pool-v73\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3669,6 +3669,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
         translator.module.shared_data_offsets.insert(0, store_names(request.names_key, request_names));
     }
     translator.module.data_offset = start;
+    translator.module.pack_data();
     translator.module.unit_lazy_sites = Some(Vec::new());
     // Dependencies are drawn exclusively from the request's canonical names.
     // Independent units have none: tracking, hashing and sorting all of their
@@ -3698,13 +3699,9 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let lazy_sites = module.unit_lazy_sites.as_ref().unwrap().iter().map(|&site|
         u32::try_from(site)?.checked_sub(data_start).context("direct lazy site precedes data"))
         .collect::<Result<Vec<_>>>()?;
-    let end = (module.data_offset + 3) & !3;
-    let mut data = vec![0; end - start];
-    let mut names = Vec::new();
-    for (at, bytes) in std::mem::take(&mut module.data).into_iter().filter(|(at, _)| *at >= start) {
-        data[at - start..at - start + bytes.len()].copy_from_slice(&bytes);
-        if module.is_name(at) { names.push((u32::try_from(at)?, bytes)); }
-    }
+    let (data, names) = module.take_packed_data();
+    let names = names.into_iter().map(|(at, bytes)| Ok((u32::try_from(at)?, bytes)))
+        .collect::<Result<Vec<_>>>()?;
     let mut wasm = script_record::template(runtime, emitted.root, policy.tier_threshold.unwrap())?;
     crate::tier0::linked::append(&mut wasm, module, data_start, &names, Some((emitted.directory, emitted.count)))?;
     let dependencies = lookups.map(|lookups| {

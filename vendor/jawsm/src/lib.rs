@@ -9657,7 +9657,7 @@ impl WasmTranslator {
     }
     pub fn insert_data(&mut self, s: &[u16]) -> (i32, i32) {
         let length = s.len();
-        let (offset, _) = self.module.add_data(bytemuck::cast_slice(s).to_vec());
+        let (offset, _) = self.module.add_data_bytes(bytemuck::cast_slice(s));
         (offset as i32, length as i32)
     }
 
