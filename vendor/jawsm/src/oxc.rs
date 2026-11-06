@@ -2033,7 +2033,7 @@ impl WasmTranslator {
             }
             if matches!(s, Statement::IfStatement(_) | Statement::WhileStatement(_)
                 | Statement::DoWhileStatement(_) | Statement::ForStatement(_)
-                | Statement::SwitchStatement(_) | Statement::TryStatement(_) | Statement::ForInStatement(_) | Statement::ForOfStatement(_)) {
+                | Statement::SwitchStatement(_) | Statement::TryStatement(_) | Statement::ForInStatement(_) | Statement::ForOfStatement(_) | Statement::WithStatement(_)) {
                 let mut code = vec![W::ref_null_any(), W::local_set("$__oxc_script_completion")];
                 code.extend(self.oxc_statement_inner(s));
                 return code;
