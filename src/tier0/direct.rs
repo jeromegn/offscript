@@ -601,14 +601,16 @@ pub(crate) fn emit(
         .chunks_exact(4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         .collect();
+    // Index the data segments once: a linear search per patch was quadratic in
+    // the script's function count (about 40% of typescript.js preparation).
+    let mut segments = HashMap::with_capacity(translator.module.data.len());
+    for (index, (at, _)) in translator.module.data.iter().enumerate() {
+        segments.entry(*at).or_insert(index);
+    }
     for (id, operand, recipe) in patches {
         let record = records[(id - id_base) as usize];
-        let data = translator
-            .module
-            .data
-            .iter_mut()
-            .find(|(at, _)| *at == record as usize)
-            .context("direct body")?;
+        let index = *segments.get(&(record as usize)).context("direct body")?;
+        let data = &mut translator.module.data[index];
         data.1[operand..operand + 4].copy_from_slice(&recipe.to_le_bytes());
         translator
             .module
@@ -616,12 +618,8 @@ pub(crate) fn emit(
             .push((record as usize + operand, 0));
     }
     let root_record = records[(root_id - id_base) as usize];
-    let data = translator
-        .module
-        .data
-        .iter_mut()
-        .find(|(at, _)| *at == root_record as usize)
-        .context("direct root")?;
+    let index = *segments.get(&(root_record as usize)).context("direct root")?;
+    let data = &mut translator.module.data[index];
     data.1[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
     let mut root = recipes::Direct::new(4);
     root.int(u32::from(prepared.catalog.functions[0].strict));
