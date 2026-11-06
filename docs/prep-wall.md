@@ -1,115 +1,90 @@
-# Small-script preparation
+# Preparation wall: merge main for landing
 
-Base: b37f81a8; lane agent/prep-wall. Goal: each small script at or below
-QuickJS-NG compile-only. **Not yet achieved.** Emission policy and deferred
-native contexts were not changed. Unit format, cache identity, descriptor
-order, relocation offsets and recipe call IDs are unchanged.
+Branch `agent/prep-wall`; session 5 head `92e2077b` merged with main
+`d87b2531`. This session only reconciles the two series for integration.
 
-## Changes and cost model
+## Resolution
 
-- The recipe ABI call index is immutable and process-wide, bounded by the
-  fixed CALLS vocabulary. This replaces a linear vocabulary search per call.
-  One paired release sample: dom-shim 6.266M -> 6.215M CLI instructions;
-  Bowser 6.269M -> 6.208M. Other scripts gained little from this alone.
-- Static UTF-16 prefix placement copies contiguous words on little-endian
-  hosts; big-endian hosts retain explicit LE conversion. ASCII names use
-  exact-size stores. Short ASCII name lookups probe a 128-byte stack buffer
-  before allocating bytes. Unicode and long-name fallbacks remain general.
-  The existing per-emission UTF-8/address cache still owns distinct spellings.
-- Descriptor IDs and fixed-stride site offsets follow the already-sorted
-  active order: two temporary hash indexes and their lookups are removed.
-- Independent requests carry no prior canonical names. They now skip the
-  empty canonical-name layer and lookup dependency tracking, including its
-  hash set, sorted scratch vector and filtering. Requests with prior names
-  keep the complete dependency tracking path.
-- Consolidation moves name buffers into the returned unit after copying data,
-  rather than cloning them. Raw segment buffers are released during copying.
-  The canonical byte-key map and final contiguous data copy still remain.
+- Keep session 5's compact deferred plans, borrowed catalog keys, inline name
+  cache, shared immutable leaf metadata, direct `SiteClosure` factory calls,
+  and bulk leaf headers.
+- Keep main's cold-cache nonce in
+  `direct_lazy_bodies_keep_bytecode_until_tierup`.
+- Apply main's contextual computed-key guard to `function_plan`: contextual
+  methods keep eager bytecode; standalone methods keep compact deferred plans.
+- Append synchronous-resource opcodes after `SiteClosure` in both enum and
+  runtime dispatch, with matching instruction lengths. Keep main's resource
+  scope cleanup and independent-corpus assertions.
+- Combined cache identity: `tier0-direct-bulk-leaf-resources-v68`.
 
-An isolated bulk-copy/ownership step (before short stack probes/index removal
-and dependency pruning), medians of three Bowser runs: dom-shim
-6.226M -> 5.768M (-7.36%), intersection 3.620M -> 3.506M (-3.14%),
-network 9.550M -> 9.304M (-2.58%), spf 27.238M -> 26.701M (-1.97%),
-webcomponents 42.715M -> 41.492M (-2.86%).
+## Cost and compatibility review
 
-## Final paired measurements
+No additional process cache, ownership copy or retained root is introduced by
+conflict resolution. The contextual-key scan borrows the AST and runs only for
+computed keys. Resource-free scopes emit no resource instructions. Resource
+owners retain their necessary stack and cleanup semantics; async/per-iteration
+resource owners keep the existing fallback. Site closures still call the shared
+factory directly; compact leaf headers still use one aligned bulk allocation.
 
-Release tier0_prepare, built only through scripts/agent-cargo.sh. Driver:
-bench/tier0/prepare-measure.py --phases=total --details=none; CPU 12,
-three source-cold processes per binary/configuration, cached runtime, one
-compiler thread. Table is Bowser; both CLI and Bowser receipts are in
-target/prep-wall/s4/final-measure/results.json. Wall times are noisy.
+Session 5 measured Bowser preparation at 1005.445M instructions for base.js,
+1619.439M for TypeScript and 3.696M for dom-shim. Its compile-only peak RSS
+fell from 157.25 to 135.61 MiB for base.js and 190.88 to 171.73 MiB for
+TypeScript. This merge does not independently remeasure RSS or runtime heap.
 
-| Script | Before | After | QuickJS-NG | After vs QJS |
-| --- | ---: | ---: | ---: | ---: |
-| floor.js | 195.335K | 192.106K | 24.579K | +681.6% |
-| dom-shim.js | 6.260M | 5.476M | 2.460M | +122.6% |
-| intersection-observer.min.js | 3.610M | 3.407M | 3.165M | +7.7% |
-| inline2.js | 3.023M | 3.012M | 4.822M | -37.5% |
-| scheduler.js | 5.603M | 5.397M | 5.139M | +5.0% |
-| network.js | 9.535M | 9.109M | 9.077M | +0.4% |
-| spf.js | 27.242M | 26.294M | 25.448M | +3.3% |
-| webcomponents-sd.js | 42.712M | 41.095M | 45.752M | -10.2% |
-| base.js | 1070.103M | 1049.583M | 1587.878M | -33.9% |
+## Validation
 
-The one-statement floor was initially 0.195–0.198M instructions against
-QuickJS's 0.0246M. It is too small to explain dom-shim's multi-million gap.
-The total windows include snapshot/key creation, preparation, shared-module
-lookup and independent linking; runtime/engine creation and file I/O are out.
+Logs and raw receipts: `target/prep-wall/merge-main/` (uncommitted).
 
-## Attribution and next owner
+- Full linked tier-0 corpus, default/unoptimized: 786 cases at each threshold;
+  infinity with `FERROSCRIPT_CHECK_ENCODE=1`, zero failures; threshold 2,
+  zero failures (3,597 native compilations).
+- Full ignored independent corpus at infinity and 2: 786 cases each,
+  zero regressions and zero unchanged off failures. Infinity assertions pass.
+- Full `scripts/agent-cargo.sh test --lib`: 350 passed, zero failed, 19 ignored.
+- `git diff --check` and `scripts/agents.py check --path .` pass.
 
-Single baseline phase samples, Bowser (M instructions; windows overlap):
+## Preparation measurement
 
-| Script | Parse | Scopes | Catalog | Reachable emission | Setup | Link |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| dom-shim | 0.406 | 0.260 | 0.480 | 0.483 | 2.425 | 0.546 |
-| intersection | 0.438 | 0.333 | 0.347 | 0.938 | — | — |
-| network | 1.326 | 1.041 | 1.045 | 2.700 | 1.932 | 0.540 |
-| spf | 3.622 | 3.092 | 3.237 | 8.146 | 5.315 | 1.470 |
-| base.js | 207.244 | 154.705 | 161.179 | 242.970 | 157.355 | 51.572 |
+One `bench/tier0/prepare-measure.py --phases=total --details=none` run, three
+repetitions, CPU 12, one compiler thread, cached fixed runtime, fresh per-source
+cache. Release probes: session 5 `bulk-headers` versus merged `candidate`.
+The wrapper's `rustc --release` entry point built the candidate under shared
+build slot 0 and a 4-GiB systemd scope. No agent scripts were changed.
+Table: Bowser medians, millions of user instructions. CLI total was
+1152.546M -> 1154.078M (+0.13%); CLI TypeScript 1620.118M -> 1621.547M (+0.09%).
+Wall times on the shared host are secondary; RSS was not rerun.
 
-Dom-shim additionally spends 0.571M emitting its root; the others' root
-emission windows are only 0.007–0.009M. Baseline total instructions/byte:
-network 665, spf 708, webcomponents 541, base 403. This is source-dependent
-work, not a large constant runtime allocation. Reachable function emission
-alone is larger than the original network/spf gaps (0.47M/1.79M): lazy-emit
-has sufficient budget to close those gaps, but these samples do not prove
-that changing emission policy alone can close dom-shim's gap.
+| Source | Session 5 | Merged | QuickJS-NG |
+| --- | ---: | ---: | ---: |
+| base.js | 1005.605 | 1006.834 | 1587.878 |
+| dom-shim.js | 3.697 | 3.701 | 2.460 |
+| inline0.js | 51.278 | 51.291 | 137.039 |
+| inline1.js | 12.886 | 12.900 | 36.895 |
+| inline2.js | 2.577 | 2.580 | 4.822 |
+| intersection-observer.min.js | 2.183 | 2.192 | 3.165 |
+| network.js | 6.397 | 6.402 | 9.077 |
+| scheduler.js | 3.663 | 3.668 | 5.139 |
+| spf.js | 17.712 | 17.721 | 25.448 |
+| web-animations-next-lite.min.js | 18.299 | 18.304 | 35.321 |
+| webcomponents-sd.js | 28.296 | 28.322 | 45.752 |
+| typescript.js | 1620.273 | 1621.455 | 2250.812 |
+| **YouTube sum** | **1152.594** | **1153.915** | **1892.995** |
 
-A temporary probe ran 100 preparations of dom-shim under perf record.
-486 worker samples after filtering: malloc/copy/free/realloc dominate;
-UTF-16 flat-map growth, string/address map insertion and direct emission
-are visible. This is a repeated-work attribution profile, not a cold timing
-comparison. The temporary example was removed. Early controlled recordings
-under-sampled the worker; those are not used for attribution.
+The merge retains session 5's preparation gains: the Bowser YouTube total moves
++0.11% and TypeScript +0.07% against the same-run reference. These small deltas
+do not establish a separate performance change. Dom-shim still exceeds QuickJS;
+source ownership, canonical keys, root emission and link registration remain
+costs. No runtime heap or resident-memory improvement is claimed for the merge.
 
-## Memory and verification
+## Integrator selections and next step
 
-There is less allocation/copy traffic, not a demonstrated RSS saving.
-Two alternating cached-runtime whole-process dom-shim peak-RSS samples:
-before 65,052/65,880 KiB; after 66,888/66,160 KiB. Fixed runtime/compiler
-memory and allocator retention dominate this measurement. The ABI index
-adds bounded process memory; no new source, Store or request roots persist.
-Assembly shows unrolled ASCII stores; prefix copies use contiguous data.
-Probe text grows 3,380 bytes; bss grows 1,000 bytes. Unit sizes are checked
-against the paired receipt; shared native entry text stays 4,096 bytes.
+Test262: `language/expressions/function`, `language/expressions/object`,
+`language/expressions/arrow-function`, `language/expressions/class`,
+`language/eval-code`, `language/global-code`, `language/statements/using`,
+`language/statements/for`.
 
-Final focused direct-preparation tests: 2 pass. Linked and independent
-corpora at inf and 2: 14 cases each, both compiler configurations, all pass;
-independent inf preserves its no-native assertion. Filter:
-oxc-preparation-names,oxc-source-positions,tier0-factory,tier0-linked-units,
-tier0-syntax. Three linked layout/namespace/restore tests pass. Ordinary
-oxc-preparation-names passes default and unoptimized (2 cases).
-
-Integrator Test262 selections: language/expressions/object,
-language/expressions/function, language/expressions/arrow-function,
-language/expressions/class, language/eval-code.
-No checkpoint gates or Test262 campaigns were run. A mistakenly unfiltered
-library run was stopped; focused checks above were then run correctly.
-Pre-existing Cargo.lock ordering change remains uncommitted.
-
-Next: integrator lane-check; then coordinate measured emission budgets with
-lazy-emit. Remaining recurring costs include eager body emission, static
-name/catalog construction, source hashing, canonical byte-key ownership,
-final data consolidation, relocation and guest name registration.
+No Test262 or checkpoint gates were run in this merge session. The integrator
+runs lane-check and lands the merge. Remaining semantic risks are the existing
+native fallbacks for unsupported resource owners and deferred range context;
+those need the broader integration selections above. The pre-existing
+Cargo.lock ordering edit remains uncommitted.

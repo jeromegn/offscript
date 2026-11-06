@@ -202,28 +202,80 @@ fn non_simple(params: &FormalParameters<'_>) -> bool {
         })
 }
 
-fn placeholder(arrow: bool, suspension: u8, estimated: usize) -> Body {
-    Body {
-        code: {
-            let mut code = vec![0; 36];
-            // A leaf has no creator table or field-initializer recipe.
-            // Zero is an address, not the absent-table sentinel.
-            code[32..36].fill(255);
-            code
-        },
-        arrow,
-        suspension,
-        deferred: Some(estimated),
-        ..Body::default()
+/// Leaf headers need no symbolic operands or creation/layout vectors. Keep
+/// them compact until placement rather than moving a full Body through maps.
+#[derive(Clone, Copy)]
+pub(crate) struct Leaf {
+    pub arrow: bool,
+    pub suspension: u8,
+    pub constructor: u8,
+    pub estimated: usize,
+    pub shareable: bool,
+}
+pub(crate) enum PreparedBody {
+    Leaf(Leaf),
+    Full(Box<Body>),
+}
+impl PreparedBody {
+    pub fn full(&self) -> Option<&Body> {
+        match self { Self::Full(body) => Some(body), Self::Leaf(_) => None }
+    }
+    pub fn full_mut(&mut self) -> Option<&mut Body> {
+        match self { Self::Full(body) => Some(body), Self::Leaf(_) => None }
+    }
+    pub fn deferred(&self) -> bool {
+        match self { Self::Leaf(_) => true, Self::Full(body) => body.deferred.is_some() }
+    }
+    pub fn into_body(self) -> Body {
+        match self {
+            Self::Full(body) => *body,
+            Self::Leaf(leaf) => Body {
+                code: leaf.header(), arrow: leaf.arrow, suspension: leaf.suspension,
+                constructor: leaf.constructor, deferred: Some(leaf.estimated),
+                ..Body::default()
+            },
+        }
+    }
+}
+impl From<Body> for PreparedBody {
+    fn from(body: Body) -> Self { Self::Full(Box::new(body)) }
+}
+impl Leaf {
+    fn header(self) -> Vec<u8> {
+        let mut code = vec![0; 36];
+        // Zero is an address, not the absent-table sentinel.
+        code[32..36].fill(255);
+        code
+    }
+    pub fn write(self, code: &mut [u8], candidate: u32, threshold: u32, at: usize, lexical: bool) {
+        debug_assert_eq!(code.len(), 36);
+        code[32..36].fill(255);
+        code[12..16].copy_from_slice(&threshold.to_le_bytes());
+        code[16..20].copy_from_slice(&candidate.to_le_bytes());
+        let flags = FLAG | (u32::from(lexical) << 12) | (u32::from(self.arrow) << 2)
+            | (u32::from(self.suspension) << 8) | (u32::from(self.constructor != 0) << 7);
+        code[20..24].copy_from_slice(&flags.to_le_bytes());
+        code[24..28].copy_from_slice(&((at + 36) as u32).to_le_bytes());
     }
 }
 pub(super) fn function<'a>(
+    f: &'a Function<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures,
+    constructor: u8, constructor_fields: bool,
+) -> std::result::Result<Body, &'static str> {
+    function_plan(f, scopes, fields, constructor, constructor_fields).map(PreparedBody::into_body)
+}
+pub(super) fn arrow<'a>(
+    f: &'a ArrowFunctionExpression<'a>, scopes: &oxc_semantic::Scoping, fields: &islands::Captures,
+) -> std::result::Result<Body, &'static str> {
+    arrow_plan(f, scopes, fields).map(PreparedBody::into_body)
+}
+pub(super) fn function_plan<'a>(
     f: &'a Function<'a>,
     scopes: &oxc_semantic::Scoping,
     fields: &islands::Captures,
     constructor: u8,
     constructor_fields: bool,
-) -> std::result::Result<Body, &'static str> {
+) -> std::result::Result<PreparedBody, &'static str> {
     if constructor == 2 || constructor_fields {
         return Err("constructor fields/derived context");
     }
@@ -245,17 +297,27 @@ pub(super) fn function<'a>(
         )
         .map_err(|_| "native creation plan")?;
         body.deferred = Some(estimated.nodes * 8);
-        return Ok(body);
+        return Ok(body.into());
     }
-    let mut body = placeholder(false, u8::from(f.generator) | (u8::from(f.r#async) << 1), estimated.nodes * 8);
-    body.constructor = constructor;
-    Ok(body)
+    // These anonymous bodies cannot observe their declaration environment or
+    // expose a running frame. Exact source text and strictness can share an
+    // immutable descriptor/header; each evaluation still creates a Function.
+    let shareable = f.id.is_none() && !f.generator && !f.r#async && constructor == 0
+        && f.params.items.is_empty() && f.params.rest.is_none()
+        && f.body.as_ref().is_some_and(|body| body.statements.iter().all(|statement| match statement {
+            Statement::EmptyStatement(_) => true,
+            Statement::ReturnStatement(ret) => ret.argument.as_ref().is_none_or(|value| matches!(value,
+                Expression::BooleanLiteral(_) | Expression::NullLiteral(_)
+                    | Expression::NumericLiteral(_) | Expression::StringLiteral(_))),
+            _ => false,
+        }));
+    Ok(PreparedBody::Leaf(Leaf { arrow: false, suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1), constructor, estimated: estimated.nodes * 8, shareable }))
 }
-pub(super) fn arrow<'a>(
+pub(super) fn arrow_plan<'a>(
     f: &'a ArrowFunctionExpression<'a>,
     scopes: &oxc_semantic::Scoping,
     fields: &islands::Captures,
-) -> std::result::Result<Body, &'static str> {
+) -> std::result::Result<PreparedBody, &'static str> {
     let (body, expression) = match &f.body {
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
         body => (None, body.as_expression()),
@@ -266,13 +328,9 @@ pub(super) fn arrow<'a>(
         if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
         body.deferred = Some(estimated.nodes * 8);
-        return Ok(body);
+        return Ok(body.into());
     }
-    Ok(placeholder(
-        true,
-        u8::from(f.r#async) << 1,
-        estimated.nodes * 8,
-    ))
+    Ok(PreparedBody::Leaf(Leaf { arrow: true, suspension: u8::from(f.r#async) << 1, constructor: 0, estimated: estimated.nodes * 8, shareable: false }))
 }
 
 /// Reparse only this bounded range, with the enclosing strictness and grammar
