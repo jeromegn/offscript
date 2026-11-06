@@ -732,3 +732,258 @@ Fresh merged-head correctness, default identity, Zoo and load results follow.
 The initial merge compile was rejected for a missing Program initializer;
 the corrected merge passes the 38 focused recipe/eval/constructor cases,
 12 embedding tests and all four runtime-baseline proofs before broad gates.
+
+### Third checkpoint measurement tables (2026-11-05)
+
+Production source `cf770712`; baseline `2e676e61`. CPU 10, one compiler/Rayon thread, three serial repeats. Instructions are primary; shared-host seconds are indicative. Each phase is a separate window and medians are not additive.
+
+Combined load, **G instructions / seconds**, before → after.
+
+| Phase | Full | Quick |
+|---|---|---|
+| total | 4.985 / 0.833 → 4.877 / 1.237 | 5.022 / 0.806 → 4.935 / 1.164 |
+| frontend | 4.597 / 0.954 → 4.580 / 1.085 | 4.597 / 0.727 → 4.581 / 1.119 |
+| native | 0.089 / 0.015 → 0.012 / 0.012 | 0.067 / 0.013 → 0.011 / 0.011 |
+| execute | 0.238 / 0.033 → 0.229 / 0.046 | 0.296 / 0.034 → 0.286 / 0.036 |
+| parse syntax | 0.728 / 0.118 → 0.726 / 0.153 | 0.728 / 0.111 → 0.726 / 0.154 |
+| parse scopes | 0.282 / 0.037 → 0.282 / 0.061 | 0.282 / 0.036 → 0.282 / 0.050 |
+| tier0 whole-script parse/scopes/emission | 1.218 / 0.213 → 1.218 / 0.294 | 1.218 / 0.213 → 1.218 / 0.317 |
+| passes | 0.837 / 0.153 → 0.832 / 0.277 | 0.836 / 0.155 → 0.830 / 0.217 |
+| lower | 0.452 / 0.081 → 0.453 / 0.118 | 0.452 / 0.087 → 0.452 / 0.134 |
+| tier0 early setup | 0.230 / 0.031 → 0.225 / 0.054 | 0.230 / 0.037 → 0.225 / 0.040 |
+
+QuickJS-NG combined compile-only: **1.563 / 0.135 G instructions / seconds**. Context creation, source I/O, disposal and execution are excluded.
+
+
+Full independent units, **M instructions / milliseconds**. Ferroscript cells show before → after; QuickJS is compile-only.
+
+| Script | QuickJS | Frontend | Native | Link | Total |
+|---|---|---|---|---|---|
+| base.js | 1587.877 / 202.947 | 5466.719 / 1363.768 → 5415.871 / 1506.756 | 89.246 / 14.392 → 0.007 / 0.004 | 101.815 / 18.805 → 102.686 / 27.648 | 5657.646 / 1346.953 → 5518.198 / 1364.610 |
+| dom-shim.js | 2.461 / 0.289 | 81.782 / 11.463 → 69.040 / 10.288 | 7.131 / 1.357 → 0.007 / 0.002 | 0.545 / 0.127 → 0.532 / 0.125 | 89.526 / 13.329 → 69.551 / 11.143 |
+| inline0.js | 137.039 / 10.838 | 167.817 / 18.756 → 155.615 / 17.791 | 7.119 / 1.710 → 0.007 / 0.002 | 2.598 / 0.490 → 2.576 / 0.423 | 177.604 / 23.309 → 158.218 / 18.065 |
+| inline1.js | 36.895 / 1.768 | 68.416 / 14.032 → 59.987 / 11.564 | 9.912 / 1.514 → 9.919 / 1.557 | 0.226 / 0.153 → 0.232 / 0.156 | 78.563 / 11.648 → 70.154 / 11.397 |
+| inline2.js | 4.822 / 0.293 | 58.060 / 9.805 → 45.773 / 9.796 | 7.117 / 1.310 → 0.007 / 0.002 | 0.579 / 0.161 → 0.580 / 0.163 | 65.765 / 10.375 → 46.335 / 7.717 |
+| intersection-observer.min.js | 3.165 / 0.362 | 65.073 / 10.145 → 52.672 / 8.682 | 7.128 / 1.280 → 0.007 / 0.001 | 0.288 / 0.089 → 0.278 / 0.091 | 72.473 / 14.651 → 52.988 / 8.461 |
+| network.js | 9.077 / 0.910 | 85.451 / 11.930 → 73.054 / 10.798 | 7.139 / 1.309 → 0.007 / 0.002 | 0.601 / 0.145 → 0.591 / 0.136 | 93.161 / 14.583 → 73.653 / 11.264 |
+| scheduler.js | 5.139 / 0.549 | 71.897 / 10.893 → 59.518 / 9.624 | 7.136 / 1.358 → 0.007 / 0.001 | 0.400 / 0.104 → 0.389 / 0.108 | 79.418 / 12.022 → 59.926 / 9.447 |
+| spf.js | 25.448 / 2.365 | 149.392 / 18.737 → 136.809 / 17.734 | 7.133 / 1.412 → 0.007 / 0.002 | 1.683 / 0.255 → 1.680 / 0.274 | 158.235 / 20.755 → 138.539 / 17.439 |
+| web-animations-next-lite.min.js | 35.321 / 3.077 | 154.791 / 19.087 → 142.059 / 18.020 | 7.120 / 1.293 → 0.007 / 0.001 | 1.569 / 0.262 → 1.569 / 0.270 | 163.472 / 20.736 → 143.620 / 18.811 |
+| webcomponents-sd.js | 45.754 / 4.087 | 214.401 / 25.846 → 201.594 / 24.481 | 7.130 / 1.313 → 0.007 / 0.002 | 2.632 / 0.363 → 2.645 / 0.386 | 224.196 / 29.036 → 204.161 / 26.140 |
+
+Quick independent units, **M instructions / milliseconds**. Ferroscript cells show before → after; QuickJS is compile-only.
+
+| Script | QuickJS | Frontend | Native | Link | Total |
+|---|---|---|---|---|---|
+| base.js | 1587.877 / 202.947 | 5466.269 / 1439.762 → 5417.407 / 1358.665 | 67.966 / 6.927 → 0.007 / 0.003 | 101.823 / 17.005 → 102.690 / 16.758 | 5635.872 / 1494.147 → 5518.863 / 1526.546 |
+| dom-shim.js | 2.461 / 0.289 | 81.851 / 11.848 → 69.024 / 10.495 | 5.923 / 1.108 → 0.007 / 0.002 | 0.550 / 0.150 → 0.534 / 0.131 | 88.278 / 12.668 → 69.573 / 11.268 |
+| inline0.js | 137.039 / 10.838 | 167.902 / 18.585 → 155.647 / 17.164 | 5.923 / 1.094 → 0.007 / 0.002 | 2.599 / 0.481 → 2.578 / 0.434 | 176.436 / 19.717 → 158.246 / 17.821 |
+| inline1.js | 36.895 / 1.768 | 68.406 / 10.396 → 59.992 / 9.478 | 7.695 / 1.297 → 7.692 / 1.271 | 0.227 / 0.191 → 0.231 / 0.170 | 76.309 / 11.229 → 67.933 / 10.748 |
+| inline2.js | 4.822 / 0.293 | 58.051 / 9.515 → 45.770 / 7.656 | 5.907 / 1.099 → 0.007 / 0.002 | 0.579 / 0.163 → 0.579 / 0.159 | 64.558 / 10.034 → 46.367 / 8.376 |
+| intersection-observer.min.js | 3.165 / 0.362 | 65.046 / 9.722 → 52.686 / 8.429 | 5.921 / 1.076 → 0.007 / 0.002 | 0.293 / 0.092 → 0.278 / 0.090 | 71.277 / 11.466 → 52.950 / 8.701 |
+| network.js | 9.077 / 0.910 | 85.472 / 11.940 → 73.062 / 10.479 | 5.916 / 1.082 → 0.007 / 0.002 | 0.603 / 0.130 → 0.590 / 0.143 | 92.014 / 13.395 → 73.647 / 10.772 |
+| scheduler.js | 5.139 / 0.549 | 71.853 / 10.639 → 59.506 / 9.146 | 5.922 / 1.033 → 0.007 / 0.001 | 0.404 / 0.098 → 0.390 / 0.099 | 78.152 / 11.576 → 59.908 / 9.332 |
+| spf.js | 25.448 / 2.365 | 149.379 / 19.269 → 136.915 / 16.937 | 5.930 / 1.053 → 0.007 / 0.001 | 1.686 / 0.244 → 1.682 / 0.243 | 157.041 / 20.274 → 138.586 / 18.804 |
+| web-animations-next-lite.min.js | 35.321 / 3.077 | 154.848 / 18.897 → 142.092 / 18.413 | 5.927 / 1.040 → 0.007 / 0.002 | 1.572 / 0.261 → 1.567 / 0.272 | 162.276 / 20.913 → 143.695 / 18.400 |
+| webcomponents-sd.js | 45.754 / 4.087 | 214.384 / 39.301 → 201.576 / 25.150 | 5.932 / 1.087 → 0.007 / 0.002 | 2.637 / 0.371 → 2.645 / 0.393 | 222.913 / 27.225 → 204.186 / 26.382 |
+
+Fresh paired totals, repeated after all builds/tests, confirm **4.985G / 0.734 s
+→ 4.873G / 0.699 s Full** and **5.024G / 0.732 s → 4.930G / 0.732 s quick**.
+The earlier disjoint phase seconds above came from a more loaded batch. These
+are preparation/load probes with inert DOM shim, not browser-navigation timing.
+Actual Full release CLI control is **5.018G → 4.914G**, with the expected load
+marker in all samples. QuickJS compiles the combined source in **1.563G /
+0.135 s**; it does not execute it. Preparation parity is not achieved.
+
+All eleven independent scripts reduce instruction counts in both native
+configurations. Ten use the common Module; inline1 retains its guarded native
+fallback. Base improves **5.658G → 5.518G Full**, but remains well above QuickJS's
+**1.588G**. DOM shim improves **89.526M → 69.551M**, versus **2.461M**. Shared
+native entry reuse measures roughly **7,000 instructions**, including record
+recognition/cache lookup; instantiation and data/name placement remain in link.
+Small-script seconds improve in the paired samples; base seconds vary and do
+not establish a latency improvement despite lower instructions.
+
+**Code and concrete memory accounting, frozen source.** Initial combined native
+bodies fall **12 → 2 functions**, **13,402 → 1,348 bytes Full** and **16,286 →
+1,713 quick**. Only init and the CLI run carrier remain. Wasm code falls
+3,158 → 289 bytes; native text 24,576 → 4,096 in both configurations. The
+independent common entry has 4-KiB native text shared across eligible units.
+The fixed runtime grows 4,008 → 4,011 functions, **1,495,622 → 1,496,473 Wasm
+bytes**, code 888,583 → 889,204. Fixed native text grows one 4-KiB page in either
+configuration; native bodies grow 3,396 / 3,603 bytes Full / quick. Serialized
+images and portable/guest data overlap conceptually and are not additive RSS.
+
+Measured host layouts: Runtime **3,272 bytes**, script Record **16**, existing
+link Data **24**, LazyScriptUnit **256**, DynamicState **720** (test build),
+embedding State **160**, and a native-cache entry **48** before its buffers/code.
+The compiler Runtime's new OnceCell<Vec<u8>> occupies **24 bytes** and holds one
+small fixed entry prefix per configuration; its bytes are copied into each
+owned unit's Wasm before source-specific link sections are appended. The global
+cache retains at most eight Engine/Module/code entries (384 bytes of entry
+storage before code/engine allocations). Its retention ends on eviction/process
+exit; source and Store roots are not cached there. Function/Scope/frame layouts
+are unchanged. Store data, sources, site cells, literal roots and capacities
+retain their existing lifetime, including after promotion.
+
+Source-cold whole-process peak RSS ranges, MiB: Full **295.9–302.4 →
+301.6–304.2**, quick **293.4–298.0 → 297.7–301.3**. The mixed compiler/load
+measurement does **not** establish lower resident memory. The lower discarded
+body allocation traffic and smaller native image must not be presented as an
+RSS saving. Existing Source/Program binding copies, per-unit data allocation
+and Store-lifetime retention remain measured or explicit costs.
+
+**Frozen checkpoint gates.** Linked initial corpus: 714/714 at infinity and 2,
+including both compiler configurations; entries 4,809,837 / 7,470 and compilations
+0 / 3,406. The full infinity encode check passes all 714 with identical bytes.
+The independent corpus runs all 714 at both thresholds with zero regressions;
+four `with` cases still reproduce their exact tiering-off failures. Embedding
+passes 12 tests (two explicit ignored), background passes three, and both
+ordinary fixture variants pass. Same-instance reentry returns outer completion
+0 and inner completion 1; repeated execution, repeated throws and strictness
+restoration pass. Both shared-entry tests also pass CHECK_ENCODE independently.
+
+Shipping Test262 off/2 each pass **23,366/23,394** variants, with identical
+passing-set hash `5fad0fd04349ef1bdbf60adb53e572ed535fa14b504e23dc31a6d22b53db79d7`,
+zero losses/gains and identical 24 runtime failures/four unsupported variants.
+The seven default-off whole Wasm outputs are byte-identical; the ordinary
+release perf gate is waived under the user's rule. Warmed Zoo instructions
+change raytrace −0.241%, Richards **+4.409%**, Navier–Stokes +0.037%, DeltaBlue
++2.373%, Splay +1.087%, Crypto +0.033%; every timed window has zero interpreted
+entries and zero compilations. All satisfy the 5% gate. Results are separately
+frozen before the required integration refresh described above.
+
+The [machine-readable receipt](benchmarks/tier0-no-native3-2026-11-05.json) holds
+all counter/time repeats, per-source hashes, native census, RSS, layouts,
+identity and steady results. Raw work, frozen binaries and rejected development
+attempts stay under `target/no-native3/`. Shipping conformance records were
+created with `scripts/test262-progress.py record`; no aggregate ledger, runner,
+adapter, gate or agent script was edited. Nothing is pushed or changed outside
+this worktree. Final merged-head evidence follows below.
+
+
+### Final integration receipt
+
+Final production `9978ede3` contains integration `222b563b`. Cache identity v47 prevents mixing recipe vocabularies. The full merged corpus passes 726/726 at infinity and 2, both compiler configurations, including the full infinity WAT/binary check.
+
+Combined merged-head **G instructions / seconds** (three fresh processes per phase; medians are not additive):
+
+| Phase | Full | Quick |
+|---|---|---|
+| total | 4.902 / 0.712 | 4.955 / 0.728 |
+| frontend | 4.600 / 0.674 | 4.600 / 0.655 |
+| native | 0.019 / 0.008 | 0.015 / 0.007 |
+| execute | 0.229 / 0.029 | 0.286 / 0.030 |
+| parse syntax | 0.721 / 0.091 | 0.721 / 0.094 |
+| parse scopes | 0.282 / 0.029 | 0.282 / 0.034 |
+| tier0 whole-script parse/scopes/emission | 1.255 / 0.219 | 1.255 / 0.227 |
+| passes | 0.805 / 0.134 | 0.808 / 0.362 |
+| lower | 0.452 / 0.077 | 0.452 / 0.141 |
+| tier0 early setup | 0.223 / 0.025 | 0.223 / 0.027 |
+
+Full independent units, **M instructions / milliseconds**. Before is frozen `cf770712`; after includes eval integration. QuickJS is newly repeated compile-only.
+
+| Script | QuickJS | Frontend | Native | Link | Total |
+|---|---|---|---|---|---|
+| base.js | 1587.888 / 134.402 | 5415.700 / 1016.891 → 5427.682 / 979.655 | 0.007 / 0.003 → 0.006 / 0.003 | 102.689 / 16.519 → 102.773 / 17.547 | 5518.564 / 1038.093 → 5530.865 / 1083.326 |
+| dom-shim.js | 2.461 / 0.240 | 69.053 / 9.123 → 68.879 / 9.031 | 0.007 / 0.001 → 0.006 / 0.001 | 0.532 / 0.092 → 0.533 / 0.089 | 69.552 / 10.110 → 69.390 / 9.441 |
+| inline0.js | 137.039 / 6.458 | 155.634 / 16.041 → 155.736 / 16.059 | 0.007 / 0.001 → 0.006 / 0.002 | 2.581 / 0.399 → 2.574 / 0.392 | 158.221 / 16.398 → 158.341 / 16.270 |
+| inline1.js | 36.895 / 1.699 | 59.985 / 8.745 → 60.145 / 8.118 | 9.920 / 1.362 → 9.933 / 1.352 | 0.231 / 0.140 → 0.230 / 0.143 | 70.155 / 9.983 → 70.288 / 9.778 |
+| inline2.js | 4.822 / 0.284 | 45.761 / 7.111 → 45.931 / 7.083 | 0.007 / 0.001 → 0.006 / 0.001 | 0.580 / 0.141 → 0.578 / 0.144 | 46.349 / 7.260 → 46.512 / 7.072 |
+| intersection-observer.min.js | 3.165 / 0.332 | 52.657 / 7.613 → 52.729 / 7.946 | 0.007 / 0.001 → 0.006 / 0.001 | 0.278 / 0.062 → 0.275 / 0.069 | 52.974 / 8.252 → 53.032 / 8.710 |
+| network.js | 9.077 / 0.866 | 73.010 / 9.548 → 73.095 / 9.602 | 0.007 / 0.001 → 0.006 / 0.001 | 0.590 / 0.107 → 0.586 / 0.101 | 73.631 / 9.443 → 73.713 / 9.633 |
+| scheduler.js | 5.139 / 0.517 | 59.530 / 8.587 → 59.738 / 8.587 | 0.007 / 0.001 → 0.006 / 0.001 | 0.387 / 0.080 → 0.386 / 0.079 | 59.911 / 8.394 → 60.124 / 8.470 |
+| spf.js | 25.448 / 2.288 | 136.949 / 16.526 → 136.957 / 16.923 | 0.007 / 0.001 → 0.006 / 0.001 | 1.682 / 0.243 → 1.682 / 0.247 | 138.596 / 16.785 → 138.716 / 17.704 |
+| web-animations-next-lite.min.js | 35.321 / 3.066 | 142.062 / 17.610 → 142.251 / 17.648 | 0.007 / 0.001 → 0.006 / 0.002 | 1.566 / 0.241 → 1.557 / 0.240 | 143.634 / 18.340 → 143.848 / 18.394 |
+| webcomponents-sd.js | 45.754 / 4.022 | 201.562 / 23.755 → 201.469 / 23.745 | 0.007 / 0.001 → 0.006 / 0.002 | 2.645 / 0.348 → 2.634 / 0.351 | 204.256 / 24.019 → 204.138 / 24.122 |
+
+Quick independent units, **M instructions / milliseconds**. Before is frozen `cf770712`; after includes eval integration. QuickJS is newly repeated compile-only.
+
+| Script | QuickJS | Frontend | Native | Link | Total |
+|---|---|---|---|---|---|
+| base.js | 1587.888 / 134.402 | 5416.219 / 2017.531 → 5426.238 / 1986.075 | 0.007 / 0.003 → 0.006 / 0.003 | 102.685 / 15.964 → 102.770 / 15.940 | 5519.085 / 945.830 → 5529.393 / 939.893 |
+| dom-shim.js | 2.461 / 0.240 | 69.002 / 9.124 → 68.874 / 9.245 | 0.007 / 0.001 → 0.006 / 0.001 | 0.532 / 0.098 → 0.530 / 0.096 | 69.583 / 9.441 → 69.358 / 9.344 |
+| inline0.js | 137.039 / 6.458 | 155.632 / 16.120 → 155.703 / 16.129 | 0.007 / 0.001 → 0.006 / 0.001 | 2.581 / 0.408 → 2.576 / 0.399 | 158.236 / 16.755 → 158.361 / 16.433 |
+| inline1.js | 36.895 / 1.699 | 59.997 / 8.326 → 60.124 / 8.146 | 7.684 / 1.003 → 7.692 / 1.009 | 0.231 / 0.135 → 0.231 / 0.150 | 67.902 / 9.573 → 68.058 / 9.319 |
+| inline2.js | 4.822 / 0.284 | 45.771 / 7.379 → 45.942 / 7.019 | 0.007 / 0.001 → 0.006 / 0.001 | 0.580 / 0.145 → 0.578 / 0.148 | 46.344 / 7.307 → 46.528 / 7.686 |
+| intersection-observer.min.js | 3.165 / 0.332 | 52.653 / 7.769 → 52.752 / 7.856 | 0.007 / 0.001 → 0.006 / 0.001 | 0.282 / 0.071 → 0.276 / 0.066 | 52.979 / 7.779 → 53.003 / 7.822 |
+| network.js | 9.077 / 0.866 | 73.043 / 9.649 → 73.092 / 9.580 | 0.007 / 0.001 → 0.006 / 0.001 | 0.590 / 0.106 → 0.586 / 0.105 | 73.639 / 9.749 → 73.669 / 9.862 |
+| scheduler.js | 5.139 / 0.517 | 59.521 / 9.555 → 59.713 / 9.002 | 0.007 / 0.001 → 0.006 / 0.001 | 0.386 / 0.079 → 0.388 / 0.079 | 59.941 / 9.118 → 60.146 / 9.160 |
+| spf.js | 25.448 / 2.288 | 136.848 / 17.402 → 137.022 / 16.443 | 0.007 / 0.002 → 0.006 / 0.002 | 1.680 / 0.245 → 1.685 / 0.234 | 138.585 / 17.364 → 138.746 / 17.392 |
+| web-animations-next-lite.min.js | 35.321 / 3.066 | 142.124 / 19.047 → 142.296 / 18.452 | 0.007 / 0.001 → 0.006 / 0.001 | 1.568 / 0.255 → 1.557 / 0.254 | 143.695 / 18.742 → 143.820 / 18.180 |
+| webcomponents-sd.js | 45.754 / 4.022 | 201.573 / 23.669 → 201.476 / 23.794 | 0.007 / 0.001 → 0.006 / 0.002 | 2.647 / 0.350 → 2.631 / 0.349 | 204.168 / 23.895 → 204.097 / 24.100 |
+
+The direct checkpoint comparison below uses the original combined-head baseline
+`2e676e61` and final merged source `9978ede3`; **M instructions / milliseconds**.
+It separates the integration refresh from the paired frozen-lane comparison above.
+All eleven scripts improve instructions against the starting head in both modes;
+wall-time differences on the shared host do not prove every small-script latency
+improves. Context creation, I/O and execution are excluded from these API windows.
+
+| Script | QuickJS compile-only | Full before → final | Quick before → final |
+|---|---|---|---|
+| base.js | 1587.888 / 134.402 | 5657.646 / 1346.953 → 5530.865 / 1083.326 | 5635.872 / 1494.147 → 5529.393 / 939.893 |
+| dom-shim.js | 2.461 / 0.240 | 89.526 / 13.329 → 69.390 / 9.441 | 88.278 / 12.668 → 69.358 / 9.344 |
+| inline0.js | 137.039 / 6.458 | 177.604 / 23.309 → 158.341 / 16.270 | 176.436 / 19.717 → 158.361 / 16.433 |
+| inline1.js | 36.895 / 1.699 | 78.563 / 11.648 → 70.288 / 9.778 | 76.309 / 11.229 → 68.058 / 9.319 |
+| inline2.js | 4.822 / 0.284 | 65.765 / 10.375 → 46.512 / 7.072 | 64.558 / 10.034 → 46.528 / 7.686 |
+| intersection-observer.min.js | 3.165 / 0.332 | 72.473 / 14.651 → 53.032 / 8.710 | 71.277 / 11.466 → 53.003 / 7.822 |
+| network.js | 9.077 / 0.866 | 93.161 / 14.583 → 73.713 / 9.633 | 92.014 / 13.395 → 73.669 / 9.862 |
+| scheduler.js | 5.139 / 0.517 | 79.418 / 12.022 → 60.124 / 8.470 | 78.152 / 11.576 → 60.146 / 9.160 |
+| spf.js | 25.448 / 2.288 | 158.235 / 20.755 → 138.716 / 17.704 | 157.041 / 20.274 → 138.746 / 17.392 |
+| web-animations-next-lite.min.js | 35.321 / 3.066 | 163.472 / 20.736 → 143.848 / 18.394 | 162.276 / 20.913 → 143.820 / 18.180 |
+| webcomponents-sd.js | 45.754 / 4.022 | 224.196 / 29.036 → 204.138 / 24.122 | 222.913 / 27.225 → 204.097 / 24.100 |
+
+Final combined load is **4.902G / 0.712 s Full** and **4.955G / 0.728 s quick**,
+against the starting paired **4.985G / 0.734 s** and **5.024G / 0.732 s**.
+QuickJS's combined compile-only control is **1.563G / 0.135 s**. These differ in
+execution semantics: Ferroscript's combined load includes the marker execution,
+which costs 0.229G / 0.286G Full / quick; QuickJS's window only compiles. Neither
+measurement establishes browser navigation-to-first-script latency.
+
+The merged initial native census remains **two carriers / 1,348 Full and 1,713
+quick native-body bytes / 289 Wasm code bytes**. Native text is now **8,192 bytes**
+in each configuration, versus 4,096 at frozen `cf770712`; this includes the
+integration refresh, so the frozen page saving is not the final merged layout.
+Serialized initial images are 10,894,072 / 10,894,136 bytes Full / quick.
+Ten of eleven independent sources still use the source-independent Module;
+inline1 retains its guarded fallback. Shared-entry recognition plus lookup costs
+roughly 6,400 instructions. Final test-build DynamicState is **728 bytes**;
+the other reported layouts are unchanged. The RSS samples above measure the
+frozen lane only; no merged RSS improvement is claimed.
+
+**Final merged checkpoint gates.** Corpus infinity/2 passes **726/726**, including
+both compiler configurations: 4,810,602 / 7,699 interpreter entries, zero / 3,523
+compilations. The separate infinity CHECK_ENCODE corpus also passes 726/726 with
+identical WAT/binary bytes. The focused independent-unit selection passes 90
+cases with no failures/regressions. Embedding passes 12 (two ignored), background
+passes three, dynamic compilation passes 35, and all four runtime-baseline
+configuration proofs pass. The linked-units regression is included in the corpus.
+The final release rebuild and shipping targeted Test262 selection use optimization
+passes; shipping off/2 each pass **24,275/24,307** variants, with identical 28
+runtime failures/four unsupported cases and no lost/gained passing variants.
+Passing-set SHA-256 is
+`35f21b349473638af40baedce8dad1c3b5b2cec3f3a2aca36876e76ed32e1bae`.
+The selection includes the original constructs plus eval and Function after the
+required integration merge. All seven default-off whole Wasm outputs remain
+byte-identical. The ordinary release perf gate is skipped under the user's rule.
+
+Final warmed Zoo instruction changes are raytrace −0.241%, Richards **+4.409%**,
+Navier–Stokes +0.037%, DeltaBlue +2.373%, Splay +1.087%, Crypto +0.024%; all timed
+windows have zero interpreter entries/compilations. The 5% instruction gate passes.
+The final receipt's `merged` member records source, integration, repeats, hashes,
+identity, layouts and census separately from the frozen measurements. The merged
+passing pairs are saved in
+[tier0-no-native3-merged-2026-11-05-passing.json.gz](benchmarks/tier0-no-native3-merged-2026-11-05-passing.json.gz).
+
+**Next session.** The production data-only link/entry and baseline reconstruction
+work are implemented. The remaining class/object/template categories in the
+measured initial unit are guarded data; unsupported cases retain native fallback.
+However, setup generation still follows native lowering and binding analysis.
+Moving it before those phases is unfinished and must consume lazy-parse's direct
+oxc catalog/binding plan, preserving native-fragment capture edges. Do not build
+a second source/scope plan. The remaining frontend is about **4.600G** combined,
+including about **1.003G Boa syntax/scopes**, **1.255G oxc/emission**, **0.805G
+passes**, **0.452G lowering** and **0.223G setup** (independent phase windows).
+This checkpoint does not meet the requested oxc-only or QuickJS preparation goal.
+It stops here under the checkpoint rule with integration `222b563b` merged.
