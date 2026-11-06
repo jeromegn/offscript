@@ -1,4 +1,4 @@
-//! Module feature selection on the checked oxc AST. Names share the legacy
+//! Feature selection on the checked oxc AST. Names share the legacy
 //! policy; uncertain keys retain the engines rather than guessing at values.
 use super::{Class, Feature, Use, classify, dangerous_key, safe_prefix};
 use oxc_ast::ast::*;
@@ -28,57 +28,131 @@ pub(crate) fn features(program: &Program<'_>, scoping: &Scoping, found: [bool; 4
     uses.found
 }
 
+// This graph is built only for an otherwise uncertain key. Constant numeric
+// declarations allocate no dependency edges. Invalid values propagate once
+// through reverse edges, rather than repeatedly scanning long assignment chains.
 struct Numeric<'s> {
     scoping: &'s Scoping,
+    script: bool,
     candidates: HashSet<oxc_syntax::symbol::SymbolId>,
-    updates: HashSet<oxc_syntax::reference::ReferenceId>,
+    writes: HashSet<oxc_syntax::reference::ReferenceId>,
+    edges: Vec<(oxc_syntax::symbol::SymbolId, oxc_syntax::symbol::SymbolId)>,
+    blocked: Vec<oxc_syntax::symbol::SymbolId>,
+}
+impl Numeric<'_> {
+    fn constrain(&mut self, target: oxc_syntax::symbol::SymbolId, expression: &Expression<'_>) -> bool {
+        let start = self.edges.len();
+        let scoping = self.scoping;
+        let safe = primitive(expression, &mut |id| {
+            if id.name == "arguments" { return false; }
+            let Some(symbol) = id.reference_id.get().and_then(|id| scoping.get_reference(id).symbol_id()) else { return false };
+            self.edges.push((target, symbol));
+            true
+        }, 0);
+        if !safe { self.edges.truncate(start); }
+        safe
+    }
+    fn block_head(&mut self, left: &ForStatementLeft<'_>) {
+        if let ForStatementLeft::VariableDeclaration(v) = left {
+            for d in &v.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &d.id
+                    && let Some(symbol) = id.symbol_id.get() { self.blocked.push(symbol); }
+            }
+        }
+    }
+    fn finish(mut self) -> HashSet<oxc_syntax::symbol::SymbolId> {
+        for symbol in self.blocked { self.candidates.remove(&symbol); }
+        self.candidates.retain(|&symbol| self.scoping.get_resolved_reference_ids(symbol).iter().all(|r| {
+            !self.scoping.get_reference(*r).is_write() || self.writes.contains(r)
+        }));
+        self.edges.retain(|(target, _)| self.candidates.contains(target));
+        let mut reverse = std::collections::HashMap::<_, Vec<_>>::new();
+        for (target, dependency) in self.edges { reverse.entry(dependency).or_default().push(target); }
+        let mut invalid: Vec<_> = reverse.keys().filter(|key| !self.candidates.contains(key)).copied().collect();
+        while let Some(symbol) = invalid.pop() {
+            self.candidates.remove(&symbol);
+            if let Some(dependents) = reverse.remove(&symbol) { invalid.extend(dependents); }
+        }
+        self.candidates
+    }
 }
 impl<'a> Visit<'a> for Numeric<'_> {
     fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
         for declarator in &declaration.declarations {
-            if let BindingPattern::BindingIdentifier(id) = &declarator.id {
-                if declarator
-                    .init
-                    .as_ref()
-                    .is_some_and(|init| primitive(init, &|_| false, 0))
-                {
-                    if let Some(symbol) = id.symbol_id.get() {
-                        // A var can share its binding with parameters, other
-                        // declarations, or hoisted functions. Do not infer its
-                        // initial value from just one of those declarations.
-                        if self.scoping.symbol_declarations(symbol).nth(1).is_none() {
-                            self.candidates.insert(symbol);
-                        }
-                    }
-                }
+            if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                && id.name != "arguments"
+                && let Some(symbol) = id.symbol_id.get()
+                && self.scoping.symbol_declarations(symbol).nth(1).is_none()
+                && !self.scoping.symbol_flags(symbol).contains(oxc_syntax::symbol::SymbolFlags::CatchVariable)
+                // Script vars are object properties, including writes outside
+                // this AST. Module vars and script lexicals are closed bindings.
+                && !(self.script && declaration.kind == VariableDeclarationKind::Var
+                    && self.scoping.symbol_scope_id(symbol) == self.scoping.root_scope_id())
+                && declarator.init.as_ref().is_none_or(|init| self.constrain(symbol, init)) {
+                self.candidates.insert(symbol);
             }
         }
         walk::walk_variable_declaration(self, declaration);
     }
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &assignment.left
+            && let Some(reference) = id.reference_id.get()
+            && let Some(symbol) = self.scoping.get_reference(reference).symbol_id() {
+            let safe = match assignment.operator {
+                AssignmentOperator::Assign => self.constrain(symbol, &assignment.right),
+                AssignmentOperator::Addition | AssignmentOperator::LogicalAnd
+                | AssignmentOperator::LogicalOr | AssignmentOperator::LogicalNullish => {
+                    let safe = self.constrain(symbol, &assignment.right);
+                    if safe { self.edges.push((symbol, symbol)); }
+                    safe
+                }
+                _ => true,
+            };
+            if safe { self.writes.insert(reference); }
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
     fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
-        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &update.argument {
-            // Semantic references also include writes inside nested closures.
-            if id
-                .reference_id
-                .get()
-                .is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_some())
-            {
-                self.updates.insert(id.reference_id.get().unwrap());
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &update.argument
+            && let Some(reference) = id.reference_id.get() { self.writes.insert(reference); }
+        walk::walk_update_expression(self, update);
+    }
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.block_head(&statement.left);
+        walk::walk_for_in_statement(self, statement);
+    }
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.block_head(&statement.left);
+        walk::walk_for_of_statement(self, statement);
+    }
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        // Annex B can copy a block function into a distinct var symbol, without
+        // an assignment reference in semantic tables. Invalidate that var too.
+        if function.is_declaration() && let Some(id) = &function.id
+            && let Some(symbol) = id.symbol_id.get() {
+            let mut scope = self.scoping.symbol_scope_id(symbol);
+            let flags = self.scoping.scope_flags(scope);
+            if !flags.is_strict_mode() && !flags.is_var() {
+                while !self.scoping.scope_flags(scope).is_var() {
+                    let Some(parent) = self.scoping.scope_parent_id(scope) else { break };
+                    scope = parent;
+                }
+                if let Some(symbol) = self.scoping.get_binding(scope, id.name) { self.blocked.push(symbol); }
             }
         }
-        walk::walk_update_expression(self, update);
+        walk::walk_function(self, function, flags);
     }
 }
 
 fn primitive(
     expression: &Expression<'_>,
-    identifier: &impl Fn(&IdentifierReference<'_>) -> bool,
+    identifier: &mut impl FnMut(&IdentifierReference<'_>) -> bool,
     depth: usize,
 ) -> bool {
     if depth > 64 {
         return false;
     }
-    let recur = |e| primitive(e, identifier, depth + 1);
+    let mut recur = |e| primitive(e, identifier, depth + 1);
     match expression.without_parentheses() {
         Expression::NumericLiteral(_)
         | Expression::BigIntLiteral(_)
@@ -98,10 +172,21 @@ fn primitive(
             AssignmentOperator::Addition
             | AssignmentOperator::LogicalAnd
             | AssignmentOperator::LogicalOr
-            | AssignmentOperator::LogicalNullish => false,
+            | AssignmentOperator::LogicalNullish => recur(&e.right)
+                && matches!(&e.left, AssignmentTarget::AssignmentTargetIdentifier(id) if identifier(id)),
             _ => true,
         },
         _ => false,
+    }
+}
+
+fn literal_prefix<'b>(expression: &'b Expression<'_>, depth: usize) -> Option<&'b str> {
+    if depth > 64 { return None; }
+    match expression.without_parentheses() {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        Expression::BinaryExpression(e) if e.operator == BinaryOperator::Addition => literal_prefix(&e.left, depth + 1),
+        Expression::TemplateLiteral(t) => t.quasis.first()?.value.cooked.as_ref()?.as_str(),
+        _ => None,
     }
 }
 
@@ -119,6 +204,19 @@ fn property_name<'b>(key: &'b PropertyKey<'_>) -> Option<&'b str> {
         PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
         PropertyKey::StringLiteral(s) => s.value.as_str(),
         _ => None,
+    }
+}
+
+fn optional_member(mut expression: &Expression<'_>) -> bool {
+    loop {
+        expression = expression.without_parentheses();
+        match expression {
+            Expression::ChainExpression(_) => return true,
+            Expression::StaticMemberExpression(m) if !m.optional => expression = &m.object,
+            Expression::ComputedMemberExpression(m) if !m.optional => expression = &m.object,
+            Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_) => return true,
+            _ => return false,
+        }
     }
 }
 
@@ -154,21 +252,11 @@ impl<'a> Uses<'_, 'a> {
         // Only uncertain computed keys need a binding proof. Pure data and
         // static accesses allocate neither candidate nor update tables.
         let mut numeric = Numeric {
-            scoping: self.scoping,
-            candidates: HashSet::new(),
-            updates: HashSet::new(),
+            scoping: self.scoping, script: self.program.source_type.is_script(),
+            candidates: HashSet::new(), writes: HashSet::new(), edges: Vec::new(), blocked: Vec::new(),
         };
         numeric.visit_program(self.program);
-        numeric.candidates.retain(|&symbol| {
-            self.scoping
-                .get_resolved_reference_ids(symbol)
-                .iter()
-                .all(|reference| {
-                    !self.scoping.get_reference(*reference).is_write()
-                        || numeric.updates.contains(reference)
-                })
-        });
-        self.numeric = Some(numeric.candidates);
+        self.numeric = Some(numeric.finish());
     }
 
     fn engines(&mut self) {
@@ -194,6 +282,11 @@ impl<'a> Uses<'_, 'a> {
     fn string(&mut self, name: &str) {
         self.name(name, Use::Definition);
     }
+    fn primitive_key(&self, key: &Expression<'_>, depth: usize) -> bool {
+        primitive(key, &mut |id| id.reference_id.get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            .is_some_and(|symbol| self.numeric.as_ref().is_some_and(|set| set.contains(&symbol))), depth)
+    }
     fn harmless(&self, key: &Expression<'_>, feature: Feature, depth: usize) -> bool {
         if depth > 64 {
             return false;
@@ -202,31 +295,16 @@ impl<'a> Uses<'_, 'a> {
         if let Some(text) = constant(key) {
             return !dangerous_key(text, feature);
         }
-        if primitive(
-            key,
-            &|id| {
-                id.reference_id
-                    .get()
-                    .and_then(|r| self.scoping.get_reference(r).symbol_id())
-                    .is_some_and(|symbol| {
-                        self.numeric
-                            .as_ref()
-                            .is_some_and(|numeric| numeric.contains(&symbol))
-                    })
-            },
-            depth,
-        ) {
-            return true;
-        }
+        if self.primitive_key(key, depth) { return true; }
         let recur = |e| self.harmless(e, feature, depth + 1);
         match key {
             // A lone surrogate cannot equal any ASCII trigger name.
             Expression::StringLiteral(_) => true,
             Expression::UnaryExpression(e) if e.operator == UnaryOperator::Typeof => true,
             Expression::BinaryExpression(e) if e.operator == BinaryOperator::Addition => {
-                constant(&e.left).is_some_and(|s| safe_prefix(s, feature))
-                    || primitive(&e.left, &|_| false, depth + 1)
-                    || primitive(&e.right, &|_| false, depth + 1)
+                literal_prefix(&e.left, depth + 1).is_some_and(|s| safe_prefix(s, feature))
+                    || self.primitive_key(&e.left, depth + 1)
+                    || self.primitive_key(&e.right, depth + 1)
             }
             Expression::LogicalExpression(e) => {
                 (e.operator == LogicalOperator::And || recur(&e.left)) && recur(&e.right)
@@ -236,12 +314,11 @@ impl<'a> Uses<'_, 'a> {
             Expression::AssignmentExpression(e) if e.operator == AssignmentOperator::Assign => {
                 recur(&e.right)
             }
-            Expression::TemplateLiteral(t) => t
-                .quasis
-                .first()
-                .and_then(|q| q.value.cooked.as_ref())
-                .and_then(|s| s.as_str())
-                .is_some_and(|s| safe_prefix(s, feature)),
+            Expression::TemplateLiteral(t) => t.quasis.first()
+                .and_then(|q| q.value.cooked.as_ref()).and_then(|s| s.as_str())
+                .is_some_and(|prefix| if prefix.is_empty() {
+                    t.expressions.first().is_none_or(|e| self.primitive_key(e, depth + 1))
+                } else { safe_prefix(prefix, feature) }),
             _ => false,
         }
     }
@@ -277,6 +354,28 @@ impl<'a> Uses<'_, 'a> {
         }
         if let Some(key) = key {
             self.visit_expression(key);
+        }
+    }
+    fn invoke(&mut self, callee: &Expression<'a>, arguments: &[Argument<'a>], optional: bool) {
+        if let Some((target, name)) = member(callee) {
+            let usage = if name != "constructor" && (optional || optional_member(callee)) { Use::Value } else { Use::Callee };
+            self.access(target, Some(name), None, usage);
+            if name == "getOwnPropertyDescriptor" || (reflect(target) && name == "get") {
+                self.key_argument(arguments, 1);
+            }
+            if name == "stringify" {
+                self.stringify(arguments);
+            }
+            if matches!(name, "call" | "apply" | "bind")
+                && member(target).is_some_and(|(_, name)| name == "constructor")
+            {
+                self.dynamic();
+            }
+        } else {
+            self.visit_expression(callee);
+        }
+        for argument in arguments {
+            self.visit_argument(argument);
         }
     }
     fn key_argument(&mut self, arguments: &[Argument<'_>], index: usize) {
@@ -376,25 +475,10 @@ impl<'a> Visit<'a> for Uses<'_, 'a> {
         );
     }
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Some((target, name)) = member(&call.callee) {
-            self.access(target, Some(name), None, Use::Callee);
-            if name == "getOwnPropertyDescriptor" || (reflect(target) && name == "get") {
-                self.key_argument(&call.arguments, 1);
-            }
-            if name == "stringify" {
-                self.stringify(&call.arguments);
-            }
-            if matches!(name, "call" | "apply" | "bind")
-                && member(target).is_some_and(|(_, name)| name == "constructor")
-            {
-                self.dynamic();
-            }
-        } else {
-            self.visit_expression(&call.callee);
-        }
-        for argument in &call.arguments {
-            self.visit_argument(argument);
-        }
+        self.invoke(&call.callee, &call.arguments, call.optional);
+    }
+    fn visit_new_expression(&mut self, call: &NewExpression<'a>) {
+        self.invoke(&call.callee, &call.arguments, false);
     }
     fn visit_object_pattern(&mut self, pattern: &ObjectPattern<'a>) {
         for property in &pattern.properties {

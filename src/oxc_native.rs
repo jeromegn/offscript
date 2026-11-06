@@ -8,8 +8,7 @@ use anyhow::Result;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 
-/// A/B switch for the ordinary whole-script native compiler. Runtime preludes
-/// and typed-hint compilation keep their existing frontend during migration.
+/// A/B switch for native lowering while compatibility consumers are migrated.
 pub(crate) fn eager_enabled() -> bool {
     std::env::var_os("FERROSCRIPT_EAGER_FRONTEND").is_none_or(|v| v == "oxc")
         && std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_none()
@@ -37,6 +36,7 @@ pub(crate) struct Script<'a> {
     source: &'a str,
     pub static_names: Option<crate::function_catalog::StaticNames>,
     retain_source: bool,
+    pub features: Option<[bool; 4]>,
 }
 
 impl<'a> Script<'a> {
@@ -52,6 +52,14 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_tracked(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool) -> Result<Option<Self>> {
+        Self::prepare_mode(arena, source, track, None)
+    }
+
+    pub fn prepare_whole(arena: &'a oxc_allocator::Allocator, source: &'a str, found: [bool; 4]) -> Result<Option<Self>> {
+        Self::prepare_mode(arena, source, false, Some(found))
+    }
+
+    fn prepare_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>) -> Result<Option<Self>> {
         let context = crate::early_errors::Context::default();
         let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(context)).parse();
@@ -65,13 +73,14 @@ impl<'a> Script<'a> {
         if !checked.diagnostics.is_empty() {
             return Err(Syntax(format!("oxc eager script semantics: {:?}", checked.diagnostics)).into());
         }
-        crate::syntax_support::check_oxc(&parsed.program, true)?;
+        crate::syntax_support::check_oxc(&parsed.program, features.is_none())?;
+        let features = features.map(|found| crate::feature_use::oxc_features(&parsed.program, checked.semantic.scoping(), found));
         let (catalog, static_names) = if track {
             let (catalog, names) = FunctionCatalog::build_native_with_names(source, &parsed.program, checked.semantic.scoping());
             let (names, _) = names.into_names(&catalog);
             (catalog, Some(names))
         } else { (FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping()), None) };
-        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true }))
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features }))
     }
 
     pub fn uses_with(&self) -> bool { self.catalog.scopes.iter().any(|scope| scope.in_with) }

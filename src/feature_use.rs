@@ -1404,7 +1404,17 @@ mod tests {
         let (scripts, interner) = parse(&[source]);
         let scripts: Vec<&Script> = scripts.iter().collect();
         let all = analyze(&scripts, &interner, feature).reasons;
-        // The early-exit form must agree.
+        // Both frontends must make the same inclusion decision on these
+        // semantic fixtures; reason text remains independently checked below.
+        let arena = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+            .with_options(crate::early_errors::options(Default::default())).parse();
+        assert!(parsed.diagnostics.is_empty(), "{source}: {:?}", parsed.diagnostics);
+        let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
+        assert!(checked.diagnostics.is_empty(), "{source}: {:?}", checked.diagnostics);
+        let index = match feature { Feature::RegExp => 0, Feature::Normalizer => 1, Feature::Temporal => 2, Feature::Intl => 3 };
+        let native = oxc_features(&parsed.program, checked.semantic.scoping(), [false; 4]);
+        assert_eq!(native[index], !all.is_empty(), "oxc inclusion: {source}");
         assert_eq!(may_use(&scripts, &interner, feature), !all.is_empty(), "{source}");
         all
     }
@@ -1476,6 +1486,8 @@ mod tests {
         omitted("function f(a) { var i = 0, n = a.length; while (i < n) { a[i]; i += 2; } }");
         omitted("function f(a) { var i; for (i = a.length - 1; i >= 0; i--) a[i]; }");
         omitted("function f(a) { var i = 0; var j = i + 1; return a[j]; }");
+        omitted("function f(a) { var i = 0, j = 1; return a[i += j]; }");
+        omitted("function f(a) { var i = 0; return a[`${i}x`]; }");
         omitted("function f(a) { var i = 0; function g() { i = i * 2; } g(); return a[i]; }");
         omitted("let i = 0; for (; i < 3; i++) a[i]; function f() { return a[i]; }");
         omitted("function f() { return a[k]; } const k = 2;");
@@ -1550,6 +1562,7 @@ mod tests {
         included("function f() { let i = 0; class C { m() { i = {}; } } return ''[i]; }", Reason::ComputedRead);
         included("function f() { var j = 0; var i = j; j = {}; return ''[i]; }", Reason::ComputedRead);
         included("function f() { var arguments = 0; return ''[arguments]; }", Reason::ComputedRead);
+        included("function f(o) { try { throw 1; } catch (i) { o[i]; var i = 0; } }", Reason::ComputedRead);
     }
 
     #[test]

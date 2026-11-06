@@ -821,6 +821,12 @@ impl WasmTranslator {
         let inherit_initializer = f.arrow || env.derived;
         let outer_initializer = if inherit_initializer { None } else { self.oxc_constructor_initializer.take() };
         let name = self.gen_function_name(env.name.map(str::to_owned));
+        let hint_key = f.body.map(|body| body as *const FunctionBody<'_> as usize)
+            .or_else(|| f.expression.map(|expression| expression as *const Expression<'_> as usize));
+        if let Some(hint) = hint_key.and_then(|key| self.function_hints.get(&key)) {
+            self.translated_function_hints.insert(name.clone(), hint.clone());
+            if env.strict { self.strict_hinted_functions.insert(name.clone()); }
+        }
         let mut wat = WatFunction::new(name.clone());
         wat.add_param("$parentScope", &WasmType::r#ref("$Scope"));
         wat.add_param("$this", &WasmType::Anyref);

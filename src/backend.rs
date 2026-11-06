@@ -350,7 +350,12 @@ fn start_scripts_options(
     // why an engine is needed.
     let decide = |feature: crate::feature_use::Feature, variable: &str, label: &str| {
         if std::env::var_os(variable).is_none() {
-            return crate::feature_use::may_use(&program, &interner, feature);
+            let index = match feature {
+                crate::feature_use::Feature::RegExp => 0, crate::feature_use::Feature::Normalizer => 1,
+                crate::feature_use::Feature::Temporal => 2, crate::feature_use::Feature::Intl => 3,
+            };
+            return scripts.iter().any(|script| script.features()[index])
+                || (!program.is_empty() && crate::feature_use::may_use(&program, &interner, feature));
         }
         let analysis = crate::feature_use::analyze(&program, &interner, feature);
         let reasons: Vec<String> = analysis.reasons.iter().map(ToString::to_string).collect();
@@ -455,13 +460,9 @@ fn start_scripts_options(
         if let Some((_, hints)) = hints.filter(|&(target, _)| target == index) {
             // Keyed by body address: attach to `script` where it is translated.
             translator.function_hints =
-                crate::type_hints::attach(script.boa().expect("typed hints use compatibility syntax"), &translator.interner, hints);
+                script.attach_hints(&translator.interner, hints);
         }
-        if hints.is_none() || script.boa().is_none() {
-            script.translate(&mut translator, &arena, !runtime && retained[index])?;
-        } else {
-            translate_script(&mut translator, script.boa().unwrap(), texts[index], retained[index])?;
-        }
+        script.translate(&mut translator, &arena, !runtime && retained[index])?;
         translator.function_hints.clear();
         if index == 0 {
             if let Some(prelude) = &mut async_iteration { prelude.translate(&mut translator, &arena, false)?; }

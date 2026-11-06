@@ -1,4 +1,4 @@
-//! Compile-local syntax for the backend's scripts. Runtime sources use oxc;
+//! Checked compile-local syntax for the backend's scripts.
 //! compatibility callers keep their existing source-ordered interner barrier.
 use anyhow::Result;
 use boa_interner::Interner;
@@ -16,13 +16,24 @@ enum Syntax<'a> {
 
 pub(super) fn scripts<'a>(arena: &'a Allocator, sources: &[&'a str], runtime: bool) -> Result<(Vec<Script<'a>>, Interner)> {
     let eager = crate::oxc_native::eager_enabled();
+    let diagnostics = ["FERROSCRIPT_REGEXP_REASONS", "FERROSCRIPT_NORMALIZER_REASONS", "FERROSCRIPT_TEMPORAL_REASONS", "FERROSCRIPT_INTL_REASONS"]
+        .iter().any(|name| std::env::var_os(name).is_some());
+    let mut found = [false; 4];
     let mut native = Vec::with_capacity(sources.len());
     let mut compatibility = Vec::new();
+    let mut fallback = false;
     for &source in sources {
-        let parsed = if eager && (runtime || super::is_runtime_source(source)) {
+        let parsed = if eager && !fallback && (runtime || super::is_runtime_source(source)) {
             crate::oxc_native::Script::prepare_runtime(arena, source)?
-        } else { None };
-        if parsed.is_none() { compatibility.push(source); }
+        } else if eager && !fallback && !diagnostics { crate::oxc_native::Script::prepare_whole(arena, source, found)? }
+        else { None };
+        if let Some(features) = parsed.as_ref().and_then(|script| script.features) { found = features; }
+        if parsed.is_none() {
+            // The first fallback may hold an earlier syntax error. Parse all
+            // subsequent sources behind its ordered diagnostic barrier.
+            fallback = true;
+            compatibility.push(source);
+        }
         native.push(parsed);
     }
     let (parsed, interner) = crate::script_frontend::parse_scripts(&compatibility)?;
@@ -47,6 +58,17 @@ impl<'a> Script<'a> {
         match &self.syntax { Syntax::Boa(script) => Some(script), Syntax::Oxc(_) => None }
     }
 
+    pub(super) fn features(&self) -> [bool; 4] {
+        match &self.syntax { Syntax::Oxc(script) => script.features.unwrap_or([false; 4]), Syntax::Boa(_) => [false; 4] }
+    }
+
+    pub(super) fn attach_hints(&self, interner: &Interner, hints: &crate::type_hints::TypeHints) -> std::collections::HashMap<usize, crate::type_hints::FunctionHint> {
+        match &self.syntax {
+            Syntax::Oxc(script) => crate::type_hints::attach_oxc(&script.program, hints),
+            Syntax::Boa(script) => crate::type_hints::attach(script, interner, hints),
+        }
+    }
+
     pub(super) fn uses_with(&self) -> bool {
         match &self.syntax {
             Syntax::Boa(script) => crate::syntax_support::uses_with(script),
@@ -65,7 +87,7 @@ impl<'a> Script<'a> {
         match &mut self.syntax {
             Syntax::Oxc(script) => script.translate(translator, arena),
             Syntax::Boa(script) => {
-                if user && crate::oxc_native::eager_enabled()
+                if user && translator.function_hints.is_empty() && crate::oxc_native::eager_enabled()
                     && crate::oxc_native::translate_script(translator, self.source)? { return Ok(()) }
                 super::translate_script(translator, script, self.source, user)
             }

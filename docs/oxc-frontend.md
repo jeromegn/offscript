@@ -1,142 +1,109 @@
 # Oxc frontend lane
 
-Branch: `agent/oxc-frontend`, based on `6d9c628f`.
+Branch `agent/oxc-frontend`, session starting at `6d9c628f`.
 
-## Catch/var binding regression (batch 136)
+## Commits and behavior
 
-The eager global fast paths trusted the catalog's set of non-root symbols.
-Oxc can merge an Annex B catch/var redeclaration into a root symbol. Reads
-then bypassed the catch environment even before the loop ran. While lowering
-a simple catch binding, eager lowering now updates the existing non-global
-name proof and suppresses folded `undefined` when shadowed. Both are restored
-when lowering leaves the catch. Reads and assignment references share this proof.
+- `72c6b84c`: fix batch 136 catch/var resolution. Oxc can merge an Annex B
+  catch/var redeclaration into a root symbol. Eager lowering now temporarily
+  adds the catch name to its existing non-global proof and suppresses folded
+  `undefined` when shadowed. Reads and assignments share that proof. No
+  per-identifier frame search, extra tables or runtime allocation.
+- `2b4444d3`: reuse checked oxc syntax for eager initial/page units and dynamic
+  classic scripts, including tracked/independent snapshots and recorded layouts.
+  All initial scripts prepare before translator mutation. Tracked scripts collect
+  canonical names during the catalog walk; untracked scripts skip that work.
+  Layout fingerprints use oxc byte spans, eliminating Boa line/scalar correction
+  tables. Source/function/reference budgets stop work before excess traversal.
+  Native module units accept recorded layouts without a compatibility AST.
+- `e0767951`: correct declaration-site collection introduced by the previous
+  commit's final allocation reduction. It must use an explicit builder mode;
+  `catalog.direct` is set later. Mislabeling declarations as expressions caused
+  recursive bodies to fall back to native compilation and broke background
+  acknowledgement. The correction restores all tier/background tests.
+- `ab8dd516`: oxc runtime preludes, including dynamic/module helpers and browser
+  bindings. Optional async iteration, Temporal and Intl use the same path.
+  Builtin closures retain native-code source/packed arity without descriptors,
+  source hashing or source retention. Metadata appends into the creation buffer
+  without an intermediate instruction vector; native classes skip offset scans.
+- Hints/analysis step: ordinary backend scripts also prepare with oxc. Feature
+  selection uses checked semantic IDs and lowers the same tree. Already-known
+  requirements carry across scripts; an empty compatibility program allocates
+  no legacy analyzers. Hints attach to native body/expression pointers, including
+  expression-bodied arrows, preserving parameter-default visitation order.
 
-This adds one compile-time set insertion/removal per affected catch, without
-per-identifier frame searches or extra tables. Set capacity is bounded by
-existing names plus active nested catches and is released with the script.
-Unshadowed names retain their runtime fast path; catch names use the existing
-general resolver. No runtime allocations, copied source or ABI changes.
-No performance measurements were run; the integrator owns checkpoint gates.
+The numeric-key proof follows initializer/assignment dependencies and all
+semantic writes. It invalidates unknown/destructuring writes, parameters/var
+collisions, loop-head values, catch bindings, script object vars and Annex B
+block-function copies. Reverse edges propagate invalidity without repeated
+chain scans. Proof tables materialize only for an uncertain computed key.
+The existing reason fixtures now compare inclusion decisions with oxc too.
+This caught and fixed missing constructor-property `new` calls and optional
+reflective accesses such as `JSON?.stringify(x)`.
 
-Regression: `tests/js/oxc-catch-var-bindings.js`, covering script and function
-catch/for-in collisions, strict functions, captures, outer-binding preservation,
-assignment and a catch parameter named `undefined`.
+Detailed `*_REASONS` diagnostics, function probes, explicit Boa A/B selection
+and unsupported native syntax retain compatibility paths. After the first
+fallback, subsequent sources stay behind its ordered diagnostic barrier.
+Whole-module eval/import capability rejection remains in force.
 
-Validation logs: `target/oxc-catch/` (uncommitted).
+## Cost and lifetime audit
 
-- JS regression: 2/2 pass, default and unoptimized.
-- Requested Test262 selection: 1273/1283 pass at each optimization setting.
-  The six catch-redeclaration variants that failed before the fix now pass.
-  The ten remaining failures also appeared before the change: eight
-  `annexB/language/global-code/*global-block-scoping.js` variants and both
-  `language/statements/try/completion-values.js` variants.
-- Final library suite: 391 passed, 0 failed, 20 ignored. Tests exercise
-  both optimization settings where relevant. The retained layout fixture was
-  corrected to print one joined string before this successful rerun.
-- `git diff --check` and `scripts/agents.py check --path . --base HEAD` pass.
-  The default worktree check flags only the inherited `src/conformance.rs`
-  change already present at the starting head; this session did not edit it.
-  A corrupt local incremental artifact initially caused linker errors.
+Expected preparation savings: remove Boa syntax and the second oxc parse/catalog
+from eager units, runtime preludes and ordinary backend programs; replace four
+legacy feature traversals with one shared pass. No checkpoint measurements were
+run. Instructions/time/RSS/Zoo/output effects are unmeasured and remain the
+integrator's responsibility.
 
-Test262 paths for lane-check:
+Syntax, catalogs, semantic/proof tables and hints are compile-local. Only four
+feature flags survive semantic analysis. Canonical-name buffers exist only for
+tracked dynamic scripts and are consumed before lowering. Shared parse arenas
+retain syntax until that compilation ends; catalogs drop as scripts lower.
+No new persistent cache, guest allocation, runtime ABI or unit format changes.
+Remaining costs include parsing/scopes/catalog construction, native IR/passes,
+optional name sorting, and compatibility paths listed below.
 
-- `annexB/language/statements/try`
-- `language/statements/try`
-- `annexB/language`
+## Validation
 
-## Stage 4: layout and eager native units
+Logs under `target/oxc-catch/`, `target/oxc-layout/`, `target/oxc-preludes/` and
+`target/oxc-analysis/` are uncommitted.
 
-Correction to `2b4444d3`: declaration-site collection now uses an explicit
-builder flag. Checking `catalog.direct` during construction was premature and
-misclassified deferred declarations as expressions. Recursive declarations then
-fell back to native compilation, breaking interpreter-only and background paths.
-`oxc-deferred-declarations.js` covers recursive declarations. The full library
-suite passes after correction: 391 passed, 20 ignored, including both tier
-boundary tests and background tests (`target/oxc-preludes/lib-declarations-fixed.log`).
-
-Reviewed and finished the retained edits in layout, module and unit compilation.
-
-- Layout fingerprints borrow oxc function-body UTF-8 spans. Removed Boa's
-  line/scalar conversion tables. Fingerprinting checks the source budget before
-  walking syntax and stops requesting sources when function/reference limits
-  are full. Span collection uses one vector rather than converting two vectors.
-- Eager initial/page units prepare all checked oxc scripts before mutating the
-  translator, preserving the all-or-fallback boundary. The arena/catalogs are
-  compile-local. Layout fingerprinting borrows that same syntax.
-- Dynamic eager classic-script units now take the same direct path, including
-  tracked/independent snapshots. The catalog collects canonical names only when
-  tracking requires them, in its existing walk. Native name collection omits
-  the unused direct-tier declaration-end set. Canonical names remain UTF-16
-  sorted and support lone surrogates. Semantic syntax errors keep their dynamic
-  SyntaxError classification.
-- Native module units now accept recorded layouts. Fingerprints are collected
-  before constructing the wrapper and passed to placement; no Boa AST is needed.
-- The new `oxc-layout-sources` fixture covers Unicode source offsets, nested
-  functions/arrows, strictness, private fields, generators and async functions.
-  Its unit test compiles three source revisions at both optimization settings.
-
-No unit format or runtime ABI changes. Expected preparation savings: eliminate
-Boa syntax and the second oxc/catalog pass from eager units and dynamic classic
-scripts, and eliminate Unicode offset tables from layout fingerprints. Owned
-canonical-name buffers exist only for tracked scripts and are consumed before
-lowering. Unsupported syntax retains the existing compatibility fallback.
-No checkpoint measurements were run; time/instructions/RSS/output effects are
-unmeasured. Remaining costs include the initial catalog, optional canonical-name
-sorting, native IR and passes, plus the compatibility frontend on ordinary lazy
-selection/fallback paths. This step does not claim removal of those lazy paths.
-
-Validation: `target/oxc-layout/` (uncommitted).
-
-- Full library suite after adding the dynamic path: 391 passed, 20 ignored.
-- After omitting the unused native declaration-end set: focused layout tests,
-  7 passed, 4 ignored (both optimization settings inside the relevant tests).
-- Module-code + dynamic-import Test262: 1762/1762 at each optimization setting.
-- Earlier final-source JS fixtures: 4/4 pass, both optimization settings.
-- `git diff --check` and the step-relative agents check pass.
-
-Additional Test262 paths for lane-check: `language/module-code` and
-`language/expressions/dynamic-import`.
-
-## Stage 4: runtime preludes
-
-- Runtime scripts, including dynamic/module helpers and configured browser
-  bindings, now prepare and lower with oxc. Optional async-iteration, Temporal
-  and Intl preludes use the same path. Compatibility syntax retains the
-  source-ordered interner barrier and remains available behind the A/B switch.
-- A compile-local frontend packet distinguishes oxc syntax from remaining Boa
-  consumers. Runtime optional engines stay included without analyzing helper
-  implementation details. Async-iteration detection uses oxc syntax and with
-  detection reuses catalog scope facts.
-- Native-code closures use packed arity/strictness without source descriptors,
-  hashing or retained source. User closures keep their original descriptors.
-  Metadata appends directly into the creation buffer, avoiding a temporary
-  instruction vector per function. Native classes skip source-offset scans.
-
-Preparation cost: runtime sources previously built both an oxc catalog and a
-Boa compatibility tree. They now keep one oxc tree/catalog until lowering;
-all syntax, catalogs and the arena are released at the compilation boundary.
-The shared arena retains parsed prelude syntax through that boundary, while
-catalogs drop as each script lowers. No new process cache or guest allocations.
-Expected parse/copy savings and generated-code performance are unmeasured;
-the integrator owns instruction/RSS/Zoo/output checks. No unit format changes.
-
-Validation: `target/oxc-preludes/` (uncommitted).
-
-- Full final-source library suite: 391 passed, 20 ignored.
-- Runtime source-embedding check also passes with Boa fallback forbidden
+- Final hints/analysis library suite: **391 passed, 0 failed, 20 ignored**.
+- Feature tests: **25 passed, 2 ignored**, comparing existing reason fixtures
+  against native inclusion decisions; later full library run includes added
+  compound-assignment, template-affix and catch-binding cases.
+- Hint integration tests: **6 passed** (`--test modules -- hints`), including
+  wrong hints, module boundaries, parameter shapes and shared typed-array views.
+- JS feature/catch/prelude fixtures: **6 passed**, both optimization settings.
+  Prelude/declaration fixtures separately passed **4/4** at both settings.
+- Filtered declaration corpus, threshold inf: **2 variants**, **70 interpreter
+  entries**, **zero native compilations**, no failures.
+- Runtime source-embedding check passes with Boa fallback forbidden
   (`FERROSCRIPT_OXC_NATIVE_STATS=assert`).
-- Prelude/declaration JS regressions: 4/4 pass, both optimization settings.
-- Filtered declaration corpus at threshold inf: 2 variants, 70 interpreter
-  entries, zero native compilations, no failures.
-- Function/prototype/toString + AsyncGeneratorFunction Test262: 206/206 at
-  both settings. Step-relative agents check and diff whitespace check pass.
-- An earlier overlapping rebuild invalidated subprocess tests; the stable
-  rerun exposed the declaration-site bug above. Its correction restores all
-  tier/background tests. No temporary diagnostics remain in source.
+- Catch Test262 selection: **1273/1283** at both settings. All six previously
+  failing catch-redeclaration variants pass. Ten failures also appeared before
+  the change: eight Annex B global block-scoping variants and both
+  `language/statements/try/completion-values.js` variants.
+- Module-code + dynamic-import Test262: **1762/1762** at each setting.
+- Function/prototype/toString + AsyncGeneratorFunction: **206/206** at each.
+- Optional-chaining + new: **194/194** at each.
+- Diff whitespace and step-relative agents checks pass. The default agents
+  check flags only the inherited `src/conformance.rs` change already present
+  at session start; this session did not edit it.
 
-Additional Test262 paths: `built-ins/Function/prototype/toString` and
-`built-ins/AsyncGeneratorFunction`.
+An earlier overlapping test-binary rebuild invalidated subprocess tests.
+Subsequent stable runs exposed the declaration bug, then passed after its fix.
+No temporary diagnostics remain in source.
 
-Next: hints/analysis, non-tiered eval/Function, then vendor Boa removal.
-Ordinary lazy selection and compatibility fallback references still need
-migration before deletion. Start no new step after 18:40 EST.
+Test262 directories for lane-check:
+
+- `annexB/language/statements/try`, `language/statements/try`, `annexB/language`
+- `language/module-code`, `language/expressions/dynamic-import`
+- `built-ins/Function/prototype/toString`, `built-ins/AsyncGeneratorFunction`
+- `language/expressions/optional-chaining`, `language/expressions/new`
+
+## Next
+
+Non-tiered eval/Function, then vendor Boa removal. Ordinary lazy selection,
+unsupported-syntax/lazy fallback, detailed feature diagnostics and function
+probes still require migration before deleting Boa. Keep the A/B switch until
+those consumers are ported. Start no new step after 18:40 EST.
