@@ -218,8 +218,7 @@ fn statement(s: &Statement<'_>) -> bool {
         Statement::TryStatement(s) => {
             s.block.body.iter().all(statement)
                 && s.handler.as_ref().is_none_or(|c| {
-                    // Destructuring catch bindings need their own TDZ plan.
-                    c.param.as_ref().is_none_or(|p| matches!(p.pattern, BindingPattern::BindingIdentifier(_)))
+                    c.param.as_ref().is_none_or(|p| pattern(&p.pattern))
                         && c.body.body.iter().all(statement)
                 })
                 && s.finalizer.as_ref().is_none_or(|b| b.body.iter().all(statement))
@@ -1236,7 +1235,7 @@ impl WasmTranslator {
         let keys = if localized {
             self.push_lexical_renames(&names)
         } else {
-            self.push_lexical_shadows(names.iter().copied());
+            self.push_lexical_shadows(names.iter().cloned());
             names
                 .iter()
                 .map(|name| self.add_symbol(name.sym()))
@@ -1583,16 +1582,29 @@ impl WasmTranslator {
                 .into_iter()
                 .map(|id| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
                 .collect();
-            self.push_lexical_shadows(names);
+            self.push_lexical_shadows(names.iter().cloned());
             if let Some(parameter) = &catch.param {
                 let thrown = self
                     .current_function()
                     .add_local("$caught", WasmType::Anyref);
                 handler.push(W::local_set(&thrown));
+                let kind = if matches!(parameter.pattern, BindingPattern::BindingIdentifier(_)) {
+                    VarType::Param
+                } else {
+                    // All catch bindings exist uninitialized before any key,
+                    // iterator step or default runs. Keep the simple-identifier
+                    // path's Annex B var compatibility unchanged.
+                    for name in &names {
+                        let key = self.add_identifier(name);
+                        handler.extend([W::local_get("$scope"), self.module.data_address(key),
+                            W::i32_const(VarType::Let.to_i32()), W::call("$fs_predeclare_lexical")]);
+                    }
+                    VarType::Let
+                };
                 handler.extend(self.oxc_pattern(
                     &parameter.pattern,
                     vec![W::local_get(&thrown)],
-                    VarType::Param,
+                    kind,
                 ));
                 handler.extend([W::ref_null_any(), W::local_set(&thrown)]);
             } else {

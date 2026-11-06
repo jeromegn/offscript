@@ -35,6 +35,9 @@ changed. Direct preparation remains the path from main.
 - Switch handles ordered selection, default placement, fallthrough, shared
   lexical TDZ and suspended selectors. It reuses branch-destination scope cleanup;
   only suspended tests need extra value locals.
+- Destructuring catch predeclares every binding before keys/defaults/iterator
+  steps run, preserving TDZ and iterator closing. Simple catch identifiers keep
+  their existing Annex B behavior.
 - Native statistics report rejection identifiers only on unsupported paths.
   Accepted subtrees/contextual Super no longer overwrite the actual rejection.
 
@@ -54,6 +57,7 @@ lowering change request totals. These are not full-corpus totals.
 | Delete | 136 / 118 / 18 | 154 / 150 / 4 | 16 |
 | Loop control | 102 / 60 / 42 | 124 / 94 / 30 | 10 |
 | Switch | 77 / 47 / 30 | 84 / 64 / 20 | 10 |
+| Catch patterns | 26 / 16 / 10 | 34 / 30 / 4 | 4 |
 
 - Every corresponding independent selection passes. Computed-reference focused
   selection and logical-assignment independent selection also pass with
@@ -63,16 +67,21 @@ lowering change request totals. These are not full-corpus totals.
   cold/promoted template identity, invalid escapes, UTF-16 offsets and tail
   calls; delete ordering/strictness; captured loop scopes, nested labelled exits,
   finally overrides, zero iterations, and generator suspension.
-- Latest ordinary `oxc-native-*` selection: **56 default/unoptimized variants
+- All eight new regressions pass `FERROSCRIPT_OXC_NATIVE_STATS=assert` in
+  linked and independent execution: 16 variants each, 104 linked requests,
+  all oxc. BigInt checks in outer test drivers use the constructor so an
+  unrelated unsupported top-level literal cannot force a script fallback.
+- Latest ordinary `oxc-native-*` selection: **60 default/unoptimized variants
   pass**. Separate template/delete/switch selections also pass (10, 8 and 2 variants).
 - Test262 at threshold 2: `language/statements/do-while` and
   `language/statements/labeled`, **107/107 pass**, repeated with
-  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: **107/107 pass**.
+  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`: **107/107 pass**. Switch also passes
+  **216/216** at threshold 2 in both optimization settings.
 - Three-sample Zoo after every step, warmed execution with setup subtracted,
   threshold 2 versus linked eager: raytrace about **-1.67%**, richards about
   **-0.06%**, deltablue **+0.16%**, all within +5%. Probe uses the agent wrapper's
   test262 profile. These are generated execution instruction counts, not frontend
-  compilation or RSS. Latest receipt: `target/remaining-native/loops-zoo.json`.
+  compilation or RSS. Latest receipt: `target/remaining-native/catch-zoo.json`.
 - `git diff --check` and `scripts/agents.py check --path .` pass at each commit.
   Other receipts are under `target/remaining-native/`, not committed.
 
@@ -90,7 +99,7 @@ Baseline diagnostic selection: 122 scripts / 244 variants, zero failures,
 1,424 / 1,024 / 400. It was derived from the old fallback log and is not claimed
 to cover every current fallback. Remaining groups include for-in/of,
 class/private shapes, Annex B block functions, optional chains, destructuring
-assignments/catches, direct eval and deferred script/preparation helpers. The
+assignments, direct eval and deferred script/preparation helpers. The
 latter need script/borrowed-frame ABI handling, not ordinary function lowering.
 The two eager-child fallbacks are eval-bearing arrows created by indirect eval
 in `oxc-catalog-layouts.js` and `tier0-deferred-preparation.js`. The 64-argument

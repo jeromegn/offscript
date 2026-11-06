@@ -39,7 +39,7 @@ for (var i = 0; i < 4; i++) {
   check(pick(1) === 'a,one,default,two' && pick(2) === 'a,b,two');
   check(pick(3) === 'a,b,c,three' && pick(9) === 'a,b,c,default,two');
   check(lexical()() === 7 && tdz() && continues() === '0,1,2');
-  check(strict(1n) === 'big' && strict(1) === 'number' && strict(NaN) === 'other');
+  check(strict(BigInt(1)) === 'big' && strict(1) === 'number' && strict(NaN) === 'other');
   var g = suspended(7);
   check(g.next().value === 1 && g.next(8).value === 2 && g.next(7).value === 'second');
   var h = suspended(7);

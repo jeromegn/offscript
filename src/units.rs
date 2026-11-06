@@ -4274,7 +4274,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         }
         if program.tiered && crate::oxc_native::stats() {
             eprintln!(
-                "ferroscript-oxc-native: fallback=body id={id} script={} bytes={}..{} kind={:?}",
+                "ferroscript-oxc-native: fallback=body id={id} script={} bytes={}..{} kind={:?} preparation={preparation:?}",
                 function.candidate.script, function.candidate.start, function.candidate.end,
                 function.candidate.kind,
             );
