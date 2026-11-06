@@ -1322,10 +1322,10 @@ mod tests {
             module.add_function(tarnik_ast::WatFunction::new(format!("fs_scalar_body_{}", name.trim_start_matches('$'))));
         }
         let marks = [(10, PLAIN), (11, PLAIN), (12, PLAIN)].into_iter().collect();
-        module.shared_data_offsets.push(std::rc::Rc::new([
+        module.shared_data_offsets.push(std::sync::Arc::new([
             (bytes("inheritedTarget"), 128), (bytes("ambiguousTarget"), 192), (bytes("unmarkedTarget"), 256),
         ].into_iter().collect()));
-        module.shared_data_offsets.push(std::rc::Rc::new([(bytes("inheritedTarget"), 320)].into_iter().collect()));
+        module.shared_data_offsets.push(std::sync::Arc::new([(bytes("inheritedTarget"), 320)].into_iter().collect()));
         let lookups = module.track_data_lookups();
         let targets = direct_targets(&module, &entries, 10, &marks);
         assert_eq!(targets.len(), 1, "ambiguous and unmarked bodies cannot become hints");

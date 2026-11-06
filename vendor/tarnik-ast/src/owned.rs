@@ -657,6 +657,7 @@ const _: () = assert!(std::mem::size_of::<OwnedInstruction<Symbol>>() <= 48);
 
 /// A function detached from the module for a local compiler pass. Signatures
 /// stay in the source module while locals and the instruction tree move.
+#[derive(Clone)]
 pub struct OwnedFunction {
     pub name: Name,
     params: Vec<(Option<Name>, WasmType)>,

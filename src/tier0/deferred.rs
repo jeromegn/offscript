@@ -11,7 +11,7 @@ const MAX_SOURCE: u32 = 32 * 1024;
 
 #[derive(Default)]
 struct Scan {
-    blocked: bool,
+    blocked: Option<&'static str>,
     nodes: usize,
     depth: usize,
     children: usize,
@@ -35,37 +35,37 @@ impl<'a> Visit<'a> for Scan {
     fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
         self.nodes += 1;
         self.depth += 1;
-        self.blocked |= self.depth > 96;
+        if self.depth > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
         self.depth -= 1;
     }
     fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         self.children += 1;
-        self.blocked |= f.generator || f.r#async;
+        if f.generator || f.r#async { self.blocked.get_or_insert("suspending child"); }
         let mut nesting = Nesting {
             depth: self.depth,
             max: self.depth,
         };
         walk::walk_function(&mut nesting, f, flags);
-        self.blocked |= nesting.max > 96;
+        if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
         self.children += 1;
-        self.blocked |= f.r#async;
+        if f.r#async { self.blocked.get_or_insert("suspending child"); }
         let mut nesting = Nesting {
             depth: self.depth,
             max: self.depth,
         };
         walk::walk_arrow_function_expression(&mut nesting, f);
-        self.blocked |= nesting.max > 96;
+        if nesting.max > 96 { self.blocked.get_or_insert("AST depth limit"); }
     }
     fn visit_class(&mut self, _: &Class<'a>) {
-        self.blocked = true;
+        self.blocked.get_or_insert("class context");
     }
     fn visit_expression(&mut self, expression: &Expression<'a>) {
         if islands::expression_kind(expression).is_some() {
-            self.blocked = true;
+            self.blocked.get_or_insert("native island");
             return;
         }
         if matches!(
@@ -74,17 +74,17 @@ impl<'a> Visit<'a> for Scan {
                 | Expression::PrivateFieldExpression(_)
                 | Expression::PrivateInExpression(_)
         ) {
-            self.blocked = true;
+            self.blocked.get_or_insert("private/super context");
             return;
         }
         walk::walk_expression(self, expression);
     }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         // Direct eval can capture otherwise unobserved parent bindings.
-        self.blocked |= id.name == "eval";
+        if id.name == "eval" { self.blocked.get_or_insert("eval reference"); }
     }
     fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
-        self.complex_layout |= v.kind != VariableDeclarationKind::Var
+        self.complex_layout |= (v.kind != VariableDeclarationKind::Var && self.statement_depth != 1)
             || v.declarations
                 .iter()
                 .any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_)));
@@ -96,13 +96,13 @@ impl<'a> Visit<'a> for Scan {
     }
     fn visit_statement(&mut self, statement: &Statement<'a>) {
         if matches!(statement, Statement::FunctionDeclaration(_)) && self.statement_depth != 0 {
-            self.blocked = true;
+            self.blocked.get_or_insert("block function declaration");
             return;
         }
         if islands::statement_kind(statement).is_some()
             || matches!(statement, Statement::WithStatement(_))
         {
-            self.blocked = true;
+            self.blocked.get_or_insert("native statement/with");
             return;
         }
         self.statement_depth += 1;
@@ -116,9 +116,9 @@ fn scan<'a>(
     params: &'a FormalParameters<'a>,
     body: Option<&'a FunctionBody<'a>>,
     expression: Option<&'a Expression<'a>>,
-) -> Option<Scan> {
+) -> std::result::Result<Scan, &'static str> {
     if span.size() > MAX_SOURCE {
-        return None;
+        return Err("source size limit");
     }
     let mut scan = Scan::default();
     scan.visit_formal_parameters(params);
@@ -128,7 +128,7 @@ fn scan<'a>(
     if let Some(expression) = expression {
         scan.visit_expression(expression);
     }
-    (!scan.blocked).then_some(scan)
+    match scan.blocked { Some(reason) => Err(reason), None => Ok(scan) }
 }
 
 fn non_simple(params: &FormalParameters<'_>) -> bool {
@@ -152,15 +152,16 @@ pub(super) fn function<'a>(
     scopes: &oxc_semantic::Scoping,
     fields: &islands::Captures,
     constructor: u8,
-) -> Option<Body> {
-    if constructor != 0 {
-        return None;
+    constructor_fields: bool,
+) -> std::result::Result<Body, &'static str> {
+    if constructor == 2 || constructor_fields {
+        return Err("constructor fields/derived context");
     }
     let estimated = scan(f.span, &f.params, f.body.as_deref(), None)?;
     if estimated.children != 0 {
-        if estimated.complex_layout || non_simple(&f.params) {
-            return None;
-        }
+        if constructor != 0 { return Err("constructor creation plan"); }
+        if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
+        if non_simple(&f.params) { return Err("nested non-simple parameters"); }
         let mut body = emit_function(
             f,
             f.r#type != FunctionType::FunctionDeclaration,
@@ -169,35 +170,32 @@ pub(super) fn function<'a>(
             constructor,
             true,
         )
-        .ok()?;
+        .map_err(|_| "native creation plan")?;
         body.deferred = Some(estimated.nodes * 8);
-        return Some(body);
+        return Ok(body);
     }
-    Some(placeholder(
-        false,
-        u8::from(f.generator) | (u8::from(f.r#async) << 1),
-        estimated.nodes * 8,
-    ))
+    let mut body = placeholder(false, u8::from(f.generator) | (u8::from(f.r#async) << 1), estimated.nodes * 8);
+    body.constructor = constructor;
+    Ok(body)
 }
 pub(super) fn arrow<'a>(
     f: &'a ArrowFunctionExpression<'a>,
     scopes: &oxc_semantic::Scoping,
     fields: &islands::Captures,
-) -> Option<Body> {
+) -> std::result::Result<Body, &'static str> {
     let (body, expression) = match &f.body {
         ArrowFunctionBody::FunctionBody(body) => (Some(body.as_ref()), None),
         body => (None, body.as_expression()),
     };
     let estimated = scan(f.span, &f.params, body, expression)?;
     if estimated.children != 0 {
-        if estimated.complex_layout || non_simple(&f.params) || expression.is_some() {
-            return None;
-        }
-        let mut body = emit_arrow(f, scopes, fields, true).ok()?;
+        if estimated.complex_layout { return Err("nested lexical/pattern layout"); }
+        if non_simple(&f.params) { return Err("nested non-simple parameters"); }
+        let mut body = emit_arrow(f, scopes, fields, true).map_err(|_| "native creation plan")?;
         body.deferred = Some(estimated.nodes * 8);
-        return Some(body);
+        return Ok(body);
     }
-    Some(placeholder(
+    Ok(placeholder(
         true,
         u8::from(f.r#async) << 1,
         estimated.nodes * 8,
@@ -212,12 +210,15 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
         return None;
     }
     let arena = oxc_allocator::Allocator::default();
+    let constructor = kind == LazyKind::BaseConstructor;
     let method = kind == LazyKind::Method;
     let declaration = kind == LazyKind::Declaration;
     let text = format!(
         "{}{}{}{}",
         if strict { "\"use strict\";" } else { "" },
-        if declaration {
+        if constructor {
+            "(class{"
+        } else if declaration {
             ""
         } else if method {
             "({"
@@ -227,7 +228,7 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
         source,
         if declaration {
             ""
-        } else if method {
+        } else if method || constructor {
             "})"
         } else {
             ")"
@@ -267,13 +268,13 @@ pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
     while let Expression::ParenthesizedExpression(p) = expression {
         expression = &p.expression;
     }
-    if method {
+    if method || constructor {
         if let Expression::ClassExpression(class) = expression {
             let ClassElement::MethodDefinition(method) = class.body.body.first()? else {
                 return None;
             };
             let fields = islands::field_captures(&parsed.program, scopes);
-            return supported(emit_function(&method.value, false, scopes, &fields, 0, false).ok()?);
+            return supported(emit_function(&method.value, false, scopes, &fields, u8::from(constructor), false).ok()?);
         }
         let Expression::ObjectExpression(object) = expression else {
             return None;
@@ -374,6 +375,7 @@ pub(crate) fn place(
     code[8..12].fill(0);
     let flags = (u32::from(lexical) << 12)
         | (u32::from(body.suspension) << 8)
+        | (u32::from(body.constructor != 0) << 7)
         | (u32::from(body.non_simple) << 6)
         | (u32::from(!body.layouts.is_empty()) << 5)
         | u32::from(body.own_scope)
@@ -576,6 +578,7 @@ mod tests {
             "function factory(p) { function child(x) { return p + x; } var q = p + 1; return function () { return child(q); }; }",
             "function factory(p) { var q = p; return () => arguments[0] + q; }",
             "function factory(p) { var unused = 1; return () => p; }",
+            "function factory(p) { let value = p; const read = () => value; return read; }",
         ] {
             let mut catalog = Catalog::parse(source);
             let plan = catalog.take(0, source.len() as u32).unwrap();
@@ -596,6 +599,39 @@ mod tests {
             assert_eq!(plan.own_scope, body.own_scope);
             assert_eq!(plan.arguments, body.arguments);
             assert_eq!(plan.creations.len(), body.creations.len());
+        }
+    }
+    #[test]
+    fn expression_arrow_factories_keep_the_root_scope_plan() {
+        for source in ["p => q => p + q", "p => ({ read: () => p, write: x => p = x })"] {
+            let mut catalog = Catalog::parse(source);
+            let plan = catalog.take(0, source.len() as u32).unwrap();
+            assert!(plan.deferred.is_some());
+            let body = emit(source, LazyKind::Arrow, false).unwrap();
+            assert_eq!(plan.parameters, body.parameters);
+            assert_eq!(plan.own_scope, body.own_scope);
+            assert_eq!(plan.binding_flags, body.binding_flags);
+            assert_eq!(plan.release, body.release);
+            assert_eq!(plan.creations.len(), body.creations.len());
+        }
+    }
+    #[test]
+    fn only_leaf_base_constructors_without_field_hooks_defer() {
+        for (source, deferred) in [
+            ("class Plain { constructor(value) { this.value = value; } }", true),
+            ("class Fields { value = 1; constructor(value) { this.value = value; } }", false),
+            ("class Derived extends Object { constructor(value) { super(); this.value = value; } }", false),
+            ("class Factory { constructor(value) { this.read = () => value; } }", false),
+        ] {
+            let mut catalog = Catalog::parse(source);
+            let start = source.find("constructor").unwrap();
+            let plan = catalog.take(start as u32, source.len() as u32 - 2).unwrap();
+            assert_eq!(plan.deferred.is_some(), deferred, "{source}");
+            if deferred {
+                let body = emit(&source[start..source.len() - 2], LazyKind::BaseConstructor, true).unwrap();
+                assert_eq!(body.constructor, 1);
+                assert_eq!(plan.constructor, 1);
+            }
         }
     }
     #[test]

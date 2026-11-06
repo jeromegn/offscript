@@ -387,7 +387,7 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
 struct Operands<'f, 't> {
     function_params: &'f [(Option<tarnik_ast::Name>, WasmType)],
     locals: &'f tarnik_ast::Locals,
-    globals: &'t std::collections::HashMap<String, tarnik_ast::Global>,
+    globals: &'t tarnik_ast::Globals,
     types: &'t NamedTypes<'t>,
 }
 

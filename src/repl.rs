@@ -287,7 +287,7 @@ fn compile_cell(
             module.data.iter().all(|entry| literals.contains(entry)),
             "REPL runtime literal layout changed"
         );
-        module.data = literals;
+        module.data = literals.into();
         module.raw_data = raw_data;
         module.data_offsets = module
             .data
@@ -478,7 +478,7 @@ fn compile_cell(
         })?;
     Ok(Cell {
         artifact,
-        strings,
+        strings: strings.into_iter().collect(),
         raw_data,
         minimum,
         scratch,

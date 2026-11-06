@@ -2209,7 +2209,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
     // Regexp/template site helpers borrow no constructor state. Other
     // contextual expression islands retain the complete native fallback.
 
-    if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || creations.lexical || creations.patterns || constructor != 0) { return None; }
+    if plan && (non_simple || dynamic.0 || !island_plan.sites.is_empty() || creations.patterns || constructor != 0) { return None; }
     let mut emitter = Emitter {
         body: Body {
             deferred: None,
@@ -2401,31 +2401,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             let at = emitter.body.code.len();
             if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope as u8; }
         }
-        if plan {
-            // Creation sites and the immutable root Scope layout suffice for
-            // native children and promotion. Expressions remain unlowered.
-            struct Children<'e> { creations: &'e mut Vec<Creation> }
-            impl<'a> Visit<'a> for Children<'_> {
-                fn visit_function(&mut self, f: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
-                    self.creations.push(Creation { at: 0, start: f.span.start, end: f.span.end, environments: Vec::new() });
-                }
-                fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
-                    self.creations.push(Creation { at: 0, start: f.span.start, end: f.span.end, environments: Vec::new() });
-                }
-            }
-            // Table: count, then (distance from parent end, opcode, operand).
-            // Normal creator/recipe placement patches the last two cells.
-            // This setup metadata is never an executable function body.
-            Children { creations: &mut emitter.body.creations }.visit_function_body(body);
-            let count = emitter.body.creations.len() as u32;
-            emitter.body.code.extend(count.to_le_bytes());
-            for creation in &mut emitter.body.creations {
-                emitter.body.code.extend((span.end - creation.end).to_le_bytes());
-                emitter.body.code.push(Op::Closure as u8);
-                creation.at = emitter.body.code.len();
-                emitter.body.code.extend(0u32.to_le_bytes());
-            }
-        } else {
+        if !plan {
             for statement in &body.statements {
                 if let Statement::FunctionDeclaration(f) = statement {
                     let name = f.id.as_ref()?.name.as_str();
@@ -2446,8 +2422,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
             }
         }
     }
-    if let Some(expression) = expression {
-        if plan { return None; }
+    if let Some(expression) = expression.filter(|_| !plan) {
         let emitted = if completion {
             // Eval returns a completion without a function identity. It must
             // not tail-transfer through the lazy-function entry protocol.
@@ -2456,6 +2431,33 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
         if emitted.is_none() {
             *reason = emitter.failure.unwrap_or("parameters/binding");
             return None;
+        }
+    }
+    if plan {
+        // Creation sites and the immutable root Scope layout suffice for
+        // native children and promotion. Expressions remain unlowered.
+        struct Children<'e> { creations: &'e mut Vec<Creation> }
+        impl<'a> Visit<'a> for Children<'_> {
+            fn visit_function(&mut self, f: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+                self.creations.push(Creation { at: 0, start: f.span.start, end: f.span.end, environments: Vec::new() });
+            }
+            fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+                self.creations.push(Creation { at: 0, start: f.span.start, end: f.span.end, environments: Vec::new() });
+            }
+        }
+        // Table: count, then (distance from parent end, opcode, operand).
+        // Normal creator/recipe placement patches the last two cells.
+        // This setup metadata is never an executable function body.
+        let mut children = Children { creations: &mut emitter.body.creations };
+        if let Some(body) = body { children.visit_function_body(body); }
+        if let Some(expression) = expression { children.visit_expression(expression); }
+        let count = emitter.body.creations.len() as u32;
+        emitter.body.code.extend(count.to_le_bytes());
+        for creation in &mut emitter.body.creations {
+            emitter.body.code.extend((span.end - creation.end).to_le_bytes());
+            emitter.body.code.push(Op::Closure as u8);
+            creation.at = emitter.body.code.len();
+            emitter.body.code.extend(0u32.to_le_bytes());
         }
     }
     if !plan {

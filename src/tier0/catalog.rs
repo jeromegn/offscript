@@ -36,6 +36,8 @@ pub(crate) struct Coverage {
     pub boa_selection_plans: usize,
     pub interpreted: usize,
     pub deferred_emission: usize,
+    pub deferred_eligible: usize,
+    pub deferred_guards: BTreeMap<&'static str, usize>,
     pub eager: usize,
     pub reasons: BTreeMap<&'static str, usize>,
     #[serde(skip)]
@@ -99,6 +101,7 @@ impl Catalog {
             field_captures: &'s super::islands::Captures,
             census: bool,
             constructors: HashMap<u32, u8>,
+            constructor_fields: HashSet<u32>,
             methods: HashMap<u32, u32>,
             blocked: usize,
             summarize: bool,
@@ -119,17 +122,23 @@ impl Catalog {
                         });
                         if let Some((_, end)) = constructor {
                             self.constructors.insert(end, if class.heritage.is_some() { 2 } else { 1 });
+                            if class.body.body.iter().any(|element| matches!(element, ClassElement::PropertyDefinition(_))) { self.constructor_fields.insert(end); }
                         }
                         if self.census { self.catalog.coverage.classes.push((class.span.start, class.span.end, constructor)); }
                     }
                     AstKind::Function(function) => {
                         let expression = function.r#type != FunctionType::FunctionDeclaration;
+                        let constructor = self.constructors.get(&function.span.end).copied().unwrap_or(0);
+                        let constructor_fields = constructor == 1 && self.constructor_fields.contains(&function.span.end);
+                        let mut deferred_guard = None;
                         let (body, reason) =
-                            match super::deferred::function(function, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0))
-                                .map(Ok).unwrap_or_else(|| super::emit_function(function, expression, self.scopes, self.field_captures, self.constructors.get(&function.span.end).copied().unwrap_or(0), false)) {
+                            match super::deferred::function(function, self.scopes, self.field_captures, constructor, constructor_fields)
+                                .map(Ok).unwrap_or_else(|guard| { deferred_guard = Some(guard); super::emit_function(function, expression, self.scopes, self.field_captures, constructor, false) }) {
                                 Ok(body) => (Some(body), "selection context"),
                                 Err(reason) => (None, reason),
                             };
+                        if let Some(guard) = deferred_guard { *self.catalog.coverage.deferred_guards.entry(guard).or_default() += 1; }
+                        else { self.catalog.coverage.deferred_eligible += 1; }
                         let index = self.catalog.rows.len();
                         if self.summarize && self.blocked == 0 && body.as_ref().is_some_and(|body| super::prepare::Summary::function_possible(function, body)) {
                             self.pending.push((index, Pending::Function(function, self.methods.get(&function.span.end).copied())));
@@ -144,10 +153,13 @@ impl Catalog {
                         });
                     }
                     AstKind::ArrowFunctionExpression(function) => {
-                        let (body, reason) = match super::deferred::arrow(function, self.scopes, self.field_captures).map(Ok).unwrap_or_else(|| super::emit_arrow(function, self.scopes, self.field_captures, false)) {
+                        let mut deferred_guard = None;
+                        let (body, reason) = match super::deferred::arrow(function, self.scopes, self.field_captures).map(Ok).unwrap_or_else(|guard| { deferred_guard = Some(guard); super::emit_arrow(function, self.scopes, self.field_captures, false) }) {
                             Ok(body) => (Some(body), "selection context"),
                             Err(reason) => (None, reason),
                         };
+                        if let Some(guard) = deferred_guard { *self.catalog.coverage.deferred_guards.entry(guard).or_default() += 1; }
+                        else { self.catalog.coverage.deferred_eligible += 1; }
                         let index = self.catalog.rows.len();
                         if self.summarize && self.blocked == 0 && body.as_ref().is_some_and(|body| super::prepare::Summary::arrow_possible(function, body)) {
                             self.pending.push((index, Pending::Arrow(function)));
@@ -174,6 +186,7 @@ impl Catalog {
             field_captures: &field_captures,
             census: std::env::var_os("FERROSCRIPT_TIER_CENSUS").is_some(),
             constructors: HashMap::new(),
+            constructor_fields: HashSet::new(),
             methods: HashMap::new(),
             blocked: 0,
             summarize,
