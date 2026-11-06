@@ -75,3 +75,24 @@ pub fn release_unused_memory() -> bool {
     #[cfg(not(all(feature = "jemalloc", target_os = "linux")))]
     { false }
 }
+
+/// Release unused pages from every jemalloc arena, including the shared
+/// oversize arena. Use at an explicit process-wide preparation/idle boundary;
+/// other threads' live buffers and caches remain owned by their callers.
+pub fn release_all_unused_memory() -> bool {
+    #[cfg(all(feature = "jemalloc", target_os = "linux"))]
+    {
+        // MALLCTL_ARENAS_ALL is 4096 in jemalloc's public header. The Rust
+        // sys crate does not export that macro. Unlike thread.arena, this
+        // sentinel includes the dedicated arena for oversized allocations.
+        // SAFETY: purge has no input or output storage and never frees live
+        // allocations, including those held by another compiler thread.
+        unsafe {
+            tikv_jemalloc_sys::mallctl(c"arena.4096.purge".as_ptr(),
+                std::ptr::null_mut(), std::ptr::null_mut(),
+                std::ptr::null_mut(), 0) == 0
+        }
+    }
+    #[cfg(not(all(feature = "jemalloc", target_os = "linux")))]
+    { false }
+}

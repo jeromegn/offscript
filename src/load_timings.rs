@@ -100,3 +100,26 @@ pub fn note(text: &str) {
 pub fn mapping_resident(address: usize) -> u64 {
     crate::timings::resident_bytes(address).unwrap_or(0)
 }
+
+/// Resident bytes across a memory's complete range, including separate VMAs
+/// created by growth or a file-backed initial image. Smaps cannot attribute
+/// a partly overlapping resident VMA; return unknown rather than count its
+/// neighbors. Empty ranges have no resident pages, including on other OSes.
+pub fn range_resident(address: usize, size: usize) -> Option<u64> {
+    if size == 0 { return Some(0); }
+    let limit = address.checked_add(size)?;
+    let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    let (mut start, mut end, mut total) = (0, 0, 0);
+    for line in smaps.lines() {
+        if let Some((range, _)) = line.split_once(' ')
+            && let Some((lo, hi)) = range.split_once('-')
+            && let (Ok(lo), Ok(hi)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16)) {
+            (start, end) = (lo, hi);
+        } else if start < limit && end > address && let Some(rest) = line.strip_prefix("Rss:") {
+            let bytes = rest.split_whitespace().next()?.parse::<u64>().ok()? * 1024;
+            if bytes != 0 && (start < address || end > limit) { return None; }
+            total += bytes;
+        }
+    }
+    Some(total)
+}
