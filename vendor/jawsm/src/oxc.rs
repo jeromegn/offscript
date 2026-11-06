@@ -52,11 +52,15 @@ fn statement(s: &Statement<'_>) -> bool {
     }
 }
 fn variable(s: &VariableDeclaration<'_>) -> bool {
-    s.kind == VariableDeclarationKind::Var
-        && s.declarations.iter().all(|d| {
-            matches!(d.id, BindingPattern::BindingIdentifier(_))
-                && d.init.as_ref().is_none_or(expression)
-        })
+    matches!(
+        s.kind,
+        VariableDeclarationKind::Var
+            | VariableDeclarationKind::Let
+            | VariableDeclarationKind::Const
+    ) && s.declarations.iter().all(|d| {
+        matches!(d.id, BindingPattern::BindingIdentifier(_))
+            && d.init.as_ref().is_none_or(expression)
+    })
 }
 fn assignment(op: A) -> Option<&'static str> {
     Some(match op {
@@ -221,6 +225,7 @@ impl WasmTranslator {
             W::local_set("$scope"),
         ]);
         self.enter_function(wat);
+        self.enter_lexical_function(true);
         self.tail_self_targets
             .push((env.strict && !f.arrow).then(|| crate::TailSelfTarget {
                 name: None,
@@ -279,6 +284,10 @@ impl WasmTranslator {
                     .add_instruction(W::call("$fs_finish_mapped_arguments"));
             }
         }
+        if let Some(body) = f.body {
+            let (predeclared, _) = self.oxc_lexicals(body.statements.iter(), false);
+            self.current_function().add_instructions(predeclared);
+        }
         self.current_function()
             .add_instruction(W::call("$arguments_declared"));
         if let Some(body) = f.body {
@@ -293,6 +302,7 @@ impl WasmTranslator {
         }
         self.current_function()
             .add_instructions(vec![W::ref_null_any(), W::r#return()]);
+        self.exit_lexical_function();
         self.exit_function();
         self.tail_self_targets.pop();
         self.strict = outer_strict;
@@ -305,12 +315,121 @@ impl WasmTranslator {
         let sym = self.interner.get_or_intern(name);
         self.add_symbol(sym)
     }
+    fn oxc_binding_key(&mut self, name: &str) -> i32 {
+        let sym = self.interner.get_or_intern(name);
+        self.add_identifier(&crate::Identifier::new(sym))
+    }
+
+    // No nested functions, eval or with pass this slice's guard: lexical cells
+    // cannot escape. Reuse the native renamed-key ABI to reset TDZ per entry
+    // without allocating an environment per block/iteration. Keep the general
+    // Scope path for arguments and for exhausted compact key space.
+    fn oxc_lexicals<'a, 'b>(
+        &mut self,
+        statements: impl Iterator<Item = &'b Statement<'a>>,
+        block: bool,
+    ) -> (InstructionsList, bool)
+    where
+        'a: 'b,
+    {
+        self.oxc_declaration_lexicals(
+            statements.filter_map(|s| match s {
+                Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
+                    Some(v.as_ref())
+                }
+                _ => None,
+            }),
+            block,
+        )
+    }
+    fn oxc_for_lexicals(&mut self, v: &VariableDeclaration<'_>) -> (InstructionsList, bool) {
+        if v.kind == VariableDeclarationKind::Var {
+            return (vec![], false);
+        }
+        self.oxc_declaration_lexicals(std::iter::once(v), true)
+    }
+    fn oxc_declaration_lexicals<'a, 'b>(
+        &mut self,
+        declarations: impl Iterator<Item = &'b VariableDeclaration<'a>>,
+        block: bool,
+    ) -> (InstructionsList, bool)
+    where
+        'a: 'b,
+    {
+        let declared: Vec<_> = declarations
+            .flat_map(|v| {
+                v.declarations.iter().map(move |d| {
+                    let BindingPattern::BindingIdentifier(id) = &d.id else {
+                        unreachable!()
+                    };
+                    (id, v.kind)
+                })
+            })
+            .collect();
+        let names: Vec<_> = declared
+            .iter()
+            .map(|(id, _)| crate::Identifier::new(self.interner.get_or_intern(id.name.as_str())))
+            .collect();
+        let localized = self.localize_lexicals
+            && names.iter().all(|name| {
+                name.sym() != boa_interner::Sym::ARGUMENTS
+                    && self.add_symbol(name.sym()) <= crate::RENAMED_ORIGINAL_MASK
+                    && self
+                        .lexical_functions
+                        .last()
+                        .unwrap()
+                        .renames
+                        .get(&name.sym())
+                        .copied()
+                        .unwrap_or(0)
+                        < crate::RENAMED_LIMIT
+            });
+        let keys = if localized {
+            self.push_lexical_renames(&names)
+        } else {
+            self.push_lexical_shadows(names.iter().copied());
+            names
+                .iter()
+                .map(|name| self.add_symbol(name.sym()))
+                .collect()
+        };
+        let scope = block && !localized && !names.is_empty();
+        let mut code = Vec::new();
+        if scope {
+            code.extend([
+                W::local_get("$scope"),
+                W::call("$new_scope"),
+                W::local_set("$scope"),
+            ]);
+        }
+        for ((_, kind), key) in declared.iter().zip(keys) {
+            code.extend([
+                W::local_get("$scope"),
+                self.module.data_address(key),
+                W::i32_const(
+                    if *kind == VariableDeclarationKind::Const {
+                        VarType::Const
+                    } else {
+                        VarType::Let
+                    }
+                    .to_i32(),
+                ),
+                W::call(if localized {
+                    "$fs_predeclare_local_lexical"
+                } else {
+                    "$fs_predeclare_lexical"
+                }),
+            ]);
+        }
+        (code, scope)
+    }
+
     fn oxc_read(&mut self, name: &str, typeof_: bool) -> InstructionsList {
         let sym = self.interner.get_or_intern(name);
         if self.undefined_reads == Some(sym) {
             return vec![W::ref_null_any()];
         }
-        let key = self.oxc_key(name);
+        let key = self.oxc_binding_key(name);
         if !typeof_
             && sym != boa_interner::Sym::ARGUMENTS
             && self
@@ -344,7 +463,19 @@ impl WasmTranslator {
                 c
             }
             Statement::BlockStatement(s) => {
-                s.body.iter().flat_map(|s| self.oxc_statement(s)).collect()
+                let (mut code, scope) = self.oxc_lexicals(s.body.iter(), true);
+                for statement in &s.body {
+                    code.extend(self.oxc_statement(statement));
+                }
+                self.pop_lexical_renames();
+                if scope {
+                    code.extend([
+                        W::local_get("$scope"),
+                        W::call("$extract_parent_scope"),
+                        W::local_set("$scope"),
+                    ]);
+                }
+                code
             }
             Statement::IfStatement(s) => {
                 let mut c = self.oxc_expression(&s.test);
@@ -371,7 +502,16 @@ impl WasmTranslator {
                 )]
             }
             Statement::ForStatement(s) => {
-                let mut c = match s.init.as_ref() {
+                let lexical = matches!(&s.init, Some(ForStatementInit::VariableDeclaration(v)) if v.kind != VariableDeclarationKind::Var);
+                let (mut c, scope) = if let Some(ForStatementInit::VariableDeclaration(v)) = &s.init
+                {
+                    // Oxc inherits statement variants into ForStatementInit;
+                    // use the same declaration setup without an AST clone.
+                    self.oxc_for_lexicals(v)
+                } else {
+                    (vec![], false)
+                };
+                c.extend(match s.init.as_ref() {
                     Some(ForStatementInit::VariableDeclaration(v)) => self.oxc_variable(v),
                     Some(i) => {
                         let mut c = self.oxc_expression(i.as_expression().unwrap());
@@ -379,7 +519,7 @@ impl WasmTranslator {
                         c
                     }
                     None => vec![],
-                };
+                });
                 let label = self.random_block_name();
                 let mut body = vec![];
                 if let Some(test) = &s.test {
@@ -400,6 +540,16 @@ impl WasmTranslator {
                     Signature::default(),
                     vec![W::r#loop(format!("{label}_loop"), body)],
                 ));
+                if lexical {
+                    self.pop_lexical_renames();
+                }
+                if scope {
+                    c.extend([
+                        W::local_get("$scope"),
+                        W::call("$extract_parent_scope"),
+                        W::local_set("$scope"),
+                    ]);
+                }
                 c
             }
             Statement::VariableDeclaration(s) => self.oxc_variable(s),
@@ -412,7 +562,11 @@ impl WasmTranslator {
             let BindingPattern::BindingIdentifier(id) = &d.id else {
                 unreachable!()
             };
-            let key = self.oxc_key(id.name.as_str());
+            let key = if s.kind == VariableDeclarationKind::Var {
+                self.oxc_key(id.name.as_str())
+            } else {
+                self.oxc_binding_key(id.name.as_str())
+            };
             c.extend([W::local_get("$scope"), self.module.data_address(key)]);
             c.extend(
                 d.init
@@ -420,10 +574,11 @@ impl WasmTranslator {
                     .map_or_else(|| vec![W::ref_null_any()], |e| self.oxc_expression(e)),
             );
             c.extend([
-                W::i32_const(if d.init.is_some() {
-                    VarType::Var.to_i32()
-                } else {
-                    crate::VAR_WITHOUT_INITIALIZER
+                W::i32_const(match s.kind {
+                    VariableDeclarationKind::Let => VarType::Let.to_i32(),
+                    VariableDeclarationKind::Const => VarType::Const.to_i32(),
+                    _ if d.init.is_some() => VarType::Var.to_i32(),
+                    _ => crate::VAR_WITHOUT_INITIALIZER,
                 }),
                 W::call("$declare_variable"),
             ]);
@@ -443,7 +598,7 @@ impl WasmTranslator {
                         .nested_names
                         .as_ref()
                         .is_some_and(|names| !names.contains(&sym));
-                let key = self.oxc_key(name);
+                let key = self.oxc_binding_key(name);
                 let reference = self
                     .current_function()
                     .add_local("$reference", WasmType::ref_null("$Scope"));
@@ -853,7 +1008,7 @@ pub struct RegExp {
 /// the original owner range and lower only literal facts parsed by oxc. Matching
 /// the complete pattern/flags guards the seam against differing traversal order.
 pub fn regexp_islands(source: &str, kind: crate::lazy::LazyKind) -> Vec<RegExp> {
-    use oxc_ast_visit::{walk, Visit};
+    use oxc_ast_visit::{Visit, walk};
     let arena = oxc_allocator::Allocator::default();
     let wrapped = match kind {
         crate::lazy::LazyKind::Method | crate::lazy::LazyKind::BaseConstructor => {

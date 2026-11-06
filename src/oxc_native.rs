@@ -37,7 +37,11 @@ pub(crate) fn translate(
                 native,
                 jawsm::oxc::Environment {
                     non_global,
-                    undefined_constant,
+                    undefined_constant: undefined_constant
+                        && !catalog
+                            .bindings
+                            .iter()
+                            .any(|b| b.scope != 0 && catalog.name(b.name) == "undefined"),
                     ..environment
                 },
             )

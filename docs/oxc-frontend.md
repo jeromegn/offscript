@@ -1,4 +1,4 @@
-# Guarded oxc native lowering (stage 3a)
+# Guarded oxc native lowering (stage 3b, lexical slice)
 
 This is the first native lowering slice, with explicit Boa fallback; it is not
 complete removal of Boa. Parent: `3114f752`. Stage-2 catalog-owned storage and
@@ -20,16 +20,15 @@ The lane was read at its original branch head and again during its stage-2
 merge. Keep the authoritative stage-2 `materialize_scopes` call on Boa fallback
 when resolving its compile-boundary conflict.
 
-The supported environment plan is one ordinary function environment: simple
-identifier parameters and var-only bodies, with implicit/mapped arguments and
+The supported environment plan has simple identifier parameters, var hoisting,
+and uncaptured let/const function, block and three-clause-loop bindings, with implicit/mapped arguments and
 strictness supplied by the catalog. Outer cells use the existing Scope ABI and
 binding pass. Own declarations, free-name metadata and catalog names retain the
 existing global-read specialization; incomplete name metadata uses by-name
 resolution. No new reference/escape analyzer runs.
 
 Supported syntax includes ordinary functions, arrows and ordinary object/class
-methods; primitives including lone-surrogate strings; var hoisting; blocks with
-no lexical declarations; if/while/for; return/throw; regexp literals; arithmetic, comparisons,
+methods; primitives including lone-surrogate strings; var hoisting; lexical blocks; if/while/for; return/throw; regexp literals; arithmetic, comparisons,
 bitwise/logical/conditional/sequence/unary expressions; ordinary calls up to six
 arguments; property reads; identifier/named-property assignments and updates;
 and computed writes with primitive literal keys. Strict ordinary returns retain
@@ -49,6 +48,30 @@ This is direct regexp lowering, not complete oxc structural island construction.
 `RegExp` is an arena-free plan usable by future direct preparation. Reusing plans
 from the original tier-0 parse will remove the temporary owner reparse; the current
 port deliberately leaves preparation ownership with the parallel lane.
+
+## Stage 3b lexical slice
+
+Direct lowering now predeclares body/block/for-head lexicals, preserving TDZ,
+const writes, shadowing and per-entry initialization. The catalog guard still
+rejects nested functions, eval and with, proving these new lexical cells cannot
+escape. Uncaptured names use the existing compact renamed-key ABI and native
+localization passes; no per-block or per-iteration Scope allocation is needed.
+`arguments`, disabled lexical localization and exhausted key space use ordinary
+Scope environments. Return/throw leave the function, so this grammar needs no
+cleanup try regions. Property keys never use lexical renaming.
+
+Local bindings named `undefined` now disable constant folding for that compile.
+Regression: `tests/js/oxc-native-lexicals.js`. Focused encode-checked corpus
+(lexical regression, prior native regression, tier0-lexical and lexical-fallback-
+bindings): threshold 2, 8 cases, 24/28 body requests lowered, 2/4 islands; no
+failures. Threshold inf on the new regression and tier0-lexical: 4 cases, no
+failures or native compilations. New regression passes both ordinary-module
+variants. Test262 `language/statements/let` and `language/statements/const`: all
+558 variants pass at threshold 2 with each optimization setting.
+
+Static guard: tests/js 2,299/4,271 (53.8%), base.js 7,792/15,451 (50.4%); island
+ratios unchanged. Full executed corpus/base.js and performance measurements are
+reserved for integrator lane-check; these focused counts are not full coverage.
 
 ## Cost and lifetime
 
@@ -118,7 +141,7 @@ to collect executed coverage. No checkpoint performance gates were run here.
 
 ## Remaining lowering and default mode
 
-Next port catalog-owned lexical/iteration/parameter-copy environments, declaration
+Next port captured lexical/iteration and parameter-copy environments, declaration
 instantiation and nested function creation. Then patterns/default/rest parameters,
 classes/super/private/constructors, arrays/objects/templates,
 optional chains, spread/new/eval, switch/labels/break/continue, try/finally/with,
