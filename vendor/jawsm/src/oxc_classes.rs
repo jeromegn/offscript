@@ -515,7 +515,7 @@ impl WasmTranslator {
         Some((name, params, body, suspension))
     }
 
-    fn oxc_selected_child(&self, body: &boa_ast::function::FunctionBody) -> bool {
+    pub(crate) fn oxc_selected_child(&self, body: &boa_ast::function::FunctionBody) -> bool {
         body.source_span()
             .and_then(|span| {
                 self.lazy_candidates.get(&BodyKey {

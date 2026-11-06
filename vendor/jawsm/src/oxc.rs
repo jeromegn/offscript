@@ -1399,6 +1399,15 @@ impl WasmTranslator {
         f: &oxc_ast::ast::Function<'_>,
         site: i32,
     ) -> InstructionsList {
+        self.oxc_leaf_creation_with_name(f, site, true)
+    }
+
+    pub(crate) fn oxc_leaf_creation_with_name(
+        &mut self,
+        f: &oxc_ast::ast::Function<'_>,
+        site: i32,
+        named: bool,
+    ) -> InstructionsList {
         use oxc_ast_visit::Visit;
         struct Arguments(bool, bool);
         impl<'a> Visit<'a> for Arguments {
@@ -1443,7 +1452,7 @@ impl WasmTranslator {
                 suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
             },
             f.span.start,
-            true,
+            named,
         );
         self.oxc_plans = plans;
         code

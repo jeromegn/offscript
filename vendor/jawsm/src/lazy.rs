@@ -554,7 +554,14 @@ impl WasmTranslator {
             LazyKind::DerivedConstructor => ("(class extends Object {", "})"),
             _ => ("(", ")"),
         };
-        let (oxc_wrapped, oxc_owner_base) = if requests.iter().any(|&(kind, _)| matches!(kind, 1 | 2 | 6 | 7 | 8 | 12 | 13 | 14)) {
+        // Selected children already have interpreter stubs. Parse extra syntax
+        // only when an ordinary eager child can use the direct leaf seam.
+        let eager_functions = collect.creations.iter().any(|creation| match creation {
+            Creation::Function(f) => !self.oxc_selected_child(f.body()),
+            Creation::Declaration(f) => !self.oxc_selected_child(f.body()),
+            _ => false,
+        });
+        let (oxc_wrapped, oxc_owner_base) = if eager_functions || requests.iter().any(|&(kind, _)| matches!(kind, 1 | 2 | 6 | 7 | 8 | 12 | 13 | 14)) {
             body.source_span().and_then(|span| {
                 let sources = self.function_sources.as_mut()?;
                 let (base, _) = sources.byte_range(span);
@@ -622,17 +629,36 @@ impl WasmTranslator {
             let pending = self.pending_body_scope.take();
             let first = self.translated_functions.len();
             let first_stub = self.lazy_stubs.len();
-            let code = match creation {
+            let syntax = eager_functions.then(|| {
+                let body = match creation {
+                    Creation::Function(f) => f.body(),
+                    Creation::Declaration(f) => f.body(),
+                    _ => return None,
+                };
+                if self.oxc_selected_child(body) { return None; }
+                let key = (start.checked_sub(oxc_owner_base)?, end.checked_sub(oxc_owner_base)?);
+                oxc_island_facts.functions.get(&key).copied().filter(|f| crate::oxc::leaf_function(f))
+            }).flatten();
+            let eager_oxc = syntax.is_some();
+            let code = if let Some(syntax) = syntax {
+                let arity = syntax.params.items.iter().take_while(|p| p.initializer.is_none()).count() as i32;
+                let site = self.function_sources.as_mut().unwrap().placeholder(&mut self.source_table, span, arity);
+                let code = self.oxc_leaf_creation_with_name(syntax, site, matches!(creation, Creation::Function(_)));
+                if let Creation::Declaration(f) = creation { self.with_declared_function_name(code, &f.name()) } else { code }
+            } else { match creation {
                 Creation::Function(f) => { let code = self.translate_function(f); self.translate_named_function_expression(f.name(), code) }
                 Creation::Arrow(f) => self.translate_arrow_function(f),
                 Creation::Declaration(f) => { self.set_pending_body_scope(f.parameters(), f.scopes()); self.translate_function_generic(Some(f.name()), f.parameters(), f.body(), false) }
-            };
+            }};
             let child = self.translated_functions[first].clone();
             // A creator can otherwise hide eager legacy body compilation from
             // the body/island counters. Selected children have their own stub;
             // an eagerly compiled child has no such entry, even when it emitted
             // stubs for its grandchildren.
-            if oxc_native_stats() && !self.lazy_stubs[first_stub..].iter().any(|stub| stub.function == child) {
+            if oxc_native_stats() && eager_oxc {
+                eprintln!("ferroscript-oxc-native: children=1 oxc=1 boa=0");
+            }
+            if oxc_native_stats() && !eager_oxc && !self.lazy_stubs[first_stub..].iter().any(|stub| stub.function == child) {
                 eprintln!("ferroscript-oxc-native: fallback=child owner={owner} bytes={start}..{end}");
                 assert!(
                     std::env::var_os("FERROSCRIPT_OXC_NATIVE_STATS").is_none_or(|v| v != "assert"),
