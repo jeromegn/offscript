@@ -48,49 +48,11 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
     {
         return Err(Syntax(error).into());
     }
-    let catalog = crate::timings::time("oxc function catalog", || {
-        FunctionCatalog::build(source, &parsed.program, scopes)
+    let (catalog, names) = crate::timings::time("oxc function catalog", || {
+        FunctionCatalog::build_with_names(source, &parsed.program, scopes)
     });
-    // Preserve the complete static-name prefix, including native cold bodies.
-    struct Names<'a>(HashSet<&'a str>, BTreeSet<Vec<u16>>, HashSet<u32>);
-    impl<'a> Visit<'a> for Names<'a> {
-        fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-            if f.r#type == FunctionType::FunctionDeclaration {
-                self.2.insert(f.span.end);
-            }
-            walk::walk_function(self, f, flags);
-        }
-        fn visit_identifier_name(&mut self, id: &IdentifierName<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_private_identifier(&mut self, id: &PrivateIdentifier<'a>) {
-            self.0.insert(id.name.as_str());
-        }
-        fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
-            if let PropertyKey::StringLiteral(s) = key {
-                self.1.insert(s.value.encode_utf16().collect());
-            }
-            walk::walk_property_key(self, key);
-        }
-        fn visit_binary_expression(&mut self, e: &BinaryExpression<'a>) {
-            if e.operator == oxc_syntax::operator::BinaryOperator::In {
-                if let Expression::StringLiteral(s) = &e.left {
-                    self.1.insert(s.value.encode_utf16().collect());
-                }
-            }
-            walk::walk_binary_expression(self, e);
-        }
-    }
-    let mut names = Names(HashSet::new(), BTreeSet::new(), HashSet::new());
-    crate::timings::time("static name prefix", || {
-        names.visit_program(&parsed.program)
-    });
+    // Sort by UTF-16 exactly as before, but decode only distinct spellings.
+    let (names, declarations) = crate::timings::time("static name prefix", || names.into_names());
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
     let builder = oxc_ast::builder::AstBuilder::new(&arena);
@@ -213,12 +175,6 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
             }
         }
     }
-    names.1.extend(
-        names
-            .0
-            .into_iter()
-            .map(|name| name.encode_utf16().collect()),
-    );
     let mut functions = Functions {
         scopes,
         catalog: &catalog,
@@ -240,8 +196,8 @@ pub(crate) fn prepare(source: &str) -> Result<Option<Prepared>> {
         catalog,
         root,
         bodies,
-        names: names.1,
-        declarations: names.2,
+        names,
+        declarations,
         deferred_root,
     }))
 }

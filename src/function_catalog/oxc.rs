@@ -5,9 +5,22 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_span::Span;
 use oxc_syntax::scope::ScopeId;
-use foldhash::{HashMap, HashMapExt};
+use foldhash::{HashMap, HashMapExt, HashSet};
 
-struct Build<'s> {
+#[derive(Default)]
+pub(crate) struct PreparationNames<'a> {
+    values: HashSet<&'a str>,
+    declarations: HashSet<u32>,
+    utf16: std::collections::BTreeSet<Vec<u16>>,
+}
+impl PreparationNames<'_> {
+    pub fn into_names(mut self) -> (std::collections::BTreeSet<Vec<u16>>, HashSet<u32>) {
+        self.utf16.extend(self.values.into_iter().map(|name| name.encode_utf16().collect()));
+        (self.utf16, self.declarations)
+    }
+}
+
+struct Build<'s, 'a> {
     catalog: FunctionCatalog,
     semantic: &'s Scoping,
     names: HashMap<String, u32>,
@@ -20,8 +33,20 @@ struct Build<'s> {
     // Captures are assembled once, then flattened without per-function maps.
     references: Vec<(u32, Capture)>,
     methods: HashMap<u32, (Kind, u32)>,
+    static_names: Option<PreparationNames<'a>>,
 }
-impl Build<'_> {
+impl<'a> Build<'_, 'a> {
+    fn static_name(&mut self, name: &'a str) {
+        if let Some(names) = &mut self.static_names { names.values.insert(name); }
+    }
+    fn static_string(&mut self, literal: &StringLiteral<'a>) {
+        if let Some(value) = literal.value.as_str() {
+            self.static_name(value);
+        } else if let Some(names) = &mut self.static_names {
+            // Lone surrogates have no UTF-8 spelling. Preserve exact code units.
+            names.utf16.insert(literal.value.encode_utf16().collect());
+        }
+    }
     fn name(&mut self, name: &str) -> u32 {
         if let Some(&id) = self.names.get(name) {
             return id;
@@ -144,7 +169,7 @@ impl Build<'_> {
         }
     }
 }
-impl<'a> Visit<'a> for Build<'_> {
+impl<'a> Visit<'a> for Build<'_, 'a> {
     fn enter_scope(
         &mut self,
         _: oxc_syntax::scope::ScopeFlags,
@@ -160,6 +185,9 @@ impl<'a> Visit<'a> for Build<'_> {
     fn enter_node(&mut self, node: AstKind<'a>) {
         match node {
             AstKind::Function(f) => {
+                if f.r#type == FunctionType::FunctionDeclaration {
+                    if let Some(names) = &mut self.static_names { names.declarations.insert(f.span.end); }
+                }
                 let mut kind = match (f.r#async, f.generator) {
                     (true, true) => Kind::AsyncGenerator,
                     (true, false) => Kind::Async,
@@ -265,6 +293,12 @@ impl<'a> Visit<'a> for Build<'_> {
                     self.methods.insert(f.span.end, (kind, p.span.start));
                 }
             }
+            AstKind::IdentifierName(id) => self.static_name(id.name.as_str()),
+            AstKind::BindingIdentifier(id) => self.static_name(id.name.as_str()),
+            AstKind::PrivateIdentifier(id) => self.static_name(id.name.as_str()),
+            AstKind::BinaryExpression(e) if e.operator == oxc_syntax::operator::BinaryOperator::In => {
+                if let Expression::StringLiteral(s) = &e.left { self.static_string(s); }
+            }
             AstKind::WithStatement(_) => {
                 let id = self.current() as usize;
                 self.catalog.functions[id].with = true;
@@ -303,7 +337,12 @@ impl<'a> Visit<'a> for Build<'_> {
         self.synthetic_scopes.pop();
         self.context_barriers.pop();
     }
+    fn visit_property_key(&mut self, key: &PropertyKey<'a>) {
+        if let PropertyKey::StringLiteral(s) = key { self.static_string(s); }
+        walk::walk_property_key(self, key);
+    }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.static_name(id.name.as_str());
         let reference = self.semantic.get_reference(id.reference_id.get().unwrap());
         let symbol = reference.symbol_id();
         let mut binding = symbol.map(|id| id.index() as u32);
@@ -500,6 +539,15 @@ impl FunctionCatalog {
         false
     }
     pub fn build<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> Self {
+        Self::build_inner(source, program, semantic, None).0
+    }
+    /// Preparation also needs names from cold bodies. Borrow and deduplicate
+    /// their spellings during the catalog walk; no strings escape the arena.
+    pub fn build_with_names<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping) -> (Self, PreparationNames<'a>) {
+        let (catalog, names) = Self::build_inner(source, program, semantic, Some(PreparationNames::default()));
+        (catalog, names.unwrap())
+    }
+    fn build_inner<'a>(source: &str, program: &'a Program<'a>, semantic: &Scoping, static_names: Option<PreparationNames<'a>>) -> (Self, Option<PreparationNames<'a>>) {
         #[cfg(test)]
         let check_legacy = std::env::var_os("FERROSCRIPT_CATALOG_CHECK_LEGACY").is_some();
         let mut build = Build {
@@ -514,6 +562,7 @@ impl FunctionCatalog {
             synthetic_scopes: Vec::new(),
             references: Vec::new(),
             methods: HashMap::new(),
+            static_names,
         };
         build.catalog.scopes.reserve_exact(semantic.scopes_len());
         build.catalog.bindings.reserve_exact(semantic.symbols_len());
@@ -719,7 +768,7 @@ impl FunctionCatalog {
             cursor += count;
         }
         positions(source, &mut build.catalog.functions);
-        build.catalog
+        (build.catalog, build.static_names)
     }
 }
 
