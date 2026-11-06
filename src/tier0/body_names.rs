@@ -7,6 +7,21 @@ pub(super) struct Names {
     pub(super) heap: Vec<compact_str::CompactString>,
 }
 impl Names {
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self { words: Vec::with_capacity(capacity), heap: Vec::new() }
+    }
+    // Creation plans already own their names. Transfer fallback strings instead
+    // of allocating and copying them again during materialization.
+    pub(super) fn push_owned(&mut self, text: compact_str::CompactString) {
+        if text.len() <= 7 && text.is_ascii() {
+            self.push(&text);
+        } else {
+            let mut word = [0; 8];
+            word[..4].copy_from_slice(&(self.heap.len() as u32).to_le_bytes());
+            self.heap.push(text);
+            self.words.push(word);
+        }
+    }
     pub(super) fn len(&self) -> usize { self.words.len() }
     pub(super) fn push(&mut self, text: &str) {
         let mut word = [0; 8];

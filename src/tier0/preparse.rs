@@ -2,6 +2,7 @@
 //! its closed grammar; other bodies retain bounded scratch AST validation.
 //! Deferred interiors are evicted before reachable emission.
 use super::deferred::{Leaf, PreparedBody};
+use super::PlacementBodies;
 use crate::function_catalog::{FunctionCatalog, Kind};
 use foldhash::HashMap as FastMap;
 use oxc_ast::ast::*;
@@ -516,7 +517,7 @@ impl Accounting {
                 + p.references.capacity() * size_of::<(IdentifierReference<'_>, oxc_syntax::reference::ReferenceFlags)>()).sum::<usize>();
         Self { arena: arena.used_bytes(), semantic: scopes.capacity_bytes(), packed_scopes, allocations, references: refs.counts }
     }
-    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &FastMap<u32, PreparedBody>) {
+    pub fn report(&self, scoping: &oxc_semantic::Scoping, catalog: &FunctionCatalog, bodies: &super::direct::Bodies) {
         let deferred: Vec<_> = catalog.functions.iter().enumerate().map(|(i, _)|
             i != 0 && bodies.get(&(i as u32)).is_none_or(PreparedBody::deferred)).collect();
         let mut ranges: Vec<_> = catalog.functions.iter().enumerate().filter(|(i, _)| deferred[*i])

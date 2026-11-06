@@ -1,132 +1,116 @@
-# Preparation memory after parsing
+# Preparation storage / default preparser reconciliation
 
-Branch `agent/prep-wall`; started at `439f171b`, merged main `d31f049d`.
-This session profiles post-parse ownership and reduces retained body/setup storage.
-**The 5% base.js peak-RSS target was not reached.** No checkpoint gates were run.
+Branch `agent/prep-wall`, starting at merge `17500d75` (main `30302a5f`).
+This session fixes the merge's three type errors while retaining the default-on
+preparser, compact names, dense body slots, and earlier buffer release.
 
-## Changes
+## Changes and cost model
 
-- Trim completed body vectors before retaining the next function; reserve the
-  exact scope/layout tail when placing bytecode.
-- Store symbolic name/string/layout indices in their bytecode operand slots.
-  Fixup tables contain four-byte offsets instead of 16-byte offset/index pairs;
-  jump/context offsets are four bytes. Returned bytecode is address-space checked.
-- Use dense catalog IDs for the prepared-body table. Retire visited admission
-  records; release admission, helper-position/context and stub buffers at last use.
-- Body names use eight-byte entries for ASCII spellings of at most seven bytes,
-  with an owned CompactString table for other spellings. Ordering and indices
-  stay unchanged. All strings remain independent of the parse arena.
-- Transfer canonical-name keys out of their map and free its buckets before
-  encoding link records. Release consumed site/raw-segment bookkeeping early.
-  Compact the free-capture vector before sharing the Program.
-- Unit format, bytecode ABI and cache identity are unchanged.
+- Preparser accounting reads `direct::Bodies` directly through its placement
+  lookup and value iterator. It does not reconstruct a hash map.
+- Creation plans materialize `body_names::Names`, reserving their known binding
+  count. Short ASCII names retain eight-byte entries; long/non-ASCII names move
+  their existing CompactString into the fallback table rather than copying it.
+  Names remain independently owned, with stable order and indices.
+- The creation-plan oracle compares decoded name sequences without requiring
+  representation equality or Debug on the compact storage.
+- The JS name-storage regression captures seven/eight-byte ASCII, Unicode and
+  heap-backed bindings through a returned closure.
+- No bytecode ABI, serialized unit format or cache identity change.
 
-The name representation has a tradeoff: against the already trimmed/u32 variant,
-base.js name capacity falls 1,038,774 -> 538,910 bytes, but TypeScript rises
-1,693,534 -> 1,841,598 bytes. Body records grow 496 -> 520 bytes. Including that
-fixed cost, the changes save 427,792 bytes on base.js and add 213,800 on TypeScript.
-A future dense fallback for long-name-heavy bodies could remove the latter cost.
+The conversion runs once per materialized creation plan. Reserving removes
+geometric entry growth; ownership transfer removes a long-name allocation/copy.
+No cache, retained root or additional representation survives the request.
+The previous lane's operand compaction, dense slots and early releases remain.
 
-## Allocation accounting and lifetimes
+## Required checks
 
-Build the diagnostic probe with:
-`scripts/agent-cargo.sh rustc --release --example tier0_prepare --features probe-allocation-accounting`.
-Set `PROBE_ALLOCATIONS=1`. Ordinary performance probes omit that feature.
-Accounting records global Rust requested live bytes, allocation/reallocation
-traffic and peaks between phase boundaries. Reallocation traffic is not a copy
-count. It excludes allocator slack, internal realloc overlap and Wasmtime mappings.
-Start/end live bytes are relative to enabling before runtime startup.
-Body diagnostics additionally count lengths/capacities and actual inline layouts.
+- `scripts/agent-cargo.sh test --lib`: **388 passed**, 20 ignored.
+- Exact linked corpus, threshold 2, `FERROSCRIPT_CHECK_ENCODE=1`: **926 cases**,
+  12,762 interpreter entries, 4,315 promotions, zero failures.
+- Exact independent corpus, threshold inf, encode checking: **926 cases**, zero
+  regressions and zero inherited failures; below-threshold native checks pass.
+- `FERROSCRIPT_PREPARSE_STATS=1` release-probe smoke on the name-storage fixture
+  exercises the changed accounting path successfully, including deferred bodies.
+- Single ordinary JS name-storage regression: **1 passed**, unoptimized.
+- `scripts/agents.py check --path .` and `git diff --check` pass.
 
-Receipts are under `target/prep-wall/s14/`: `allocation-{base,typescript,page}.*`,
-`base-profile.*`, `typescript-profile.*`, `page-profile.*`. Baseline accounting is
-post-merge, before this session's storage changes. The page probe covers both a
-combined source and independently linked dom-shim/base/bench scripts.
+Use test filters **after `--`** with agent-cargo: its test execution forwards only
+those arguments. The initial disk-full build was retried after deleting only its
+failed incremental cache. An accidentally broad ignored-test run was stopped;
+the counts above come from the subsequent exact selections.
 
-| Storage | base.js length / capacity, MB | TypeScript length / capacity, MB | Lifetime / alive at emission peak |
-| --- | --- | --- | --- |
-| Full body records | 1.562 / 1.562 | 1.424 / 1.424 | Emission through placement; yes |
-| Body code | 2.855 / 2.972 | 2.537 / 2.752 | Emission through per-body placement; yes |
-| Operand tables | 0.473 / 0.526 | 0.622 / 0.663 | Emission through operand patching; yes |
-| Names, including fallback heaps | 0.473 / 0.539 | 1.751 / 1.842 | Emission through name placement; yes |
-| Literal vectors and data | 0.911 / 1.095 | 0.948 / 1.094 | Emission through literal placement; yes |
-| Scope/layout tables | 0.141 / 0.195 | 0.365 / 0.509 | Emission through placement; yes |
-| Creator/context/site tables | 0.677 / 0.686 | 0.889 / 0.899 | Emission through recipes/placement; yes |
-| Packed unit data | 4.757 / 5.021 | 6.446 / 8.389 | Setup onward; no; final capacity shrinks to length |
-| Relocation table | 190501 / 266720 records | 283544 / 524288 records | Setup through encoding; no; 16 bytes/record |
-| Name-use table | 68948 / 131072 records | 82429 / 131072 records | Setup through encoding; no; 8 bytes/record |
-
-Prepared-body slots: base 15,451/15,452; TypeScript 21,453/21,454 (length/capacity).
-Name-map entries: 19,524/28,672 and 32,018/57,344; owned name bytes 538,842 and
-1,835,208. Buckets now die during packing rather than overlapping link encoding.
-The free-capture shrink releases 114,096 bytes on base and 675,504 on TypeScript.
-Functions/batches were already compacted by OwnedTables; inner batch vectors
-still require many small allocations (15,438 batches on base, 21,453 on TS).
-
-Measured Rust allocation traffic / net retained, MiB, for selected phases:
-
-| Phase | base before -> after | TS before -> after |
-| --- | --- | --- |
-| Reachable emission | 25.4/12.5 -> 22.1/7.4 | 30.2/14.7 -> 29.7/9.0 |
-| Placement | 20.2/-1.8 -> 19.2/2.1 | 19.7/-2.9 -> 19.5/1.4 |
-| Pack final data | 5.1/+0.3 -> 5.1/-0.7 | 7.1/-0.9 -> 7.1/-2.9 |
-| Encode link records | 2.3/+1.5 -> 2.3/+1.5 | 3.4/+2.3 -> 3.4/+2.3 |
-| Link | 2.8/+0.4 -> 2.8/+0.4 | 5.0/+1.5 -> 5.0/+1.5 |
-
-Placement's higher net is expected: it consumes smaller symbolic buffers now.
-The largest live Rust window remains emission, while parse/semantic/catalog data
-is still live. Packed buffers, encoding and link are later, substantially smaller
-windows. Link also writes roughly 5/6 MB into guest linear memory, outside these
-Rust allocation counts. Independently linked page RSS peaks during execution,
-not preparation (about 136 MB in the diagnostic run).
-
-## Measurements
-
-Reference snapshots are byte copies of `/data/ferro-agents/probes/tier0_prepare-main`
-and `ferroscript-main`; SHA256s: `references.sha256` in the receipt directory.
-One CPU (14), one compiler thread, cached fixed runtimes, fresh script preparation.
-Five interleaved samples; median wait4 RSS/faults. The upstream rss-measure reports
-minimum RSS: a scratch copy also retains raw samples and computes the median.
-Always pass an **absolute --work**: relative cache paths silently disable caching;
-those early inflated samples were discarded.
-
-| Workload | Peak RSS KiB main -> branch | Minor faults main -> branch |
-| --- | --- | --- |
-| print(0) | 33924 -> 34488 | 2693 -> 2685 |
-| base.js | 111956 -> 107912 (-3.6%) | 28465 -> 27462 (-3.5%) |
-| TypeScript | 150488 -> 145952 (-3.0%) | 43775 -> 42378 (-3.2%) |
-| Page, CLI tiered | 143500 -> 141832 (-1.2%) | 28015 -> 27765 (-0.9%) |
-
-Preparation instructions: base 891.7M -> 896.2M (+0.5%); TS 1392.9M -> 1397.2M
-(+0.3%). Bowser cycles: base 775.8M -> 773.2M; TS 1952.1M -> 1949.0M.
-CLI cycles were noisy: base's first median +7.0%, repeat 1222.6M -> 1199.3M
-(-1.9%); TS's latest -10.3%, earlier +15%. Quiet integrator repetition is needed.
-Preparation faults fall 4.1–4.2% on base and 3.7–3.8% on TS.
-Page instructions 1231.6M -> 1215.6M (-1.3%); cycles 1650.8M -> 1125.1M
-(too noisy for a causal speed claim). Page uses e2e.py; a scratch copy adds
-cycles/faults to its existing collector. All page checks return the expected output.
-Host probe ELF text grows 58,500,243 -> 59,085,539 bytes (+1.0%). Base guest
-length is unchanged; TS metadata is 207 bytes larger (+0.009%, also present in
-the post-merge baseline). Native entry text is unchanged. Fixed costs count in RSS.
-
-Native page snapshots include smaps. Jemalloc stats mallctl returned no counters.
-Explicit pool release in the probe did not establish a residency win: single-run
-peaks 136324 vs 137392 KiB. Production warm-pool policy was not changed.
-Zero-run body compression was tested and removed: RSS gains were inconsistent,
-instructions rose 4.8% even after optimization, and fault improvements shrank.
-
-## Checks and next step
-
-Six direct tests, six deferred tests, the ordinary wide-operand JS case, and
-three filtered corpus fixtures at threshold 2 with encode checking and independent
-inf all pass (both compiler options). Filters: `tier0-preparation-operand-tables`,
-`tier0-preparation-name-storage`, `tier0-eval-expressions`. Agent check passes.
 Integrator Test262 directories: `language/expressions/function`,
-`language/statements/try`, `language/literals/string`, `language/statements/block`.
+`language/statements/function`, `language/statements/block`,
+`language/literals/string`.
 
-Remaining: body code still copies into packed data; canonical name bytes have
-independent artifact storage; catalog metadata survives setup; relocation and
-packed growth allocate temporary capacity. Removing those later copies alone
-will not address the measured peak. Prioritize lazy per-function emission or
-shorter AST/semantic overlap, coordinating the latter with agent/mem-prep.
-Flattening batch metadata could also remove thousands of tiny allocations.
+## Requested preparation measurements
+
+Receipts and immutable probe snapshots: `target/prep-reconcile/`.
+Reference copied from `/data/ferro-agents/probes/tier0_prepare-main`, identified
+by the user as main 30302a5f; SHA256s are in `probes.sha256`.
+Candidate snapshot: `tier0_prepare-final`. Release build, CPU 14, one compiler
+thread, cached fixed runtime, seven interleaved source-cold samples.
+`prepare-measure.py`: total only, instructions:u/cycles:u/page-faults.
+`rss-measure-median.py` is a local copy of the existing wait4 helper that retains
+raw samples and reports median RSS (the upstream helper reports minimum RSS).
+All work/cache paths are absolute and inside this worktree.
+
+| Workload | Median peak RSS KiB main -> branch | Median process minor faults |
+| --- | --- | --- |
+| print(0), fixed cost | 31,280 -> 31,484 (+0.7%) | 2,112 -> 2,100 (-0.6%) |
+| base.js | 97,688 -> 93,632 (-4.2%) | 24,502 -> 23,735 (-3.1%) |
+| TypeScript | 118,724 -> 116,044 (-2.3%) | 34,529 -> 33,641 (-2.6%) |
+
+| Workload/config | Preparation instructions | User cycles | Preparation faults |
+| --- | --- | --- | --- |
+| base / CLI | +0.76% | +1.34% | -3.72% |
+| base / Bowser | +0.77% | -3.98% | -4.84% |
+| TS / CLI | +0.34% | +2.01% | -3.14% |
+| TS / Bowser | +0.34% | -6.02% | -3.15% |
+
+Process system time: base 45.43 -> 43.81 ms; TS 64.78 -> 63.74 ms.
+Memory/fault savings survive the merge. Cycles are noisy across configurations;
+these samples do not establish a speedup. No checkpoint/Zoo/perf gates were run.
+
+## Optional page investigation and limits
+
+The page uses dom-shim + base + the page benchmark, tiered policy, with fixed
+engines cached (`--shared-engines`), nine runs per binary on CPU 14.
+The scratch e2e collector adds cycles, wait4 faults and user/system time.
+The supplied CLI reference and a controlled rebuild of main 30302a5f disagree:
+13,589 versus 13,528 deferred bodies. The controlled rebuild and this branch both
+have 13,528. All runs return the expected page output.
+
+Supplied CLI -> branch, repeated after local builds finished: median wall
+222 -> 258 ms, cycles 766M -> 894M, RSS 88,852 -> 112,348 KiB, faults
+25,723 -> 24,998. This comparison has an unresolved baseline discrepancy.
+Controlled main -> branch: wall 288 -> 268 ms, cycles 961M -> 942M, RSS
+118,360 -> 111,328 KiB, faults 26,246 -> 25,006. Sequential samples on a shared
+host are insufficient to attribute the wall/cycle difference.
+
+A temporary preparation probe added getrusage at selected phase boundaries;
+its source was restored exactly. Seven samples on the combined page:
+
+| Phase (inclusive where nested) | User cycles M | Faults | System ms |
+| --- | --- | --- | --- |
+| Total preparation | 855 | 20,349 | 38.1 |
+| Parse | 166 | 9,126 | 14.0 |
+| Scopes | 103 | 2,757 | 4.0 |
+| Catalog | 108 | 1,345 | 1.1 |
+| Reachable emission | 129 | 1,664 | 2.0 |
+| Direct setup | 53 | 3,798 | 5.0 |
+| Direct placement (within setup) | 24 | 2,897 | 2.1 |
+| Link | 10 | 1,360 | 1.9 |
+
+The largest measured system-time cost is parsing, owned by agent/mem-prep.
+No additional wall-time optimization was committed. Placement still copies body
+code into packed data and grows relocation/data buffers; avoiding those copies
+needs an output-sizing/direct-emission design and small/large payload checks.
+
+Host ELF text is also larger: supplied probe 52.08 -> branch 59.59 MB; CLI
+71.80 -> 79.27 MB. Most extra symbols are in unchanged jawsm generator code.
+Rebuilding jawsm did not remove it; the controlled main CLI has 71.77 MB text.
+This is a remaining code-size cost, separate from the measured live-data win.
+Next: establish CLI reference provenance and repeat the page with matched
+baselines; coordinate parse faults with mem-prep before broad placement work.

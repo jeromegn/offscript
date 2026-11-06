@@ -24,4 +24,10 @@ check(object[''].name === '' && object['']() === 8, 'empty key');
 check(object['\ud800'] === 9, 'lone surrogate fallback');
 // A later conversion must leave earlier canonical bytes unchanged.
 check(ascii.name.length === 77 && astral.name.length === 24, 'stable cached strings');
+// Deferred creation plans must transfer both inline and fallback binding names.
+function namePlan(a, seven77, eight888, café, thisBindingNameRequiresHeapStorageBeyondCompactString) {
+  return function () { return a + seven77 + eight888 + café + thisBindingNameRequiresHeapStorageBeyondCompactString; };
+}
+var nameClosure = namePlan('a', 'b', 'c', 'd', 'e');
+check(nameClosure() === 'abcde' && nameClosure() === 'abcde', 'creation plan binding names');
 print('preparation name storage ok');

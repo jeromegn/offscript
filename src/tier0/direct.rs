@@ -1426,7 +1426,7 @@ pub(crate) struct Bodies {
 }
 impl Bodies {
     fn capacity(&self) -> usize { self.entries.capacity() }
-    fn values(&self) -> impl Iterator<Item = &PreparedBody> {
+    pub(super) fn values(&self) -> impl Iterator<Item = &PreparedBody> {
         self.entries.iter().filter_map(Option::as_ref).chain(self.root.iter())
     }
     fn new(base: u32, capacity: usize) -> Self {

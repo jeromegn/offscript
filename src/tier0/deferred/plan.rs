@@ -134,11 +134,11 @@ impl CreationPlan {
             Creation { at, start: span.start, end: span.end, environments: Vec::new() }
         }).collect();
         let length = self.bindings.len();
-        let mut names = Vec::with_capacity(length);
+        let mut names = super::super::body_names::Names::with_capacity(length);
         let mut binding_flags = Vec::with_capacity(length);
         let mut release = Vec::with_capacity(length);
         for binding in self.bindings {
-            names.push(binding.name);
+            names.push_owned(binding.name);
             binding_flags.push(u32::from(binding.flags));
             release.push(binding.release);
         }
@@ -164,7 +164,7 @@ mod tests {
                 let PreparedBody::Plan(plan) = plan else { return; };
                 let actual = plan.into_body();
                 assert_eq!(actual.code, expected.code);
-                assert_eq!(actual.names, expected.names);
+                assert!(actual.names.iter().eq(expected.names.iter()), "creation plan names differ");
                 assert_eq!(actual.scope_keys, expected.scope_keys);
                 assert_eq!(actual.binding_flags, expected.binding_flags);
                 assert_eq!(actual.release, expected.release);
