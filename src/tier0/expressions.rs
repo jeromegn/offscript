@@ -10,7 +10,8 @@ pub(crate) struct Unit {
 
 pub(crate) fn emit(source: &str) -> Option<Body> {
     let arena = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+        .with_options(crate::early_errors::options(Default::default())).parse();
     if !parsed.diagnostics.is_empty() || !parsed.program.directives.is_empty() { return None; }
     let mut statements = parsed.program.body.iter().filter(|s| !matches!(s, Statement::EmptyStatement(_)));
     let Statement::ExpressionStatement(statement) = statements.next()? else { return None; };

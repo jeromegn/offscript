@@ -196,6 +196,7 @@ struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
 struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
 pub(crate) struct Body {
+    has_direct_eval: bool,
     code: Vec<u8>,
     context_ops: Vec<usize>,
     private_fixups: Vec<(usize, String)>,
@@ -1273,7 +1274,7 @@ impl<'a> Emitter<'a, '_> {
         self.word(receiver);
         self.word(first);
         self.body.code.push(c.arguments.len() as u8);
-        if direct { self.body.code.push(u8::from(self.strict) | 2 | 32); }
+        if direct { self.body.has_direct_eval = true; self.body.code.push(u8::from(self.strict) | 2 | 32); }
         Some(())
     }
     fn super_call(&mut self, c: &'a CallExpression<'a>) -> Option<()> {
@@ -2205,6 +2206,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
 
     let mut emitter = Emitter {
         body: Body {
+            has_direct_eval: false,
             code: {
                 let mut code = Vec::with_capacity(36 + (span.size() as usize).min(4096));
                 code.resize(36, 0);

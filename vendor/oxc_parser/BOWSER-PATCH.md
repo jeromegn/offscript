@@ -1,0 +1,25 @@
+# Ferroscript parser fork
+
+Base: oxc_parser 0.157.0, Oxc commit
+`f799f174b5db10f1fa9e136594e53de82d4f4f83` (MIT).
+
+- `ParseOptions::allow_new_target` initializes only the `NewTarget` grammar
+  context. It does not allow return, await, imports, exports, or top-level
+  using. Direct eval inherits this flag. Classic scripts use `SourceType::script`.
+- Inherited strictness belongs to semantic checking, not the module goal:
+  `SemanticBuilder::with_eval_context` in `vendor/oxc_semantic` sets root
+  strictness without changing classic-script lexical grammar (await and HTML
+  comments). The same API borrows the caller's super/arguments/private context.
+- `js/grammar.rs` preserves non-optional call-expression assignment targets
+  using the real AST variant described in `../oxc_ast/BOWSER-PATCH.md`.
+  Semantic checking rejects these in strict code, destructuring patterns,
+  and logical assignments. Ordinary sloppy assignment/update/for-in/of keeps
+  the Annex B runtime ReferenceError behavior through native lowering.
+
+Ferroscript enables `parse_regular_expression` and semantic syntax checking at
+all production oxc entry points. Upstream defaults remain unchanged.
+
+Upgrade: carry the parser option and grammar arm, regenerate the AST machinery,
+and port the semantic context/target checks. Run the isolated source audit
+(`early_errors::tests`) as well as execution tests: the protected Test262
+adapter still has a separate Boa preflight which can mask oxc omissions.

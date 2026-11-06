@@ -141,6 +141,7 @@ struct Needs {
 /// Parse and check one module, and record what it needs.
 /// `units`: the modules run as linked units, whose runtime compiles eval.
 fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(boa_ast::Module, Interner)> {
+    crate::early_errors::module(source)?;
     let mut interner = Interner::default();
     let module = Parser::new(Source::from_bytes(source))
         .parse_module(&Scope::default(), &mut interner)

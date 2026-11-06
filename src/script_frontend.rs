@@ -26,6 +26,7 @@ struct ParsedScript {
 unsafe impl Send for ParsedScript {}
 
 fn parse(source: &str, interner: &mut Interner) -> Result<Script> {
+    crate::early_errors::script(source)?;
     let mut script = parse_syntax(source, interner)?;
     crate::timings::time("parse scopes", || analyze_scope(&mut script, interner))?;
     Ok(script)
@@ -35,7 +36,7 @@ fn parse_syntax(source: &str, interner: &mut Interner) -> Result<Script> {
     crate::timings::time("parse syntax", || {
         Parser::new(Source::from_bytes(source)).parse_script_syntax(interner)
     })
-    .map_err(|error| anyhow!("JAWSM parse: {error}"))
+    .map_err(|error| anyhow!("Boa lowering: {error}"))
 }
 
 /// Parse only the native shell. oxc has already validated complete source and
@@ -47,6 +48,7 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
     let mut scripts = Vec::with_capacity(sources.len());
     let mut elided = std::collections::HashSet::new();
     for (index, (source, catalog)) in sources.iter().zip(catalogs).enumerate() {
+        catalog.validate()?;
         let shell = crate::timings::time("tier0 native shell", || catalog.prepare_shell(source, options, index));
         let mut source_index = None;
         let mut script = if let Some(shell) = &shell {
@@ -67,8 +69,8 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
         match crate::timings::time("parse scopes", || analyze_scope(&mut script, &interner)) {
             Ok(()) => elided.extend(omitted),
             Err(_) if !omitted.is_empty() => {
-                // The original scope diagnostic is authoritative. A conservative
-                // frontier may also expose a lexical interaction it cannot model.
+                // Native lowering may need fuller scope facts than the compact
+                // shell can restore. oxc already validated the original source.
                 catalog.discard_summaries();
                 script = crate::timings::time("tier0 Boa fallback", || parse(source, &mut interner))?;
             }
@@ -81,14 +83,15 @@ pub(crate) fn parse_tiered_scripts(sources: &[&str], catalogs: &mut [crate::tier
 
 fn analyze_scope(script: &mut Script, interner: &Interner) -> Result<()> {
     boa_parser::parser::analyze_script_scope(script, &Scope::default(), interner)
-        .map_err(|error| anyhow!("JAWSM parse: {error}"))
+        .map_err(|error| anyhow!("Boa lowering: {error}"))
 }
 
 fn parse_private(source: &str) -> Result<(ParsedScript, Interner)> {
+    crate::early_errors::script(source)?;
     let mut interner = Interner::default();
     let script = Parser::new(Source::from_bytes(source))
         .parse_script_syntax(&mut interner)
-        .map_err(|error| anyhow!("JAWSM parse: {error}"))?;
+        .map_err(|error| anyhow!("Boa lowering: {error}"))?;
     Ok((ParsedScript { script }, interner))
 }
 
