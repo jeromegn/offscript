@@ -10,7 +10,7 @@ use foldhash::{HashMap as FastMap, HashMapExt, HashSet};
 // Stop at the first non-arrow: ordinary nested functions own their receiver.
 fn lexical_cell(catalog: &FunctionCatalog, f: &crate::function_catalog::Function) -> bool {
     if f.kind != Kind::Arrow { return false; }
-    if f.new_target || f.super_property || f.super_call { return true; }
+    if f.direct_eval || f.new_target || f.super_property || f.super_call { return true; }
     if !f.needs_this { return false; }
     let mut parent = f.parent;
     while let Some(id) = parent {
@@ -108,19 +108,33 @@ impl NameKeys {
 /// Validate every body with oxc. Unsupported bodies and script roots keep source
 /// ranges and compile on first use, without constructing a native AST here.
 pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepared>> {
+    let account = std::env::var_os("FERROSCRIPT_PREPARSE_STATS").is_some();
+    let compact = std::env::var_os("FERROSCRIPT_PREPARSE_COMPACT").is_some();
+    let trivial = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_TRIVIAL").is_some();
+    let scratch = !compact && std::env::var_os("FERROSCRIPT_PREPARSE_SCRATCH").is_none_or(|value| value != "0");
     // Return the parse arena first, so semantic reuse sees its capacity budget.
     let scoping;
     let arena = crate::preparation_memory::Arena::new();
-    let mut parsed = crate::timings::time("oxc parse", || {
+    let parse = |scratch: bool| crate::timings::time("oxc parse", || {
         oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
-            .with_options(crate::early_errors::options(Default::default()))
+            .with_options(oxc_parser::ParseOptions {
+                measure_function_bodies: account,
+                preparse_literal_functions: trivial,
+                preparse_function_body: scratch.then_some(super::preparse::summarize_function),
+                preparse_syntax_only: scratch && std::env::var_os("FERROSCRIPT_PREPARSE_AST").is_none(),
+                ..crate::early_errors::options(Default::default())
+            })
             .parse()
     });
+    let mut parsed = parse(scratch);
+    if scratch && super::preparse::contextual_summary(&parsed.program, &parsed.preparsed_functions) {
+        parsed = parse(false);
+    }
     if let Some(error) = parsed.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
     let semantic = crate::timings::time("oxc scopes", || {
-        crate::early_errors::semantics(Default::default()).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
+        crate::early_errors::semantics(Default::default()).with_preparsed_scopes(&parsed.preparsed_scopes).with_reusable_scoping(crate::preparation_memory::scoping(source.len())).with_stats(crate::early_errors::capacity_stats(source, &arena)).build(&parsed.program)
     });
     if let Some(error) = semantic.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
@@ -132,11 +146,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
     {
         return Err(Syntax(error).into());
     }
-    let (mut catalog, names) = crate::timings::time("oxc function catalog", || {
-        FunctionCatalog::build_with_names(source, &parsed.program, scopes)
+    let (mut catalog, mut names) = crate::timings::time("oxc function catalog", || {
+        FunctionCatalog::build_with_preparsed(source, &parsed.program, scopes, &parsed.preparsed_scopes)
     });
+    names.include_preparsed(parsed.preparsed_names.drain(..));
     catalog.legacy_timers = legacy_timers;
     catalog.direct = true;
+    catalog.compact_creation_plans = scratch;
     // Field initializers are internal, strictly interpreted callbacks. Their
     // source ranges identify data bodies; they are never heat-promoted.
     struct Fields<'b> {
@@ -167,17 +183,6 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 .field_initializers
                 .insert((block.span.start, block.span.end), id);
             walk::walk_static_block(self, block);
-        }
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if matches!(&call.callee, Expression::Identifier(id) if id.name == "eval") {
-                let mut class = self.current;
-                while let Some(id) = class {
-                    let row = &self.catalog.classes[id as usize];
-                    self.catalog.native_classes.insert(row.start);
-                    class = row.parent;
-                }
-            }
-            walk::walk_call_expression(self, call);
         }
         fn visit_property_definition(&mut self, p: &PropertyDefinition<'a>) {
             if p.value.is_some() {
@@ -223,17 +228,65 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
 
     // Sort by UTF-16 exactly as before, but decode only distinct spellings.
     let (names, declarations) = crate::timings::time("static name prefix", || names.into_names(&catalog));
+    let accounting = account.then(|| super::preparse::Accounting::new(
+        &arena, &scoping, &catalog, &parsed.function_body_allocations, &parsed.program, &parsed.preparsed_scopes, parsed.preparsed_scopes.capacity(),
+    ));
+    if compact {
+        use oxc_allocator::CloneIn;
+        let plans = crate::timings::time("preparse leaf plans", ||
+            super::preparse::plans(&parsed.program, scopes, &catalog));
+        super::preparse::strip(&mut parsed.program, &plans);
+        let compact_arena = oxc_allocator::Allocator::default();
+        // Source stays owned by the caller; CloneIn would otherwise duplicate
+        // the entire script into the new arena. Emission does not use comments.
+        parsed.program.source_text = "";
+        parsed.program.comments.clear();
+        let mut program = crate::timings::time("preparse compact clone", ||
+            parsed.program.clone_in_with_semantic_ids(&compact_arena));
+        program.source_text = source;
+        if accounting.is_some() {
+            eprintln!("ferroscript-preparse-compact: leaves={} arena_bytes={}", plans.len(), compact_arena.used_bytes());
+        }
+        drop(parsed);
+        drop(arena);
+        return emit_prepared(&compact_arena, program, scopes, catalog, names, declarations, plans, &[], accounting);
+    }
+    if account && (trivial || scratch) {
+        // Summaries are source ordered, with each parent before its children.
+        // Count the union rather than charging every descendant a second time.
+        let (_, bytes) = parsed.preparsed_functions.iter().fold((0, 0usize), |(end, bytes), (span, ..)| {
+            (end.max(span.end), bytes + span.end.saturating_sub(end.max(span.start)) as usize)
+        });
+        eprintln!("ferroscript-preparse-{}: functions={} syntax_only={} source_bytes={bytes}", if scratch { "scratch" } else { "trivial" }, parsed.preparsed_functions.len(), parsed.preparsed_syntax_only);
+    }
+    let plans = parsed.preparsed_functions.into_iter().map(|(span, nodes, shareable)| (span.start,
+        super::deferred::Leaf { arrow: false, suspension: 0, constructor: 0, estimated: nodes * 8, shareable }
+    )).collect();
+    emit_prepared(&arena, parsed.program, scopes, catalog, names, declarations, plans, &parsed.preparsed_scopes, accounting)
+}
+
+fn emit_prepared<'a>(
+    arena: &'a oxc_allocator::Allocator,
+    mut program: Program<'a>,
+    scopes: &oxc_semantic::Scoping,
+    mut catalog: FunctionCatalog,
+    names: crate::function_catalog::StaticNames,
+    declarations: HashSet<u32>,
+    plans: FastMap<u32, super::deferred::Leaf>,
+    packets: &[oxc_ast::preparse::ScopeSummary<'_>],
+    accounting: Option<super::preparse::Accounting>,
+) -> Result<Option<Prepared>> {
     // Borrow existing statements in a synthetic root body; moving the arena
     // vectors does not copy any AST nodes or source bytes.
-    let builder = oxc_ast::builder::AstBuilder::new(&arena);
+    let builder = oxc_ast::builder::AstBuilder::new(arena);
     let root_body = FunctionBody::new(
-        parsed.program.span,
+        program.span,
         std::mem::replace(
-            &mut parsed.program.directives,
+            &mut program.directives,
             oxc_allocator::Vec::new_in(&builder),
         ),
         std::mem::replace(
-            &mut parsed.program.body,
+            &mut program.body,
             oxc_allocator::Vec::new_in(&builder),
         ),
         &builder,
@@ -296,6 +349,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                     self.catalog,
                     &mut reason,
                 );
+                if body.is_none() && crate::lazy::stats() {
+                    eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", p.span.start, p.span.end);
+                }
                 self.retain(id, body);
             }
             walk::walk_property_definition(self, p);
@@ -323,6 +379,9 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 self.catalog,
                 &mut reason,
             );
+            if body.is_none() && crate::lazy::stats() {
+                eprintln!("ferroscript-direct-initializer-native: {}..{} {reason}", block.span.start, block.span.end);
+            }
             self.retain(id, body);
             walk::walk_static_block(self, block);
         }
@@ -405,13 +464,13 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         bodies: FastMap<u32, PreparedBody>,
         by_span: FastMap<(u32, u32), u32>,
         contextual_key: Option<u32>,
+        plans: FastMap<u32, super::deferred::Leaf>,
+        packets: &'s [oxc_ast::preparse::ScopeSummary<'s>],
     }
     impl Functions<'_, '_> {
         fn retain(&mut self, id: u32, body: Option<PreparedBody>) -> bool {
             if let Some(body) = body.filter(|body| body.full().is_none_or(supported)) {
-                if let Some(body) = body.full() {
-                    self.wanted.extend(body.creations.iter().map(|c| (c.start, c.end)));
-                }
+                body.children(|start, end| { self.wanted.insert((start, end)); });
                 self.bodies.insert(id, body);
                 true
             } else {
@@ -477,7 +536,16 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
             // have already run in the enclosing frame and cannot stand alone;
             // retain eager bytecode rather than a first-call native fallback.
             let contextual_key = self.contextual_key == Some(f.span.start);
-            let deferred = if constructor == 0 && !contextual_key {
+            let in_with = self.catalog.scopes[facts.scope as usize].in_with;
+            let deferred = if let Some(leaf) = self.plans.remove(&f.span.start) {
+                let body = f.body.as_deref().unwrap();
+                if body.statements.is_empty() { Some(PreparedBody::Leaf(leaf)) }
+                else {
+                    let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
+                    Some(PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                        f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout"))))
+                }
+            } else if constructor == 0 && !contextual_key && !in_with {
                 super::deferred::function_plan(f, self.scopes, self.catalog, 0, false).ok()
             } else { None };
             let body = deferred.map(Ok).unwrap_or_else(|| super::emit_function(
@@ -515,7 +583,18 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
                 return;
             }
             let id = self.by_span[&(f.span.start, f.span.end)];
-            let body = super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()
+            let in_with = self.catalog.scopes[self.catalog.functions[id as usize].scope as usize].in_with;
+            let body = self.plans.remove(&f.span.start).map(|mut leaf| {
+                leaf.arrow = true;
+                let ArrowFunctionBody::FunctionBody(body) = &f.body else { unreachable!("preparsed arrow body"); };
+                if body.statements.is_empty() { PreparedBody::Leaf(leaf) }
+                else {
+                    let packet = &self.packets[self.packets.binary_search_by_key(&body.span.start, |p| p.span.start).expect("preparsed scope")];
+                    PreparedBody::Plan(Box::new(super::deferred::CreationPlan::from_syntax(leaf, f.span, &f.params, Some(body), None,
+                        f.scope_id.get().unwrap(), self.scopes, self.catalog, Some(packet)).expect("validated packed layout")))
+                }
+            })
+                .or_else(|| (!in_with).then(|| super::deferred::arrow_plan(f, self.scopes, self.catalog).ok()).flatten())
                 .or_else(|| super::emit_arrow(f, self.scopes, self.catalog, false).ok().map(PreparedBody::from));
             if self.retain(id, body) {
                 walk::walk_arrow_function_expression(self, f);
@@ -540,11 +619,14 @@ pub(crate) fn prepare(source: &str, legacy_timers: bool) -> Result<Option<Prepar
         bodies: initializer_bodies,
         contextual_key: None,
         by_span,
+        plans,
+        packets,
     };
     crate::timings::time("tier0 reachable emission", || {
         functions.visit_function_body(&root_body)
     });
     let bodies = functions.bodies;
+    if let Some(accounting) = accounting { accounting.report(scopes, &catalog, &bodies); }
     Ok(Some(Prepared {
         catalog,
         root,
@@ -601,6 +683,7 @@ pub(crate) fn emit(
         }
         by_span.insert((f.start.byte, f.end.byte), canonical);
     }
+    drop(shared);
     let mut pending: Vec<_> = prepared
         .root
         .creations
@@ -613,8 +696,8 @@ pub(crate) fn emit(
         if std::mem::replace(&mut visited[id as usize], true) {
             continue;
         }
-        if let Some(body) = prepared.bodies.get(&id).and_then(PreparedBody::full) {
-            pending.extend(body.creations.iter().map(|c| by_span[&(c.start, c.end)]));
+        if let Some(body) = prepared.bodies.get(&id) {
+            body.children(|start, end| pending.push(by_span[&(start, end)]));
         }
         active.push(id);
     }
@@ -822,7 +905,7 @@ pub(crate) fn emit(
         );
     }
     let mut stubs = Vec::with_capacity(active.len() + 1);
-    let mut bodies = FastMap::with_capacity(active.len() + 1);
+    let mut bodies = Bodies::new(id_base, active.len() + 1);
     let mut patches = Vec::new();
     let mut contexts = Vec::new();
     let mut helper_contexts = FastMap::new();
@@ -876,6 +959,10 @@ pub(crate) fn emit(
             bodies.insert(id, body);
         }
     }
+    // Reachable bodies now have their sole owner in the indexed table. Free
+    // the old buckets and any unreachable initializers before placing code.
+    drop(std::mem::take(&mut prepared.bodies));
+    drop(body_contexts);
     let root_id = u32::MAX; // provisional owner, remapped after helper descriptors
     if prepared.deferred_root {
         let at = 37;
@@ -898,7 +985,11 @@ pub(crate) fn emit(
         .map(|stub| stub.id)
         .chain(std::iter::once(root_id))
     {
-        let Some(body) = bodies.get_mut(&id).and_then(PreparedBody::full_mut) else {
+        let Some(body) = bodies.get_mut(&id) else { continue; };
+        // Static names and descriptors have been placed, and parsing's arenas
+        // are gone. Expand each immutable plan at its first mutable consumer.
+        body.expand_plan();
+        let Some(body) = body.full_mut() else {
             continue;
         };
         regexps.extend(
@@ -953,6 +1044,10 @@ pub(crate) fn emit(
             } as u8;
         }
     }
+    // These source/recipe indexes have finished patching their last creation.
+    // Do not overlap their source-sized capacities with final bytecode data.
+    drop(by_span);
+    drop(recipes);
     // Stable ordering makes descriptor ids/cache payloads deterministic.
     deferred.sort_unstable_by_key(|&(owner, at, ..)| (owner, at));
     let mut offsets: Vec<_> = deferred.iter().map(|entry| entry.3).collect();
@@ -1130,6 +1225,9 @@ pub(crate) fn emit(
     }
     let root = bodies.remove(&root_id).unwrap();
     let root_id = id_base + functions.len() as u32;
+    // Descriptor IDs are final. Reserve exactly for helper holes and the root,
+    // avoiding geometric growth just beyond the original active-body count.
+    bodies.entries.reserve_exact(functions.len() + 1 - bodies.entries.len());
     bodies.insert(root_id, root);
     for (owner, _, _) in &mut patches {
         if *owner == u32::MAX {
@@ -1301,6 +1399,43 @@ pub(crate) fn emit(
     }))
 }
 
+// Direct descriptor IDs are consecutive. Keep their bodies in the same order
+// instead of allocating and hashing a second table during setup. The root has
+// a provisional ID until deferred helper descriptors have been appended.
+pub(super) struct Bodies {
+    base: u32,
+    entries: Vec<Option<PreparedBody>>,
+    root: Option<PreparedBody>,
+}
+impl Bodies {
+    fn new(base: u32, capacity: usize) -> Self {
+        Self { base, entries: Vec::with_capacity(capacity), root: None }
+    }
+    fn insert(&mut self, id: u32, body: PreparedBody) {
+        if id == u32::MAX { self.root = Some(body); return; }
+        let index = (id - self.base) as usize;
+        if index >= self.entries.len() { self.entries.resize_with(index + 1, || None); }
+        self.entries[index] = Some(body);
+    }
+    fn get_mut(&mut self, id: &u32) -> Option<&mut PreparedBody> {
+        if *id == u32::MAX { return self.root.as_mut(); }
+        self.entries.get_mut(id.checked_sub(self.base)? as usize)?.as_mut()
+    }
+}
+impl super::PlacementBodies<PreparedBody> for Bodies {
+    fn len(&self) -> usize {
+        self.entries.iter().filter(|body| body.is_some()).count() + usize::from(self.root.is_some())
+    }
+    fn get(&self, id: &u32) -> Option<&PreparedBody> {
+        if *id == u32::MAX { return self.root.as_ref(); }
+        self.entries.get(id.checked_sub(self.base)? as usize)?.as_ref()
+    }
+    fn remove(&mut self, id: &u32) -> Option<PreparedBody> {
+        if *id == u32::MAX { return self.root.take(); }
+        self.entries.get_mut(id.checked_sub(self.base)? as usize)?.take()
+    }
+}
+
 // Direct data preparation has no native symbol, free-name IDs or native
 // function flags. Keep only the fields placement actually reads.
 pub(super) struct Stub {
@@ -1331,37 +1466,39 @@ mod tests {
             "function outer(x) { return function inner(y) { return x + y; }; } var f = outer(1); f(2);",
             include_str!("../../tests/js/tier0-named-site-closures.js"),
         ] {
-            let emit = |packed: bool| {
-                // Segments use the former full root walk; packed data uses
-                // the guarded root path. Compare addresses and all payloads.
-                let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
-                let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
-                let mut module = tarnik_ast::WatModule::new();
-                module.unit_data_base = Some(module.data_offset);
-                module.unit_lazy_sites = Some(Vec::new());
-                if packed { module.pack_data(); }
-                let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
-                let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, 0, 0)
-                    .unwrap().expect("emitted fixture");
-                super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
-                (translator.module, emitted)
-            };
-            let (segments, plain) = emit(false);
-            let (mut packed, emitted) = emit(true);
-            assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
-            assert_eq!(segments.data_offset, packed.data_offset);
-            assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
-            assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
-            assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
-            assert_eq!(segments.data_offsets, packed.data_offsets);
-            let start = 100;
-            let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
-            let mut names = Vec::new();
-            for (at, bytes) in segments.data.iter() {
-                expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
-                if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+            for id_base in [0, 37] {
+                let emit = |packed: bool| {
+                    // Segments use the former full root walk; packed data uses
+                    // the guarded root path. Compare addresses and all payloads.
+                    let previous = super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.replace(!packed));
+                    let prepared = super::prepare(source, false).unwrap().expect("direct fixture");
+                    let mut module = tarnik_ast::WatModule::new();
+                    module.unit_data_base = Some(module.data_offset);
+                    module.unit_lazy_sites = Some(Vec::new());
+                    if packed { module.pack_data(); }
+                    let mut translator = jawsm::WasmTranslator::new(boa_interner::Interner::default(), module);
+                    let emitted = super::emit(prepared, &mut translator, source, (42, 7), 2, id_base, 0)
+                        .unwrap().expect("emitted fixture");
+                    super::super::DIRECT_ROOT_PLAN_ORACLE.with(|force| force.set(previous));
+                    (translator.module, emitted)
+                };
+                let (segments, plain) = emit(false);
+                let (mut packed, emitted) = emit(true);
+                assert_eq!((plain.root, plain.directory, plain.count), (emitted.root, emitted.directory, emitted.count));
+                assert_eq!(segments.data_offset, packed.data_offset);
+                assert_eq!(segments.unit_data_relocations, packed.unit_data_relocations);
+                assert_eq!(segments.unit_name_uses, packed.unit_name_uses);
+                assert_eq!(segments.unit_lazy_sites, packed.unit_lazy_sites);
+                assert_eq!(segments.data_offsets, packed.data_offsets);
+                let start = 100;
+                let mut expected = vec![0; segments.data_offset.next_multiple_of(4) - start];
+                let mut names = Vec::new();
+                for (at, bytes) in segments.data.iter() {
+                    expected[at - start..at - start + bytes.len()].copy_from_slice(bytes);
+                    if segments.is_name(*at) { names.push((*at, bytes.clone())); }
+                }
+                assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
             }
-            assert_eq!(packed.take_packed_data(), (expected, names), "{source}");
         }
     }
 
@@ -1373,7 +1510,11 @@ mod tests {
             f.name.is_some_and(|name| prepared.catalog.name(name) == "cold")
         }).unwrap() as u32;
         assert!(matches!(prepared.bodies[&cold], super::PreparedBody::Leaf(_)), "cold function stays compact");
-        assert!(prepared.bodies.values().any(|b| b.full().is_some_and(|body| body.deferred.is_some() && !body.creations.is_empty())),
+        assert!(prepared.bodies.values().any(|b| {
+            let mut children = false;
+            b.children(|_, _| children = true);
+            b.deferred() && children
+        }),
             "factory keeps its child recipe plan");
         for threshold in [u32::MAX, 2] {
             let options = crate::JavascriptOptions::default();

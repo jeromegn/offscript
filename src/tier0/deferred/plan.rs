@@ -1,0 +1,224 @@
+//! Immutable creation/layout input for a deferred body. No executable AST,
+//! semantic IDs, name lookup maps or symbolic bytecode are retained here.
+use super::*;
+use oxc_span::Span;
+use oxc_syntax::{scope::ScopeId, symbol::SymbolId};
+
+struct Binding {
+    name: compact_str::CompactString,
+    flags: u8,
+    release: bool,
+}
+
+pub(crate) struct CreationPlan {
+    pub leaf: Leaf,
+    end: u32,
+    parameters: u32,
+    arguments: bool,
+    release_arguments: bool,
+    bindings: Box<[Binding]>,
+    pub children: Box<[Span]>,
+}
+
+impl CreationPlan {
+    pub fn capacity_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of_val(self.bindings.as_ref())
+            + std::mem::size_of_val(self.children.as_ref())
+            + self.bindings.iter().filter(|b| b.name.is_heap_allocated()).map(|b| b.name.capacity()).sum::<usize>()
+    }
+    /// The syntax adapter is temporary: packed preparser summaries can supply
+    /// these same ordered layout entries and explicit children directly.
+    pub(crate) fn from_syntax<'a>(
+        leaf: Leaf, span: Span, params: &'a FormalParameters<'a>,
+        body: Option<&'a FunctionBody<'a>>, expression: Option<&'a Expression<'a>>,
+        root: ScopeId, scopes: &oxc_semantic::Scoping, fields: &islands::Captures,
+        packet: Option<&oxc_ast::preparse::ScopeSummary<'_>>,
+    ) -> Option<Self> {
+        struct Layout {
+            symbols: Vec<(SymbolId, u8)>,
+            seen: FastSet<SymbolId>,
+            children: Vec<Span>,
+        }
+        impl Layout {
+            fn binding(&mut self, id: &BindingIdentifier<'_>, flags: u8) -> Option<()> {
+                if matches!(id.name.as_str(), "arguments" | "eval") { return None; }
+                let symbol = id.symbol_id.get()?;
+                if self.seen.insert(symbol) { self.symbols.push((symbol, flags)); }
+                Some(())
+            }
+            fn packet(&mut self, packet: &oxc_ast::preparse::ScopeSummary<'_>, lexical: bool,
+                root: ScopeId, scopes: &oxc_semantic::Scoping) -> Option<()> {
+                for &(_, name, flags) in &packet.declarations {
+                    if flags.is_block_scoped() != lexical { continue; }
+                    let symbol = *scopes.get_bindings(root).get(name.as_str())?;
+                    let flags = if !lexical { 4 } else if flags.is_const_variable() { 1 } else { 2 };
+                    if self.seen.insert(symbol) { self.symbols.push((symbol, flags)); }
+                }
+                Some(())
+            }
+        }
+        impl<'a> Visit<'a> for Layout {
+            fn visit_function(&mut self, f: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
+                self.children.push(f.span);
+            }
+            fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+                self.children.push(f.span);
+            }
+            fn visit_variable_declaration(&mut self, v: &VariableDeclaration<'a>) {
+                if v.kind == VariableDeclarationKind::Var {
+                    for d in &v.declarations {
+                        if let BindingPattern::BindingIdentifier(id) = &d.id {
+                            // Eligibility has already rejected special names
+                            // and patterns, so this cannot fail.
+                            self.binding(id, 4).expect("validated plan binding");
+                        }
+                    }
+                }
+                walk::walk_variable_declaration(self, v);
+            }
+        }
+        let mut layout = Layout { symbols: Vec::new(), seen: FastSet::new(), children: Vec::new() };
+        for parameter in &params.items {
+            let BindingPattern::BindingIdentifier(id) = &parameter.pattern else { return None; };
+            layout.binding(id, 8)?;
+        }
+        // Preserve the storage ABI: parameters, root function declarations,
+        // hoisted vars in source order, then body-level lexical declarations.
+        if let Some(body) = body {
+            for statement in &body.statements {
+                if let Statement::FunctionDeclaration(f) = statement { layout.binding(f.id.as_ref()?, 4)?; }
+            }
+            if let Some(packet) = packet { layout.packet(packet, false, root, scopes)?; }
+            layout.visit_function_body(body);
+            for statement in &body.statements {
+                if let Statement::VariableDeclaration(v) = statement {
+                    let flags = match v.kind {
+                        VariableDeclarationKind::Let => 2,
+                        VariableDeclarationKind::Const => 1,
+                        VariableDeclarationKind::Var => continue,
+                        _ => return None,
+                    };
+                    for d in &v.declarations {
+                        let BindingPattern::BindingIdentifier(id) = &d.id else { return None; };
+                        layout.binding(id, flags)?;
+                    }
+                }
+            }
+            if let Some(packet) = packet { layout.packet(packet, true, root, scopes)?; }
+        }
+        if let Some(expression) = expression { layout.visit_expression(expression); }
+        let function = &fields.functions[fields.scopes[root.index()].function as usize];
+        let arguments = !leaf.arrow && function.needs_arguments;
+        let parameters = params.items.len() as u32;
+        let bindings = layout.symbols.into_iter().enumerate().map(|(slot, (symbol, flags))| Binding {
+            name: scopes.symbol_name(symbol).into(), flags,
+            release: !(arguments && slot < parameters as usize) && !fields.captured(symbol, scopes),
+        }).collect();
+        Some(Self { leaf, end: span.end, parameters, arguments,
+            release_arguments: arguments && !function.captured_arguments,
+            bindings, children: layout.children.into_boxed_slice() })
+    }
+
+    pub fn into_body(self) -> Body {
+        let count = self.children.len();
+        let mut code = Vec::with_capacity(40 + count * 9);
+        code.resize(36, 0);
+        code[32..36].fill(255);
+        code.extend((count as u32).to_le_bytes());
+        let creations = self.children.into_vec().into_iter().map(|span| {
+            code.extend((self.end - span.end).to_le_bytes());
+            code.push(Op::Closure as u8);
+            let at = code.len();
+            code.extend(0u32.to_le_bytes());
+            Creation { at, start: span.start, end: span.end, environments: Vec::new() }
+        }).collect();
+        let length = self.bindings.len();
+        let mut names = Vec::with_capacity(length);
+        let mut binding_flags = Vec::with_capacity(length);
+        let mut release = Vec::with_capacity(length);
+        for binding in self.bindings {
+            names.push(binding.name);
+            binding_flags.push(u32::from(binding.flags));
+            release.push(binding.release);
+        }
+        Body { deferred: Some(self.leaf.estimated), source_end: self.end,
+            code, creations, names, binding_flags, release,
+            scope_keys: (0..length as u32).collect(), own_scope: true,
+            arrow: self.leaf.arrow, suspension: self.leaf.suspension,
+            constructor: self.leaf.constructor, parameters: self.parameters,
+            arguments: self.arguments, release_arguments: self.release_arguments,
+            ..Body::default() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_creation_plan_matches_syntax_plan() {
+        struct Compare<'s> { scopes: &'s oxc_semantic::Scoping, fields: &'s islands::Captures, count: usize }
+        impl Compare<'_> {
+            fn compare(&mut self, plan: PreparedBody, expected: Body) {
+                let PreparedBody::Plan(plan) = plan else { return; };
+                let actual = plan.into_body();
+                assert_eq!(actual.code, expected.code);
+                assert_eq!(actual.names, expected.names);
+                assert_eq!(actual.scope_keys, expected.scope_keys);
+                assert_eq!(actual.binding_flags, expected.binding_flags);
+                assert_eq!(actual.release, expected.release);
+                assert_eq!(actual.parameters, expected.parameters);
+                assert_eq!(actual.arguments, expected.arguments);
+                assert_eq!(actual.release_arguments, expected.release_arguments);
+                assert_eq!(actual.registers, expected.registers);
+                assert_eq!(actual.own_scope, expected.own_scope);
+                assert_eq!(actual.arrow, expected.arrow);
+                assert_eq!(actual.suspension, expected.suspension);
+                assert_eq!(actual.constructor, expected.constructor);
+                assert_eq!(actual.dynamic_bindings, expected.dynamic_bindings);
+                assert_eq!(actual.non_simple, expected.non_simple);
+                assert_eq!(actual.creations.iter().map(|c| (c.at, c.start, c.end)).collect::<Vec<_>>(),
+                    expected.creations.iter().map(|c| (c.at, c.start, c.end)).collect::<Vec<_>>());
+                self.count += 1;
+            }
+        }
+        impl<'a> Visit<'a> for Compare<'_> {
+            fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+                if let Ok(plan @ PreparedBody::Plan(_)) = function_plan(f, self.scopes, self.fields, 0, false) {
+                    self.compare(plan, emit_function(f, !f.is_declaration(), self.scopes, self.fields, 0, true).unwrap());
+                }
+                walk::walk_function(self, f, flags);
+            }
+            fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+                if let Ok(plan @ PreparedBody::Plan(_)) = arrow_plan(f, self.scopes, self.fields) {
+                    self.compare(plan, emit_arrow(f, self.scopes, self.fields, true).unwrap());
+                }
+                walk::walk_arrow_function_expression(self, f);
+            }
+        }
+        let mut sources: Vec<String> = [
+            include_str!("../../../tests/js/tier0-preparse-scratch.js"),
+            include_str!("../../../tests/js/tier0-direct-lazy-emission.js"),
+            "function factory(a) { var a; var x; function f() { return x + a; } const c = 1; let b = 2; return () => f() + b + c; }",
+            "var factory = (x) => { let y = x; return () => y++; }; function args(a) { return () => arguments[0] + a; }",
+        ].into_iter().map(str::to_owned).collect();
+        if let Some(path) = std::env::var_os("FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE") {
+            sources.push(std::fs::read_to_string(path).unwrap());
+        }
+        for source in &sources {
+            let arena = oxc_allocator::Allocator::default();
+            let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script()).parse();
+            assert!(parsed.diagnostics.is_empty());
+            let checked = crate::early_errors::semantics(Default::default()).build(&parsed.program);
+            assert!(checked.diagnostics.is_empty());
+            let scopes = checked.semantic.scoping();
+            let mut fields = crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scopes);
+            fields.compact_creation_plans = true;
+            let mut compare = Compare { scopes, fields: &fields, count: 0 };
+            compare.visit_program(&parsed.program);
+            assert!(compare.count != 0, "no packed plans compared");
+            eprintln!("creation-plan oracle: {} source bytes, {} plans", source.len(), compare.count);
+        }
+    }
+}

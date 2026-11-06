@@ -1,86 +1,112 @@
-# Oxc native loop-exit performance repair
+# Oxc native tier-up closure
 
-Branch `agent/oxc-frontend`; session base `928463b7` (session 16).
-This session fixes the session 15 Zoo failure and rechecks session 16.
-No Boa fallback, runtime helper, unit format or cache identity changed.
+Branch `agent/oxc-frontend`, based on `60f99dba` (session 19).
+Preparation recipes, tier-0 bytecode emission, runtime helpers and unit formats
+are unchanged. This closes native lowering paths; it does not delete Boa from
+preparation or from the ordinary eager compiler.
 
-## Cause and fix
+## Changes
 
-The newly accepted `break` statements let oxc lower SplayTree's hot `splay_`
-function. `oxc_scope_target` saved/restored `$scope` for every escaping branch,
-even when the body could not change it. Its nullable snapshot and restoring
-cast made binding analysis opaque. The entire function lost local/scalar
-binding optimization: 68 name-keyed operations remained, including 41 reads,
-and a function Scope allocation. Boa's equivalent body had zero reads and zero
-Scope allocations.
+- `167d6c0c`: eager non-leaf functions/arrows share the owner's oxc catalog
+  plans, capture positions and source sites. Leaf-only owners keep their old
+  seam. The callback is installed for initial/dynamic units and promotions.
+- `b48eb3d1`: direct eval uses the existing runtime ABI, including variable
+  environments, parameter contexts, argument mapping and lexical new.target.
+  Dynamic scopes suppress global/undefined shortcuts and retain captured cells.
+- `58589e99`: native synchronous/asynchronous for-of uses the fused iterator
+  step and existing close helpers. Preserve head TDZ, per-iteration captures,
+  labelled exits and throw precedence; clear completed iterator/value roots.
+- `3e6ba514`: block functions initialize at lexical block entry; eligible
+  Annex B copies occur at their declaration. Preserve duplicate declarations,
+  parameter/arguments conflicts and enclosing lexical conflicts. Script vars
+  instantiate at the root before nested lexical blocks execute.
+- `bd509ed5`: with uses existing object-environment rewriting and receiver
+  helpers. Computed destructuring keys precede target lookup; array targets
+  resolve before iterator stepping. Retain references across default evaluation.
+- Final closure: spread calls/new, private/super optional chains, optional
+  deletion, destructuring assignments, and three-clause using/await-using heads.
+  Preserve grouped receivers, property-key order, original assignment results,
+  initializer names before static execution, resource disposal and iterator close.
+  Spread self-tail calls retain the identity guard; direct-eval tail positions
+  return. Private writes discard the helper's otherwise stray result.
 
-The oxc lowering now checks scope mutations in the emitted body before creating
-a snapshot. Scope-preserving exits keep ordinary binding optimization, and
-iterations still emit their continue target. Bodies that may change scope,
-including raw instructions, retain the general restoration/cleanup path.
-Nested instructions are borrowed during this compiler-only scan; no payloads,
-containers or ASTs are copied. The scan runs only for escaping branches and
-stops at the first possible mutation.
+## Cost and ownership
 
-Fixed oxc `splay_` has zero name-keyed reads, zero Scope allocations and no loop
-snapshot, matching Boa's fast path. The actual printed function bodies occupy
-18,972 bytes before and 15,363 after (Boa: 16,237); these are **WAT text** sizes,
-not binary Wasm or Cranelift code sizes. No aggregate RSS claim is made.
-The removed Scope/entry storage and snapshot root reduce live runtime state;
-scoped loops retain their previous costs. No new cache, queue, host crossing
-or persistent representation was introduced.
+Native metadata, syntax and declaration sets die with a compilation. There are
+no new runtime caches, queues or retained request roots. The metadata callback
+adds one function pointer to translators. It reuses the outliner's parsed owner;
+semantic/catalog work is materialized only for children needing the general seam.
+Unused owner source plans and repeated owner placeholders are avoided.
 
-## Measurements
+Direct-eval and Annex B detection share one scan. Eval context flags propagate
+only through arrows: an ordinary nested eval does not force its creator to
+allocate mapped arguments or a lexical this/new.target cell. Outer bindings
+still keep the Scope storage needed for dynamic lookup. Ordinary loop heads retain
+simple reference lowering, scalar calls retain their existing path, and ordinary
+for loops gain no resource stack or protected region. Captured lexical heads
+allocate the required environments. Iterator/resource protection is confined to
+operations whose abrupt completions require cleanup. Object-rest exclusion arrays
+are created only for rest patterns. Computed class property names use the existing
+key local, without creating another Scope. Completed argument, iterator, key and
+pattern roots are cleared; exceptional straight-line pattern locals remain bounded
+by their function frame, as in the existing binding-pattern emitter.
 
-`bench/tier0/steady.py`, restricted to the four requested Zoo workloads by a
-scratch import wrapper; shipping release probe, CPU 10, three repetitions,
-three warmups, one compiler/Rayon thread. Compilation and tier-up occur outside
-the counted window; every sample checks zero steady-window compilations.
-All percentages below compare linked threshold 2 against linked eager execution.
-Two warmups give a different splay result; these runs match the integrator's
-three-warmup setting.
+Expected benefit: fewer Boa lowerings and no duplicate frontend work per eager
+child subtree. No speedup or resident-memory reduction is inferred from counters.
+Zoo, release compilation/output size and page preparation measurements belong to
+lane-check; no checkpoint gate or Zoo measurements were run in this session.
+The requested absolute diagnostics use the wrapper's **test262 profile** (host
+opt-level 2, jawsm opt-level 0), not release: `.text` **57,746,192 bytes**;
+GNU size's text total **86,152,114 bytes**. Cached tiered `print(0)` peak RSS is
+**33,256 KiB median**, range **32,792–33,292 KiB** over three new processes,
+with both runtime and unit caches warm under `target/oxc-close/runtime-cache`.
+These include process/runtime live memory but exclude cold runtime compilation;
+there is no matched-baseline reduction claim (`binary-*.log`, `print0-head-*`).
 
-| Workload | Session 15 before | Session 15 fixed | Session 16 before | Session 16 fixed |
-| --- | ---: | ---: | ---: | ---: |
-| splay | +50.803% | +1.206% | +50.801% | +1.205% |
-| raytrace | -1.565% | -1.565% | -1.565% | -1.565% |
-| richards | -0.064% | -0.064% | -0.064% | -0.064% |
-| deltablue | +0.309% | +0.309% | +0.309% | +0.309% |
+## Validation
 
-Session 16 splay falls from 2,582,612,326 to 1,733,239,826 counted instructions
-(32.89% fewer). Its eager reference is 1,712,598,617 instructions.
+Logs are under `target/oxc-close/` and are not committed. All Rust builds/tests
+and Test262 runs use the agent wrappers.
 
-Session 15's reference probe was copied from the read-only check worktree at
-`2f398840`. Its fixed probe was rebuilt from that revision's three changed
-compiler files plus this fix, with session 16 sources restored afterwards.
-Session 16 was measured before and after the fix at `928463b7`.
-Receipts, matched binaries and generated WAT: `target/splay-fix/`;
-JSON files: `session15-before.json`, `session15-final.json`,
-`session16-before-warm3.json`, `session16-final.json`.
+- Final full threshold-2 native assertion corpus: **886 variants, 4405 oxc /
+  0 Boa native requests, 9 oxc / 0 Boa eager children and 91 oxc / 0 Boa
+  islands**, no failures (`final4-assert.log`). Both default and unoptimized
+  configurations pass. Earlier complete runs also passed before the lifetime
+  and eval-context cost audit.
+- Actual binary/text encoding comparison plus `STATS=assert`, threshold 2:
+  **42 variants, 256 oxc / 0 Boa promotions, 7 oxc / 0 Boa eager children**,
+  no failures (`checked-selection.log`). Includes all changed paths and the
+  former native-islands/statement-islands output mismatches.
+- Checked independent corpus at threshold inf: **12 variants, no regressions**;
+  6 first-use native context requests and 1 eager child, all oxc. The test's
+  no-native-body-compilation-below-threshold invariant passes
+  (`checked-independent.log`).
+- Final destructuring-reference lifetime cleanup, actual encoding comparison:
+  **12 variants, 101 oxc / 0 Boa native requests and 1 oxc / 0 Boa eager child**,
+  no failures (`checked-assignment-final.log`). Precise eval-context flags:
+  **24 variants, 52 oxc / 0 Boa requests**, actual encoder comparison and no
+  failures (`checked-eval-final.log`).
+- New ordinary whole-module fixtures: 10/10 initial passing variants plus the
+  corrected direct-eval fixture 2/2 (`ordinary-new.log`, `ordinary-eval-final.log`).
+  Raw direct-eval syntax is inside a guarded source string.
+- Final Test262 direct eval + for-of: **1775/1778** at both settings
+  (`final-test262.log`, `final-test262-optimized.log`). Both `new.target-arrow.js`
+  variants reproduce on the starting binary (direct directory **334/336**).
+  The await-using module fresh-binding case fails during module resolution and
+  also reproduces at threshold 0 (`using-module-threshold0.log`).
+- Early commands accidentally set an unused encode-check variable. Their
+  statistics are valid, but their commit-message encoding labels are superseded
+  by the actual `FERROSCRIPT_CHECK_ENCODE=1` receipts above.
+- `git diff --check` and `scripts/agents.py check --path .` pass.
 
-## Correctness and handoff
+## Integrator selection and remaining work
 
-- Expanded `oxc-native-loop-control.js` with scope-preserving continue, nested
-  break, labelled break and parameter/var checks; ordinary whole-module
-  execution passes default and unoptimized configurations (2/2).
-- Encode-checked linked and independent threshold-2 selections each pass 10/10
-  variants, both compiler configurations: loop control, scope restoration,
-  switch, script ABI and class binding cases.
-- Test262 `language/statements/while` and `language/statements/break`:
-  112/112 at threshold 2, repeated with `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`:
-  112/112. The CLI was rebuilt before both runs.
-- An initial test-wrapper invocation misplaced its filter before `--`, launching
-  unrelated ignored diagnostics. It was stopped and excluded; the reported
-  clean runs each executed exactly the requested corpus test.
+Test262 directories: `language/eval-code/direct`, `language/statements/for-of`,
+`annexB/language/function-code`, `annexB/language/statements/if`,
+`language/statements/with`, `language/expressions/optional-chaining`.
 
-Diff checks and `scripts/agents.py check --path .` pass.
-
-Integrator Test262 directories: `language/statements/while`,
-`language/statements/break`, `language/statements/continue`. Run the standard
-lane check after this commit.
-
-Remaining risk: bodies that actually change scope still use conservative
-snapshots and may retain name-keyed bindings. This repair deliberately leaves
-that general path intact. Broader Scope snapshot analysis is a separate change.
-Fields and instance private branding remain the next frontend work; they were
-not started in this regression-repair session.
+Run lane-check, particularly Zoo (splay/raytrace/richards/deltablue), preparation
+and output size. General native guards and the ordinary Boa compiler still exist;
+zero executed corpus fallbacks do not establish conformance for every syntax form.
+Preparation still has transitional Boa syntax/scopes. Broader deletion belongs to
+the preparation/front-end migration, not this native-emission lane.

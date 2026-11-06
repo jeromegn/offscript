@@ -1,5 +1,5 @@
-// Only the factory is eligible for bytecode. Its child stays native.
-// A BigInt literal retains this fallback boundary now that generators interpret.
+// The factory and its generator child both interpret, including BigInt literals.
+// Retain the historical filename for the original native-child regression.
 function make(x) {
     var value = x;
     return function* (add) { try { var nativeOnly = 0n; value += add; return value; } finally {} };
