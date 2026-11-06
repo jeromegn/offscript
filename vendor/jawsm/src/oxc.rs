@@ -405,7 +405,7 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
         }
         Expression::CallExpression(e) => {
             !e.optional
-                && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "eval" | "setTimeout" | "__fsLog"))
+                && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "setTimeout" | "__fsLog"))
                 && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
                 && e.arguments
                     .iter()
@@ -442,6 +442,25 @@ pub(crate) fn simple_island_expression(e: &Expression<'_>) -> bool {
     let mut check = Check(true);
     check.visit_expression(e);
     check.0 && expression(e)
+}
+
+fn has_direct_eval(f: &Function<'_, '_>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Eval(bool);
+    impl<'a> Visit<'a> for Eval {
+        fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            self.0 |= !call.optional && matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval");
+            walk::walk_call_expression(self, call);
+        }
+    }
+    let mut eval = Eval(false);
+    eval.visit_formal_parameters(f.params);
+    if let Some(body) = f.body { eval.visit_function_body(body); }
+    if let Some(e) = f.expression { eval.visit_expression(e); }
+    eval.0
 }
 
 // Leaf bodies have no child functions or eval. An arguments reference can
@@ -491,7 +510,7 @@ pub(crate) fn leaf_function(f: &oxc_ast::ast::Function<'_>) -> bool {
     }
     let mut children = Children(false);
     walk::walk_function(&mut children, f, oxc_syntax::scope::ScopeFlags::empty());
-    !children.0 && ordinary_function(f)
+    !children.0 && ordinary_function(f) && !has_direct_eval(&Function { params: &f.params, body: f.body.as_deref(), expression: None, arrow: false, suspension: 0 })
 }
 
 pub(crate) fn leaf_arrow(f: &ArrowFunctionExpression<'_>) -> bool {
@@ -509,7 +528,7 @@ pub(crate) fn leaf_arrow(f: &ArrowFunctionExpression<'_>) -> bool {
     }
     let mut children = Children(false);
     walk::walk_arrow_function_expression(&mut children, f);
-    !children.0 && supports(&arrow_function(f))
+    !children.0 && supports(&arrow_function(f)) && !has_direct_eval(&arrow_function(f))
 }
 
 fn binary(op: B) -> Option<&'static str> {
@@ -840,6 +859,7 @@ impl WasmTranslator {
                 ]);
             }
         }
+        let outer_parameter_context = self.parameter_context.replace(!f.arrow);
         for (index, parameter) in f.params.items.iter().enumerate() {
             let value = vec![
                 W::local_get("$arguments"),
@@ -860,6 +880,7 @@ impl WasmTranslator {
             let code = self.oxc_pattern(&rest.rest.argument, value, VarType::Param);
             self.current_function().add_instructions(code);
         }
+        self.parameter_context = None;
         if env.mapped_arguments && !f.params.items.is_empty() {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
@@ -896,6 +917,12 @@ impl WasmTranslator {
                 W::local_set("$scope"),
                 W::call("$fs_body_variable_scope"),
             ]);
+        }
+        // Eval may run inside a nested block. Preserve its variable scope once
+        // per activation, before entering any body lexical environments.
+        if has_direct_eval(f) && !borrowed {
+            self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
+            self.current_function().add_instructions(vec![W::local_get("$scope"), W::local_set("$annex_b_var_scope")]);
         }
         if let Some(body) = f.body.filter(|_| !borrowed) {
             let (predeclared, _) = self.oxc_lexicals(body.statements.iter(), false);
@@ -954,6 +981,7 @@ impl WasmTranslator {
                 env.super_cell,
             );
         }
+        self.parameter_context = outer_parameter_context;
         self.suspending_function_stack.pop();
         self.async_function_scopes.pop();
         self.suspendable_function_scopes.pop();
@@ -3586,6 +3614,13 @@ impl WasmTranslator {
             return self.oxc_super_call(e);
         }
         let (mut c, callee, call_this, method_name) = self.oxc_callee(&e.callee);
+        if self.direct_eval && matches!(e.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval") {
+            let (arguments, args) = self.oxc_stream_arguments(&e.arguments);
+            c.extend(arguments);
+            c.extend(self.finish_direct_eval(&callee, &args, None));
+            c.extend([W::ref_null_any(), W::local_set(&callee), W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&args)]);
+            return c;
+        }
         if e.arguments.len() > 64 {
             let (arguments, args) = self.oxc_stream_arguments(&e.arguments);
             c.extend(arguments);

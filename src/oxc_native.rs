@@ -42,6 +42,7 @@ pub(crate) fn translate(
                 jawsm::oxc::Environment {
                     non_global,
                     undefined_constant: undefined_constant
+                        && !catalog.scopes.iter().any(|scope| scope.dynamic)
                         && !catalog
                             .bindings
                             .iter()
@@ -164,6 +165,11 @@ fn metadata(
             }
         }
     }
+    let dynamic = catalog.scopes.iter().any(|scope| scope.dynamic).then(|| {
+        let mut functions = vec![false; catalog.functions.len()];
+        for scope in &catalog.scopes { functions[scope.function as usize] |= scope.dynamic; }
+        functions
+    });
     let mut plans: Vec<_> = catalog
         .functions
         .iter()
@@ -180,18 +186,19 @@ fn metadata(
             } else {
                 (f.start.utf16, f.end.utf16)
             };
+            let dynamic = dynamic.as_ref().is_some_and(|functions| functions[index]);
             jawsm::oxc::Plan {
                 start: f.start.byte,
                 constructor,
                 derived: f.kind == Kind::DerivedConstructor,
                 strict: f.strict,
                 own_arguments: f.kind != Kind::Arrow && f.implicit_arguments,
-                mapped_arguments: f.mapped_arguments && f.needs_arguments,
+                mapped_arguments: f.mapped_arguments && (f.needs_arguments || dynamic),
                 captures_lexical: f.needs_this
                     || f.new_target
                     || f.super_property
-                    || f.super_call,
-                new_target: f.new_target,
+                    || f.super_call || dynamic,
+                new_target: f.new_target || dynamic,
                 super_cell: f.kind == Kind::DerivedConstructor && arrow_super[index],
                 name: f
                     .name
@@ -209,7 +216,7 @@ fn metadata(
     let captured = catalog
         .bindings
         .iter()
-        .filter(|b| b.captured || b.native_capture)
+        .filter(|b| b.captured || b.native_capture || b.dynamic || catalog.scopes[b.scope as usize].dynamic)
         .map(|b| b.declaration)
         .collect();
     jawsm::oxc::Metadata {
@@ -230,7 +237,7 @@ pub(crate) fn eager_metadata(
     if !checked.diagnostics.is_empty() { return None; }
     let mut catalog = FunctionCatalog::build(source.text, program, checked.semantic.scoping());
     catalog.inherit_context(context);
-    if catalog.functions.iter().any(|f| f.direct_eval || f.with) { return None; }
+    if catalog.functions.iter().any(|f| f.with) { return None; }
     Some(metadata(translator, source, &catalog, 0, None, Some(program)))
 }
 
@@ -279,7 +286,7 @@ fn with_function<T>(
         let mut catalog = FunctionCatalog::build(source, &parsed.program, checked.semantic.scoping());
         drop(checked);
         catalog.inherit_context(context);
-        if catalog.functions.iter().any(|f| f.direct_eval || f.with) {
+        if catalog.functions.iter().any(|f| f.with) {
             return rejected("script-context");
         }
         // Transfer the statement vector into the body adapter, without copying
@@ -435,8 +442,7 @@ fn with_function<T>(
     // All environments and captures come from this catalog. No structural
     // AST collector, escape analyzer or Boa scope is constructed.
     if catalog.functions.iter().skip(root).any(|f| {
-        f.direct_eval
-            || f.with
+        f.with
             || (f.super_call && !matches!(f.kind, Kind::DerivedConstructor | Kind::Arrow))
             || !matches!(
                 f.kind,
@@ -465,9 +471,9 @@ fn with_function<T>(
                 && catalog.functions.iter().skip(root + 1).any(|f| {
                     f.parent == Some(root as u32) && f.kind == Kind::Arrow && f.super_call
                 }),
-            new_target: record.new_target,
+            new_target: record.new_target || catalog.scopes.iter().any(|s| s.function == root as u32 && s.dynamic),
             own_arguments: preparation.is_none() && !native.arrow && record.implicit_arguments,
-            mapped_arguments: preparation.is_none() && record.mapped_arguments && record.needs_arguments,
+            mapped_arguments: preparation.is_none() && record.mapped_arguments && (record.needs_arguments || catalog.scopes.iter().any(|s| s.function == root as u32 && s.dynamic)),
             name: record.name.map(|id| catalog.name(id)),
             non_global: None,
             undefined_constant: false,

@@ -2426,7 +2426,8 @@ impl WasmTranslator {
         if self.current_function().locals.contains_key(tarnik_ast::NameText::new("$annex_b_var_scope")) {
             return vec![W::local_get("$annex_b_var_scope")];
         }
-        if self.current_function().name == "init" {
+        if self.current_function().name == "init"
+            || self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")) {
             if let Some(environment) = &self.eval_environment {
                 return vec![W::global_get(&environment.var_scope), W::ref_cast(WasmType::r#ref("$Scope"))];
             }
@@ -2487,9 +2488,16 @@ impl WasmTranslator {
                 ]);
             }
         }
+        instructions.extend(self.finish_direct_eval(&callee, &arguments, receiver));
+        instructions
+    }
+
+    fn finish_direct_eval(&mut self, callee: &tarnik_ast::Name, arguments: &tarnik_ast::Name, receiver: Option<W>) -> InstructionsList {
+        let mut instructions = Vec::new();
         let this = self.translate_expression(&Expression::This, true);
         let var_scope = self.direct_eval_var_scope();
-        let in_function = self.current_function().name != "init"
+        let in_function = (self.current_function().name != "init"
+            && !self.current_function().locals.contains_key(tarnik_ast::NameText::new("$__oxc_script_completion")))
             || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
         let in_parameters = self.parameter_context == Some(true);
         let derived_constructor = self.derived_constructor_frames.last() == Some(&true)
@@ -2510,10 +2518,10 @@ impl WasmTranslator {
             | (i32::from(in_class) << 7)
             | (i32::from(self.with_depth > 0) << 8)
             | (i32::from(self.parameter_context.is_some()) << 9);
-        instructions.push(W::local_get(&callee));
+        instructions.push(W::local_get(callee));
         instructions.extend(receiver.clone());
         instructions.extend([
-            W::local_get(&arguments),
+            W::local_get(arguments),
             W::ref_cast(WasmType::r#ref("$JSArgs")),
             W::local_get("$scope"),
         ]);
