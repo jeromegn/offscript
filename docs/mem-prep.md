@@ -1,134 +1,105 @@
-# Tier 0 preparser: memory attribution and next reductions
+# Preparation memory: control-flow summaries and semantic reservations
 
-Branch `agent/mem-prep`, starting at `34d3d5b3`. Code wins: `9954bf93`
-(optional chains), `e9c34434` (templates/empty bodies), `4cfb1d5d` (methods/pool),
-plus the final name-vector lifetime change. No unit format/cache identity change.
+Starting head `9a265d0d`, branch `agent/mem-prep`. Reference probe/CLI frozen at
+main `a71575b5` (no moving symlinks). Receipts, binaries and scratch diagnostic
+sources: `target/mem-prep-session11/`. No setup, placement, encoding, link or
+unit-format/cache-identity change.
 
-## What owns the preparation peak
+## Peak attribution
 
-Allocation accounting uses actual arena bytes, Rust layouts, vector capacities,
-and semantic-table capacities. `FERROSCRIPT_PREPARSE_STATS=1` now also reports
-arena capacity, eager Body capacities, largest deferred AST ranges and name-list
-capacity. Scratch-only System GlobalAlloc instrumentation measured requested
-live/peak bytes and traffic per phase; performance probes do not contain it.
-Small side-map/control/malloc overhead is not assigned to individual functions.
+Decimal MB: actual arena use and vector capacities. PREPARSE_STATS now splits
+semantic arena use/capacity from flat capacity. Scratch-only System GlobalAlloc
+instrumentation is absent from shipping source and performance probes.
 
-On base after the optional step, requested live heap at parse/scopes/catalog/
-emission was 80.02/90.94/97.32/109.84 MB. It fell to 39.66 MB on preparation
-return and 37.47 MB after setup. AST and semantic leases already end before setup;
-earlier setup release cannot remove the preceding emission peak.
-
-| Base structure (decimal MB) | Optional step | Methods/final |
+| Base structure | Starting head | Final |
 | --- | ---: | ---: |
-| AST used / backing capacity | 33.19 / 67.09 | 25.38 / 33.54 |
-| AST within disjoint deferred-body unions | 14.21 | 6.50 |
-| Other AST, headers and arena growth space (residual) | 18.98 | 18.88 |
-| Semantic capacity | 10.43 | 9.34 |
-| Main catalog vectors | 3.51 | 3.43 |
-| Scope packets | 1.44 | 2.42 |
-| Eager Bodies + root | 10.74 | 10.32 |
-| Compact creation plans | 0.164 | 0.174 |
+| AST used / backing capacity | 25.381 / 33.537 | 22.400 / 33.537 |
+| Deferred-body AST unions (subset above) | 6.497 | 3.845 |
+| Other AST, headers, arena growth waste (residual) | 18.885 | 18.555 |
+| Semantic arena used / capacity | 4.418 / 5.321 | 4.180 / 5.321 |
+| Semantic flat capacity | 4.015 | 4.391 |
+| Main catalog vectors | 3.431 | 3.364 |
+| Scope packets | 2.424 | 2.599 |
+| Eager Bodies + root | 10.317 | 9.991 |
+| Compact creation plans | 0.174 | 0.184 |
 
-Starting-head AST use was 33.96 MB, including 14.88 MB in deferred bodies.
-Reusable catalog scratch is ~3.04 MB. The probe owns two 2.659 MB source Strings
-(input and snapshot); parsing borrows the snapshot. A registry copy and unit
-Wasm/data representations arise later. Unused arena capacity is not resident
-memory. The diagnostic emission peak fell from ~99 to ~90 MiB before the final
-name-buffer change. The largest former deferred AST was a 147,328 B class method.
-TypeScript's final AST/semantic capacities are 23.99/24.48 MB; its main catalog,
-packets and eager Bodies are 6.49/4.73/9.73 MB. Semantic storage is now a large target.
+Catalog scratch adds about 3 MB. The probe owns two 2.659 MB source Strings;
+parsing borrows one. Native/runtime code pages, allocator bookkeeping and small
+side maps are outside these totals. Untouched arena capacity is not resident.
+Starting-head requested live heap after parse/scopes/catalog/emission is
+47.82/57.62/63.92/74.90 MB; final 47.88/58.09/64.31/74.97 MB. Maximum heap is
+75.17 -> 75.25 MB, preparation return 37.83 -> 37.82 MB, after setup
+36.12 -> 35.96 MB. The RSS win comes from touching less AST memory, not shrinking
+reserved heap. Parse allocation traffic stays 64.75 MB; emission traffic falls
+26.68 -> 26.02 MB. These heap observations include diagnostic bookkeeping.
 
 ## Changes and cost model
 
-- Optional member/call chains and non-name delete use the syntax-only handler.
-  Chains stay invalid assignment/update targets through their suffixes. Raw
-  optional new callees, tagged chains and strict-sensitive bare delete keep
-  full validation. Optional chains caused 428 base rejection attempts initially.
-- Untagged, unescaped templates avoid AST quasis/cooked strings. Escapes and
-  tags keep full parsing, including tag suffixes across newlines. Empty `{}`
-  bodies avoid speculative parser state and redundant scope packets.
-- Ordinary class/object methods/accessors with simple headers can preparse.
-  Constructors, async/generator methods and computed owner bodies stay intact;
-  nested functions remain eligible. Real headers preserve unique parameters,
-  strictness and private/super/context validation. Base AST-free bodies rise
-  5,071 -> 10,956; TypeScript 12,163 -> 13,548. Full-source catalog oracles agree.
-- TypeScript crossed the old 24 MiB arena reuse cutoff (25.35 -> 23.99 MB),
-  retaining a partly touched 16 MiB chunk through setup and adding ~5 MB peak
-  despite less AST. The AST reuse cutoff is now 16 MiB. The overall worker cap
-  remains 64 MiB, with two-second idle and explicit host release unchanged.
-- Consuming the owned preparsed-name pointer vector releases its 1 MiB capacity
-  before emission on both large scripts. `drain` previously kept it until return.
-  The 56,536/51,956 spellings continue borrowing live source/arena storage.
-
-No new persistent cache, root or source copy. A bounded scalar-return shortcut
-was rejected: ~0.004 M dom-shim instructions saved did not justify its guard.
+- Syntax-only summaries cover ordinary labels/labeled jumps, nullish operations,
+  try/catch/finally and simple array bindings in iterator heads. Flat facts
+  replace deferred AST. Labels use a function-local depth-bounded stack; catch
+  bindings retain the lexical region needed by child closures. Names borrow source.
+- Nullish/logical mixing retains early errors. Chained labels, catch/var aliases,
+  destructured catch parameters, array defaults/rest/nesting retain full parsing.
+- Round large semantic capacity hints to power-of-two growth boundaries. An
+  estimate of 29,166 for 29,216 symbols otherwise doubles monotonic-arena vectors,
+  retaining old buffers. After the AST cut this inflated base semantic capacity
+  to 20.09 MB; rounding restores 9.71 MB. TypeScript 25.95 -> 23.93 MB.
+  Small-script hints are unchanged. Tables still grow normally; no new cache,
+  source copy or root. The 64 MiB worker cap, two-second idle and explicit release
+  remain unchanged.
 
 ## Measurements
 
-Release probes, CPU 11, one compiler thread, cached runtime/fresh script cache;
-five interleaved runs. Instructions, process minor faults and RSS are medians;
-cycles show least/median. Counter windows exclude fixed runtime compilation.
-RSS/faults cover the whole process through wait4. Diagnostic walks are disabled.
-Own tests/builds were finished for the final name-buffer comparisons; other
-lanes remain active. Cycles vary materially across epochs; no firm speed claim.
+Release probes, CPU 11, one compiler thread, cached runtime/fresh source cache,
+five interleaved runs. Instructions/cycles are total-window counts; faults/RSS
+are whole-process wait4 medians. Own builds/tests finished for these runs. The
+shared host still makes cycles and wall time noisy.
 
-| Script/reference | I M | C least/median M | Process faults | Peak RSS KiB |
+| Source / reference | Instructions M | Cycles least / median M | Faults | RSS KiB |
 | --- | ---: | ---: | ---: | ---: |
-| base.js/de21a758 | 891.79 | 743.06/780.08 | 28,416 | 111,952 |
-| base.js/final | 889.31 | 654.04/781.04 | 22,237 | 90,688 |
-| typescript.js/de21a758 | 1393.07 | 1192.48/1551.99 | 43,715 | 150,748 |
-| typescript.js/final | 1366.81 | 1068.45/1263.92 | 32,939 | 117,940 |
-| dom-shim.js/de21a758 | 2.66 | 1.82/2.00 | 2,703 | 34,928 |
-| dom-shim.js/final | 2.93 | 2.00/2.23 | 2,769 | 33,688 |
+| base / main | 925.170 | 1291.024 / 1340.650 | 24,696 | 101,032 |
+| base / final | 848.576 | 1073.681 / 1094.612 | 21,117 | 87,984 |
+| TypeScript / main | 1377.913 | 1020.914 / 1042.616 | 33,346 | 121,228 |
+| TypeScript / final | 1334.612 | 914.992 / 949.610 | 32,115 | 117,608 |
+| dom-shim / main | 3.054 | 1.996 / 2.086 | 2,684 | 34,816 |
+| dom-shim / final | 2.952 | 2.068 / 2.156 | 2,660 | 34,860 |
 
-Paired against this session's starting binary (not crediting earlier preparsing):
+Against main: base instructions/faults/RSS -8.3%/-14.5%/-12.9%; TypeScript
+-3.1%/-3.7%/-3.0%. Dom-shim RSS +0.1%; no clear cycle win there.
+Against this session's head: base -4.4%/-4.2%/-2.4%; TypeScript
+-2.1%/-3.6%/-0.8%. Head-pair TypeScript median cycles +1.5% (least -3.5%).
+Dom-shim instructions unchanged from head; RSS 31,388 -> 32,996 KiB while fixed
+print(0) varies 30,800 -> 32,748 KiB. Do not claim a small-script memory win.
+Five-run repeated-worker/head comparison: base faults/RSS -6.8%/-4.4%;
+TypeScript -6.1%/+3.9%. TypeScript live peak falls 116.52 -> 115.55 MB and pooled
+semantic capacity 18.18 -> 17.64 MB. Higher RSS remains unexplained by live
+capacity; watch it. It is within 5% in these samples.
 
-| Script | Instructions | Process faults | Peak RSS |
-| --- | ---: | ---: | ---: |
-| base.js | -4.1% | -10.3% | -10.6% |
-| typescript.js | -1.1% | -2.6% | -2.9% |
-| dom-shim.js | -3.9% | +1.4% | -1.8% |
+Page (shared engines): main 1,248.10 M instructions / 118,244 KiB (three runs),
+final 1,166.82 M / 110,348 KiB (five): -6.5%/-6.7%. Median wall 306 vs 208 ms
+in different epochs: no firm speed claim. Base/TypeScript unit bytes shrink
+1,512,499/2,018,363 -> 1,474,461/1,936,529. Native entry remains 4,096 B.
+Probe ELF text grows 6,240 B (+0.017%).
 
-Stage base/TS instructions M: start 927.2/1381.5; optional 908.7/1381.6;
-templates 894.8/1361.9; methods/trim 889.3/1363.2; final 889.3/1366.8.
-Dom-shim retains ~0.26 M overhead against de21a758, down ~0.11 M this session.
-Small-script RSS varies by a few MiB across epochs; no reliable memory win.
-Repeated-worker preparation before the final 1 MiB release: measured-window
-faults 11,301 -> 5,754 (base), 13,999 -> 7,520 (TS); whole-process faults
--30.2%/-29.8%, RSS -13.0%/-14.6% against de21a758. All buffer retention is bounded.
-Base/TS units shrink 1,576,578/2,057,661 -> 1,512,499/2,018,363 B versus start.
-Native entry text stays 4,096 B. Probe ELF text grows 2,868 B (+0.005%).
+## Correctness and next step
 
-Page medians (three runs, shared engines): de21a758 1,231.21 M I / 143,088 KiB;
-final 1,220.91 M / 128,004 KiB. Newer main a71575b5 is 1,247.98 M / 120,012 KiB:
-final instructions -2.2%, but standalone page RSS +6.7%, above the 5% budget.
-These are different bases: a71575b5 includes startup-text clustering, compiler
-page reclaim and setup-index release absent here (57 changed files; CLI text
-71.70 vs 78.89 MB). This does not prove the RSS cause. Integrator must check the
-merged head; do not treat the older-base page win as a current-main gate pass.
-The shared main symlink advanced mid-session; `methods/` uses a71575b5, other
-final reference runs freeze versioned de21a758. `names-vs-start/` freezes 34d3d5b3.
+- Four focused syntax/early-error/precedence/catalog tests pass. Complete-source
+  base/TypeScript catalog oracles match eager capture/storage and static-name ABI.
+- Three new whole-module regressions pass. Filtered linked corpus at 2 and
+  independent corpus at inf: six variants each, zero failures. Repeated catch
+  closures and iterator bindings exercise promotion/environment identity.
+- Test262 at threshold 2, both optimization settings: 1,913 variants each,
+  1,910 pass. Three existing runtime failures also fail on main: try/completion-values.js
+  (sloppy/strict), for-of/head-await-using-fresh-binding-per-iteration.js (module).
+  Reports: target/test262-agent/20261106T224430.*, 224441.*, 224635.*, 224735.*.
+- Integrator directories: language/statements/try, language/statements/labeled,
+  language/statements/for-of, language/expressions/coalesce. Also include
+  language/expressions/assignment for nullish assignment validation.
 
-## Correctness and handoff
-
-- Four syntax/precedence/early-error tests and both complete-source catalog
-  oracles pass. Eight pool lifecycle tests pass (20 MiB release regression).
-- Final lifetime change: five direct-preparation tests pass; linked corpus at 2
-  and independent corpus at inf: 24 cases each, zero failures/no native below
-  threshold. Whole-module preparser regressions: 20 default/unoptimized variants.
-- Class/object Test262: 10,887 variants in each configuration, 10,861 pass;
-  24 runtime failures and two unsupported results exactly match prior statuses.
-  Reports `20261106T213744.478454395Z`, `20261106T215656.392391980Z`: zero regressions.
-- Function statement/expression Test262: 1,267/1,267 pass in each configuration
-  (`20261106T220112.021164439Z`, `20261106T220137.328581721Z`). Optional-chain/delete
-  179/179 and templates 114/114 also pass in both configurations.
-
-Integrator directories: `language/statements/function`, `language/expressions/function`,
-`language/expressions/optional-chaining`, `language/expressions/delete`,
-`language/expressions/template-literal`, `language/statements/class`,
-`language/expressions/object`; retain earlier arrow-function, eval-code, let,
-const, annexB/language, for-in, for-of and switch selections.
-Next: merged-head page/RSS/cycle gates, then remaining nullish/pattern/try AST
-fallbacks and TypeScript semantic storage. Main catalog records are a smaller
-item. No checkpoint gates or protected ledger edits ran here. Agent/whitespace
-checks pass. Raw receipts and frozen binaries: `target/mem-prep-session3/`.
+The dominant remaining AST is the 18.55 MB residual beyond 3.85 MB deferred
+interiors. Attribute its node/list layouts before a streaming/per-top-level arena
+change; the present bump arena cannot free individual completed functions.
+Remaining fallbacks include object/rest patterns, regexes and private/super
+context. TypeScript retains 5.15 MB deferred AST and a 9.87 MB semantic arena
+working set. No checkpoint gates or protected ledger/runner/adapter/script edits.
