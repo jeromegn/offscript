@@ -1531,6 +1531,24 @@ impl WasmTranslator {
         }
         c
     }
+    pub(crate) fn oxc_island_assignment(&mut self, e: &AssignmentExpression<'_>, rhs: impl FnOnce(&mut Self, Option<&str>) -> InstructionsList) -> Option<InstructionsList> {
+        if !e.operator.is_assign() { return None; }
+        let target = assignment_target(&e.left)?;
+        let inferred = match target {
+            Target::Identifier(name) => Some(name),
+            Target::Named(object, _) if simple_island_expression(object) => None,
+            Target::Computed(object, key) if simple_island_expression(object) && simple_island_expression(key) => None,
+            _ => return None,
+        };
+        let value = self.current_function().add_local("$assigned_class", WasmType::Anyref);
+        let (mut code, _, write) = self.oxc_reference(target, &value);
+        code.extend(rhs(self, inferred));
+        code.push(W::local_set(&value));
+        code.extend(write);
+        code.extend([W::local_get(&value), W::ref_null_any(), W::local_set(&value)]);
+        Some(code)
+    }
+
     fn oxc_reference(
         &mut self,
         target: Target<'_, '_>,
@@ -1837,6 +1855,23 @@ impl WasmTranslator {
         code
     }
     fn oxc_object(&mut self, o: &ObjectExpression<'_>) -> InstructionsList {
+        self.oxc_object_values(o, |translator, _, p| translator.oxc_object_value(p))
+    }
+
+    fn oxc_object_value(&mut self, p: &ObjectProperty<'_>) -> InstructionsList {
+        if p.method || p.kind != PropertyKind::Init {
+            let Expression::FunctionExpression(f) = &p.value else { unreachable!() };
+            let native = Function {
+                params: &f.params, body: f.body.as_deref(), expression: None, arrow: false,
+                suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
+            };
+            let mut code = self.oxc_closure(&native, p.span.start, false);
+            if !f.generator { code.push(W::call("$fs_nonconstructible_without_prototype")); }
+            code
+        } else { self.oxc_expression(&p.value) }
+    }
+
+    pub(crate) fn oxc_object_values(&mut self, o: &ObjectExpression<'_>, mut value_code: impl FnMut(&mut Self, usize, &ObjectProperty<'_>) -> InstructionsList) -> InstructionsList {
         let target = self
             .current_function()
             .add_local("$literal_object", WasmType::ref_null("$Object"));
@@ -1859,7 +1894,7 @@ impl WasmTranslator {
             W::call("$create_object_literal"),
             W::local_set(&target),
         ];
-        for property in &o.properties {
+        for (index, property) in o.properties.iter().enumerate() {
             let ObjectPropertyKind::ObjectProperty(p) = property else {
                 let ObjectPropertyKind::SpreadProperty(p) = property else {
                     unreachable!()
@@ -1892,24 +1927,7 @@ impl WasmTranslator {
             let method = p.method || p.kind != PropertyKind::Init;
             let prototype =
                 named && !method && !p.shorthand && p.key.is_specific_static_name("__proto__");
-            if method {
-                let Expression::FunctionExpression(f) = &p.value else {
-                    unreachable!()
-                };
-                let native = Function {
-                    params: &f.params,
-                    body: f.body.as_deref(),
-                    expression: None,
-                    arrow: false,
-                    suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
-                };
-                code.extend(self.oxc_closure(&native, p.span.start, false));
-                if !f.generator {
-                    code.push(W::call("$fs_nonconstructible_without_prototype"));
-                }
-            } else {
-                code.extend(self.oxc_expression(&p.value));
-            }
+            code.extend(value_code(self, index, p));
             code.push(W::local_set(&value));
             let anonymous = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())
                 || matches!(p.value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
