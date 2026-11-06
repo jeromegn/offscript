@@ -128,10 +128,6 @@ pub struct RunOptions {
     /// RangeError; see [`set_max_call_depth`]. `None` keeps the module's
     /// default.
     pub max_call_depth: Option<u32>,
-    /// Optional release callback for the embedding process's allocator.
-    /// Large source-cold lazy loads release unused compiler arena pages after
-    /// the native view has reused them. Cached visits and small scripts skip it.
-    pub release_compiler_memory: Option<fn() -> bool>,
 }
 
 /// The microtask budget export of the Ferroscript runtime.
@@ -245,6 +241,17 @@ pub fn run_lazy_program(
     lazy: &crate::lazy::LazyOptions,
     options: RunOptions,
 ) -> anyhow::Result<String> {
+    run_lazy_program_with_reclaimer(source, lazy, options, None)
+}
+
+/// `run_lazy_program`, with an embedding allocator's compiler-thread release
+/// callback for large uncached preparations. Existing RunOptions stay unchanged.
+pub fn run_lazy_program_with_reclaimer(
+    source: &str,
+    lazy: &crate::lazy::LazyOptions,
+    options: RunOptions,
+    release_compiler_memory: Option<fn() -> bool>,
+) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
@@ -260,7 +267,7 @@ pub fn run_lazy_program(
                 (module, artifact.lazy_program.context("lazy artifact descriptors")?, true)
             }
         };
-        if let Some(release) = options.release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
+        if let Some(release) = release_compiler_memory.filter(|_| prepared && source.len() >= 1 << 20) {
             crate::units::on_compiler_thread(|| {
                 crate::units::runtime(crate::units::Variant::Script, js)?.release_preparation_memory(release);
                 Ok(())
