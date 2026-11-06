@@ -1296,6 +1296,8 @@ pub(crate) struct State {
     /// cache is allocated only after the first supported expression.
     tiered: bool,
     expressions: Option<Box<ExpressionCache>>,
+    /// Stable runtime handles, allocated only after the first data-only root.
+    eval_entry: Option<Box<(wasmtime::Global, wasmtime::Func)>>,
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
@@ -1365,6 +1367,7 @@ impl State {
             tier0_capacity: 0,
             tiered: false,
             expressions: None,
+            eval_entry: None,
             releasable: Vec::new(),
             release_pending: 0,
             release_kept: 0,
@@ -1506,8 +1509,10 @@ fn recycle_runtime_imports<T: crate::embedding::Host>(
 }
 
 /// A linked dynamic unit's entry.
+#[derive(Clone, Copy)]
 struct Linked {
     entry: wasmtime::Func,
+    root: u32,
 }
 
 const EXPRESSION_ENTRIES: usize = 128;
@@ -1522,6 +1527,19 @@ struct ExpressionCache {
     bytes: usize,
     record_global: wasmtime::Global,
     entry: wasmtime::Func,
+}
+
+fn root_entry<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, record: u32) -> std::result::Result<wasmtime::Func, Failure> {
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    if state.eval_entry.is_none() {
+        let runtime = state.runtime;
+        let global = runtime.get_global(&mut *caller, "global/fs_tier0_root_record").context("eval root record")?;
+        let entry = runtime.get_func(&mut *caller, "func/fs_tier0_eval_data").context("eval root entry")?;
+        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().eval_entry = Some(Box::new((global, entry)));
+    }
+    let &(global, entry) = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_entry.as_deref().unwrap();
+    global.set(&mut *caller, wasmtime::Val::I32(record as i32)).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    Ok(entry)
 }
 
 fn expression_entry<T: crate::embedding::Host>(
@@ -1617,7 +1635,10 @@ fn release_min_weight() -> usize {
 /// An eval or `Function` unit that may be released once no function object
 /// refers to its code (`release_units`).
 struct Releasable {
-    instance: wasmtime::Instance,
+    instance: Option<wasmtime::Instance>,
+    /// Active data-root record for this group (also moves to a native
+    /// survivor when Wasmtime retains an opaque reference); zero otherwise.
+    root: u32,
     /// Its entry in the reuse map.
     key: [u8; 32],
     /// The code-table indices of its functions.
@@ -1881,8 +1902,8 @@ fn compile<T: crate::embedding::Host>(
     let key = {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
         let key = reusable.then(|| source_digest(kind_and_flags, &parameters, &body));
-        if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)) {
-            return Ok(linked.entry);
+        if let Some(linked) = key.as_ref().and_then(|key| state.linked.get(key)).copied() {
+            return if linked.root == 0 { Ok(linked.entry) } else { root_entry(caller, linked.root) };
         }
         if kind == DynamicKind::Eval && state.tiered {
             if let Some(record) = key.as_ref().and_then(|key| state.expressions.as_ref()?.entries.get(key)).copied() {
@@ -1937,12 +1958,12 @@ fn compile<T: crate::embedding::Host>(
             data_start: 0,
             table_length,
         };
-    let threshold = if kind == DynamicKind::Eval && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
+    let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
         Some(global_i32(caller, runtime, "fs_tier0_policy_threshold")? as u32)
     } else { None };
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
-        let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
+        let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, &request, threshold))? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
@@ -1964,6 +1985,7 @@ fn compile<T: crate::embedding::Host>(
             break unit;
         }
         reserve = unit.unit.data.len() + 4096;
+        for source in unit.unit.sources.drain(..) { source.release(); }
     };
     let data_start = request.data_start;
     let identity = compiled.lazy_program.as_ref().and_then(|program| program.scripts.first()).map(|script| script.identity);
@@ -1978,7 +2000,14 @@ fn compile<T: crate::embedding::Host>(
         }
     }
     let unit = &mut compiled.unit;
-    let (entry, instance, weight) = link_unit(caller, runtime, memory, unit)?;
+    let root = compiled.eval_root.unwrap_or(0);
+    let (entry, instance, weight) = if root != 0 {
+        let entry = link_unit_with_root(caller, runtime, memory, unit, root)?;
+        (entry, None, UNIT_OVERHEAD)
+    } else {
+        let (entry, instance, weight) = link_unit(caller, runtime, memory, unit)?;
+        (entry, Some(instance), weight)
+    };
     let weight = weight.saturating_add(compiled.lazy_program.as_ref().map_or(0, |program| program.retained_bytes()));
     let namespace = if let Some(program) = compiled.lazy_program.take().filter(|p| p.functions() != 0) {
         if let Some(tier0) = crate::tier0::linked::Data::read(&unit.wasm)? {
@@ -1992,10 +2021,10 @@ fn compile<T: crate::embedding::Host>(
     let sources = std::mem::take(&mut unit.sources);
     let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
     if let Some(key) = key {
-        state.linked.insert(key, Linked { entry });
+        state.linked.insert(key, Linked { entry, root });
         if let Some(count) = count {
             let code = table_length as u32..table_length as u32 + count;
-            state.releasable.push(Releasable { instance, key, code, weight, sources, namespace, identity });
+            state.releasable.push(Releasable { instance, root, key, code, weight, sources, namespace, identity });
             state.release_pending += weight;
         }
     }
@@ -2089,12 +2118,34 @@ fn release_units<T: crate::embedding::Host>(
         // own, in its own globals, which are GC roots: clear the caches of
         // units that are not running (a site recreates its cache on its next
         // construction) so that they do not keep their units.
-        let instances: Vec<_> = units.iter().map(|unit| unit.instance).collect();
-        let running = wasmtime::ferroscript::instances_on_stack(&*caller, &instances);
-        for (unit, running) in units.iter().zip(&running) {
-            if !running {
-                wasmtime::ferroscript::clear_struct_globals(&mut *caller, unit.instance, &new_site).map_err(trap)?;
+        let instances: Vec<_> = units.iter().filter_map(|unit| unit.instance).collect();
+        let mut native_running = wasmtime::ferroscript::instances_on_stack(&*caller, &instances).into_iter();
+        let mut running: Vec<_> = units.iter().map(|unit| unit.instance.is_some() && native_running.next().unwrap()).collect();
+        for (unit, &active) in units.iter().zip(&running) {
+            if let Some(instance) = unit.instance.filter(|_| !active) {
+                wasmtime::ferroscript::clear_struct_globals(&mut *caller, instance, &new_site).map_err(trap)?;
             }
+        }
+        // Data roots share runtime code. Their active records form a linked
+        // stack in the existing bounded register table, without GC allocation.
+        let mut active = if units.iter().any(|unit| unit.root != 0) {
+            global_i32(caller, runtime, "fs_tier0_eval_active")? as u32
+        } else { 0 };
+        if active != 0 {
+            let registers = runtime.get_table(&mut *caller, "table/fs_tier0_registers").context("tier0 registers")?;
+            let mut records = std::collections::HashSet::new();
+            while active != 0 {
+                let mut word = |slot: u32| -> Result<u32> {
+                    let value = registers.get(&mut *caller, u64::from(slot)).context("active root slot")?;
+                    let wasmtime::Ref::Any(Some(value)) = value else { anyhow::bail!("invalid active root") };
+                    Ok(value.as_i31(&*caller).map_err(|e| anyhow::anyhow!("{e:#}"))?.context("active root word")?.get_u32())
+                };
+                records.insert(word(active)?);
+                let previous = word(active - 1)?;
+                if previous >= active { return Err(anyhow::anyhow!("invalid active root stack").into()); }
+                active = previous;
+            }
+            for (i, unit) in units.iter().enumerate() { running[i] |= unit.root != 0 && records.contains(&unit.root); }
         }
         // A store that cannot collect here (an async resource limiter) keeps
         // its units.
@@ -2137,7 +2188,8 @@ fn release_units<T: crate::embedding::Host>(
         let mut blocked = std::collections::HashSet::new();
         for (unit, running) in units.iter().zip(&running) {
             if *running || referenced(unit.code.start as usize..(unit.code.end as usize).min(size))
-                || unit.identity.is_some_and(|identity| source_live.contains(&identity)) {
+                || unit.identity.is_some_and(|identity| source_live.contains(&identity))
+                || unit.namespace.is_some() && unit.sources.iter().any(|source| source_live.contains(&source.identity())) {
                 blocked.insert(unit.key);
             }
         }
@@ -2148,7 +2200,7 @@ fn release_units<T: crate::embedding::Host>(
             }
         }
         let candidates: Vec<usize> = (0..units.len()).filter(|&i| !blocked.contains(&units[i].key)).collect();
-        let instances: Vec<_> = candidates.iter().map(|&i| units[i].instance).collect();
+        let instances: Vec<_> = candidates.iter().filter_map(|&i| units[i].instance).collect();
         let clear: Vec<_> = CODE_TABLES.iter().filter_map(|name| runtime.get_table(&mut *caller, name)).collect();
         // SAFETY: the candidates' code indices are in no Function object
         // (above) and so in nothing else; Wasmtime checks the rest.
@@ -2158,9 +2210,8 @@ fn release_units<T: crate::embedding::Host>(
             unsafe { wasmtime::ferroscript::release_instances(&mut *caller, &instances, &clear) }.map_err(trap)?
         };
         let mut gone = vec![false; units.len()];
-        for (&i, &released) in candidates.iter().zip(&released) {
-            gone[i] = released;
-        }
+        let mut released = released.into_iter();
+        for i in candidates { gone[i] = if units[i].instance.is_some() { released.next().unwrap() } else { true }; }
         let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
         let mut kept = Vec::new();
         let mut removed = Vec::new();
@@ -2176,6 +2227,7 @@ fn release_units<T: crate::embedding::Host>(
                 // Wasmtime may keep one group member for an opaque reference.
                 // Move namespace/source ownership to that surviving member.
                 survivor.namespace = survivor.namespace.or(unit.namespace);
+                survivor.root = survivor.root.max(unit.root);
                 survivor.identity = survivor.identity.or(unit.identity);
                 survivor.sources.append(&mut unit.sources);
             } else {
@@ -2284,7 +2336,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             let linking = std::time::Instant::now();
             let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
             let (entry, _) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
-                &cached.module, |offset| cached.record.is_value(offset), None)?;
+                Some(&cached.module), |offset| cached.record.is_value(offset), None, None)?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
@@ -2431,7 +2483,7 @@ fn retain_eval_promotion<T: crate::embedding::Host>(
     let Some(key) = state.eval_key(base) else { return; };
     let image = module.image_range();
     let weight = (image.end as usize).saturating_sub(image.start as usize) + UNIT_OVERHEAD;
-    state.releasable.push(Releasable { instance, key, code, weight, sources: Vec::new(), namespace: None, identity: None });
+    state.releasable.push(Releasable { instance: Some(instance), root: 0, key, code, weight, sources: Vec::new(), namespace: None, identity: None });
     state.release_pending += weight;
 }
 
@@ -2442,6 +2494,17 @@ fn compile_unit_module<T: crate::embedding::Host>(
 ) -> std::result::Result<wasmtime::Module, Failure> {
     let engine = caller.engine().clone();
     crate::timings::time("dynamic unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, full)).map_err(Failure::Trap)
+}
+
+fn link_unit_with_root<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
+    unit: &crate::units::DynamicUnit, record: u32,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let offsets: Vec<_> = unit.names.iter().map(|(at, _)| *at).collect();
+    let values = crate::units::value_names(&unit.wasm, &offsets);
+    link_unit_with_hashed_names(caller, runtime, memory, &unit.data,
+        hashed_names(borrowed_names(&unit.names)), None,
+        |offset| values.binary_search(&offset).is_ok(), Some(&unit.wasm), Some(record)).map(|(entry, _)| entry)
 }
 
 fn link_unit_module<T: crate::embedding::Host>(
@@ -2471,7 +2534,7 @@ fn link_unit_with_names<'a, T: crate::embedding::Host>(
     values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
-    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), module, values, wasm)
+    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), Some(module), values, wasm, None)
 }
 
 fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
@@ -2480,9 +2543,10 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     memory: wasmtime::Memory,
     data: &[u8],
     names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
-    module: &wasmtime::Module,
+    module: Option<&wasmtime::Module>,
     values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
+    root: Option<u32>,
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
     // A string a map interned under its own key cannot become canonical.
@@ -2520,6 +2584,8 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
             tier0.bind_namespace(wasm, &mut memory.data_mut(&mut *caller)[data_start as usize..data_start as usize + data.len()], base).map_err(Failure::Trap)?;
         }
     }
+    if let Some(record) = root { return Ok((root_entry(caller, record)?, runtime)); }
+    let module = module.context("native unit module")?;
     let record = wasm.map(crate::units::script_record::read).transpose().map_err(Failure::Trap)?.flatten();
     let imports = runtime_imports_with(caller, runtime, module, |caller, import| {
         if import.module() != "ferroscript:unit" { return Ok(None); }
@@ -3726,7 +3792,7 @@ fn compiler(
         crate::units::runtime(variant, options).map(|runtime| match threshold {
             Some(threshold) => runtime.compile_tiered_eval(request, threshold),
             None => runtime.compile_dynamic(request).map(|unit| crate::units::CompiledLazyUnit {
-                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(),
+                unit, dependencies: Vec::new(), lazy_program: None, lazy_sites: Vec::new(), eval_root: None,
             }),
         })
     })
@@ -3747,6 +3813,10 @@ mod tests {
             let options = crate::JavascriptOptions::default();
             for (source, expected, releasing) in [
                 (include_str!("../tests/js/tier0-eval-functions.js"), include_bytes!("../tests/js/tier0-eval-functions.stdout").as_slice(), false),
+                (include_str!("../tests/js/tier0-eval-roots.js"), include_bytes!("../tests/js/tier0-eval-roots.stdout").as_slice(), false),
+                (include_str!("../tests/js/tier0-eval-active-root.js"), include_bytes!("../tests/js/tier0-eval-active-root.stdout").as_slice(), false),
+                (include_str!("../tests/js/tier0-direct-eval.js"), include_bytes!("../tests/js/tier0-direct-eval.stdout").as_slice(), false),
+                (include_str!("../tests/js/tier0-function-constructors.js"), include_bytes!("../tests/js/tier0-function-constructors.stdout").as_slice(), false),
                 (include_str!("../tests/js/tier0-eval-release.js"), include_bytes!("../tests/js/tier0-eval-release.stdout").as_slice(), true),
             ] {
                 let artifact = crate::units::on_compiler_thread(|| {
@@ -3759,7 +3829,13 @@ mod tests {
                 assert_eq!(result.unwrap(), 0);
                 assert_eq!(store.data().stdout, expected);
                 let state = store.data().ferroscript().dynamic.as_ref().unwrap();
-                if !releasing { assert!(state.lazy_scripts.iter().any(|script| script.dynamic_key.is_some()), "eval functions must use linked lazy descriptors"); }
+                if source.contains("tier0 eval functions ok") || source.contains("tier0 function constructors ok") {
+                    assert!(state.lazy_scripts.iter().any(|script| script.dynamic_key.is_some()), "live dynamic functions must keep their descriptors");
+                }
+                if source.contains("tier0 eval roots ok") || source.contains("tier0 eval active root ok") || source.contains("tier0 function constructors ok") {
+                    assert!(state.releasable.iter().any(|unit| unit.root != 0 && unit.instance.is_none()),
+                        "supported roots should use the shared data entry: {}", source.lines().last().unwrap());
+                }
                 if releasing {
                     assert!(state.released > 80, "dynamic units must be reclaimed: {}", state.released);
                     assert!(state.lazy_scripts.len() < 12, "namespace pins must leave with units: {}", state.lazy_scripts.len());
@@ -3775,7 +3851,33 @@ mod tests {
                     entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
                 }
                 assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_top").unwrap(), 0);
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_eval_active").unwrap(), 0);
             }
+        }
+    }
+
+    #[test]
+    fn completed_data_eval_roots_release_caller_scope() {
+        use crate::units::{Variant, testing};
+        for threshold in [u32::MAX, 2] {
+            let retained = |size| {
+                let source = include_str!("../tests/js/tier0-direct-eval-retention.js")
+                    .replace("var directRetentionSize = 1;", &format!("var directRetentionSize = {size};"));
+                let artifact = crate::units::on_compiler_thread(|| {
+                    crate::units::runtime(Variant::Script, Default::default())?.compile_lazy_program(
+                        &[&source, "__fsDrain();"], &crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() })
+                }).unwrap();
+                let (mut store, runtime, result) = testing::start(Default::default(), &artifact.wasm, true);
+                assert!(matches!(result, Ok(0)), "{result:?}: {}", String::from_utf8_lossy(&store.data().stdout));
+                assert_eq!(store.data().stdout, include_bytes!("../tests/js/tier0-direct-eval-retention.stdout"));
+                assert_eq!(super::global_i32(&mut store, runtime, "fs_tier0_eval_active").unwrap(), 0);
+                store.gc(None).unwrap();
+                store.gc_heap_allocated_bytes()
+            };
+            let small = retained(1);
+            let large = retained(65_536);
+            eprintln!("data eval caller retained: threshold={threshold} small={small} large={large}");
+            assert!(large <= small + 4096, "completed caller retains its array: {small} -> {large}");
         }
     }
 
