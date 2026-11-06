@@ -40,11 +40,19 @@ pub(crate) fn semantics(context: Context<'_>) -> oxc_semantic::SemanticBuilder<'
 pub(crate) fn capacity_stats(source: &str, arena: &oxc_allocator::Allocator) -> oxc_semantic::Stats {
     let ast_bytes = arena.used_bytes();
     let bytes = source.len().min(ast_bytes);
+    // A near miss doubles the symbol-name and resolved-reference vectors in
+    // a monotonic arena, retaining their old buffers until emission finishes.
+    // Round large estimates to stable growth boundaries; this keeps small AST
+    // changes from suddenly doubling those allocations. Counts remain hints.
+    let reserve = |count: usize, minimum| {
+        let count = count.max(minimum);
+        (if bytes >= 128 << 10 { count.next_power_of_two() } else { count }) as u32
+    };
     oxc_semantic::Stats::new(
         0,
-        (bytes / 64).min(ast_bytes / 1024).max(16) as u32,
-        (bytes / 64).min(ast_bytes / 768).max(32) as u32,
-        (bytes / 16).min(ast_bytes / 192).max(64) as u32,
+        reserve((bytes / 64).min(ast_bytes / 1024), 16),
+        reserve((bytes / 64).min(ast_bytes / 768), 32),
+        reserve((bytes / 16).min(ast_bytes / 192), 64),
     )
 }
 
