@@ -498,6 +498,7 @@ pub(crate) fn emit(
     identity: (u64, u32),
     threshold: u32,
     id_base: u32,
+    script_index: u32,
 ) -> Result<Option<Emitted>> {
     let mut active = Vec::new();
     let by_span: HashMap<_, _> = prepared
@@ -679,6 +680,7 @@ pub(crate) fn emit(
     let mut helper_contexts = HashMap::new();
     let mut deferred = Vec::new();
     let mut class_sources = Vec::new();
+    let mut templates = Vec::new();
     for &record in &active {
         let id = ids[&record];
         let f = &prepared.catalog.functions[record as usize];
@@ -741,6 +743,11 @@ pub(crate) fn emit(
         let Some(body) = bodies.get_mut(&id) else {
             continue;
         };
+        templates.extend(
+            std::mem::take(&mut body.templates)
+                .into_iter()
+                .map(|site| (id, site)),
+        );
         class_sources.extend(
             std::mem::take(&mut body.class_sources)
                 .into_iter()
@@ -785,6 +792,7 @@ pub(crate) fn emit(
             .iter()
             .flat_map(|&(_, _, start, end, _)| [start, end]),
     );
+    offsets.extend(templates.iter().map(|(_, site)| site.start));
     offsets.sort_unstable();
     offsets.dedup();
     let mut previous = 0;
@@ -820,6 +828,49 @@ pub(crate) fn emit(
                 .push(at + 16);
         }
         patches.push((owner, operand, at as u32));
+    }
+    for (owner, site) in templates {
+        let mut rows = Vec::with_capacity(20 + site.quasis.len() * 16);
+        rows.extend(0u32.to_le_bytes()); // namespace, rebound with the unit
+        rows.extend(positions[&site.start].to_le_bytes());
+        rows.extend(script_index.to_le_bytes());
+        rows.extend((site.quasis.len() as u32).to_le_bytes());
+        rows.extend(0u32.to_le_bytes()); // evaluated-site cache slot + 1
+        let mut relocations = Vec::new();
+        for (raw, cooked) in site.quasis {
+            for units in [Some(raw), cooked] {
+                let (address, length) = if let Some(units) = units {
+                    let address = if units.is_empty() {
+                        -1
+                    } else {
+                        translator.insert_data(&units).0
+                    };
+                    (address, units.len() as u32)
+                } else {
+                    (0, u32::MAX)
+                };
+                if address >= 0 && length != u32::MAX {
+                    relocations.push(rows.len());
+                    translator
+                        .module
+                        .unit_name_uses
+                        .push((address as u32, true));
+                }
+                rows.extend(address.to_le_bytes());
+                rows.extend(length.to_le_bytes());
+            }
+        }
+        let at = (translator.module.data_offset + 3) & !3;
+        translator.module.data_offset = at;
+        translator.module.add_raw_data(rows);
+        translator.module.unit_data_relocations.push((at, 2));
+        if translator.module.unit_data_base.is_some() {
+            translator
+                .module
+                .unit_data_relocations
+                .extend(relocations.into_iter().map(|offset| (at + offset, 0)));
+        }
+        patches.push((owner, site.at, at as u32));
     }
     for (owner, operand, tag, start, end, strict) in deferred {
         let id = id_base + functions.len() as u32;

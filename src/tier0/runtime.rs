@@ -77,6 +77,33 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            end
            local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $next local.set $entry br $find
          end end ref.null any");
+    crate::ecmascript::raw(module, "fs_tier0_template_literal",
+        &[("$record", T::I32)], Some(T::Anyref),
+        &[("$slot", T::I32), ("$index", T::I32), ("$row", T::I32), ("$raw", T::r#ref("$Array")), ("$cooked", T::r#ref("$Array")), ("$value", T::Anyref)],
+        "local.get $record i32.load offset=16 local.tee $slot
+         if local.get $slot i32.const 1 i32.sub table.get $fs_tier0_constants return end
+         local.get $record i32.load local.get $record i64.load offset=4 call $fs_tier0_template_get local.set $value
+         local.get $value ref.is_null if
+           local.get $record i32.load offset=12 call $create_array local.set $raw
+           local.get $record i32.load offset=12 call $create_array local.set $cooked
+           local.get $record i32.const 20 i32.add local.set $row
+           block $done loop $next
+             local.get $index local.get $record i32.load offset=12 i32.ge_u br_if $done
+             local.get $raw local.get $index local.get $row i32.load local.get $row i32.load offset=4 call $new_static_string call $fs_template_set
+             local.get $cooked local.get $index
+             local.get $row i32.load offset=12 i32.const -1 i32.eq
+             if (result anyref) ref.null any
+             else local.get $row i32.load offset=8 local.get $row i32.load offset=12 call $new_static_string end call $fs_template_set
+             local.get $row i32.const 16 i32.add local.set $row
+             local.get $index i32.const 1 i32.add local.set $index br $next
+           end end
+           local.get $cooked local.get $raw call $fs_template_finish local.set $value
+           local.get $record i32.load local.get $record i64.load offset=4 local.get $value call $fs_tier0_template_put
+         end
+         local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $slot i32.const -1 i32.eq if unreachable end
+         local.get $record local.get $slot i32.const 1 i32.add i32.store offset=16
+         local.get $value");
+
     crate::ecmascript::raw(module, "fs_tier0_template_put",
         &[("$base", T::I32), ("$site", T::I64), ("$value", T::Anyref)], None, &[],
         "local.get $base local.get $site local.get $value global.get $fs_tier0_templates
@@ -646,6 +673,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $scope local.set $acc".into());
     handlers.push("global.get $fs_empty_js_args local.set $acc".into());
     handlers.push("local.get $acc ref.cast (ref $Function) local.get $acc ref.cast (ref $Function) struct.get $Function $strict i32.const 15 i32.and local.get $pc i32.load offset=1 call $fs_function_with_site local.set $acc".into());
+    handlers.push("local.get $pc i32.load offset=1 call $fs_tier0_template_literal local.set $acc".into());
     let lengths = [
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
@@ -656,7 +684,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         1, 7, 3, 7, 5,
         1, 1, 1, 1, 8, 8, 5,
         5, 1, 1, 8, 8, 11, 11, 9,
-        5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5,
+        5, 5, 5, 5, 9, 5, 3, 4, 5, 1, 1, 5, 5,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {

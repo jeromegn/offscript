@@ -1088,7 +1088,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
     for (index, (source, prepared)) in sources.iter().zip(prepared).enumerate() {
         let identity = jawsm::script_identity(source);
         let Some(mut emitted) = crate::tier0::direct::emit(prepared, &mut translator, source, identity,
-            threshold, u32::try_from(functions.len())?)? else { return Ok(None) };
+            threshold, u32::try_from(functions.len())?, index as u32)? else { return Ok(None) };
         let words = translator.module.data.iter().find(|(at, _)| *at == emitted.directory).context("direct directory")?;
         directory.extend_from_slice(&words.1[..emitted.count * 4]);
         for function in &mut emitted.functions {
@@ -1684,7 +1684,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
     if let Some(threshold) = lazy.tier_threshold {
-        digest.update(b" tier0-direct-preparation-v57\0");
+        digest.update(b" tier0-direct-preparation-v58\0");
         digest.update(threshold.to_le_bytes());
     }
     if let crate::lazy::BatchPolicy::Adaptive { target_batches, max_bytes } = lazy.batch_policy {
@@ -3533,7 +3533,7 @@ fn compile_direct_script(runtime: &Runtime, request: &DynamicRequest,
     let lookups = track.then(|| translator.module.track_data_lookups());
     let source_identity = jawsm::script_identity(&request.body);
     let emitted = time("tier0 direct setup", || crate::tier0::direct::emit(prepared, &mut translator,
-        &request.body, source_identity, policy.tier_threshold.unwrap(), 0))?;
+        &request.body, source_identity, policy.tier_threshold.unwrap(), 0, 0))?;
     let Some(mut emitted) = emitted else { return Ok(None) };
     let (script, sources) = crate::script_sources::transient(|| {
         crate::script_sources::register_identified(source_identity, &request.body);

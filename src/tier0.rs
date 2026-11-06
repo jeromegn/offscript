@@ -198,13 +198,17 @@ enum Op {
     CurrentScope,
     EmptyArguments,
     ClassSource,
+    Template,
 }
 
 struct LexicalBinding { key: u32, flags: u32, release: bool }
 struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
 struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
+struct TemplateSite { at: usize, start: u32, quasis: Vec<(Vec<u16>, Option<Vec<u16>>)> }
+
 pub(crate) struct Body {
+    templates: Vec<TemplateSite>,
     class_sources: Vec<(usize, u32, u32, Option<u32>)>,
     no_tierup: bool,
     has_direct_eval: bool,
@@ -1381,7 +1385,22 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Store, callee);
                 let first = self.next;
                 for _ in 0..(t.quasi.expressions.len() + 1).max(4) { self.temp()?; }
-                self.island(t.span.start)?;
+                if self.field_captures.direct {
+                    let quasis = t.quasi.quasis.iter().map(|quasi| {
+                        let mut raw = Vec::with_capacity(quasi.value.raw.len());
+                        let mut previous_cr = false;
+                        for character in quasi.value.raw.chars() {
+                            if character == '\n' && previous_cr { previous_cr = false; continue; }
+                            previous_cr = character == '\r';
+                            let mut units = [0; 2];
+                            raw.extend_from_slice((if previous_cr { '\n' } else { character }).encode_utf16(&mut units));
+                        }
+                        (raw, quasi.value.cooked.map(|cooked| cooked.encode_utf16().collect()))
+                    }).collect();
+                    self.op(Op::Template);
+                    self.body.templates.push(TemplateSite { at: self.body.code.len(), start: t.quasi.span.start, quasis });
+                    self.body.code.extend(0u32.to_le_bytes());
+                } else { self.island(t.span.start)?; }
                 self.reg_op(Op::Store, first);
                 for (index, expression) in t.quasi.expressions.iter().enumerate() {
                     self.expr(expression)?;
@@ -2303,6 +2322,7 @@ fn emit_body<'a>(input: FunctionInput<'a>, scopes: &oxc_semantic::Scoping, field
 
     let mut emitter = Emitter {
         body: Body {
+            templates: Vec::new(),
             class_sources: Vec::new(),
             no_tierup: false,
             has_direct_eval: false,

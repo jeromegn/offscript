@@ -1,7 +1,7 @@
 # Direct tier-0 creation and evaluation
 
 Base: `5ecb6039`, branch `agent/prep-no-boa`. No Boa parsing or native
-lowering during direct script preparation. Cache identity: v57.
+lowering during direct script preparation. Cache identity: v58.
 
 ## Class evaluation
 
@@ -50,6 +50,23 @@ creator step. No argument vector, native helper Function, cache or global root
 is added for these definitions. Focused object checks pass at inf and 2.
 The page first-use batch falls to 401 functions / 53,102 source bytes.
 
+## Tagged templates
+
+Template data contains normalized raw UTF-16, optional cooked UTF-16, and the
+script/namespace/source position used by native promotion. The existing frozen
+template helpers create arrays only when a site executes. Its constant-table
+cache and existing template registry preserve identity after promotion; neither
+is scanned on a repeated interpreted call. Retention follows the existing Store
+lifetime of template sites. A new site adds a 20-byte header plus 16 bytes per
+quasi, in addition to deduplicated string bytes and the arrays when evaluated.
+No native template helper or argument wrapper is created. Tag receivers and
+substitution evaluation retain the existing bytecode path.
+
+Focused template corpus at 2: 6 variants, 86 entries, 50 promotions, no failures.
+Independent templates at inf: 6 variants, zero heat promotions, zero first-use
+native compiles. Includes identity across promotion, frozen/raw/cooked arrays,
+invalid escapes, empty quasis and tag receivers. Object Test262: 573/573 pass.
+
 ## Compiler telemetry
 
 `LazyTotals` preserves `compilations` and adds `heat_promotions` and
@@ -69,6 +86,7 @@ Historical baseline supplied by integrator: 84.2G instructions, 23 batches,
 | --- | ---: | ---: | --- |
 | Classes, corrected | 22,354,468,036 | 2 | 0 classes; 16 objects; 3 templates; 149 suspension creators; 249 regexps |
 | Object methods/accessors | 22,097,410,942 | 2 | 0 classes/objects; 3 templates; 149 suspension creators; 249 regexps |
+| Tagged templates | 22,079,579,904 | 2 | 0 classes/objects/templates; 149 suspension creators; 249 regexps |
 
 The first-use batch contains 417 functions / 55,884 source bytes; the other batch
 is one heat promotion (46 bytes). Page time 3.04 s, peak RSS 242,952 KiB.
