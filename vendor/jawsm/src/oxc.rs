@@ -222,6 +222,22 @@ fn assignment_target<'a, 'b>(target: &'b AssignmentTarget<'a>) -> Option<Target<
 fn update_target<'a, 'b>(target: &'b SimpleAssignmentTarget<'a>) -> Option<Target<'a, 'b>> {
     target!(target, SimpleAssignmentTarget)
 }
+fn object_property(p: &ObjectPropertyKind<'_>) -> bool {
+    match p {
+        ObjectPropertyKind::SpreadProperty(p) => expression(&p.argument),
+        ObjectPropertyKind::ObjectProperty(p) => {
+            let key = if p.computed {
+                p.key.as_expression().is_some_and(expression)
+            } else {
+                matches!(
+                    p.key,
+                    PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_)
+                ) || p.key.as_expression().is_some_and(expression)
+            };
+            key && expression(&p.value)
+        }
+    }
+}
 fn member_base(e: &Expression<'_>) -> bool {
     matches!(e, Expression::Super(_)) || expression(e)
 }
@@ -235,6 +251,17 @@ fn expression(e: &Expression<'_>) -> bool {
         | Expression::ThisExpression(_)
         | Expression::NewTarget(_)
         | Expression::RegExpLiteral(_) => true,
+        Expression::ArrayExpression(a) => a.elements.iter().all(|e| match e {
+            ArrayExpressionElement::Elision(_) => true,
+            ArrayExpressionElement::SpreadElement(e) => expression(&e.argument),
+            e => e.as_expression().is_some_and(expression),
+        }),
+        Expression::ObjectExpression(o) => o.properties.iter().all(object_property),
+        Expression::TemplateLiteral(t) => {
+            t.quasis.len() + t.expressions.len() <= u16::MAX as usize
+                && t.quasis.iter().all(|q| q.value.cooked.is_some())
+                && t.expressions.iter().all(expression)
+        }
         Expression::FunctionExpression(f) => ordinary_function(f),
         Expression::ArrowFunctionExpression(f) => supports(&arrow_function(f)),
         Expression::ParenthesizedExpression(e) => expression(&e.expression),
@@ -255,11 +282,18 @@ fn expression(e: &Expression<'_>) -> bool {
         Expression::ComputedMemberExpression(e) => {
             !e.optional && member_base(&e.object) && expression(&e.expression)
         }
+        Expression::NewExpression(e) => {
+            expression(&e.callee)
+                && e.arguments.len() <= u16::MAX as usize
+                && e.arguments
+                    .iter()
+                    .all(|a| a.as_expression().is_some_and(expression))
+        }
         Expression::CallExpression(e) => {
             !e.optional
                 && !matches!(e.callee.get_inner_expression(), Expression::Identifier(n) if matches!(n.name.as_str(), "eval" | "setTimeout" | "__fsLog"))
                 && (matches!(e.callee, Expression::Super(_)) || expression(&e.callee))
-                && e.arguments.len() <= 6
+                && e.arguments.len() <= u16::MAX as usize
                 && e.arguments
                     .iter()
                     .all(|a| a.as_expression().is_some_and(expression))
@@ -680,6 +714,26 @@ impl WasmTranslator {
     fn oxc_key(&mut self, name: &str) -> i32 {
         let sym = self.interner.get_or_intern(name);
         self.add_symbol(sym)
+    }
+    fn oxc_static_property_key(&mut self, key: &PropertyKey<'_>, computed: bool) -> Option<i32> {
+        if computed {
+            return None;
+        }
+        match key {
+            PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_) => {
+                Some(self.oxc_property_key(&key.static_name().unwrap()))
+            }
+            // Exact small integer spellings agree with JS Number::toString.
+            // Unusual numeric keys retain the general runtime conversion.
+            PropertyKey::NumericLiteral(n)
+                if n.value >= 0.0
+                    && n.value <= 9_007_199_254_740_991.0
+                    && n.value.fract() == 0.0 =>
+            {
+                Some(self.oxc_key(&n.value.to_string()))
+            }
+            _ => None,
+        }
     }
     fn oxc_property_key(&mut self, name: &oxc_ast::StaticPropertyName<'_>) -> i32 {
         if let Some(name) = name.as_str() {
@@ -1128,16 +1182,11 @@ impl WasmTranslator {
                 }
                 for (index, property) in p.properties.iter().enumerate() {
                     let mut selected = vec![W::local_get(&source)];
-                    let named = !property.computed
-                        && matches!(
-                            property.key,
-                            PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_)
-                        );
+                    let key = self.oxc_static_property_key(&property.key, property.computed);
+                    let named = key.is_some();
                     if named && excluded.is_none() {
-                        let name = property.key.static_name().expect("checked property name");
-                        let key = self.oxc_property_key(&name);
                         selected.extend([
-                            self.module.data_address(key),
+                            self.module.data_address(key.unwrap()),
                             W::call("$get_property_value"),
                         ]);
                     } else {
@@ -1146,10 +1195,8 @@ impl WasmTranslator {
                                 .extend(self.oxc_expression(property.key.as_expression().unwrap()));
                             selected.push(W::call("$ToPropertyKey"));
                         } else {
-                            let name = property.key.static_name().expect("checked property name");
-                            let key = self.oxc_property_key(&name);
                             selected.extend([
-                                self.module.data_address(key),
+                                self.module.data_address(key.unwrap()),
                                 W::call("$offset_to_string"),
                             ]);
                         }
@@ -1613,6 +1660,299 @@ impl WasmTranslator {
             }
         }
     }
+    fn oxc_array(&mut self, a: &ArrayExpression<'_>) -> InstructionsList {
+        let spread = a
+            .elements
+            .iter()
+            .any(|e| matches!(e, ArrayExpressionElement::SpreadElement(_)));
+        let array = self
+            .current_function()
+            .add_local("$literal_array", WasmType::ref_null("$Array"));
+        let value = self
+            .current_function()
+            .add_local("$literal_element", WasmType::Anyref);
+        let mut code = vec![
+            W::i32_const(if spread { 0 } else { a.elements.len() as i32 }),
+            W::call("$create_array"),
+            W::local_set(&array),
+        ];
+        let data = (!spread
+            && a.elements
+                .iter()
+                .any(|e| !matches!(e, ArrayExpressionElement::Elision(_))))
+        .then(|| {
+            self.current_function()
+                .add_local("$literal_array_data", WasmType::ref_null("$AnyrefArray"))
+        });
+        if let Some(data) = &data {
+            code.extend([
+                W::local_get(&array),
+                W::ref_cast(WasmType::r#ref("$Array")),
+                W::struct_get("$Array", "$array"),
+                W::local_set(data),
+            ]);
+        }
+        for (index, element) in a.elements.iter().enumerate() {
+            if !spread && matches!(element, ArrayExpressionElement::Elision(_)) {
+                continue;
+            }
+            let (selected, helper) = match element {
+                ArrayExpressionElement::Elision(_) => {
+                    (vec![W::ref_null_any()], "$fs_spread_append_hole")
+                }
+                ArrayExpressionElement::SpreadElement(e) => {
+                    (self.oxc_expression(&e.argument), "$fs_spread_into_array")
+                }
+                e => (
+                    self.oxc_expression(e.as_expression().unwrap()),
+                    "$fs_spread_append",
+                ),
+            };
+            code.extend(selected);
+            code.push(W::local_set(&value));
+            if spread {
+                code.extend([W::local_get(&array), W::ref_cast(WasmType::r#ref("$Array"))]);
+                if helper != "$fs_spread_append_hole" {
+                    code.push(W::local_get(&value));
+                }
+                code.push(W::call(helper));
+            } else {
+                code.extend([
+                    W::local_get(data.as_ref().unwrap()),
+                    W::ref_cast(WasmType::r#ref("$AnyrefArray")),
+                    W::i32_const(index as i32),
+                    W::local_get(&value),
+                    W::array_set("$AnyrefArray"),
+                ]);
+            }
+            code.extend([W::ref_null_any(), W::local_set(&value)]);
+        }
+        if let Some(data) = data {
+            code.extend([
+                W::ref_null(WasmType::ref_null("$AnyrefArray")),
+                W::local_set(data),
+            ]);
+        }
+        code.extend([
+            W::local_get(&array),
+            W::ref_null(WasmType::ref_null("$Array")),
+            W::local_set(&array),
+        ]);
+        code
+    }
+    fn oxc_object(&mut self, o: &ObjectExpression<'_>) -> InstructionsList {
+        let target = self
+            .current_function()
+            .add_local("$literal_object", WasmType::ref_null("$Object"));
+        let value = self
+            .current_function()
+            .add_local("$literal_value", WasmType::Anyref);
+        // Computed keys are retained only until that property's definition.
+        let mut key_local: Option<tarnik_ast::Name> = None;
+        let capacity = o
+            .properties
+            .iter()
+            .filter(|p| {
+                !matches!(p,
+            ObjectPropertyKind::ObjectProperty(p) if !p.method && p.kind == PropertyKind::Init
+                && !p.shorthand && !p.computed && p.key.is_specific_static_name("__proto__"))
+            })
+            .count();
+        let mut code = vec![
+            W::i32_const(capacity as i32),
+            W::call("$create_object_literal"),
+            W::local_set(&target),
+        ];
+        for property in &o.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = property else {
+                let ObjectPropertyKind::SpreadProperty(p) = property else {
+                    unreachable!()
+                };
+                code.extend(self.oxc_expression(&p.argument));
+                code.extend([
+                    W::local_set(&value),
+                    W::local_get(&target),
+                    W::ref_cast(WasmType::r#ref("$Object")),
+                    W::local_get(&value),
+                    W::call("$fs_copy_literal_spread"),
+                    W::ref_null_any(),
+                    W::local_set(&value),
+                ]);
+                continue;
+            };
+            let key = self.oxc_static_property_key(&p.key, p.computed);
+            let named = key.is_some();
+            if !named {
+                key_local.get_or_insert_with(|| {
+                    self.current_function()
+                        .add_local("$literal_key", WasmType::Anyref)
+                });
+                code.extend(self.oxc_expression(p.key.as_expression().unwrap()));
+                code.extend([
+                    W::call("$ToPropertyKey"),
+                    W::local_set(key_local.as_ref().unwrap()),
+                ]);
+            }
+            let method = p.method || p.kind != PropertyKind::Init;
+            let prototype =
+                named && !method && !p.shorthand && p.key.is_specific_static_name("__proto__");
+            if method {
+                let Expression::FunctionExpression(f) = &p.value else {
+                    unreachable!()
+                };
+                let native = Function {
+                    params: &f.params,
+                    body: f.body.as_deref(),
+                    expression: None,
+                    arrow: false,
+                    suspension: u8::from(f.generator) | (u8::from(f.r#async) << 1),
+                };
+                code.extend(self.oxc_closure(&native, p.span.start, false));
+                if !f.generator {
+                    code.push(W::call("$fs_nonconstructible_without_prototype"));
+                }
+            } else {
+                code.extend(self.oxc_expression(&p.value));
+            }
+            code.push(W::local_set(&value));
+            let anonymous = matches!(p.value.get_inner_expression(), Expression::FunctionExpression(f) if f.id.is_none())
+                || matches!(
+                    p.value.get_inner_expression(),
+                    Expression::ArrowFunctionExpression(_)
+                );
+            if !method && !prototype && anonymous {
+                code.extend([
+                    W::local_get(&value),
+                    W::ref_cast(WasmType::r#ref("$Function")),
+                ]);
+                if let Some(key) = key {
+                    code.extend([self.module.data_address(key), W::call("$offset_to_string")]);
+                } else {
+                    code.push(W::local_get(key_local.as_ref().unwrap()));
+                }
+                code.extend([W::i32_const(0), W::call("$fs_literal_function_name")]);
+            }
+            code.extend([
+                W::local_get(&target),
+                W::ref_cast(WasmType::r#ref("$Object")),
+            ]);
+            if prototype {
+                code.extend([W::local_get(&value), W::call("$fs_set_literal_prototype")]);
+            } else {
+                if let Some(key) = key {
+                    code.push(self.module.data_address(key));
+                } else {
+                    code.push(W::local_get(key_local.as_ref().unwrap()));
+                }
+                code.push(W::local_get(&value));
+                if method {
+                    code.push(W::ref_cast(WasmType::r#ref("$Function")));
+                    if p.kind != PropertyKind::Init {
+                        code.push(W::i32_const(i32::from(p.kind == PropertyKind::Set)));
+                        code.push(W::call(if named {
+                            "$fs_define_literal_accessor_named"
+                        } else {
+                            "$fs_define_literal_accessor"
+                        }));
+                    } else {
+                        code.push(W::call(if named {
+                            "$fs_define_literal_method_named"
+                        } else {
+                            "$fs_define_literal_method"
+                        }));
+                    }
+                } else {
+                    code.push(W::call(if named {
+                        "$fs_define_literal_named"
+                    } else {
+                        "$fs_define_literal_property"
+                    }));
+                }
+            }
+            code.extend([W::ref_null_any(), W::local_set(&value)]);
+            if !named {
+                code.extend([W::ref_null_any(), W::local_set(key_local.as_ref().unwrap())]);
+            }
+        }
+        code.extend([
+            W::local_get(&target),
+            W::ref_null(WasmType::ref_null("$Object")),
+            W::local_set(&target),
+        ]);
+        code
+    }
+    fn oxc_units(&mut self, units: impl Iterator<Item = u16>) -> InstructionsList {
+        let units: Vec<u16> = units.collect();
+        let (offset, length) = if units.is_empty() {
+            (-1, 0)
+        } else {
+            self.insert_data(&units)
+        };
+        vec![
+            self.module.data_address(offset),
+            W::i32_const(length),
+            W::call("$new_static_string"),
+        ]
+    }
+    fn oxc_template(&mut self, t: &TemplateLiteral<'_>) -> InstructionsList {
+        if t.expressions.is_empty() {
+            return self.oxc_units(t.quasis[0].value.cooked.unwrap().encode_utf16());
+        }
+        let mut parts = Vec::new();
+        for (index, quasi) in t.quasis.iter().enumerate() {
+            let cooked = quasi.value.cooked.unwrap();
+            if !cooked.is_empty() {
+                parts.push(self.oxc_units(cooked.encode_utf16()));
+            }
+            if let Some(e) = t.expressions.get(index) {
+                let mut value = self.oxc_expression(e);
+                value.push(W::call("$fs_concat_string"));
+                parts.push(value);
+            }
+        }
+        let mut code = Vec::new();
+        if self.oxc_suspends() {
+            let array = self
+                .current_function()
+                .add_local("$template_parts", WasmType::ref_null("$JSArgs"));
+            let value = self
+                .current_function()
+                .add_local("$template_part", WasmType::Anyref);
+            code.extend([
+                W::ref_null_any(),
+                W::i32_const(parts.len() as i32),
+                W::array_new("$JSArgs"),
+                W::local_set(&array),
+            ]);
+            for (index, part) in parts.into_iter().enumerate() {
+                code.extend(part);
+                code.extend([
+                    W::local_set(&value),
+                    W::local_get(&array),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(index as i32),
+                    W::local_get(&value),
+                    W::array_set("$JSArgs"),
+                    W::ref_null_any(),
+                    W::local_set(&value),
+                ]);
+            }
+            code.extend([
+                W::local_get(&array),
+                W::ref_cast(WasmType::r#ref("$JSArgs")),
+                W::ref_null(WasmType::ref_null("$JSArgs")),
+                W::local_set(&array),
+            ]);
+        } else {
+            let count = parts.len() as u16;
+            for part in parts {
+                code.extend(part);
+            }
+            code.push(W::ArrayNewFixed("$JSArgs".into(), count));
+        }
+        code.push(W::call("$fs_template_concat"));
+        code
+    }
     fn oxc_super_call(&mut self, e: &CallExpression<'_>) -> InstructionsList {
         debug_assert_eq!(self.derived_constructor_frames.last(), Some(&true));
         let super_ctor = self
@@ -1761,7 +2101,7 @@ impl WasmTranslator {
         }
         let width = if args.len() <= 4 { 4 } else { 6 };
         let mut call = vec![W::local_get(&callee), call_this.clone()];
-        if self.optimize_scalar_arguments {
+        if self.optimize_scalar_arguments && args.len() <= 6 {
             for i in 0..width {
                 call.push(
                     args.get(i)
@@ -1802,6 +2142,19 @@ impl WasmTranslator {
             ]);
         } else {
             c.extend(call);
+            // Do not snapshot completed callees/argument buffers into later
+            // coroutine frames. Ordinary calls keep their compact code path.
+            if self.oxc_suspends() {
+                c.extend([W::ref_null_any(), W::local_set(&callee)]);
+                for arg in &args {
+                    c.extend([W::ref_null_any(), W::local_set(arg)]);
+                }
+                if let W::LocalGet(receiver) = call_this {
+                    if receiver != "$this" {
+                        c.extend([W::ref_null_any(), W::local_set(receiver)]);
+                    }
+                }
+            }
         }
         c
     }
@@ -1841,6 +2194,52 @@ impl WasmTranslator {
     fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
         match e {
             Expression::RegExpLiteral(e) => self.emit_regexp_literal(&regexp(e)),
+            Expression::NewExpression(e) => {
+                let constructor = self
+                    .current_function()
+                    .add_local("$constructor_value", WasmType::Anyref);
+                let mut code = self.oxc_expression(&e.callee);
+                code.push(W::local_set(&constructor));
+                let array = self
+                    .current_function()
+                    .add_local("$constructor_args", WasmType::ref_null("$JSArgs"));
+                let value = self
+                    .current_function()
+                    .add_local("$constructor_arg", WasmType::Anyref);
+                code.extend([
+                    W::ref_null_any(),
+                    W::i32_const(e.arguments.len() as i32),
+                    W::array_new("$JSArgs"),
+                    W::local_set(&array),
+                ]);
+                for (index, argument) in e.arguments.iter().enumerate() {
+                    code.extend(self.oxc_expression(argument.as_expression().unwrap()));
+                    code.extend([
+                        W::local_set(&value),
+                        W::local_get(&array),
+                        W::ref_cast(WasmType::r#ref("$JSArgs")),
+                        W::i32_const(index as i32),
+                        W::local_get(&value),
+                        W::array_set("$JSArgs"),
+                        W::ref_null_any(),
+                        W::local_set(&value),
+                    ]);
+                }
+                code.extend([
+                    W::local_get(&constructor),
+                    W::local_get(&array),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::ref_null_any(),
+                    W::local_set(&constructor),
+                    W::ref_null(WasmType::ref_null("$JSArgs")),
+                    W::local_set(&array),
+                    W::call("$fs_tier0_construct"),
+                ]);
+                code
+            }
+            Expression::ArrayExpression(a) => self.oxc_array(a),
+            Expression::ObjectExpression(o) => self.oxc_object(o),
+            Expression::TemplateLiteral(t) => self.oxc_template(t),
             Expression::NumericLiteral(e) => vec![W::f64_const(e.value), W::call("$new_number")],
             Expression::BooleanLiteral(e) => vec![W::i32_const(i32::from(e.value)), W::ref_i31()],
             Expression::NullLiteral(_) => vec![W::i32_const(2), W::ref_i31()],
