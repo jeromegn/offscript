@@ -1,5 +1,5 @@
 mod cli;
-#[path = "bin/shared/allocator.rs"]
+#[path = "cli/allocator.rs"]
 mod native_allocator;
 
 fn main() -> std::process::ExitCode {
