@@ -601,6 +601,7 @@ pub(crate) fn emit(
         }
         by_span.insert((f.start.byte, f.end.byte), canonical);
     }
+    drop(shared);
     let mut pending: Vec<_> = prepared
         .root
         .creations
@@ -876,6 +877,10 @@ pub(crate) fn emit(
             bodies.insert(id, body);
         }
     }
+    // Reachable bodies now have their sole owner in the indexed table. Free
+    // the old buckets and any unreachable initializers before placing code.
+    drop(std::mem::take(&mut prepared.bodies));
+    drop(body_contexts);
     let root_id = u32::MAX; // provisional owner, remapped after helper descriptors
     if prepared.deferred_root {
         let at = 37;
@@ -953,6 +958,10 @@ pub(crate) fn emit(
             } as u8;
         }
     }
+    // These source/recipe indexes have finished patching their last creation.
+    // Do not overlap their source-sized capacities with final bytecode data.
+    drop(by_span);
+    drop(recipes);
     // Stable ordering makes descriptor ids/cache payloads deterministic.
     deferred.sort_unstable_by_key(|&(owner, at, ..)| (owner, at));
     let mut offsets: Vec<_> = deferred.iter().map(|entry| entry.3).collect();
@@ -1130,6 +1139,9 @@ pub(crate) fn emit(
     }
     let root = bodies.remove(&root_id).unwrap();
     let root_id = id_base + functions.len() as u32;
+    // Descriptor IDs are final. Reserve exactly for helper holes and the root,
+    // avoiding geometric growth just beyond the original active-body count.
+    bodies.entries.reserve_exact(functions.len() + 1 - bodies.entries.len());
     bodies.insert(root_id, root);
     for (owner, _, _) in &mut patches {
         if *owner == u32::MAX {
