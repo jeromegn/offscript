@@ -9,7 +9,7 @@ use oxc_span::Span;
 use oxc_syntax::symbol::SymbolFlags;
 use rustc_hash::FxHashMap;
 
-use super::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference};
+use super::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference, SummaryScope};
 use crate::{ParserConfig, ParserImpl, js::FunctionKind, lexer::Kind};
 
 #[derive(Clone, Copy)]
@@ -33,11 +33,13 @@ struct Syntax<'p, 'a, C: ParserConfig> {
     parser: &'p mut ParserImpl<'a, C>,
     end: u32,
     bindings: FxHashMap<&'a str, Binding>,
-    references: FxHashMap<&'a str, (Span, bool, bool, u32)>,
-    // Nested lexical layouts are elided only for leaves, with unique names and
-    // all uses inside their declaration region. Ambiguous layouts fall back.
-    block_bindings: FxHashMap<&'a str, Span>,
-    block_start: u32,
+    references: FxHashMap<(&'a str, u32), (Span, bool, bool, u32)>,
+    // Lexical regions retain bindings and child ownership directly. Scope zero
+    // is the function root; region IDs index `scopes` + 1.
+    block_bindings: FxHashMap<(&'a str, u32), (Span, SymbolFlags)>,
+    scopes: Vec<SummaryScope>,
+    var_scopes: Vec<(&'a str, u32)>,
+    block_scope: u32,
     switches: usize,
     rejection: &'p Cell<&'static str>,
     names: FxHashMap<&'a str, Span>,
@@ -92,7 +94,9 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             bindings: FxHashMap::default(),
             references: FxHashMap::default(),
             block_bindings: FxHashMap::default(),
-            block_start: 0,
+            block_scope: 0,
+            scopes: Vec::new(),
+            var_scopes: Vec::new(),
             switches: 0,
             rejection,
             names: FxHashMap::default(),
@@ -158,26 +162,20 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
     }
 
     fn finish(mut self, span: Span) -> Option<FunctionBodySummary> {
-        if !self.block_bindings.is_empty() {
-            if !self.children.is_empty() {
-                self.rejection.set("lexical-child-layout");
-                return None;
-            }
-            for (name, (first, _, _, last)) in &self.references {
-                if let Some(region) = self.block_bindings.get(name)
-                    && (first.start < region.start || *last > region.end)
-                {
-                    self.rejection.set("lexical-reference-layout");
+        // Var declarations cross lexical regions. Check their enclosing
+        // lexical declarations even when the var appeared first in source.
+        for &(name, mut scope) in &self.var_scopes {
+            while scope != 0 {
+                if self.block_bindings.contains_key(&(name, scope)) {
+                    self.rejection.set("lexical-var-conflict");
                     return None;
                 }
+                scope = self.scopes[scope as usize - 1].parent;
             }
         }
-        let mut references: Vec<_> = self
-            .references
-            .drain()
-            .filter(|(name, _)| {
-                !self.bindings.contains_key(name) && !self.block_bindings.contains_key(name)
-            })
+        let mut references: Vec<_> = std::mem::take(&mut self.references)
+            .into_iter()
+            .filter(|((name, scope), _)| !self.resolves_local(name, *scope))
             .map(|(_, (span, read, write, _))| SummaryReference {
                 span,
                 name: None,
@@ -199,11 +197,21 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             }
             declarations.sort_unstable_by_key(|d| d.span.start);
         }
+        let scopes = if self.children.is_empty() { Vec::new() } else {
+            for ((_, scope), (span, flags)) in self.block_bindings.drain() {
+                self.scopes[scope as usize - 1].declarations.push(SummaryDeclaration { span, flags, name: None });
+            }
+            for scope in &mut self.scopes {
+                scope.declarations.sort_unstable_by_key(|declaration| declaration.span.start);
+            }
+            std::mem::take(&mut self.scopes)
+        };
         // Leaves cannot have captured locals; parents keep root declarations
         // for child resolution. First-call parsing reconstructs executable code.
         Some(FunctionBodySummary {
             span,
             declarations,
+            scopes,
             references,
             names: self
                 .names
@@ -285,7 +293,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             return None;
         }
         self.references
-            .entry(name)
+            .entry((name, self.block_scope))
             .and_modify(|(_, r, w, last)| {
                 *last = span.end;
                 *r |= read;
@@ -320,20 +328,15 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         if matches!(name, "eval" | "arguments") {
             return None;
         }
-        if self.block_bindings.contains_key(name) {
-            self.rejection.set("lexical-shadow-layout");
-            return None;
-        }
-        if lexical && self.block_start != 0 {
-            // Disjoint shadowing and capture layouts use the full checker.
-            if self.bindings.contains_key(name) {
-                self.rejection.set("lexical-shadow-layout");
+        if lexical && self.block_scope != 0 {
+            if self.block_bindings.insert((name, self.block_scope), (span, flags)).is_some() {
                 return None;
             }
-            self.block_bindings
-                .insert(name, Span::new(self.block_start, 0));
             self.names.insert(name, span);
             return Some(());
+        }
+        if !lexical && self.block_scope != 0 {
+            self.var_scopes.push((name, self.block_scope));
         }
         if let Some(previous) = self.bindings.get_mut(name) {
             if lexical || matches!(previous, Binding::Lexical(..)) {
@@ -411,7 +414,9 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             bindings,
             references: FxHashMap::default(),
             block_bindings: FxHashMap::default(),
-            block_start: 0,
+            block_scope: 0,
+            scopes: Vec::new(),
+            var_scopes: Vec::new(),
             switches: 0,
             rejection: self.rejection,
             names: FxHashMap::default(),
@@ -431,6 +436,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         }
         .body(body_start)? };
         self.children.push(SummaryChild {
+            scope: self.block_scope,
             span: Span::new(start, child.span.end),
             name: id.map(|span| SummaryName { span, name: None }),
             params_span,
@@ -494,7 +500,9 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             bindings: header.bindings,
             references: FxHashMap::default(),
             block_bindings: FxHashMap::default(),
-            block_start: 0,
+            block_scope: 0,
+            scopes: Vec::new(),
+            var_scopes: Vec::new(),
             switches: 0,
             rejection: self.rejection,
             names: FxHashMap::default(),
@@ -516,6 +524,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             child.finish(span)?
         };
         self.children.push(SummaryChild {
+            scope: self.block_scope,
             span: Span::new(header.start, body.span.end),
             name: None,
             params_span: header.params_span,
@@ -557,14 +566,28 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
         Some((count, all_initialized, any_initialized))
     }
 
-    fn close_block(&mut self, start: u32, previous: u32) {
-        let end = self.parser.prev_token_end;
-        for region in self.block_bindings.values_mut() {
-            if region.start == start && region.end == 0 {
-                region.end = end;
-            }
+    fn resolves_local(&self, name: &str, mut scope: u32) -> bool {
+        while scope != 0 {
+            if self.block_bindings.contains_key(&(name, scope)) { return true; }
+            scope = self.scopes[scope as usize - 1].parent;
         }
-        self.block_start = previous;
+        self.bindings.contains_key(name)
+    }
+
+    fn open_block(&mut self, start: u32) -> u32 {
+        let previous = self.block_scope;
+        self.scopes.push(SummaryScope {
+            span: Span::new(start, 0), parent: previous, declarations: Vec::new(),
+        });
+        self.block_scope = self.scopes.len() as u32;
+        previous
+    }
+
+    fn close_block(&mut self, start: u32, previous: u32) {
+        let scope = &mut self.scopes[self.block_scope as usize - 1];
+        debug_assert_eq!(scope.span.start, start);
+        scope.span.end = self.parser.prev_token_end;
+        self.block_scope = previous;
     }
 
     fn statement(&mut self, depth: usize, loops: usize, list_item: bool) -> Option<()> {
@@ -608,8 +631,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             Kind::LCurly => {
                 self.shareable = false;
                 let start = self.parser.cur_start();
-                let previous = self.block_start;
-                self.block_start = start;
+                let previous = self.open_block(start);
                 self.bump()?;
                 while !self.parser.at(Kind::RCurly) {
                     self.statement(depth + 1, loops, true)?;
@@ -651,13 +673,13 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
             Kind::For => {
                 self.shareable = false;
                 let start = self.parser.cur_start();
-                let previous = self.block_start;
+                let previous = self.block_scope;
                 self.bump()?;
                 self.expect(Kind::LParen)?;
                 let declaration = self.parser.cur_kind();
                 let lexical = matches!(declaration, Kind::Let | Kind::Const);
                 if lexical {
-                    self.block_start = start;
+                    self.open_block(start);
                 }
                 self.no_in = true;
                 let mut variables = None;
@@ -716,8 +738,7 @@ impl<'a, C: ParserConfig> Syntax<'_, 'a, C> {
                 self.value(1, depth + 1)?;
                 self.expect(Kind::RParen)?;
                 let start = self.parser.cur_start();
-                let previous = self.block_start;
-                self.block_start = start;
+                let previous = self.open_block(start);
                 self.expect(Kind::LCurly)?;
                 self.switches += 1;
                 let mut clause = false;

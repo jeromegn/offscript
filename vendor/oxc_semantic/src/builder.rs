@@ -1140,6 +1140,11 @@ impl<'a> Visit<'a> for SemanticBuilder<'a> {
 
         let parent_scope_id = self.current_scope_id;
         self.enter_scope(ScopeFlags::empty(), &it.scope_id);
+        if let Ok(index) = self.preparsed_scopes.binary_search_by_key(&it.span.start, |s| s.span.start) {
+            for &(span, name, flags) in &self.preparsed_scopes[index].declarations {
+                self.declare_symbol(span, name, flags, SymbolFlags::empty());
+            }
+        }
 
         // Move all bindings from catch clause param scope to catch clause body scope
         // to make it easier to resolve references and check redeclare errors

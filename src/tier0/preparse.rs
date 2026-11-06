@@ -41,6 +41,10 @@ mod scratch_tests {
                 }
                 return a;
             }
+            function shadowFactory(seed) {
+                let value = seed;
+                { let value = seed + 10; return () => value + outside; }
+            }
             function relational(a) { return a >= minimum && (a >> shift) !== 0 && a >>> shift; }
             function ordinary(a) {
                 'custom directive'; 'use strict';
@@ -74,8 +78,8 @@ mod scratch_tests {
                 ..crate::early_errors::options(Default::default())
             }).parse();
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        assert_eq!(parsed.preparsed_functions.len(), 15);
-        assert_eq!(parsed.preparsed_syntax_only, 15);
+        assert_eq!(parsed.preparsed_functions.len(), 17);
+        assert_eq!(parsed.preparsed_syntax_only, 17);
         let checked = crate::early_errors::semantics(Default::default())
             .with_preparsed_scopes(&parsed.preparsed_scopes).build(&parsed.program);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -224,6 +228,7 @@ mod scratch_tests {
             include_str!("../../tests/js/tier0-preparse-syntax-leaf.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-data-loops.js").to_owned(),
             include_str!("../../tests/js/tier0-preparse-summary-reuse.js").to_owned(),
+            include_str!("../../tests/js/tier0-preparse-lexical-scopes.js").to_owned(),
             "function outer(a) { var a; var alias; function alias() { return a; } function read() { return alias; } const b = 1; let c = 2; return [read, () => a + b + c]; }".to_owned(),
             "var outer = (a) => { let b = a; return (c) => (d) => { b += c + d; return b + this.offset; }; };".to_owned(),
         ];
@@ -387,14 +392,15 @@ pub(super) fn contextual_summary<'a>(program: &'a Program<'a>, summaries: &[(Spa
         fn visit_with_statement(&mut self, statement: &WithStatement<'a>) {
             // Scope packets cannot represent dynamic with-object resolution.
             // Keep complete syntax so the guarded emitter preserves its scope.
-            self.contextual |= self.summaries.iter().any(|(span, ..)|
-                span.start >= statement.body.span().start && span.end <= statement.body.span().end);
+            let body = statement.body.span();
+            let at = self.summaries.partition_point(|(span, ..)| span.start < body.start);
+            self.contextual |= self.summaries.get(at).is_some_and(|(span, ..)| span.end <= body.end);
             walk::walk_with_statement(self, statement);
         }
         fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
             if property.computed && property.key.as_expression().is_some_and(|key| !super::deferred::standalone_key(key)) {
                 if let Expression::FunctionExpression(f) = &property.value {
-                    self.contextual |= self.summaries.iter().any(|(span, ..)| span.start == f.span.start);
+                    self.contextual |= self.summaries.binary_search_by_key(&f.span.start, |(span, ..)| span.start).is_ok();
                 }
             }
             walk::walk_object_property(self, property);

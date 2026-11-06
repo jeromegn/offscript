@@ -481,7 +481,7 @@ impl ScratchBody<'_> {
             let params_names = params.items.iter().map(|p| match &p.pattern {
                 BindingPattern::BindingIdentifier(id) => Some(name(id)), _ => None,
             }).collect::<Option<Vec<_>>>()?;
-            children.push(oxc_parser::SummaryChild { span: child_span, name: id.map(name),
+            children.push(oxc_parser::SummaryChild { scope: 0, span: child_span, name: id.map(name),
                 params_span: params.span, params: params_names, declaration, arrow, body });
         }
         let mut names: Vec<_> = uses.names.into_iter().map(|(name, span)| oxc_parser::SummaryName::new(span, name, source)).collect();
@@ -493,7 +493,7 @@ impl ScratchBody<'_> {
             names.extend(declarations.drain(..).map(|d| oxc_parser::SummaryName { span: d.span, name: d.name }));
         }
         Some(oxc_parser::FunctionBodySummary {
-            span, declarations,
+            span, declarations, scopes: Vec::new(),
             references,
             names,
             strict,

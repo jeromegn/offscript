@@ -75,7 +75,7 @@ mod modifiers;
 mod module_record;
 mod state;
 mod preparse;
-pub use preparse::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference};
+pub use preparse::{FunctionBodySummary, SummaryChild, SummaryDeclaration, SummaryName, SummaryReference, SummaryScope};
 
 mod js;
 mod jsx;
@@ -953,6 +953,9 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
         };
 
         program.comments = self.lexer.trivia_builder.comments;
+        // Scope packets include compact lexical regions emitted after their
+        // child headers. Consumers address both kinds by source-start search.
+        self.preparsed_scopes.sort_unstable_by_key(|packet| packet.span.start);
 
         ParserReturn {
             program,

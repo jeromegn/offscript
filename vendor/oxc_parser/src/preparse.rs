@@ -3,7 +3,7 @@
 //! into the main arena.
 use oxc_allocator::{ArenaBox, ArenaVec, GetAllocator};
 use oxc_ast::ast::*;
-use oxc_span::Span;
+use oxc_span::{GetSpan, Span};
 use oxc_str::Ident;
 
 use crate::{Context, ParserConfig, ParserImpl, js::FunctionKind};
@@ -21,8 +21,8 @@ pub struct SummaryReference {
     pub read: bool,
     pub write: bool,
 }
-/// Validated subtree facts. Each body has one root binding environment;
-/// unsupported layouts retain eager syntax. Children carry independent headers.
+/// Validated subtree facts: a root binding environment, compact lexical
+/// regions and independent child headers. Unsupported syntax stays eager.
 pub struct FunctionBodySummary {
     pub span: Span,
     pub declarations: Vec<SummaryDeclaration>,
@@ -34,6 +34,7 @@ pub struct FunctionBodySummary {
     pub nodes: usize,
     pub shareable: bool,
     pub children: Vec<SummaryChild>,
+    pub scopes: Vec<SummaryScope>,
 }
 
 pub struct SummaryName { pub span: Span, pub name: Option<String> }
@@ -42,7 +43,14 @@ impl SummaryName {
         Self { span, name: (source.get(span.start as usize..span.end as usize) != Some(name)).then(|| name.to_owned()) }
     }
 }
+pub struct SummaryScope {
+    pub span: Span,
+    /// Zero is the function root; other values index the earlier scope + 1.
+    pub parent: u32,
+    pub declarations: Vec<SummaryDeclaration>,
+}
 pub struct SummaryChild {
+    pub scope: u32,
     pub span: Span,
     pub name: Option<SummaryName>,
     pub params_span: Span,
@@ -172,8 +180,9 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
             self.preparsed_names.push(name);
         }
         self.preparsed_functions.push((function_span, summary.nodes, summary.shareable));
-        let mut statements = ArenaVec::new_in(self);
+        let mut statements: Vec<_> = (0..=summary.scopes.len()).map(|_| ArenaVec::new_in(self)).collect();
         for child in summary.children {
+            let scope = child.scope as usize;
             let body = self.materialize_summary(child.span, child.body);
             let mut parameters = ArenaVec::new_in(self);
             for param in child.params {
@@ -195,8 +204,25 @@ impl<'a, C: ParserConfig> ParserImpl<'a, C> {
                 if child.declaration { Statement::FunctionDeclaration(function) }
                 else { Statement::ExpressionStatement(ExpressionStatement::boxed(child.span, Expression::FunctionExpression(function), self)) }
             };
-            statements.push(statement);
+            statements[scope].push(statement);
         }
+        // Materialize only scope boundaries and child headers, in source order.
+        // References to the function's own locals were resolved by the handler.
+        for (index, scope) in summary.scopes.into_iter().enumerate().rev() {
+            let declarations = scope.declarations.into_iter().map(|declaration| {
+                let name = self.summary_ident(declaration.span, declaration.name.as_deref());
+                (declaration.span, name, declaration.flags)
+            }).collect();
+            self.preparsed_scopes.push(oxc_ast::preparse::ScopeSummary {
+                span: scope.span, declarations, references: Vec::new(), this: false, new_target: false,
+            });
+            let mut body = std::mem::replace(&mut statements[index + 1], ArenaVec::new_in(self));
+            body.sort_unstable_by_key(|statement| statement.span().start);
+            let block = BlockStatement::boxed(scope.span, body, self);
+            statements[scope.parent as usize].push(Statement::BlockStatement(block));
+        }
+        let mut statements = statements.swap_remove(0);
+        statements.sort_unstable_by_key(|statement| statement.span().start);
         FunctionBody::boxed(span, directives, statements, self)
     }
 }
